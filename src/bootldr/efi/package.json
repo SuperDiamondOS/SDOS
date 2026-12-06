@@ -1,0 +1,6 @@
+{
+  "mode": "efi",
+  "output": "os-efi.img",
+  "required": ["bootldr/efi/boot.efi"],
+  "system_files": {"EFI/BOOT/BOOTIA32.EFI": "bootldr/efi/boot.efi"}
+}

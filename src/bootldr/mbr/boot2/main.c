@@ -1,0 +1,964 @@
+#include "kernel_ext_api.h"
+#include "ata_disk.h"
+#include "disk.h"
+#include "disk_driver.h"
+#include "boot_video.h"
+#include "fat32.h"
+#include "usb_host.h"
+#include "terminal.h"
+#include "types.h"
+#include "usb_hid_host.h"
+const struct UsbHidHost* usb_hid_host(void);
+#ifndef SDOS_BOOT_X64
+const struct UsbDeviceHost* usb_device_host(void);
+const struct DiskRecoveryOps* host_disk_recovery(void);
+#endif
+
+int boot2_ehci_probe(void);
+int boot2_ehci_init(void);
+int boot2_ehci_read_sector(u32 lba, void* out_sector);
+int boot2_ehci_write_sector(u32 lba, const void* in_sector);
+const char* boot2_ehci_error_stage(void);
+int boot2_uhci_probe(void);
+int boot2_uhci_init(void);
+int boot2_uhci_read_sector(u32 lba, void* out_sector);
+int boot2_uhci_write_sector(u32 lba, const void* in_sector);
+const char* boot2_uhci_error_stage(void);
+
+#define KEXT_LOAD_ADDRESS ((void*)0x00200000U)
+/* Both kernels end before the first retained USB module at 0x280000. */
+#define KEXT_MAX_SIZE 524288U
+#define KEXT_FILESYSTEM_PATH "/SDOS/KERNEXT.BIN"
+#define USBSTACK_MODULE_ADDRESS ((void*)0x00280000U)
+#define USBSTACK_MODULE_MAX_SIZE 16384U
+#define XHCI_MODULE_ADDRESS ((void*)0x00290000U)
+#define XHCI_MODULE_MAX_SIZE 32768U
+#define EHCI_MODULE_ADDRESS ((void*)0x00310000U)
+#define EHCI_MODULE_MAX_SIZE 32768U
+#define UHCI_MODULE_ADDRESS ((void*)0x00320000U)
+#define UHCI_MODULE_MAX_SIZE 32768U
+#define OHCI_MODULE_ADDRESS ((void*)0x00340000U)
+#define OHCI_MODULE_MAX_SIZE 8192U
+#define FAT32_MODULE_ADDRESS ((void*)0x001A0000U)
+#define FAT32_MODULE_MAX_SIZE 65536U
+#ifdef SDOS_BOOT_X64
+#define BOOT_MODULE_COUNT 3U
+#else
+#define BOOT_MODULE_COUNT 6U
+#endif
+#define BIOS_MEMORY_MAP_COUNT_ADDRESS 0x000005F0U
+#define BIOS_MEMORY_MAP_MAGIC_ADDRESS 0x000005F4U
+#define BIOS_MEMORY_MAP_ADDRESS 0x00000600U
+#define BIOS_MEMORY_MAP_MAX_ENTRIES 32U
+#define BIOS_MEMORY_MAP_MAGIC 0x534D4150U
+#define BGA_INDEX_PORT 0x01CEU
+#define BGA_DATA_PORT 0x01CFU
+#define BGA_DATA_PORT_ALT 0x01D0U
+#define BGA_INDEX_ID 0x0U
+#define BGA_INDEX_XRES 0x1U
+#define BGA_INDEX_YRES 0x2U
+#define BGA_INDEX_BPP 0x3U
+#define BGA_INDEX_ENABLE 0x4U
+#define BGA_ENABLED 0x01U
+#define BGA_ENABLE_LFB 0x40U
+#define GFX_FALLBACK_W 320
+#define GFX_FALLBACK_H 200
+
+struct IdtEntry {
+    u16 offset_low;
+    u16 selector;
+    u8 zero;
+    u8 flags;
+    u16 offset_high;
+} __attribute__((packed));
+
+struct IdtPtr {
+    u16 limit;
+    u32 base;
+} __attribute__((packed));
+
+extern void* stage1_isr_ptrs[32];
+static struct IdtEntry g_stage1_idt[256];
+static struct IdtPtr g_stage1_idt_ptr;
+#define g_vga boot_text_memory()
+static u16 g_vga_pos = 0;
+static u8 g_boot_diag_sector[DISK_SECTOR_SIZE];
+static u32 g_boot_disk_id = DISK_ID_INVALID;
+static u8 g_boot_usb_controller;
+
+struct Stage1FaultFrame {
+    u32 vector;
+    u32 error_code;
+    u32 eip;
+    u32 cs;
+    u32 eflags;
+    u32 old_esp;
+    u32 old_ss;
+};
+
+struct PanicGfxSurface {
+    volatile u8* fb;
+    int width;
+    int height;
+};
+
+static inline void outw(u16 port, u16 value) {
+    __asm__ volatile ("outw %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static inline void outl(u16 port, u32 value) {
+    __asm__ volatile ("outl %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static inline u16 inw(u16 port) {
+    u16 value;
+    __asm__ volatile ("inw %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
+static inline u32 inl(u16 port) {
+    u32 value;
+    __asm__ volatile ("inl %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
+static void vga_clear(u8 color) {
+    u16 i;
+    u16 entry = (u16)(((u16)color << 8) | ' ');
+    for (i = 0; i < 80U * 25U; i++) {
+        g_vga[i] = entry;
+    }
+    g_vga_pos = 0;
+}
+
+static void vga_putc(char c, u8 color) {
+    if (c == '\n') {
+        g_vga_pos = (u16)(((g_vga_pos / 80U) + 1U) * 80U);
+        if (g_vga_pos >= 80U * 25U) {
+            g_vga_pos = (u16)(80U * 24U);
+        }
+        return;
+    }
+    if (g_vga_pos < 80U * 25U) {
+        g_vga[g_vga_pos++] = (u16)(((u16)color << 8) | (u8)c);
+    }
+}
+
+static void vga_print(const char* s, u8 color) {
+    while (*s) {
+        vga_putc(*s++, color);
+    }
+}
+
+static void vga_print_hex_u32(u32 value, u8 color) {
+    static const char hex[] = "0123456789ABCDEF";
+    int i;
+    vga_print("0x", color);
+    for (i = 7; i >= 0; i--) {
+        u8 nibble = (u8)((value >> (i * 4)) & 0x0FU);
+        vga_putc(hex[nibble], color);
+    }
+}
+
+static void append_text(char* dst, usize max_len, const char* src) {
+    usize i = 0;
+    if (max_len == 0) {
+        return;
+    }
+    while (dst[i] && i + 1 < max_len) {
+        i++;
+    }
+    while (*src && i + 1 < max_len) {
+        dst[i++] = *src++;
+    }
+    dst[i] = 0;
+}
+
+static void append_hex_u32(char* dst, usize max_len, u32 value) {
+    static const char hex[] = "0123456789ABCDEF";
+    int i;
+    append_text(dst, max_len, "0x");
+    for (i = 7; i >= 0; i--) {
+        char c[2];
+        c[0] = hex[(value >> (u32)(i * 4)) & 0x0FU];
+        c[1] = 0;
+        append_text(dst, max_len, c);
+    }
+}
+
+static u16 bga_read_reg_at_port(u16 index, u16 data_port) {
+    outw(BGA_INDEX_PORT, index);
+    return inw(data_port);
+}
+
+static u16 bga_detect_data_port(void) {
+    u16 id = bga_read_reg_at_port(BGA_INDEX_ID, BGA_DATA_PORT);
+    if (id >= 0xB0C0U && id <= 0xB0CFU) {
+        return BGA_DATA_PORT;
+    }
+    id = bga_read_reg_at_port(BGA_INDEX_ID, BGA_DATA_PORT_ALT);
+    if (id >= 0xB0C0U && id <= 0xB0CFU) {
+        return BGA_DATA_PORT_ALT;
+    }
+    return 0;
+}
+
+static u32 pci_cfg_read_u32(u8 bus, u8 slot, u8 func, u8 offset) {
+    u32 address = 0x80000000U |
+                  ((u32)bus << 16) |
+                  ((u32)slot << 11) |
+                  ((u32)func << 8) |
+                  ((u32)offset & 0xFCU);
+    outl(0xCF8, address);
+    return inl(0xCFC);
+}
+
+static u32 bga_find_pci_lfb_addr(void) {
+    u32 bus;
+    u32 slot;
+    u32 func;
+
+    for (bus = 0; bus < 256U; bus++) {
+        for (slot = 0; slot < 32U; slot++) {
+            for (func = 0; func < 8U; func++) {
+                u32 id = pci_cfg_read_u32((u8)bus, (u8)slot, (u8)func, 0x00U);
+                u16 vendor = (u16)(id & 0xFFFFU);
+                u16 device = (u16)((id >> 16) & 0xFFFFU);
+                if (vendor == 0xFFFFU) {
+                    if (func == 0U) {
+                        break;
+                    }
+                    continue;
+                }
+                if (vendor == 0x1234U && device == 0x1111U) {
+                    u32 bar0 = pci_cfg_read_u32((u8)bus, (u8)slot, (u8)func, 0x10U);
+                    if ((bar0 & 0x1U) == 0U) {
+                        return bar0 & ~0x0FU;
+                    }
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int detect_panic_graphics_surface(struct PanicGfxSurface* out_surface) {
+    u16 data_port = bga_detect_data_port();
+    u16 enable;
+    u16 width;
+    u16 height;
+    u16 bpp;
+    u32 lfb;
+
+    if (!out_surface) {
+        return 0;
+    }
+
+    if (data_port == 0U) {
+        return 0;
+    }
+
+    enable = bga_read_reg_at_port(BGA_INDEX_ENABLE, data_port);
+    if ((enable & BGA_ENABLED) == 0U || (enable & BGA_ENABLE_LFB) == 0U) {
+        return 0;
+    }
+
+    width = bga_read_reg_at_port(BGA_INDEX_XRES, data_port);
+    height = bga_read_reg_at_port(BGA_INDEX_YRES, data_port);
+    bpp = bga_read_reg_at_port(BGA_INDEX_BPP, data_port);
+    if (bpp != 8U || width < 64U || height < 64U || width > 4096U || height > 2160U) {
+        return 0;
+    }
+
+    lfb = bga_find_pci_lfb_addr();
+    if (lfb == 0U) {
+        return 0;
+    }
+
+    out_surface->fb = (volatile u8*)(usize)lfb;
+    out_surface->width = (int)width;
+    out_surface->height = (int)height;
+    return 1;
+}
+
+static void panic_gfx_clear(struct PanicGfxSurface* surface, u8 color) {
+    usize i;
+    usize pixels;
+    if (!surface || !surface->fb || surface->width <= 0 || surface->height <= 0) {
+        return;
+    }
+    pixels = (usize)surface->width * (usize)surface->height;
+    for (i = 0; i < pixels; i++) {
+        surface->fb[i] = color;
+    }
+}
+
+static void panic_gfx_put_pixel(struct PanicGfxSurface* surface, int x, int y, u8 color) {
+    if (!surface || !surface->fb) {
+        return;
+    }
+    if (x < 0 || y < 0 || x >= surface->width || y >= surface->height) {
+        return;
+    }
+    surface->fb[(usize)y * (usize)surface->width + (usize)x] = color;
+}
+
+static void panic_gfx_draw_char(struct PanicGfxSurface* surface, int x, int y, u8 color, char c) {
+    const u8* font = (const u8*)(usize)0x000FFA6EU;
+    const u8* glyph;
+    u8 ch = (u8)c;
+    int row;
+    int col;
+
+    if (ch < 32U || ch > 126U) {
+        ch = (u8)'?';
+    }
+    glyph = font + ((usize)ch * 8U);
+
+    for (row = 0; row < 8; row++) {
+        u8 bits = glyph[row];
+        for (col = 0; col < 8; col++) {
+            if ((bits & (u8)(1U << (7 - col))) != 0U) {
+                panic_gfx_put_pixel(surface, x + col, y + row, color);
+            }
+        }
+    }
+}
+
+static void panic_gfx_draw_text(struct PanicGfxSurface* surface, int x, int y, u8 color, const char* text) {
+    int cx = x;
+    int cy = y;
+    if (!surface || !text) {
+        return;
+    }
+    while (*text) {
+        char c = *text++;
+        if (c == '\n') {
+            cx = x;
+            cy += 10;
+            continue;
+        }
+        panic_gfx_draw_char(surface, cx, cy, color, c);
+        cx += 8;
+    }
+}
+
+static void render_fault_graphics(const struct Stage1FaultFrame* frame, u32 cr2, u32 esp_now, int has_priv_stack) {
+    if(boot_video_valid()) return;
+    struct PanicGfxSurface surface;
+    char line[96];
+    int y = 8;
+
+    if (detect_panic_graphics_surface(&surface)) {
+        panic_gfx_clear(&surface, 17);
+    } else {
+        surface.fb = (volatile u8*)(usize)0x000A0000U;
+        surface.width = GFX_FALLBACK_W;
+        surface.height = GFX_FALLBACK_H;
+        panic_gfx_clear(&surface, 17);
+    }
+
+    panic_gfx_draw_text(&surface, 8, y, 231, "SDOS_CPU_EXCEPTION");
+    y += 24;
+
+    line[0] = 0;
+    append_text(line, sizeof(line), "Vector: ");
+    append_hex_u32(line, sizeof(line), frame ? frame->vector : 0U);
+    panic_gfx_draw_text(&surface, 8, y, 231, line);
+    y += 10;
+
+    line[0] = 0;
+    append_text(line, sizeof(line), "Error:  ");
+    append_hex_u32(line, sizeof(line), frame ? frame->error_code : 0U);
+    panic_gfx_draw_text(&surface, 8, y, 231, line);
+    y += 10;
+
+    line[0] = 0;
+    append_text(line, sizeof(line), "CR2:    ");
+    append_hex_u32(line, sizeof(line), cr2);
+    panic_gfx_draw_text(&surface, 8, y, 231, line);
+    y += 10;
+
+    line[0] = 0;
+    append_text(line, sizeof(line), "EIP:    ");
+    append_hex_u32(line, sizeof(line), frame ? frame->eip : 0U);
+    panic_gfx_draw_text(&surface, 8, y, 231, line);
+    y += 10;
+
+    line[0] = 0;
+    append_text(line, sizeof(line), "CS:     ");
+    append_hex_u32(line, sizeof(line), frame ? frame->cs : 0U);
+    panic_gfx_draw_text(&surface, 8, y, 231, line);
+    y += 10;
+
+    line[0] = 0;
+    append_text(line, sizeof(line), "EFLAGS: ");
+    append_hex_u32(line, sizeof(line), frame ? frame->eflags : 0U);
+    panic_gfx_draw_text(&surface, 8, y, 231, line);
+    y += 10;
+
+    line[0] = 0;
+    append_text(line, sizeof(line), "ESP:    ");
+    append_hex_u32(line, sizeof(line), esp_now);
+    panic_gfx_draw_text(&surface, 8, y, 231, line);
+    y += 10;
+
+    if (has_priv_stack && frame) {
+        line[0] = 0;
+        append_text(line, sizeof(line), "OLD_ESP:");
+        append_hex_u32(line, sizeof(line), frame->old_esp);
+        panic_gfx_draw_text(&surface, 8, y, 231, line);
+        y += 10;
+
+        line[0] = 0;
+        append_text(line, sizeof(line), "OLD_SS: ");
+        append_hex_u32(line, sizeof(line), frame->old_ss);
+        panic_gfx_draw_text(&surface, 8, y, 231, line);
+        y += 10;
+    } else {
+        panic_gfx_draw_text(&surface, 8, y, 231, "OLD_ESP: n/a");
+        y += 10;
+        panic_gfx_draw_text(&surface, 8, y, 231, "OLD_SS:  n/a");
+        y += 10;
+    }
+
+    y += 6;
+    panic_gfx_draw_text(&surface, 8, y, 231, "System halted.");
+}
+
+static void set_idt_gate(int vec, u32 handler) {
+    g_stage1_idt[vec].offset_low = (u16)(handler & 0xFFFFU);
+    g_stage1_idt[vec].selector = 0x08;
+    g_stage1_idt[vec].zero = 0;
+    g_stage1_idt[vec].flags = 0x8E;
+    g_stage1_idt[vec].offset_high = (u16)((handler >> 16) & 0xFFFFU);
+}
+
+static void stage1_idt_init(void) {
+    int i;
+    u32 default_handler = (u32)(usize)stage1_isr_ptrs[0];
+
+    for (i = 0; i < 256; i++) {
+        set_idt_gate(i, default_handler);
+    }
+    for (i = 0; i < 32; i++) {
+        set_idt_gate(i, (u32)(usize)stage1_isr_ptrs[i]);
+    }
+
+    g_stage1_idt_ptr.limit = (u16)(sizeof(g_stage1_idt) - 1U);
+    g_stage1_idt_ptr.base = (u32)(usize)&g_stage1_idt[0];
+    __asm__ volatile ("lidt %0" : : "m"(g_stage1_idt_ptr));
+}
+
+static u32 first_fat_partition_lba(const u8* mbr);
+
+static void print_storage_diagnostics(void) {
+    char line[96];
+    usize i;
+    usize count = disk_get_count();
+
+    terminal_print("xHCI: ");
+    terminal_print(usb_host_get_error_stage_impl());
+    terminal_print("\n");
+    terminal_print("EHCI: ");
+    terminal_print(boot2_ehci_error_stage());
+    terminal_print("\n");
+    terminal_print("UHCI: ");
+    terminal_print(boot2_uhci_error_stage());
+    terminal_print("\n");
+    line[0] = 0;
+    append_text(line, sizeof(line), "xHCI port/speed: ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(0U));
+    append_text(line, sizeof(line), " / ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(1U));
+    terminal_print(line);
+    terminal_print("\n");
+    line[0] = 0;
+    append_text(line, sizeof(line), "xHCI PORTSC before/after: ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(2U));
+    append_text(line, sizeof(line), " / ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(3U));
+    terminal_print(line);
+    terminal_print("\n");
+    line[0] = 0;
+    append_text(line, sizeof(line), "xHCI transfer CC/residual: ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(4U));
+    append_text(line, sizeof(line), " / ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(5U));
+    terminal_print(line);
+    terminal_print("\n");
+    line[0] = 0;
+    append_text(line, sizeof(line), "xHCI event/fail ports: ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(6U));
+    append_text(line, sizeof(line), " / ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(7U));
+    terminal_print(line);
+    terminal_print("\n");
+    line[0] = 0;
+    append_text(line, sizeof(line), "xHCI TRB/attempt/probe bytes: ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(8U));
+    append_text(line, sizeof(line), " / ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(9U));
+    append_text(line, sizeof(line), " / ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(10U));
+    terminal_print(line);
+    terminal_print("\n");
+    line[0] = 0;
+    append_text(line, sizeof(line), "xHCI command type/CC/recovery: ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(11U));
+    append_text(line, sizeof(line), " / ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(12U));
+    append_text(line, sizeof(line), " / ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(15U));
+    terminal_print(line);
+    terminal_print("\n");
+    line[0] = 0;
+    append_text(line, sizeof(line), "xHCI USBSTS/CRCR at failure: ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(13U));
+    append_text(line, sizeof(line), " / ");
+    append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(14U));
+    terminal_print(line);
+    terminal_print("\n");
+    line[0] = 0;
+    append_text(line, sizeof(line), "Registered disks: ");
+    append_hex_u32(line, sizeof(line), (u32)count);
+    terminal_print(line);
+    terminal_print("\n");
+    if (count == 0U) {
+        u32 port;
+        u32 shown = 0U;
+        for (port = 1U; port <= 32U && shown < 4U; port++) {
+            const struct UsbHostPortDebug* result = usb_host_get_port_debug_impl(port);
+            if (!result) continue;
+            line[0] = 0;
+            append_text(line, sizeof(line), "Port ");
+            append_hex_u32(line, sizeof(line), result->port);
+            append_text(line, sizeof(line), " CC=");
+            append_hex_u32(line, sizeof(line), result->completion);
+            append_text(line, sizeof(line), " ");
+            append_text(line, 80U, result->stage);
+            terminal_print(line);
+            terminal_print("\n");
+            shown++;
+        }
+    }
+    for (i = 0U; i < count && i < 4U; i++) {
+        u32 disk_id = disk_get_id(i);
+        int read_ok;
+        line[0] = 0;
+        append_text(line, sizeof(line), "Disk ");
+        append_hex_u32(line, sizeof(line), disk_id);
+        append_text(line, sizeof(line), " ");
+        append_text(line, sizeof(line), disk_get_name(disk_id));
+        append_text(line, sizeof(line), ": LBA0 ");
+        read_ok = disk_read_sector(disk_id, 0U, g_boot_diag_sector);
+        append_text(line, sizeof(line), read_ok ? "OK" : "FAIL");
+        if (read_ok) {
+            append_text(line, sizeof(line), " sig=");
+            append_text(line, sizeof(line),
+                        g_boot_diag_sector[510] == 0x55U &&
+                        g_boot_diag_sector[511] == 0xAAU ? "55AA" : "BAD");
+            append_text(line, sizeof(line), " fatLBA=");
+            append_hex_u32(line, sizeof(line),
+                           first_fat_partition_lba(g_boot_diag_sector));
+        }
+        terminal_print(line);
+        terminal_print("\n");
+    }
+}
+
+static void bootstrap_bsod(const char* reason) {
+    terminal_set_color(0x1F);
+    terminal_clear();
+    terminal_print("\n\n\n\n\n\n");
+    terminal_print("SDOS_BOOT_ERROR\n\n");
+    terminal_print(reason);
+    terminal_print("\n\n");
+    print_storage_diagnostics();
+    terminal_print("System halted.\n");
+    for (;;) {
+        __asm__ volatile ("cli; hlt");
+    }
+}
+
+static void stage1_power_shutdown(void) {
+    for (;;) {
+        __asm__ volatile ("cli; hlt");
+    }
+}
+
+static u32 read_u32le(const u8* p) {
+    return (u32)p[0] |
+           ((u32)p[1] << 8) |
+           ((u32)p[2] << 16) |
+           ((u32)p[3] << 24);
+}
+
+static u32 first_fat_partition_lba(const u8* mbr) {
+    int i;
+    for (i = 0; i < 4; i++) {
+        const u8* entry = mbr + 446U + (usize)i * 16U;
+        if (entry[4] == 0x0BU || entry[4] == 0x0CU) {
+            u32 lba = read_u32le(entry + 8U);
+            if (lba != 0U) {
+                return lba;
+            }
+        }
+    }
+    return 0U;
+}
+
+static void apply_stage1_boot_disk_hint(void) {
+    const u8* boot_mbr = (const u8*)(usize)0x00007C00U;
+
+    if (boot_mbr[510] != 0x55U || boot_mbr[511] != 0xAAU) {
+        return;
+    }
+
+    fat32_set_boot_hint(read_u32le(boot_mbr + 440U),
+                        first_fat_partition_lba(boot_mbr));
+}
+
+static u16 read_u16le(const u8* p) {
+    return (u16)p[0] | ((u16)p[1] << 8);
+}
+
+static int load_boot_module(const char* path,
+                            void* address,
+                            usize max_size,
+                            struct KernelBootModule* out_module) {
+    usize size = 0;
+    u8* image = (u8*)address;
+
+    if (!path || !address || !out_module) {
+        return 0;
+    }
+    out_module->address = 0;
+    out_module->size = 0;
+    if (!fat32_load_file(path, address, max_size, &size)) {
+        return 0;
+    }
+#ifdef SDOS_BOOT_X64
+    if (size < 64U || read_u32le(image) != 0x464C457FU ||
+        image[4] != 2U || image[5] != 1U || read_u16le(image + 18U) != 62U) {
+        return 0;
+    }
+#else
+    if (size < 8U || image[0] != 'K' || image[1] != 'L' ||
+        image[2] != 'I' || image[3] != 'B' ||
+        read_u16le(image + 4U) != 2U) {
+        return 0;
+    }
+#endif
+
+    out_module->path = path;
+    out_module->address = address;
+    out_module->size = size;
+    return 1;
+}
+
+static struct KernelBootModule g_boot_modules[BOOT_MODULE_COUNT] = {
+#ifdef SDOS_BOOT_X64
+    { "/SDOS/DRIVERS/USB/XHCI.LIB", (void*)0xA00000U, 0 },
+    { "/SDOS/DRIVERS/USB/EHCI.LIB", (void*)0xA40000U, 0 },
+    { "/SDOS/DRIVERS/USB/UHCI.LIB", (void*)0xA80000U, 0 }
+#else
+    { "/SDOS/DRIVERS/USB/USBSTACK.LIB", USBSTACK_MODULE_ADDRESS, 0 },
+    { "/SDOS/DRIVERS/USB/XHCI.LIB", XHCI_MODULE_ADDRESS, 0 },
+    { "/SDOS/DRIVERS/USB/EHCI.LIB", EHCI_MODULE_ADDRESS, 0 },
+    { "/SDOS/DRIVERS/USB/UHCI.LIB", UHCI_MODULE_ADDRESS, 0 },
+    { "/SDOS/DRIVERS/USB/OHCI.LIB", OHCI_MODULE_ADDRESS, 0 },
+    { "/SDOS/DRIVERS/FS/FAT32.LIB", FAT32_MODULE_ADDRESS, 0 }
+#endif
+};
+
+static void load_boot_modules(void) {
+    static const usize max_sizes[BOOT_MODULE_COUNT] = {
+#ifdef SDOS_BOOT_X64
+        0x40000U, 0x40000U, 0x40000U
+#else
+        USBSTACK_MODULE_MAX_SIZE,
+        XHCI_MODULE_MAX_SIZE,
+        EHCI_MODULE_MAX_SIZE,
+        UHCI_MODULE_MAX_SIZE,
+        OHCI_MODULE_MAX_SIZE,
+        FAT32_MODULE_MAX_SIZE
+#endif
+    };
+    usize i;
+
+    terminal_print("Loading boot driver modules from FAT32...\n");
+    for (i = 0; i < BOOT_MODULE_COUNT; i++) {
+        terminal_print("  ");
+        terminal_print(g_boot_modules[i].path);
+        terminal_print(" ... ");
+        if (!load_boot_module(g_boot_modules[i].path,
+                              g_boot_modules[i].address,
+                              max_sizes[i],
+                              &g_boot_modules[i])) {
+            terminal_print("missing or invalid; skipped\n");
+            continue;
+        }
+        terminal_print("loaded\n");
+    }
+}
+
+static int native_usb_disk_read(void* context, u32 lba, void* out_sector) {
+    (void)context;
+    if (g_boot_usb_controller == 1U) {
+        return usb_host_read_sector_impl(lba, out_sector);
+    }
+    if (g_boot_usb_controller == 2U) {
+        return boot2_ehci_read_sector(lba, out_sector);
+    }
+    if (g_boot_usb_controller == 3U) {
+        return boot2_uhci_read_sector(lba, out_sector);
+    }
+    return 0;
+}
+
+static int native_usb_disk_write(void* context, u32 lba,
+                                 const void* in_sector) {
+    (void)context;
+    if (g_boot_usb_controller == 1U) {
+        return usb_host_write_sector_impl(lba, in_sector);
+    }
+    if (g_boot_usb_controller == 2U) {
+        return boot2_ehci_write_sector(lba, in_sector);
+    }
+    if (g_boot_usb_controller == 3U) {
+        return boot2_uhci_write_sector(lba, in_sector);
+    }
+    return 0;
+}
+
+static int selected_boot_disk_read(u32 lba, void* out_sector) {
+    return g_boot_disk_id != DISK_ID_INVALID &&
+           disk_read_sector(g_boot_disk_id, lba, out_sector);
+}
+
+static int selected_boot_disk_write(u32 lba, const void* in_sector) {
+    return g_boot_disk_id != DISK_ID_INVALID &&
+           disk_write_sector(g_boot_disk_id, lba, in_sector);
+}
+
+extern int usb_host_read_sectors_impl(u32 lba, u32 count, void* out);
+extern int usb_host_write_sectors_impl(u32 lba, u32 count, const void* in);
+static int native_usb_read_many(void* context,u32 lba,u32 count,void* out) {
+    (void)context;
+    if (g_boot_usb_controller==1U) return usb_host_read_sectors_impl(lba,count,out);
+    for(u32 i=0;i<count;i++) if(!native_usb_disk_read(0,lba+i,(u8*)out+i*512U)) return 0;
+    return 1;
+}
+static int native_usb_write_many(void* context,u32 lba,u32 count,const void* in) {
+    (void)context;
+    if (g_boot_usb_controller==1U) return usb_host_write_sectors_impl(lba,count,in);
+    for(u32 i=0;i<count;i++) if(!native_usb_disk_write(0,lba+i,(const u8*)in+i*512U)) return 0;
+    return 1;
+}
+static int selected_boot_disk_read_many(u32 lba,u32 count,void* out) {
+    return disk_read_sectors(g_boot_disk_id,lba,count,out);
+}
+static int selected_boot_disk_write_many(u32 lba,u32 count,const void* in) {
+    return disk_write_sectors(g_boot_disk_id,lba,count,in);
+}
+
+static int try_usb_controller(const char* display_name,
+                              const char* disk_name,
+                              u8 controller,
+                              int (*probe)(void),
+                              int (*init)(void),
+                              const char* (*error_stage)(void)) {
+    int result;
+    if (!probe()) return 0;
+    terminal_print("Native ");
+    terminal_print(display_name);
+    terminal_print(" boot-storage probe...\n");
+    result = init();
+    if (result != 0) {
+        terminal_print(display_name);
+        terminal_print(" unavailable: ");
+        terminal_print(error_stage());
+        terminal_print("\n");
+        return 0;
+    }
+    g_boot_usb_controller = controller;
+    u32 disk_id = disk_register(disk_name, native_usb_disk_read,
+                                native_usb_disk_write, 0);
+    if (disk_id == DISK_ID_INVALID) {
+        g_boot_usb_controller = 0U;
+        terminal_print("USB disk registry is full.\n");
+        return 0;
+    }
+    (void)disk_set_bulk(disk_id,native_usb_read_many,native_usb_write_many);
+    disk_set_identity(disk_id,DISK_BUS_USB,(u32)controller-1U);
+    terminal_print("Boot storage: native ");
+    terminal_print(display_name);
+    terminal_print(" USB mass storage.\n");
+    return 1;
+}
+
+static int try_native_usb_boot_storage(void) {
+    if (try_usb_controller("xHCI", "USB-XHCI", 1U,
+                           usb_host_probe_impl, usb_host_init_impl,
+                           usb_host_get_error_stage_impl)) return 1;
+    if (try_usb_controller("EHCI", "USB-EHCI", 2U,
+                           boot2_ehci_probe, boot2_ehci_init,
+                           boot2_ehci_error_stage)) return 1;
+    if (try_usb_controller("UHCI", "USB-UHCI", 3U,
+                           boot2_uhci_probe, boot2_uhci_init,
+                           boot2_uhci_error_stage)) return 1;
+    terminal_print("Native USB boot storage unavailable; trying ATA.\n");
+    return 0;
+}
+
+void stage1_fault_handler(const struct Stage1FaultFrame* frame) {
+    static int in_fault = 0;
+    u32 cr2 = 0;
+    u32 esp_now = 0;
+    int has_priv_stack = 0;
+
+    if (in_fault) {
+        for (;;) {
+            __asm__ volatile ("cli; hlt");
+        }
+    }
+    in_fault = 1;
+
+    __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+    __asm__ volatile ("mov %%esp, %0" : "=r"(esp_now));
+    __asm__ volatile ("cli");
+    vga_clear(0x1F);
+    vga_print("SDOS_CPU_EXCEPTION\n\n", 0x1F);
+    vga_print("Vector: ", 0x1F);
+    vga_print_hex_u32(frame ? frame->vector : 0U, 0x1F);
+    vga_print("\nError:  ", 0x1F);
+    vga_print_hex_u32(frame ? frame->error_code : 0U, 0x1F);
+    vga_print("\nCR2:    ", 0x1F);
+    vga_print_hex_u32(cr2, 0x1F);
+    vga_print("\nEIP:    ", 0x1F);
+    vga_print_hex_u32(frame ? frame->eip : 0U, 0x1F);
+    vga_print("\nCS:     ", 0x1F);
+    vga_print_hex_u32(frame ? frame->cs : 0U, 0x1F);
+    vga_print("\nEFLAGS: ", 0x1F);
+    vga_print_hex_u32(frame ? frame->eflags : 0U, 0x1F);
+    vga_print("\nESP:    ", 0x1F);
+    vga_print_hex_u32(esp_now, 0x1F);
+    if (frame) {
+        has_priv_stack = ((frame->cs & 0x3U) != 0U);
+    }
+    render_fault_graphics(frame, cr2, esp_now, has_priv_stack);
+    if (has_priv_stack) {
+        vga_print("\nOLD_ESP:", 0x1F);
+        vga_print_hex_u32(frame->old_esp, 0x1F);
+        vga_print("\nOLD_SS: ", 0x1F);
+        vga_print_hex_u32(frame->old_ss, 0x1F);
+    } else {
+        vga_print("\nOLD_ESP: n/a", 0x1F);
+        vga_print("\nOLD_SS:  n/a", 0x1F);
+    }
+    vga_print("\n\nBoot stage halted.", 0x1F);
+    if(boot_video_valid()) {
+        boot_video()->text_mode=1;
+        terminal_framebuffer_refresh(1);
+    }
+    for (;;) {
+        __asm__ volatile ("cli; hlt");
+    }
+}
+
+static struct KernelExtApi g_kext_api = {
+    terminal_print,
+    terminal_put_char,
+    terminal_clear,
+    terminal_set_color,
+    stage1_power_shutdown,
+    0,
+    0,
+    g_boot_modules,
+    BOOT_MODULE_COUNT,
+    0,
+    0,
+    0x01000000U,
+    0x00900000U,
+    0U
+};
+
+void kmain(void) {
+    kernel_ext_entry_t kext_entry;
+    usize kext_size = 0;
+    struct FsMountInfo boot_mount;
+
+    terminal_init();
+    stage1_idt_init();
+    if (*(const volatile u32*)(usize)BIOS_MEMORY_MAP_MAGIC_ADDRESS ==
+        BIOS_MEMORY_MAP_MAGIC) {
+        usize memory_map_count =
+            *(const volatile u16*)(usize)BIOS_MEMORY_MAP_COUNT_ADDRESS;
+        if (memory_map_count <= BIOS_MEMORY_MAP_MAX_ENTRIES) {
+            g_kext_api.memory_map =
+                (const struct KernelMemoryRange*)(usize)BIOS_MEMORY_MAP_ADDRESS;
+            g_kext_api.memory_map_count = memory_map_count;
+        }
+    }
+    terminal_print("SDOSBootLDR Stage-2\n");
+    terminal_print("Init: FAT32 KERNEXT loader\n");
+
+    disk_reset();
+    apply_stage1_boot_disk_hint();
+    (void)try_native_usb_boot_storage();
+    (void)ata_disk_register_all();
+    terminal_print("Mounting boot FAT32 filesystem...\n");
+    if (!fat32_init()) {
+        bootstrap_bsod("BOOT2 could not mount a FAT32 boot filesystem.");
+    }
+    if (!fat32_get_mount_info(0U, &boot_mount)) {
+        bootstrap_bsod("BOOT2 mounted FAT32 but lost its root mount.");
+    }
+    g_boot_disk_id = boot_mount.disk_id;
+    struct DiskBinding binding;
+    if(disk_get_binding(g_boot_disk_id,&binding)) {
+        g_kext_api.boot_disk_bus=binding.bus;
+        g_kext_api.boot_disk_location=binding.location;
+    }
+    g_kext_api.disk_read_sector = selected_boot_disk_read;
+    g_kext_api.disk_write_sector = selected_boot_disk_write;
+    g_kext_api.disk_read_sectors = selected_boot_disk_read_many;
+    g_kext_api.disk_write_sectors = selected_boot_disk_write_many;
+    g_kext_api.usb_hid_host = usb_hid_host;
+    g_kext_api.boot_disk_flags |= KERNEL_BOOT_USB_HID;
+#ifndef SDOS_BOOT_X64
+    g_kext_api.usb_device_host = usb_device_host;
+    g_kext_api.boot_disk_flags |= KERNEL_BOOT_USB_DEVICE_HOST;
+    if(g_boot_usb_controller==1U&&g_kext_api.boot_disk_bus==DISK_BUS_USB&&
+       g_kext_api.boot_disk_location==0U) {
+        g_kext_api.host_disk_recovery=host_disk_recovery;
+        g_kext_api.boot_disk_flags|=KERNEL_BOOT_DISK_RECOVERY;
+    }
+#endif
+    if (boot_mount.disk_name[0] == 'U' &&
+        boot_mount.disk_name[1] == 'S' &&
+        boot_mount.disk_name[2] == 'B') {
+        g_kext_api.boot_disk_flags |= KERNEL_BOOT_DISK_USB;
+    }
+    terminal_print("Passing mounted boot disk to kernel extension: ");
+    terminal_print(boot_mount.disk_name);
+    terminal_print("\n");
+
+    load_boot_modules();
+
+    terminal_print("Loading ");
+    terminal_print(KEXT_FILESYSTEM_PATH);
+    terminal_print(" from FAT32...\n");
+    if (!fat32_load_file(KEXT_FILESYSTEM_PATH, KEXT_LOAD_ADDRESS,
+                         KEXT_MAX_SIZE, &kext_size)) {
+        bootstrap_bsod("Can not load /SDOS/KERNEXT.BIN from FAT32.");
+    }
+
+    terminal_print("Jumping to kernel extension...\n");
+    kext_entry = (kernel_ext_entry_t)KEXT_LOAD_ADDRESS;
+    kext_entry(&g_kext_api);
+
+    bootstrap_bsod("Kernel extension returned unexpectedly.");
+}

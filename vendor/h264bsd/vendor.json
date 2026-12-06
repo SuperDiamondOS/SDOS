@@ -1,0 +1,9 @@
+{
+  "license_directory": "licenses",
+  "folder": "h264bsd",
+  "repo": "https://github.com/oneam/h264bsd.git",
+  "version": "vendored source snapshot",
+  "source": "repository source files copied into this directory",
+  "license": "Apache-2.0; see LICENSE",
+  "integration": "Previous Baseline-only decoder, retained as reference."
+}

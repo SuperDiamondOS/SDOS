@@ -1,0 +1,7 @@
+{
+  "mode": "mbr",
+  "output": "os.img",
+  "required": ["bootldr/mbr/mbr_boot_rec.bin", "bootldr/mbr/boot2.bin"],
+  "mbr_template": "bootldr/mbr/mbr_boot_rec.bin",
+  "reserved_payload": "bootldr/mbr/boot2.bin"
+}

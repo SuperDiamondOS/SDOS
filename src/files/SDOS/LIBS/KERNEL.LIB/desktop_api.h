@@ -1,0 +1,53 @@
+#ifndef SDOS_DESKTOP_API_H
+#define SDOS_DESKTOP_API_H
+#include "user_api.h"
+#include "monitor_api.h"
+#define DESK_REGIONS 1U
+#define DESK_WINDOW 2U
+#define DESK_REVISION 3U
+#define DESK_CHANGED 4U
+#define DESK_THEME 5U
+#define DESK_VOLUME 6U
+#define DESK_TRAY_REVISION 7U
+#define DESK_DETACH_CONSOLE 8U
+#define DESK_GLASS 9U
+#define DESK_WINDOW_LIST 10U
+#define DESK_WINDOW_FOCUS 11U
+#define TRAY_PUT 16U
+#define TRAY_REMOVE 17U
+#define TRAY_LIST 18U
+#define TRAY_EVENT 19U
+#define TRAY_SEND 20U
+#define TRAY_POPUP 21U
+#define TRAY_PIXELS 22U
+#define DESK_REGION_MAX 20
+#define DESK_TRAY_MAX 32
+#define TRAY_OPEN 1U
+#define TRAY_CLICK 2U
+#define TRAY_CLOSE 3U
+#define TRAY_POPUP_W 288
+#define TRAY_POPUP_H 192
+struct DeskRect {int x,y,w,h;};
+struct DeskRegions {u32 count;struct DeskRect rects[DESK_REGION_MAX];};
+struct DeskWindow {int task,pid,x,y,w,h;};
+/* WINDOW reads an app window by full task id. WINDOW_LIST takes a task-id
+   cursor in DeskWindow.task (start at 0), returning the next visible app at or
+   after it; resume at returned task+1. Both return 0 on success, -1 if absent.
+   WINDOW_FOCUS takes an int task id. These typed operations are not limited by
+   desktop_start's legacy 0x1000-wide encoded selector ranges. */
+/* A copied style, never a function pointer into an unloadable application. */
+struct DeskChrome {u32 enabled;u8 top,bottom,border,inactive;};
+/* enabled bit 0 selects a theme; bits 8..15 give opacity (zero = opaque).
+   Glass shell pixels use index 255 only inside these registered rectangles.
+   The kernel copies the unpainted background; no client pointer is retained. */
+struct DeskGlass {u32 count;struct DeskChrome style;struct DeskRect rects[MONITOR_MAX];const u8* background;int stride;};
+/* Stable key identifies the user's placement preference across app restarts.
+   Kernel copies icon/tooltip data; process exit removes all owned entries. */
+struct TrayItem {u32 id;int pid;char key[48],label[64];u8 pixels[16*16];u32 flags;};
+struct TrayEvent {u32 id,type;int x,y;};
+struct TrayPopup {u32 id;int width,height;u8* pixels;};
+/* DESK_VOLUME: -1 reads, 0..100 sets the software PCM master gain.
+   TRAY_PUT id=0 registers; LIST takes a zero-based index in id.
+   EVENT returns 1 for an event, 0 if empty; only the owner can read it.
+   POPUP copies owner pixels; PIXELS copies them out to the shell only. */
+#endif

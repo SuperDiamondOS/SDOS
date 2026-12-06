@@ -1,0 +1,3 @@
+{
+  "vendors": [{"folder": "rpi-firmware", "role": "Unmodified Pi 1 SD boot firmware and board device tree"}]
+}

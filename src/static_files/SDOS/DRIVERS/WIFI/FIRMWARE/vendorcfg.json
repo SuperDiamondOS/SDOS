@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "vendors": [
+    {
+      "folder": "linux-firmware",
+      "files": ["BCM43XX-0.FW", "BCM43XX_HDR-0.FW"],
+      "role": "Unmodified firmware installed in the filesystem, independently of driver selection"
+    }
+  ]
+}

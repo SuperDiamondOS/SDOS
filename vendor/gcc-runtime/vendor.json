@@ -1,0 +1,10 @@
+{
+  "folder": "gcc-runtime",
+  "repo": "https://gcc.gnu.org/git/gcc.git",
+  "version": "Build-toolchain-selected libgcc.a; license texts from releases/gcc-13.2.0",
+  "source": "System GCC or extracted gcc-arm-none-eabi runtime, not a vendored compiler",
+  "license": "GPL-3.0-or-later WITH GCC-exception-3.1; audit the selected toolchain if changed",
+  "license_directory": "licenses",
+  "license_source": "https://github.com/gcc-mirror/gcc/tree/releases/gcc-13.2.0 (COPYING3, COPYING.RUNTIME)",
+  "integration": "Included only when libgcc.a is an actual link input; building with GCC alone does not select this vendor"
+}

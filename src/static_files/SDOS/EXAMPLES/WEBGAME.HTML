@@ -1,0 +1,25 @@
+<!doctype html><html><head><title>SDOS JavaScript Canvas Test</title></head><body>
+<p id="status">Starting QuickJS...</p>
+<canvas id="game" width="400" height="220"></canvas>
+<button id="beep">Play tone</button>
+<script>
+const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
+let x=20,dx=70,last=0,frames=0,held=new Set();
+window.addEventListener('keydown',e=>{held.add(e.code);e.preventDefault();});
+window.addEventListener('keyup',e=>held.delete(e.code));
+canvas.addEventListener('pointerdown',e=>{x=e.offsetX;canvas.setPointerCapture(e.pointerId);});
+document.getElementById('beep').addEventListener('click',()=>{
+ const a=new AudioContext(),s=a.createOscillator(),g=a.createGain();
+ s.frequency.value=440;g.gain.setValueAtTime(.15,a.currentTime);g.gain.linearRampToValueAtTime(0,a.currentTime+.25);
+ s.connect(g).connect(a.destination);s.start();s.stop(a.currentTime+.25);
+});
+setInterval(()=>{document.getElementById('status').textContent='QuickJS active | frames '+frames+' | arrows and mouse move the ball';},1000);
+function frame(t){let dt=Math.min(.1,(t-(last||t))/1000);last=t;x+=dx*dt;
+ if(held.has('ArrowLeft'))x-=150*dt;if(held.has('ArrowRight'))x+=150*dt;
+ if(x<14){x=14;dx=Math.abs(dx);}if(x>386){x=386;dx=-Math.abs(dx);}
+ const g=ctx.createLinearGradient(0,0,0,220);g.addColorStop(0,'#102030');g.addColorStop(1,'#305060');ctx.fillStyle=g;ctx.fillRect(0,0,400,220);
+ ctx.fillStyle='#ffb020';ctx.beginPath();ctx.arc(x,110,14,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle='white';ctx.font='16px monospace';ctx.fillText('QuickJS + Canvas 2D',15,35);frames++;requestAnimationFrame(frame);
+}requestAnimationFrame(frame);
+fetch('WEBGAME.HTML').then(r=>r.text()).then(t=>console.log('Async fetch OK: '+t.length+' bytes')).catch(e=>console.error(e));
+</script></body></html>

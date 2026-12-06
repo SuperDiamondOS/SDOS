@@ -1,0 +1,11 @@
+# Raspberry Pi 1 Model B+, ARM1176 / BCM2835, SD-card boot.
+arm_64bit=0
+kernel=kernel.img
+kernel_address=0x8000
+device_tree=bcm2708-rpi-b-plus.dtb
+initramfs SDOS/KERNEL.ELF 0x02000000
+gpu_mem=64
+enable_uart=1
+framebuffer_width=640
+framebuffer_height=480
+framebuffer_depth=32

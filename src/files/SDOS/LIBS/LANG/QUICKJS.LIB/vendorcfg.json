@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "vendors": [
+    {"folder":"quickjs","path":"vendor/quickjs","role":"JavaScript engine, regexp, Unicode and number conversion"},
+    {"folder":"openlibm","path":"vendor/openlibm","role":"Portable IEEE math routines"},
+    {"folder":"stb","path":"vendor/stb","role":"Freestanding snprintf formatting"}
+  ]
+}

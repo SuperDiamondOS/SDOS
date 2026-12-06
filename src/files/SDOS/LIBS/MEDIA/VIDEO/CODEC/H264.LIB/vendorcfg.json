@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "vendors": [
+    {
+      "folder": "openlibm",
+      "archs": ["arm32"],
+      "path": "vendor/openlibm",
+      "role": "Portable ARM32 software floating-point math"
+    },
+    {
+      "folder": "ffmpeg",
+      "path": "vendor/ffmpeg",
+      "role": "H.264 software decoder"
+    },
+    {
+      "folder": "stb",
+      "path": "vendor/stb",
+      "role": "Freestanding printf formatting for decoder utilities"
+    }
+  ]
+}

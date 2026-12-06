@@ -1,0 +1,9 @@
+{
+  "folder": "brcmsmac",
+  "repo": "https://github.com/torvalds/linux.git",
+  "version": "v6.11",
+  "source": "drivers/net/wireless/broadcom/brcm80211/brcmsmac and selected BCMA sources",
+  "license": "Per-file ISC and GPL-2.0-or-later",
+  "license_directory": "licenses",
+  "integration": "Selected ISC LCN PHY routines and tables compiled into BCM4313.LIB through sdos/extract_lcn.py; other files remain BCMA/D11 reference source."
+}

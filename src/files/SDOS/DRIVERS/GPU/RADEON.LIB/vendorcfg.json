@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "vendors": [
+    {"folder":"radeon-si","path":"vendor/radeon-si","role":"AMD SI/NI DMA and CP register/packet reference; license in REFERENCE-LICENSE.txt"},
+    {"folder":"radeon-firmware","path":"vendor/radeon-firmware","role":"Unmodified AMD Hainan command-processor firmware; license in LICENSE.radeon"}
+  ]
+}

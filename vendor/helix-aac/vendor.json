@@ -1,0 +1,10 @@
+{
+  "folder": "helix-aac",
+  "repo": "https://github.com/pschatzmann/arduino-libhelix.git",
+  "version": "fixed-point decoder source snapshot",
+  "source": "AAC decoder sources in this directory",
+  "license": "RPSL-1.0, or RCSL only with an applicable RealNetworks license; see licenses/",
+  "license_directory": "licenses",
+  "license_source": "https://github.com/pschatzmann/codec-helix/tree/5c0a04302dbd661a56408eeb1756e01dd8d33ba1/src/libhelix-mp3 (RPSL.txt and RCSL.txt); AAC file headers contain the applicable license election",
+  "integration": "Compiled into the SDOS AAC.LIB software decoder with two-channel limits."
+}

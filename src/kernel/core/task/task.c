@@ -1,0 +1,451 @@
+#include "task.h"
+struct Task {
+    usize sp;
+    int live;
+    volatile u32 kernel_depth;
+    volatile int preempt_pending;
+    u32 interrupt_depth;
+    int termination_point;
+    int terminate_requested;
+    u32 cpu_ticks, generation;
+    u32 uid,parent_generation;
+    int parent;
+    u32 fs_internal_depth;
+    const char* kernel_call_name;
+    u32 kernel_call_started, kernel_call_cpu, kernel_run_cpu, kernel_max_run;
+    void* data[TASK_DATA_COUNT];
+    u8 fx[512] __attribute__((aligned(16)));
+};
+struct TaskBlock {
+    struct TaskBlock* next;
+    void* allocation;
+    struct Task tasks[TASK_BOOT_CAPACITY];
+};
+static struct TaskBlock seed;
+static struct TaskBlock* last_block=&seed;
+static int capacity=TASK_BOOT_CAPACITY;
+static struct Task* task_at(int id) {
+    if(id<0||id>=capacity)return 0;
+    struct TaskBlock* block=&seed;
+    while(id>=TASK_BOOT_CAPACITY){block=block->next;id-=TASK_BOOT_CAPACITY;}
+    return &block->tasks[id];
+}
+#define TASK(id) (*task_at(id))
+extern void* kernel_api_mem_alloc(usize) __attribute__((weak));
+extern void kernel_api_mem_free(void*) __attribute__((weak));
+__attribute__((weak)) void* task_alloc(usize size) {
+    return kernel_api_mem_alloc?kernel_api_mem_alloc(size):0;
+}
+__attribute__((weak)) void task_free(void* allocation) {
+    if(kernel_api_mem_free)kernel_api_mem_free(allocation);
+}
+int task_capacity(void){return capacity;}
+void* task_data(int id,unsigned key) {
+    struct Task* task=task_at(id);
+    return task&&key<TASK_DATA_COUNT?task->data[key]:0;
+}
+int task_set_data(int id,unsigned key,void* data) {
+    struct Task* task=task_at(id);
+    if(!task||key>=TASK_DATA_COUNT)return -1;
+    task->data[key]=data;return 0;
+}
+static int current, initialized;
+static volatile u32 ticks, preemptions;
+static int preemption_enabled;
+extern u32 media_wait_mask(void) __attribute__((weak));
+extern int media_wait_due(u32) __attribute__((weak));
+extern int media_wait_storage_busy(void) __attribute__((weak));
+extern void media_wait_step(u32) __attribute__((weak));
+extern void media_wait_idle(void) __attribute__((weak));
+static int media_supervising;
+static u32 missing_media(void){return media_wait_mask?media_wait_mask():0;}
+static struct KernelCallInfo kernel_calls={.resolution_ms=10};
+
+static void kernel_run_checkpoint(struct Task* task) {
+    if(!task->kernel_call_name)return;
+    u32 run=task->cpu_ticks-task->kernel_run_cpu;
+    if(run>task->kernel_max_run)task->kernel_max_run=run;
+    task->kernel_run_cpu=task->cpu_ticks;
+}
+static void kernel_call_complete(struct Task* task) {
+    if(!task->kernel_call_name)return;
+    kernel_run_checkpoint(task);
+    kernel_calls.samples++;
+    if(task->kernel_max_run>=KERNEL_CALL_SLOW_TICKS) {
+        struct KernelCallSample sample={.task=(u32)current,.generation=task->generation,
+            .completed_ms=ticks*10U,.elapsed_ms=(ticks-task->kernel_call_started)*10U,
+            .cpu_ms=(task->cpu_ticks-task->kernel_call_cpu)*10U,.max_run_ms=task->kernel_max_run*10U};
+        unsigned i=0;
+        for(;task->kernel_call_name[i]&&i+1<sizeof(sample.name);i++)sample.name[i]=task->kernel_call_name[i];
+        sample.name[i]=0;
+        kernel_calls.slow_samples++;kernel_calls.last=sample;
+        if(sample.max_run_ms>kernel_calls.worst.max_run_ms)kernel_calls.worst=sample;
+    }
+    task->kernel_call_name=0;
+}
+
+static usize irq_save(void) {
+#ifdef SDOS_TASK_HOST_TEST
+    return 0;
+#elif defined(SDOS_ARM32)
+    usize flags; __asm__ volatile("mrs %0,cpsr; cpsid i":"=r"(flags)::"memory"); return flags;
+#elif defined(SDOS_X86_64)
+    usize flags; __asm__ volatile("pushfq; pop %0; cli":"=r"(flags)::"memory"); return flags;
+#else
+    usize flags; __asm__ volatile("pushfl; pop %0; cli":"=r"(flags)::"memory"); return flags;
+#endif
+}
+static void irq_restore(usize flags) {
+#ifdef SDOS_TASK_HOST_TEST
+    (void)flags;
+#elif defined(SDOS_ARM32)
+    __asm__ volatile("msr cpsr_c,%0"::"r"(flags):"memory","cc");
+#elif defined(SDOS_X86_64)
+    __asm__ volatile("push %0; popfq"::"r"(flags):"memory","cc");
+#else
+    __asm__ volatile("push %0; popfl"::"r"(flags):"memory","cc");
+#endif
+}
+static int irq_enabled(void) {
+#ifdef SDOS_TASK_HOST_TEST
+    return 1;
+#elif defined(SDOS_ARM32)
+    usize flags;__asm__ volatile("mrs %0,cpsr":"=r"(flags));return !(flags&128U);
+#elif defined(SDOS_X86_64)
+    usize flags;__asm__ volatile("pushfq; pop %0":"=r"(flags));return !!(flags&512U);
+#else
+    usize flags;__asm__ volatile("pushfl; pop %0":"=r"(flags));return !!(flags&512U);
+#endif
+}
+int task_media_quiescent(void) {
+    if(!initialized||current||TASK(0).interrupt_depth||TASK(0).kernel_depth!=1||
+       TASK(0).kernel_call_name||TASK(0).fs_internal_depth||!irq_enabled())return 0;
+    if(media_wait_storage_busy&&media_wait_storage_busy())return 0;
+    for(int id=1;id<task_capacity();id++)if(TASK(id).live&&
+        (TASK(id).fs_internal_depth||(TASK(id).kernel_depth&&!TASK(id).termination_point)))return 0;
+    return 1;
+}
+static void supervise_media(void) {
+    if(media_supervising||current||!preemption_enabled||!media_wait_step||!media_wait_due||
+       !media_wait_due(ticks)||!task_media_quiescent())return;
+    media_supervising=1;
+    do {
+        if(!task_media_quiescent())break;
+        media_wait_step(ticks);
+        if(!missing_media())break;
+        /* Recursive yields from recovery cannot reenter polling or run apps. */
+        task_yield();
+        if(missing_media()&&media_wait_idle&&task_media_quiescent())media_wait_idle();
+    }while(1); /* Restore scanout before admitting apps, even after an external clear. */
+    media_supervising=0;
+}
+
+int task_reserve(int id) {
+    if(id<0||id==0x7fffffff)return -1;
+    usize flags=irq_save();
+    if(id<capacity){irq_restore(flags);return 0;}
+    static int growing;
+    if(growing){irq_restore(flags);return -1;}
+    growing=1;
+    struct TaskBlock* first=0;
+    struct TaskBlock* tail=0;
+    int next_capacity=capacity;
+    while(id>=next_capacity) {
+        void* allocation=task_alloc(sizeof(struct TaskBlock)+15U);
+        if(!allocation) {
+            while(first){struct TaskBlock* next=first->next;task_free(first->allocation);first=next;}
+            growing=0;irq_restore(flags);return -1;
+        }
+        struct TaskBlock* block=(struct TaskBlock*)(((usize)allocation+15U)&~(usize)15U);
+        u8* bytes=(u8*)block;for(usize i=0;i<sizeof(*block);i++)bytes[i]=0;
+        block->allocation=allocation;
+        if(tail)tail->next=block;else first=block;
+        tail=block;
+        int step=0x7fffffff-next_capacity;
+        if(step>TASK_BOOT_CAPACITY)step=TASK_BOOT_CAPACITY;
+        next_capacity+=step;
+    }
+    /* Publish only a complete chain; allocation failure leaves capacity intact. */
+    last_block->next=first;last_block=tail;capacity=next_capacity;
+    growing=0;irq_restore(flags);return 0;
+}
+
+#ifdef SDOS_ARM32
+extern void switch_stack(usize* old,usize next);
+extern void task_arch_begin(void);
+#else
+__attribute__((naked,noinline)) static void switch_stack(usize* old, usize next) {
+    (void)old; (void)next;
+#ifdef SDOS_X86_64
+    __asm__ volatile("pushfq; push %rbp; push %rbx; push %r12; push %r13; push %r14; push %r15;"
+                     "mov %rsp,(%rdi); mov %rsi,%rsp;"
+                     "pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx; pop %rbp; popfq; ret");
+#else
+    __asm__ volatile("pushfl; push %ebp; push %ebx; push %esi; push %edi;"
+                     "mov 24(%esp),%eax; mov 28(%esp),%edx; mov %esp,(%eax); mov %edx,%esp;"
+                     "pop %edi; pop %esi; pop %ebx; pop %ebp; popfl; ret");
+#endif
+}
+#endif
+static void init(void) {
+    if (initialized) return;
+    TASK(0).live=1;
+    TASK(0).kernel_depth=1;
+    TASK(0).uid=1; /* The existing boot session starts as root. */
+    initialized=1;
+}
+int task_create(int id,void* stack,usize size,void (*entry)(void)) {
+    init();
+    if(id<=0 || !stack || !entry || size<16384 || (usize)stack>~(usize)0-size) return -1;
+    if(task_reserve(id)||TASK(id).live)return -1;
+    usize* sp=(usize*)(((usize)stack+size)&~(usize)15);
+#ifdef SDOS_ARM32
+    /* r4-r11, alignment slot r12, return PC. Soft-float has no VFP state. */
+    sp-=10;
+    for(int i=0;i<10;i++)sp[i]=0;
+    sp[0]=(usize)entry;sp[9]=(usize)task_arch_begin;
+#else
+    *--sp=(usize)task_finish;
+    *--sp=(usize)entry;
+    *--sp=preemption_enabled?0x202:2;
+#ifdef SDOS_X86_64
+    for(int i=0;i<6;i++) *--sp=0;
+#else
+    for(int i=0;i<4;i++) *--sp=0;
+#endif
+#endif
+    TASK(id).sp=(usize)sp;
+    TASK(id).kernel_depth=1;
+    TASK(id).preempt_pending=0;
+    TASK(id).interrupt_depth=0;
+    TASK(id).termination_point=0;
+    TASK(id).terminate_requested=0;
+    TASK(id).cpu_ticks=0;
+    TASK(id).kernel_call_name=0;
+    TASK(id).fs_internal_depth=0;
+    TASK(id).uid=TASK(current).uid;
+    TASK(id).parent=current;
+    TASK(id).parent_generation=TASK(current).generation;
+    if(++TASK(id).generation==0)TASK(id).generation=1;
+#ifndef SDOS_ARM32
+    __asm__ volatile("fxsave %0":"=m"(TASK(id).fx));
+#endif
+    TASK(id).live=1;
+    return 0;
+}
+int task_current(void) { return current; }
+u32 task_uid(int id){init();return id>=0&&id<task_capacity()?TASK(id).uid:0xffffffffU;}
+int task_set_uid(int id,u32 uid){init();if(!task_live(id))return -1;TASK(id).uid=uid;return 0;}
+int task_parent(int id){
+    if(!task_live(id)||id==0)return -1;
+    int p=TASK(id).parent;
+    return task_live(p)&&TASK(p).generation==TASK(id).parent_generation?p:-1;
+}
+int task_live(int id) { init();return id>=0 && id<task_capacity() && TASK(id).live; }
+/* Only explicit app yield calls are cancellable inside an API. An I/O call
+   that internally yields may still own DMA buffers or a library reference. */
+void task_termination_point(int enabled) {TASK(current).termination_point=enabled && TASK(current).kernel_depth==1;}
+int task_can_terminate(int id) {
+    return id>0 && id<task_capacity() && id!=current && TASK(id).live &&
+        (!TASK(id).kernel_depth || TASK(id).termination_point);
+}
+int task_request_terminate(int id) {
+    if(id<=0||id>=task_capacity()||!TASK(id).live)return -1;
+    TASK(id).terminate_requested=1;return 0;
+}
+int task_termination_requested(int id) {
+    return id>0&&id<task_capacity()&&TASK(id).live&&TASK(id).terminate_requested;
+}
+__attribute__((weak)) int task_terminate_ready(int id){(void)id;return 1;}
+__attribute__((weak)) void task_terminate_cleanup(int id){(void)id;}
+__attribute__((weak)) void task_reap_resources(void){}
+static void reap_cancelled(void) {
+    static int reaping;
+    if(reaping)return;
+    reaping=1;
+    /* Children finish first: parent stacks can contain capture/I/O state they
+       still reference. Busy API calls are allowed to unwind, never torn down. */
+    for(int pass=0;pass<task_capacity();pass++) {
+        int changed=0;
+        for(int id=1;id<task_capacity();id++)if(task_termination_requested(id)&&
+            task_can_terminate(id)&&task_terminate_ready(id)) {
+            TASK(id).live=0;TASK(id).terminate_requested=0;
+            task_terminate_cleanup(id);changed=1;
+        }
+        if(!changed)break;
+    }
+    reaping=0;
+    if(task_termination_requested(current)&&
+       (!TASK(current).kernel_depth||TASK(current).termination_point)&&task_terminate_ready(current)) {
+        TASK(current).terminate_requested=0;
+        task_terminate_cleanup(current);
+        task_finish();
+    }
+}
+void task_remove(int id) { if(id>0 && id<task_capacity() && id!=current)TASK(id).live=0; }
+void task_yield(void) {
+    supervise_media();
+    usize flags=irq_save();
+    init();
+    TASK(current).preempt_pending=0;
+    u32 paused=missing_media()||media_supervising;
+    if(!paused){reap_cancelled();task_reap_resources();}
+    int previous=current,next=current;
+    int candidate=current;
+    for(int i=0;i<task_capacity();i++) {
+        candidate=candidate+1==task_capacity()?0:candidate+1;
+        if(TASK(candidate).live&&(!paused||!candidate||
+           (TASK(candidate).kernel_depth&&!TASK(candidate).termination_point))){next=candidate;break;}
+    }
+    if(next==previous) {irq_restore(flags);supervise_media();return;}
+    kernel_run_checkpoint(task_at(previous));
+#ifndef SDOS_ARM32
+    __asm__ volatile("fxsave %0":"=m"(TASK(previous).fx));
+#endif
+    current=next;
+    task_select(next);
+#ifndef SDOS_ARM32
+    __asm__ volatile("fxrstor %0"::"m"(TASK(next).fx));
+#endif
+    switch_stack(&TASK(previous).sp,TASK(next).sp);
+    if(!missing_media()&&!media_supervising)task_reap_resources();
+    irq_restore(flags);
+    supervise_media();
+}
+void task_finish(void) {
+    (void)irq_save();
+    TASK(current).live=0;
+    for(;;)task_yield();
+}
+
+void task_fs_internal(int change) {
+    init();
+    struct Task* task=task_at(current);
+    if(change>0) {
+        u32 amount=(u32)change;
+        task->fs_internal_depth=amount>0xffffffffU-task->fs_internal_depth?
+            0xffffffffU:task->fs_internal_depth+amount;
+    } else if(change<0) {
+        u32 amount=0U-(u32)change;
+        task->fs_internal_depth=amount>task->fs_internal_depth?0:task->fs_internal_depth-amount;
+    }
+}
+int task_fs_is_internal(void){init();return TASK(current).fs_internal_depth!=0;}
+void task_kernel_enter(void) {TASK(current).kernel_depth++;__asm__ volatile("":::"memory");}
+void task_kernel_enter_named(const char* name) {
+    /* Establish protection before bookkeeping, just like the unnamed guard. */
+    task_kernel_enter();
+    struct Task* task=task_at(current);
+    if(task->kernel_depth==1) {
+        task->kernel_call_name=name;
+        task->kernel_call_started=ticks;
+        task->kernel_call_cpu=task->kernel_run_cpu=task->cpu_ticks;
+        task->kernel_max_run=0;
+    }
+}
+void task_kernel_leave(void) {
+    if(TASK(current).kernel_depth==1)kernel_call_complete(task_at(current));
+    __asm__ volatile("":::"memory");if(TASK(current).kernel_depth)TASK(current).kernel_depth--;
+    while(!TASK(current).kernel_depth&&missing_media())task_yield();
+    /* Do not lose ticks in a burst of short APIs (notably allocator calls).
+       The outer call has unwound; shared kernel/driver state is no longer live. */
+    if(!TASK(current).kernel_depth&&TASK(current).preempt_pending) {
+        TASK(current).preempt_pending=0;preemptions++;task_yield();
+    }
+    while(!TASK(current).kernel_depth&&task_termination_requested(current))task_yield();
+}
+int task_kernel_call_info(struct KernelCallInfo* out,usize size) {
+    if(!out||size<sizeof(*out))return -1;
+    usize flags=irq_save();*out=kernel_calls;irq_restore(flags);return 0;
+}
+int task_in_user_api(void) {return TASK(current).kernel_depth==1;}
+void task_app_enter(void) {TASK(current).kernel_depth=0;__asm__ volatile("":::"memory");while(missing_media())task_yield();}
+void task_app_leave(void) {TASK(current).kernel_depth=1;__asm__ volatile("":::"memory");}
+u32 task_ticks(void) {return ticks;}
+u32 task_preemptions(void) {return preemptions;}
+int task_usage(int id,u32* cpu_ticks,u32* total_ticks,u32* generation) {
+    usize flags=irq_save();
+    if(id<0 || id>=task_capacity() || !TASK(id).live || !cpu_ticks || !total_ticks || !generation) {
+        irq_restore(flags);return -1;
+    }
+    *cpu_ticks=TASK(id).cpu_ticks;*total_ticks=ticks;*generation=TASK(id).generation;
+    irq_restore(flags);return 0;
+}
+void task_timer_tick(void) {
+    TASK(current).interrupt_depth++;
+    ticks++;
+    TASK(current).cpu_ticks++;
+    if(preemption_enabled) {
+        if(TASK(current).kernel_depth)TASK(current).preempt_pending=1;
+        else {preemptions++;task_yield();}
+    }
+    TASK(current).interrupt_depth--;
+}
+
+#if defined(SDOS_ARM32)
+extern void arm_timer_start(void);
+void task_preemption_start(void) {init();preemption_enabled=1;arm_timer_start();}
+#elif !defined(SDOS_TASK_HOST_TEST)
+static inline void pic_out(u16 port,u8 value) {__asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port));}
+/* EOI precedes switching: another task must receive IRQ0 while this task's
+   complete interrupt frame remains on its private stack. */
+void task_irq_tick(void) {pic_out(0x20,0x20);task_timer_tick();}
+__attribute__((naked,used)) static void timer_entry(void) {
+#ifdef SDOS_X86_64
+    __asm__ volatile("cld; push %rax; push %rbx; push %rcx; push %rdx; push %rsi; push %rdi; push %rbp;"
+        "push %r8; push %r9; push %r10; push %r11; push %r12; push %r13; push %r14; push %r15;"
+        "mov %rsp,%rbx; and $-16,%rsp; call task_irq_tick; mov %rbx,%rsp;"
+        "pop %r15; pop %r14; pop %r13; pop %r12; pop %r11; pop %r10; pop %r9; pop %r8;"
+        "pop %rbp; pop %rdi; pop %rsi; pop %rdx; pop %rcx; pop %rbx; pop %rax; iretq");
+#else
+    __asm__ volatile("cld; pushal; push %ds; push %es; push %fs; push %gs;"
+        "mov %ss,%ax; mov %ax,%ds; mov %ax,%es;"
+        "mov %esp,%ebx; and $-16,%esp; call task_irq_tick; mov %ebx,%esp;"
+        "pop %gs; pop %fs; pop %es; pop %ds; popal; iret");
+#endif
+}
+__attribute__((naked,used)) static void ignore_irq(void) {
+#ifdef SDOS_X86_64
+    __asm__ volatile("push %rax; mov $0x20,%al; outb %al,$0xa0; outb %al,$0x20; pop %rax; iretq");
+#else
+    __asm__ volatile("push %eax; mov $0x20,%al; outb %al,$0xa0; outb %al,$0x20; pop %eax; iret");
+#endif
+}
+static u8 runtime_idt[4096] __attribute__((aligned(16)));
+void task_preemption_start(void) {
+    (void)irq_save();init();
+    /* Every task switch saves x87/MMX/SSE state; enable that state on i686
+       too, rather than relying on firmware's CR0/CR4 defaults. */
+    usize cr0,cr4;
+    __asm__ volatile("mov %%cr0,%0; mov %%cr4,%1":"=r"(cr0),"=r"(cr4));
+    cr0=(cr0&~(usize)12)|2;cr4|=(1U<<9)|(1U<<10);
+    __asm__ volatile("mov %0,%%cr0; mov %1,%%cr4; fninit"::"r"(cr0),"r"(cr4):"memory");
+    struct {u16 limit;usize base;} __attribute__((packed)) old,descriptor;
+    __asm__ volatile("sidt %0":"=m"(old));
+    usize stride=sizeof(usize)==8?16:8;
+    for(usize i=0;i<256*stride;i++)runtime_idt[i]=i<=old.limit?((const u8*)old.base)[i]:0;
+    u16 cs;__asm__ volatile("mov %%cs,%0":"=r"(cs));
+    for(unsigned i=32;i<48;i++) {
+        usize target=(usize)(i==32?timer_entry:ignore_irq);
+        u8* gate=runtime_idt+i*stride;
+        *(u16*)gate=(u16)target;*(u16*)(gate+2)=cs;
+        gate[4]=0;gate[5]=0x8e;*(u16*)(gate+6)=(u16)(target>>16);
+#ifdef SDOS_X86_64
+        *(u32*)(gate+8)=(u32)(target>>32);*(u32*)(gate+12)=0;
+#endif
+    }
+    descriptor.limit=(u16)(256*stride-1);descriptor.base=(usize)runtime_idt;
+    __asm__ volatile("lidt %0"::"m"(descriptor));
+    /* Legacy PIC, IRQ0 only. Existing storage/input drivers remain polled. */
+    pic_out(0x20,0x11);pic_out(0x80,0);pic_out(0xa0,0x11);pic_out(0x80,0);
+    pic_out(0x21,0x20);pic_out(0x80,0);pic_out(0xa1,0x28);pic_out(0x80,0);
+    pic_out(0x21,4);pic_out(0x80,0);pic_out(0xa1,2);pic_out(0x80,0);
+    pic_out(0x21,1);pic_out(0x80,0);pic_out(0xa1,1);pic_out(0x80,0);
+    pic_out(0x21,0xfe);pic_out(0xa1,0xff);
+    pic_out(0x43,0x36);pic_out(0x40,11932&255);pic_out(0x40,11932>>8);
+    preemption_enabled=1;
+    __asm__ volatile("sti":::"memory");
+}
+#else
+void task_preemption_start(void) {init();preemption_enabled=1;}
+#endif

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "vendors": [
+    {
+      "folder": "bearssl",
+      "path": "vendor/bearssl",
+      "role": "TLS and X.509 implementation"
+    }
+  ]
+}

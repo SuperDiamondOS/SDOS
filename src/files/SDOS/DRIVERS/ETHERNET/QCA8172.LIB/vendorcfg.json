@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "vendors": [
+    {
+      "folder": "alx",
+      "path": "vendor/alx",
+      "role": "QCA8172 PCI Ethernet hardware initialization"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "folder": "libwebp",
+  "repo": "https://chromium.googlesource.com/webm/libwebp",
+  "version": "1.6.0",
+  "commit": "4fa21912338357f89e4fd51cf2368325b59e9bd9",
+  "source": "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz",
+  "sha256": "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564",
+  "license": "BSD-3-Clause; additional patent grant in licenses/PATENTS",
+  "license_directory": "licenses",
+  "integration": "Unmodified portable VP8/VP8L decoder subset plus a licensed integer-only replacement for the fixed-amplitude random initializer in build/random.c. Source list, reproducible import and hashes in build/. Local freestanding allocation/memory shims; no SIMD, threads, encoder, demux, or animation playback."
+}

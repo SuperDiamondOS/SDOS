@@ -1,0 +1,9 @@
+{
+  "license_directory": "licenses",
+  "folder": "minimp3",
+  "repo": "https://github.com/lieff/minimp3.git",
+  "version": "vendored source snapshot",
+  "source": "minimp3.h and the SDOS wrapper in this directory",
+  "license": "CC0-1.0",
+  "integration": "Compiled into the SDOS MP3.LIB software decoder without SIMD."
+}

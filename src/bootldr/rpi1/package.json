@@ -1,0 +1,19 @@
+{
+  "mode": "rpi",
+  "output": "os.img",
+  "capacity_power_of_two": true,
+  "staging_excludes": ["LICENCE.broadcom"],
+  "license_files": {
+    "SDOS/LICENSES/vendor/rpi-firmware/LICENCE.broadcom": "bootldr/rpi1/LICENCE.broadcom",
+    "SDOS/LICENSES/vendor/rpi-firmware/COPYING.linux": "bootldr/rpi1/COPYING.linux"
+  },
+  "required": ["filesystem/SDOS/KERNEL.ELF"],
+  "system_files": {
+    "kernel.img": "bootldr/rpi1/kernel.img",
+    "config.txt": "bootldr/rpi1/config.txt",
+    "bootcode.bin": "bootldr/rpi1/bootcode.bin",
+    "start.elf": "bootldr/rpi1/start.elf",
+    "fixup.dat": "bootldr/rpi1/fixup.dat",
+    "bcm2708-rpi-b-plus.dtb": "bootldr/rpi1/bcm2708-rpi-b-plus.dtb"
+  }
+}

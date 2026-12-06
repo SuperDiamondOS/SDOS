@@ -1,0 +1,34 @@
+%ifndef SDOS_BITS
+%define SDOS_BITS 32
+%endif
+[BITS SDOS_BITS]
+section .text
+global _start
+extern radeon_api, radeon_probe, radeon_query
+extern radeon_hw_query, radeon_hw_test, radeon_hw_open, radeon_hw_status
+extern radeon_shader_open, radeon_shader_test
+%macro EXPORT 3
+ dw %1,0
+ dd %3-$$
+%%name: db %2,0
+ times 24-($-%%name) db 0
+%endmacro
+db 'KLIB'
+dw 2,9
+EXPORT 1,'gpu_driver_api',radeon_api
+EXPORT 2,'gpu_probe',radeon_probe
+EXPORT 3,'gpu_query',radeon_query
+EXPORT 4,'radeon_hw_query',radeon_hw_query
+EXPORT 5,'radeon_hw_test',radeon_hw_test
+EXPORT 6,'radeon_hw_open',radeon_hw_open
+EXPORT 7,'radeon_hw_status',radeon_hw_status
+EXPORT 8,'radeon_shader_open',radeon_shader_open
+EXPORT 9,'radeon_shader_test',radeon_shader_test
+_start: jmp radeon_api
+section .rodata
+align 4
+global radeon_pfp_firmware, radeon_me_firmware, radeon_ce_firmware
+radeon_pfp_firmware: incbin 'vendor/radeon-firmware/HAINAN_pfp.bin'
+radeon_me_firmware: incbin 'vendor/radeon-firmware/HAINAN_me.bin'
+radeon_ce_firmware: incbin 'vendor/radeon-firmware/HAINAN_ce.bin'
+section .note.GNU-stack noalloc noexec nowrite progbits

@@ -1,0 +1,74 @@
+#ifndef SDOS_STORAGE_API_H
+#define SDOS_STORAGE_API_H
+/* All sector addresses use 512-byte logical sectors. No narrowing of 64-bit
+   capacity/partition fields is permitted before checking the disk ABI limit. */
+#define STORAGE_DISKS 1U
+#define STORAGE_PARTITIONS 2U
+#define STORAGE_VOLUMES 3U
+#define STORAGE_MOUNT 4U
+#define STORAGE_UNMOUNT 5U
+#define STORAGE_RESCAN 6U
+/* Append-only operations. StorageRequest and all existing layouts are unchanged. */
+#define STORAGE_PARTITION_CREATE 22U
+#define STORAGE_VOLUME_RENAME 23U
+/* Required exact request flag for both persistent mutation operations.
+   DISKS returns the media generation in request.flags (not disk.flags).
+   CREATE: id=disk ID (zero valid), index=that generation,
+   partition.first_sector/start + sectors/count,
+   partition.type="0C". Creates an unformatted MBR primary entry only.
+   RENAME: id=volume ID, volume.label=NUL-terminated FAT32 label.
+   Both require superadmin and an unmounted, non-protected disk. */
+#define STORAGE_CONFIRM_WRITE 0x80000000U
+#define STORAGE_BLOCK 1U
+#define STORAGE_REMOVABLE 2U
+#define STORAGE_MEDIUM_UNKNOWN 0U
+#define STORAGE_MEDIUM_CDROM 1U
+#define STORAGE_MEDIUM_DVD 2U
+#define STORAGE_MEDIUM_BLURAY 3U
+#define STORAGE_MEDIUM_SD 4U
+#define STORAGE_MEDIUM_USB 5U
+#define STORAGE_READ_ONLY 1U
+#define STORAGE_NO_MEDIA 2U
+#define STORAGE_CAPACITY_KNOWN 4U
+#define STORAGE_UNSUPPORTED_LBA 8U
+#define STORAGE_PROTECTED 16U
+#define STORAGE_BACKUP_TABLE 32U
+#define STORAGE_IN_USE 64U
+#define STORAGE_OK 0
+#define STORAGE_END 1
+#define STORAGE_INVALID -1
+#define STORAGE_DENIED -2
+#define STORAGE_IO -3
+#define STORAGE_BUSY -4
+#define STORAGE_UNSUPPORTED -5
+#define STORAGE_LIMIT -6
+/* File writes, appends, mkdir and rename preserve this distinct failure. */
+#define STORAGE_NO_SPACE -7
+#define STORAGE_EXISTS -8
+#define STORAGE_MEDIA_READ_ONLY -9
+struct StorageDiskInfo {
+    unsigned int id, disk_class, medium, flags, native_sector_bytes, bus, location;
+    unsigned long long sectors;
+    char name[24], driver[32], table[16];
+    int table_status;
+};
+struct StoragePartitionInfo {
+    unsigned int id, disk_id, number, flags;
+    unsigned long long first_sector, sectors;
+    char table[16], uuid[40], type[40], label[80];
+};
+struct StorageVolumeInfo {
+    unsigned int id, disk_id, partition_id, flags, owner_uid;
+    unsigned long long first_sector, sectors;
+    char filesystem[16], label[80], uuid[40], mount_path[32];
+};
+struct StorageRequest {
+    unsigned int size, index, id, flags;
+    char path[32];
+    union {
+        struct StorageDiskInfo disk;
+        struct StoragePartitionInfo partition;
+        struct StorageVolumeInfo volume;
+    } info;
+};
+#endif

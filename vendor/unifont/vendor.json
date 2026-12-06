@@ -1,0 +1,30 @@
+{
+  "license_directory": "licenses",
+  "folder": "unifont",
+  "repo": "https://unifoundry.com/unifont/",
+  "version": "16.0.04",
+  "source": "Selected official base and upper HEX glyphs, renamed SDOS Symbols",
+  "license": "SIL-OFL-1.1",
+  "sources": [
+    {
+      "file": "unifont-16.0.04.hex.gz",
+      "sha256": "f9c8c7802453f47be02677176aeac2342ee96d354fad7a26cedcce48e68e1d9f"
+    },
+    {
+      "file": "unifont_upper-16.0.04.hex.gz",
+      "sha256": "cb7ac49fb0e5d23fafad38c3b14cd084d07e120a8d14e5998988be8be0be37c0"
+    }
+  ],
+  "glyph_count": 6640,
+  "ranges": [
+    "0020-007E",
+    "00A0-052F",
+    "1E00-1EFF",
+    "2000-27FF",
+    "2B00-2BFF",
+    "FFFD-FFFD",
+    "1F000-1FAFF"
+  ],
+  "subset_sha256": "bc96cf58778e14ead55c1bcdfcf156900b07d97d1d90b0e1e913732a4ef22cb2",
+  "integration": "Private FONT.LIB build input; heap-loaded ELF, no runtime font parser"
+}

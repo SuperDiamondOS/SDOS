@@ -1,0 +1,16 @@
+SDOS Symbols is a subset and bitmap-format derivative of GNU Unifont 16.0.04.
+The derivative font name is SDOS Symbols, not Unifont.
+
+Original font glyphs copyright their respective Unifont contributors,
+including Roman Czyborra, Paul Hardy, Qianqian Fang, Andrew Miller,
+Johnnie Weaver, David Corbett, Aella Chiana Moskopp (formerly Nils Moskopp),
+Rebecca Bettencourt, and other contributors credited by the Unifont project.
+Original project: https://unifoundry.com/unifont/
+Copyright attribution source:
+https://unifoundry.com/unifont/doxygen/html/hex2otf_8h.html
+
+The font data is distributed under the SIL Open Font License version 1.1.
+See OFL-1.1.txt and the original upstream license in COPYING.txt.
+SDOS modifications: selected Unicode ranges, converted glyph records into a
+sorted constant C table. The original glyph bitmap designs are unchanged.
+The subset source, generator, manifest, and licenses accompany the font data.

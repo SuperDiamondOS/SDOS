@@ -1,0 +1,330 @@
+#ifndef USER_API_H
+#define USER_API_H
+#include "keyboard_event.h"
+#include "app_cpu.h"
+#include "users_api.h"
+
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+#ifdef SDOS_X86_64
+typedef unsigned long usize;
+#else
+typedef unsigned int usize;
+#endif
+
+#define FS_MOUNT_PATH_MAX 32
+#define FS_PART_UUID_MAX 16
+#define FS_DISK_NAME_MAX 24
+#define FS_NAME_MAX 256
+#define FS_IO_MAX 65536
+#define GPU_NAME_MAX 24
+#define GPU_DRIVER_PATH_MAX 96
+#define PROC_PATH_MAX 96
+#define PROC_ARGS_MAX 1024
+
+#define PROC_STATE_READY 1
+#define PROC_STATE_RUNNING 2
+#define PROC_STATE_EXITED 3
+
+#define KEY_UP 1
+#define KEY_DOWN 2
+#define KEY_LEFT 3
+#define KEY_RIGHT 4
+
+#define NET_PING_OK 0
+#define NET_PING_TIMEOUT -1
+#define NET_PING_RESOLVE_FAILED -2
+#define NET_PING_NO_NIC -3
+
+#define MOUSE_BTN_LEFT 0x01
+#define MOUSE_BTN_RIGHT 0x02
+#define MOUSE_BTN_MIDDLE 0x04
+
+#define VIDEO_MODE_TEXT 0
+#define VIDEO_MODE_GFX_320X200X256 1
+#define VIDEO_BACKEND_VGA 0
+#define VIDEO_BACKEND_BGA 1
+#define VIDEO_BACKEND_VGA640 2
+#define VIDEO_BACKEND_FRAMEBUFFER 3
+
+#define FONT_KIND_TEXT 0
+#define FONT_KIND_GUI 1
+#define FONT_TEXT_BYTES 8192U
+#define FONT_GUI_BYTES 2048U
+
+/* desktop_start controls; requesting text mode closes the desktop gracefully. */
+#define DESKTOP_STOP 0
+#define DESKTOP_START 1
+#define DESKTOP_EXIT_PENDING 2
+#define DESKTOP_STATUS 3
+/* CONNECT returns 1 while WM.BIN starts, 0 when connected, -1 on failure. */
+#define DESKTOP_CONNECT 4
+/* DISCONNECT releases this client. WM persists until REQUEST_TEXT. */
+#define DESKTOP_DISCONNECT 5
+#define DESKTOP_CLIENTS 6
+#define DESKTOP_SHELL 7
+#define DESKTOP_SHELL_STATUS 8
+#define DESKTOP_WINDOW_COUNT 9
+#define DESKTOP_WINDOW_TASK_BASE 0x1000
+#define DESKTOP_FOCUS_TASK_BASE 0x2000
+#define DESKTOP_WINDOW_PID_BASE 0x3000
+#define DESKTOP_FOCUSED_TASK 10
+#define DESKTOP_REQUEST_TEXT -1
+
+struct FsMountInfo {
+    char mount_path[FS_MOUNT_PATH_MAX];
+    char part_uuid[FS_PART_UUID_MAX];
+    char disk_name[FS_DISK_NAME_MAX];
+    u32 disk_id;
+    u32 volume_id;
+    u32 partition_start_lba;
+};
+
+struct FsDirEntry {
+    char name[FS_NAME_MAX];
+    u8 is_directory;
+    u32 size;
+};
+
+/* Allocator statistics, not total physical RAM or per-process RSS. Byte counts
+   include alignment; heap_total = heap_used + heap_free + heap_metadata. */
+struct SystemUsage {
+    usize heap_total, heap_used, heap_free, heap_metadata, heap_largest_free;
+    u32 allocations, process_count, process_capacity;
+    u32 uptime_ms, scheduler_ticks, preemptions;
+};
+
+/* Tick samples, not cycle-accurate time: CPU includes kernel work on the task.
+   Subtract unsigned counters from two snapshots with matching pid/generation.
+   Heap counts live public mem_alloc/realloc payload capacity (alignment included),
+   excluding allocator metadata, library images and kernel/shared allocations. Stack and image
+   reservations are separate, non-overlapping capacities, NOT RSS or stack use.
+   i686 image backing is a fixed private slot; ELF targets use heap backing. */
+struct ProcessUsage {
+    int pid;
+    u32 generation, cpu_ticks, scheduler_ticks, ticks_per_second;
+    usize heap_owned_bytes, stack_reserved_bytes, image_reserved_bytes;
+    u32 heap_allocations;
+};
+
+struct ProcessInfo {
+    int pid;
+    int ppid;
+    int state;
+    int exit_code;
+    int is_background;
+    char path[PROC_PATH_MAX];
+    char args[PROC_ARGS_MAX];
+};
+
+struct RtcDateTime {
+    u8 year;
+    u8 month;
+    u8 day;
+    u8 hour;
+    u8 minute;
+    u8 second;
+};
+
+struct NetInfo {
+    int available;
+    u8 mac[6];
+    u32 rx_packets;
+    u32 tx_packets;
+};
+
+struct NetDebugInfo {
+    int available;
+    u16 io_base;
+    u16 isr;
+    u8 cr;
+    u16 capr;
+    u32 rx_offset;
+    u16 last_rx_status;
+    u16 last_rx_length;
+    u32 rx_errors;
+    u32 rx_overflows;
+    u32 mmio_base;
+    u32 link_mbps;
+    u8 ip[4], subnet[4], gateway[4], dns[4];
+    char driver[16];
+    char device_status[80];
+    u32 ipv4_configuration; /* 0: none, 1: static, 2: DHCP lease */
+    u32 dhcp_state; /* 0: idle, 1: discovery, 2: requesting, 3: bound */
+};
+
+struct MouseState {
+    int x;
+    int y;
+    int dx;
+    int dy;
+    u8 buttons;
+};
+
+struct GpuInfo {
+    char name[GPU_NAME_MAX];
+    char driver_path[GPU_DRIVER_PATH_MAX];
+    int active;
+    int available;
+    int is_builtin;
+};
+
+struct DisplayAdapterInfo {
+    char name[GPU_NAME_MAX];
+    char driver_path[GPU_DRIVER_PATH_MAX];
+    int active;
+    int available;
+    int is_builtin;
+};
+
+struct AudioInfo {
+    char name[GPU_NAME_MAX];
+    char driver_path[GPU_DRIVER_PATH_MAX];
+    int active;
+    int available;
+    int is_builtin;
+    u32 sample_rate;
+    u8 channels;
+    u8 bits_per_sample;
+};
+
+struct VideoInfo {
+    int mode;
+    int width;
+    int height;
+    int bpp;
+    int backend;
+};
+
+struct GuiSurface { u8* back; u8* front; int width,height; };
+
+#ifndef SDOS_TEXTDISP_INFO_DEFINED
+#define SDOS_TEXTDISP_INFO_DEFINED
+struct TextDisplayInfo {char name[32];int available,active;};
+#endif
+struct KernelApi {
+    void (*print)(const char* s);
+    void (*clear)(void);
+    void (*put_char)(char c);
+    char (*read_char)(void);
+    char (*read_char_nonblock)(void);
+    void (*set_color)(u8 color);
+    u8 (*get_color)(void);
+    void (*power_shutdown)(void);
+    void (*power_reboot)(void);
+    void (*power_suspend)(void);
+    void (*power_hibernate)(void);
+    int (*fs_read_file)(const char* path, void* data, usize max_size, usize* out_size);
+    int (*fs_write_file)(const char* path, const void* data, usize size);
+    int (*fs_append_file)(const char* path, const void* data, usize size);
+    int (*fs_delete_file)(const char* path);
+    int (*fs_mkdir)(const char* path);
+    int (*fs_rmdir)(const char* path);
+    int (*fs_rename)(const char* old_path, const char* new_path);
+    int (*fs_is_dir)(const char* path);
+    int (*fs_is_file)(const char* path);
+    usize (*fs_get_mount_count)(void);
+    int (*fs_get_mount_info)(usize index, struct FsMountInfo* out_info);
+    int (*fs_list_dir)(const char* path, usize index, struct FsDirEntry* out_entry);
+    int (*run_bin)(const char* path);
+    int (*run_bin_with_args)(const char* path, const char* args);
+    const char* (*get_command_line)(void);
+    int (*proc_spawn)(const char* path, const char* args, int background);
+    int (*proc_kill)(int pid);
+    int (*proc_list)(usize index, struct ProcessInfo* out_info);
+    int (*proc_getpid)(void);
+    int (*lib_open)(const char* path);
+    void* (*lib_get_export)(int handle, const char* name);
+    int (*lib_close)(int handle);
+    int (*rtc_get_time)(struct RtcDateTime* out_time);
+    int (*rtc_set_time)(const struct RtcDateTime* in_time);
+    int (*net_get_info)(struct NetInfo* out_info);
+    int (*net_send_test)(void);
+    void (*net_poll)(void);
+    int (*net_resolve_host)(const char* host, u8 out_ip[4]);
+    int (*net_ping_host)(const char* host, u32 timeout_ms, u32* out_rtt_ms, u8 out_ip[4], u8* out_ttl);
+    int (*net_get_debug)(struct NetDebugInfo* out_debug);
+    int (*video_set_mode)(int mode);
+    int (*video_set_mode_ex)(int mode, int width, int height);
+    int (*video_get_info)(struct VideoInfo* out_info);
+    void (*video_clear)(u8 color);
+    void (*video_put_pixel)(int x, int y, u8 color);
+    void (*video_fill_rect)(int x, int y, int w, int h, u8 color);
+    void (*video_draw_text)(int x, int y, u8 color, const char* text);
+    void (*video_set_palette_rgb)(u8 index, u8 r, u8 g, u8 b);
+    void (*video_blit_320x200)(const u8* frame_buffer);
+    int (*mouse_get_state)(struct MouseState* out_state);
+    void (*mouse_set_bounds)(int max_x, int max_y);
+    void (*gpu_refresh)(void);
+    usize (*gpu_get_count)(void);
+    int (*gpu_get_info)(usize index, struct GpuInfo* out_info);
+    int (*gpu_set_active)(const char* name);
+    int (*net_http_get)(const char* url, char* out_data, usize out_size, usize* out_len);
+    int (*term_exec_capture)(const char* command, char* out_data, usize out_size, usize* out_len);
+    int (*net_tcp_connect)(const char* host, u16 port, u32 timeout_ms);
+    int (*net_tcp_send)(const void* data, usize len);
+    int (*net_tcp_recv)(void* data, usize max_len, usize* out_len, u32 timeout_ms);
+    int (*net_tcp_close)(void);
+    void* (*mem_alloc)(usize size);
+    void* (*mem_realloc)(void* pointer, usize size);
+    void (*mem_free)(void* pointer);
+    void (*video_blit_rect)(const u8* frame_buffer, int source_stride,
+                            int x, int y, int w, int h);
+    void (*video_blit_frame)(const u8* frame_buffer, int source_stride);
+    void (*display_refresh)(void);
+    usize (*display_get_count)(void);
+    int (*display_get_info)(usize index, struct DisplayAdapterInfo* out_info);
+    int (*display_set_active)(const char* name);
+    void (*audio_refresh)(void);
+    usize (*audio_get_count)(void);
+    int (*audio_get_info)(usize index, struct AudioInfo* out_info);
+    int (*audio_set_active)(const char* name);
+    int (*audio_open)(u32 sample_rate, u8 channels, u8 bits_per_sample);
+    int (*audio_write)(const void* pcm, usize frame_count);
+    void (*audio_stop)(void);
+    int (*fs_get_file_size)(const char* path, usize* out_size);
+    int (*fs_read_area)(const char* path, usize offset, void* data,
+                        usize length, usize* out_read);
+    const void* (*font_get_data)(int kind, usize* out_size);
+    int (*font_set_data)(int kind, const void* data, usize size);
+    void (*audio_poll)(void);
+    usize (*audio_buffered_frames)(void);
+    int (*audio_drain)(void);
+    /* Frames accepted without waiting for playback; optional on older drivers. */
+    usize (*audio_writable_frames)(void);
+    /* Kernel owns the connected radio and its library/DMA lifetime. */
+    int (*wifi_control)(u32 operation,const void* request,void* status,usize status_size);
+    /* Exclusive raw input until release or process return. PID zero is valid. */
+    int (*keyboard_capture)(int enabled);
+    int (*keyboard_read_event)(struct KeyboardEvent* event);
+    int (*keyboard_get_state)(u8* held, usize size, u32* modifiers);
+    void (*yield)(void);
+    int (*desktop_start)(int enabled);
+    int (*window_surface)(struct GuiSurface* out);
+    void (*window_region)(int x,int y,int width,int height);
+    void (*window_present)(const u8* pixels,int stride);
+    int (*console_attach)(int child_pid);
+    int (*console_read)(u16* cells,usize count);
+    int (*textdisp_get_info)(usize index,struct TextDisplayInfo* out);
+    int (*textdisp_set_active)(const char* name);
+    /* Monotonic milliseconds, wraps after approximately 49 days. */
+    u32 (*uptime_ms)(void);
+    int (*system_usage)(struct SystemUsage* out, usize size);
+    /* Append-only ABI: older apps keep their offsets; new apps need this tail. */
+    int (*proc_usage)(int pid, struct ProcessUsage* out, usize size);
+    int (*monitor_control)(u32 operation, void* data, usize size);
+    int (*desktop_control)(u32 operation, void* data, usize size);
+    int (*user_control)(u32 operation,const struct UserRequest* request,struct UserInfo* out,usize size);
+    int (*fs_symlink)(const char* target,const char* link);
+    int (*fs_readlink)(const char* link,char* target,usize capacity);
+    /* Owned TCP/UDP handles. Request layout is in NET/TCP.LIB/transport.h. */
+    int (*net_transport)(u32 operation,void* request,usize size);
+    /* Disk management: storage_api.h (mutations require superadmin).
+       File metadata: fs_metadata.h (normal per-path permissions apply). */
+    int (*storage_control)(u32 operation,void* request,usize size);
+};
+
+typedef void (*user_entry_t)(const struct KernelApi* api);
+
+#endif

@@ -1,0 +1,4 @@
+# Paths relative to dist/<target>/filesystem, one file or directory per line.
+# Applied after staging, including all selected expansion deletion lists.
+# Missing paths are harmless. No wildcards, .., or host absolute paths.
+# Example: /SDOS/TERM/TEST/EXAMPLE.BIN

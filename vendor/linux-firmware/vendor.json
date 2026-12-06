@@ -1,0 +1,9 @@
+{
+  "folder": "linux-firmware",
+  "repo": "https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware.git",
+  "version": "20221109",
+  "source": "brcm/bcm43xx-0.fw and brcm/bcm43xx_hdr-0.fw",
+  "license": "Broadcom firmware license; see licenses/LICENCE.broadcom_bcm43xx",
+  "license_directory": "licenses",
+  "integration": "Unmodified BCM4313 firmware files validated by BCM4313.LIB; not uploaded in this release."
+}

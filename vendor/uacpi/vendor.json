@@ -1,0 +1,9 @@
+{
+  "folder": "uacpi",
+  "repo": "https://github.com/uACPI/uACPI.git",
+  "version": "3.0.0",
+  "source": "https://github.com/uACPI/uACPI/archive/refs/tags/3.0.0.tar.gz",
+  "license": "MIT",
+  "license_directory": "licenses",
+  "integration": "Polled battery AML evaluation; no SCI handlers, global device initialization, sleep or charge-control API."
+}

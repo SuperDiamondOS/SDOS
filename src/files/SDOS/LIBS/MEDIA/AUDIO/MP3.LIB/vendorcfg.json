@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "vendors": [
+    {
+      "folder": "minimp3",
+      "path": "vendor/minimp3",
+      "role": "MPEG Layer III decoder"
+    }
+  ]
+}

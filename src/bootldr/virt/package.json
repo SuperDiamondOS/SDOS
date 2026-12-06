@@ -1,0 +1,5 @@
+{
+  "mode": "virt",
+  "output": "os.img",
+  "required": ["bootldr/virt/kernel.elf"]
+}

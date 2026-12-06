@@ -1,0 +1,481 @@
+#include "fs_dispatch.h"
+#include "fs_driver.h"
+#include "disk_driver.h"
+#include "fat32.h"
+#include "users.h"
+#include "kernel_api.h"
+#include "fs_metadata.h"
+#include "storage_space.h"
+#include "partition_manage.h"
+#include "storage_crypto.h"
+extern int sdfs_data_security(unsigned,void*,usize) __attribute__((weak));
+extern int storage_crypto_control(unsigned,void*,usize) __attribute__((weak));
+extern int fat32_metadata(const char*,struct FsMetadata*,u32,int) __attribute__((weak));
+extern int fat32_user_canonical(const char*,char*,usize,int) __attribute__((weak));
+extern int fat32_list_dir_status(const char*,usize,struct FsDirEntry*) __attribute__((weak));
+extern int fat32_volume_space(struct StorageSpaceRequest*) __attribute__((weak));
+extern int fat32_create_file(const char*) __attribute__((weak));
+extern int fat32_set_volume_label(usize,const char*) __attribute__((weak));
+extern const char* fat32_mount_filesystem(usize) __attribute__((weak));
+
+#define VOLUMES 64U
+#define TABLES 16U
+#define FILESYSTEMS 16U
+struct Volume {
+    struct StorageVolumeInfo info;
+    int fat_index;
+    const struct StorageFsDriver* driver;
+    void* context;
+    u32 generation;
+    int retired;
+};
+static struct Volume volumes[VOLUMES];
+static u32 volume_count,part_count,table_count,fs_count;
+static u32 next_volume_id=1,next_partition_id=1;
+static struct StoragePartitionInfo partitions[PARTITION_MAX_ENTRIES];
+static const struct PartitionDriver* tables[TABLES];
+static const struct StorageFsDriver* filesystems[FILESYSTEMS];
+static int table_handles[TABLES],fs_handles[FILESYSTEMS];
+static char disk_tables[DISK_MAX_DEVICES][16];
+static int disk_table_status[DISK_MAX_DEVICES];
+static u32 partition_generation[DISK_MAX_DEVICES];
+static int initialized;
+static volatile int storage_mutating;
+static void mutation_leave(int* held){if(*held)__sync_lock_release(&storage_mutating);}
+void storage_media_changed(u32 disk){
+    for(u32 i=0;i<volume_count;i++){
+        struct Volume* v=&volumes[i];
+        if(v->retired||v->info.disk_id!=disk)continue;
+        v->info.flags|=STORAGE_NO_MEDIA;
+        if(v->info.flags&STORAGE_PROTECTED)continue;
+        /* Defer driver->close until rescan: notification may be inside read(). */
+        v->retired=1;v->info.mount_path[0]=0;
+    }
+}
+void storage_required_restored(u32 disk){
+    for(u32 i=0;i<volume_count;i++)if(!volumes[i].retired&&volumes[i].info.disk_id==disk&&
+        (volumes[i].info.flags&STORAGE_PROTECTED)){
+        volumes[i].generation=disk_media_generation(disk);
+        volumes[i].info.flags&=~STORAGE_NO_MEDIA;
+    }
+}
+static usize length(const char* s){usize n=0;while(s&&s[n])n++;return n;}
+static char lower(char c){return c>='A'&&c<='Z'?c+32:c;}
+static int equal(const char* a,const char* b){while(*a&&lower(*a)==lower(*b)){a++;b++;}return lower(*a)==lower(*b);}
+static void copy(char* d,const char* s,usize cap){usize n=0;while(s&&s[n]&&n+1<cap){d[n]=s[n];n++;}d[n]=0;}
+static int prefix(const char* p,const char* root){while(*root){if(lower(*p++)!=lower(*root++))return 0;}return !*p||*p=='/';}
+static void number(char* p,u32 n){char b[12];u32 k=0;do{b[k++]=(char)('0'+n%10);n/=10;}while(n);while(k)*p++=b[--k];*p=0;}
+static int metadata(const char* p){return prefix(p,"/__sdos_vol__")||prefix(p,"/sdos_vol");}
+static struct Volume* find_path(const char* path,const char** local){
+    if(!path)return 0;
+    for(u32 i=0;i<volume_count;i++){
+        struct Volume* v=&volumes[i];const char* m=v->info.mount_path;
+        if(!v->retired&&v->driver&&*m&&prefix(path,m)){
+            if(!disk_check_media(v->info.disk_id)||v->retired)return 0;
+            usize n=length(m);*local=path[n]?path+n:"/";return v;
+        }
+    }return 0;
+}
+int fs_dispatch_path(const char* path){const char* local;return path&&(equal(path,"/mnt")||find_path(path,&local));}
+int fs_dispatch_metadata(const char* path){const char* local;return find_path(path,&local)&&metadata(local);}
+int fs_dispatch_access(const char* path,u32 uid,u32 groups,int write){
+    if(equal(path,"/mnt"))return write?-1:0;
+    const char* local;struct Volume* v=find_path(path,&local);if(!v)return 1;
+    if(metadata(local)||v->generation!=disk_media_generation(v->info.disk_id))return STORAGE_DENIED;
+    struct DiskMedia m;if(!disk_get_media(v->info.disk_id,&m)||(m.flags&STORAGE_NO_MEDIA))return -1;
+    if(v->info.owner_uid!=0xffffffffU&&v->info.owner_uid!=uid&&!(groups&1U))return STORAGE_DENIED;
+    if(write)return (v->info.flags|m.flags)&STORAGE_READ_ONLY?STORAGE_MEDIA_READ_ONLY:STORAGE_DENIED;
+    return 0;
+}
+int fs_dispatch_stat(const char* path,usize* size,int* directory){
+    if(equal(path,"/mnt")){if(size)*size=0;if(directory)*directory=1;return 0;}
+    const char* local;struct Volume* v=find_path(path,&local);
+    if(!v||metadata(local)||v->generation!=disk_media_generation(v->info.disk_id))return -1;
+    struct DiskMedia media;if(!disk_get_media(v->info.disk_id,&media)||(media.flags&STORAGE_NO_MEDIA))return -1;
+    return v->driver->stat(v->context,local,size,directory);
+}
+int fs_dispatch_list(const char* path,usize index,struct FsDirEntry* out){
+    if(!out)return -1;
+    if(equal(path,"/mnt")){
+        for(u32 i=0;i<volume_count;i++){const char* m=volumes[i].info.mount_path;if(!prefix(m,"/mnt")||!m[4])continue;
+            const char* name=m+5;if(!*name)continue;int nested=0;for(const char* p=name;*p;p++)if(*p=='/')nested=1;if(nested)continue;
+            if(index--==0){*out=(struct FsDirEntry){0};copy(out->name,name,sizeof(out->name));out->is_directory=1;return 1;}
+        }return 0;
+    }
+    const char* local;struct Volume* v=find_path(path,&local);if(!v||metadata(local))return -1;
+    usize bytes=0;int directory=0;
+    if(fs_dispatch_stat(path,&bytes,&directory)||!directory)return -1;
+    for(usize raw=0;raw<1000000U;raw++){
+        int rc=v->driver->list(v->context,local,raw,out);if(rc<=0)return rc;
+        out->name[sizeof(out->name)-1]=0;
+        if(equal(out->name,"__sdos_vol__")||equal(out->name,"sdos_vol"))continue;
+        if(index--==0)return 1;
+    }return -1;
+}
+int fs_dispatch_read(const char* path,usize offset,void* data,usize count,usize* read){
+    if(read)*read=0;
+    usize bytes=0;int directory=0;
+    if((count&&!data)||fs_dispatch_stat(path,&bytes,&directory)||directory)return -1;
+    if(offset>=bytes)return 0;
+    if(count>bytes-offset)count=bytes-offset;
+    const char* local;struct Volume* v=find_path(path,&local);
+    if(!v)return -1;
+    usize received=0;int rc=v->driver->read(v->context,local,offset,data,count,&received);
+    if(rc||received>count)return -1;
+    if(read)*read=received;
+    return 0;
+}
+static int occupied(const char* path,u32 except){
+    if(equal(path,"/")||equal(path,"/data"))return 1;
+    for(u32 i=0;i<volume_count;i++)if(i!=except&&*volumes[i].info.mount_path&&equal(path,volumes[i].info.mount_path))return 1;
+    /* Do not hide a pre-existing real file or directory. */
+    users_fs_internal(1);int exists=fat32_has_directory_entry("/mnt",path+5);users_fs_internal(-1);
+    return exists;
+}
+static int default_path(u32 slot,char out[32]){
+    char base[19];usize n=0;const char* s=volumes[slot].info.label;
+    for(;*s&&n<sizeof(base)-1;s++){char c=*s;base[n++]=(char)((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'?c:'_');}
+    if(!n){copy(base,"volume",sizeof(base));n=6;}base[n]=0;
+    for(u32 suffix=1;suffix<10000;suffix++){
+        copy(out,"/mnt/",32);copy(out+5,base,27);
+        if(suffix>1){usize k=length(out);out[k++]='(';number(out+k,suffix);k=length(out);out[k++]=')';out[k]=0;}
+        if(!occupied(out,slot))return 0;
+    }return -1;
+}
+static int set_mount(u32 slot,const char* path,u32 uid,u32 flags){
+    struct Volume* v=&volumes[slot];if(v->info.flags&STORAGE_PROTECTED)return STORAGE_DENIED;
+    if(v->fat_index>=0){
+        int rc=fat32_set_mount_path((usize)v->fat_index,path,flags);
+        if(rc)return rc==STORAGE_MEDIA_READ_ONLY?rc:STORAGE_IO;
+        v->info.flags&=~STORAGE_READ_ONLY;
+    }
+    copy(v->info.mount_path,path,sizeof(v->info.mount_path));v->info.owner_uid=uid;
+    v->info.flags|=flags&STORAGE_READ_ONLY;return 0;
+}
+static void add_volume(const struct StoragePartitionInfo* p,int fat,const struct StorageFsDriver* fs,const struct StorageFsVolume* found){
+    for(u32 i=0;i<volume_count;i++)if(!volumes[i].retired&&volumes[i].info.disk_id==p->disk_id&&volumes[i].info.first_sector==p->first_sector){
+        volumes[i].info.partition_id=p->id;
+        if(fs&&fs->close)fs->close(found->context);
+        return;
+    }
+    u32 slot=volume_count;
+    for(u32 i=0;i<volume_count;i++)if(volumes[i].retired&&!volumes[i].context){slot=i;break;}
+    if(slot>=VOLUMES||!next_volume_id){if(fs&&fs->close)fs->close(found->context);return;}
+    if(slot==volume_count)volume_count++;
+    struct Volume* v=&volumes[slot];*v=(struct Volume){0};v->fat_index=fat;v->driver=fs;
+    v->generation=disk_media_generation(p->disk_id);
+    v->info.id=next_volume_id++;v->info.disk_id=p->disk_id;v->info.partition_id=p->id;
+    v->info.first_sector=p->first_sector;v->info.sectors=p->sectors;v->info.flags=p->flags;v->info.owner_uid=0xffffffffU;
+    struct DiskMedia m;if(disk_get_media(p->disk_id,&m))v->info.flags|=m.flags&(STORAGE_READ_ONLY|STORAGE_NO_MEDIA);
+    copy(v->info.uuid,p->uuid,sizeof(v->info.uuid));
+    if(fs){v->context=found->context;v->info.flags|=STORAGE_READ_ONLY|found->flags;copy(v->info.filesystem,fs->name,16);copy(v->info.label,found->label,80);if(*found->uuid)copy(v->info.uuid,found->uuid,40);}
+    else {
+        struct FsMountInfo info;char label[12];u32 sectors=0,flags=0;
+        fat32_get_mount_info((usize)fat,&info);fat32_get_volume_label((usize)fat,label);fat32_mount_details((usize)fat,&sectors,&flags);
+        if(!v->info.sectors)v->info.sectors=sectors;
+        v->info.flags|=flags;
+        const char* filesystem=fat32_mount_filesystem?fat32_mount_filesystem((usize)fat):"FAT32";
+        copy(v->info.filesystem,filesystem?filesystem:"FAT32",16);copy(v->info.label,label,80);if(!*v->info.uuid)copy(v->info.uuid,info.part_uuid,40);
+        if(equal(info.mount_path,"/")||equal(info.mount_path,"/data")){v->info.flags|=STORAGE_PROTECTED;copy(v->info.mount_path,info.mount_path,32);return;}
+    }
+    char path[32];if(!default_path(slot,path))(void)set_mount(slot,path,0xffffffffU,v->info.flags);
+}
+static void probe_volume(const struct StoragePartitionInfo* p){
+    if(p->first_sector>0xffffffffULL||p->sectors>0xffffffffULL||p->first_sector+p->sectors>0x100000000ULL)return;
+    for(u32 i=0;i<volume_count;i++)if(!volumes[i].retired&&volumes[i].info.disk_id==p->disk_id&&volumes[i].info.first_sector==p->first_sector){volumes[i].info.partition_id=p->id;return;}
+    int fat=fat32_discover_partition(p->disk_id,(u32)p->first_sector,(u32)p->sectors,p->flags);
+    if(fat>=0){add_volume(p,fat,0,0);return;}
+    struct DiskMedia m;disk_get_media(p->disk_id,&m);
+    struct PartitionProbe probe={sizeof(probe),p->disk_id,(m.flags&STORAGE_CAPACITY_KNOWN)?m.sectors:0,disk_read_sector};
+    for(u32 i=0;i<fs_count;i++){
+        struct StorageFsVolume found={0};int rc=filesystems[i]->probe(&probe,p->first_sector,p->sectors,&found);
+        if(!rc){found.label[79]=found.uuid[39]=0;add_volume(p,-1,filesystems[i],&found);return;}
+    }
+}
+static void load_drivers(const char* dir,int fs){
+    struct FsDirEntry e;u32* count=fs?&fs_count:&table_count;
+    for(usize n=0;*count<16&&fat32_list_dir(dir,n,&e)>0;n++){
+        if(e.is_directory)continue;
+        usize len=length(e.name);if(len<4||!equal(e.name+len-4,".LIB"))continue;
+        char path[320];copy(path,dir,sizeof(path));usize at=length(path);path[at++]='/';copy(path+at,e.name,sizeof(path)-at);
+        int handle=kernel_api_lib_open(path);if(handle<=0)continue;
+        if(fs){
+            const struct StorageFsDriver* (*get)(void)=kernel_api_lib_get_export(handle,"storage_fs_driver");
+            const struct StorageFsDriver* d=get?get():0;
+            if(d&&d->version==STORAGE_FS_ABI&&d->name&&d->probe&&d->stat&&d->list&&d->read){filesystems[*count]=d;fs_handles[(*count)++]=handle;continue;}
+        }else{
+            const struct PartitionDriver* (*get)(void)=kernel_api_lib_get_export(handle,"partition_driver");
+            const struct PartitionDriver* d=get?get():0;
+            if(d&&d->version==PARTITION_DRIVER_ABI&&d->name&&d->probe){tables[*count]=d;table_handles[(*count)++]=handle;continue;}
+        }
+        kernel_api_lib_close(handle);
+    }
+}
+static int discover(void){
+    struct PartitionResult* result=kernel_api_mem_alloc(sizeof(*result));if(!result)return STORAGE_LIMIT;
+    int busy=0;
+    for(u32 disk=0;disk<disk_get_count();disk++){
+        (void)disk_refresh_media(disk);
+        struct DiskMedia media;if(!disk_get_media(disk,&media))continue;
+        int stale_mounted=0;
+        int invalidate_partitions=partition_generation[disk]&&partition_generation[disk]!=disk_media_generation(disk);
+        for(u32 v=0;v<volume_count;v++){
+            struct Volume* old=&volumes[v];
+            if(old->info.disk_id!=disk)continue;
+            if(old->generation!=disk_media_generation(disk)){
+                if(old->info.flags&STORAGE_PROTECTED){stale_mounted=1;continue;}
+                if(old->fat_index>=0||disk_media_hotplug(disk)){old->retired=1;old->info.mount_path[0]=0;}
+            }
+            if(old->retired){
+                if(old->context&&old->driver&&old->driver->close)old->driver->close(old->context);
+                old->context=0;continue;
+            }
+            if(!old->driver)continue;
+            if(*old->info.mount_path){if(old->generation!=disk_media_generation(disk))stale_mounted=1;continue;}
+            if(old->driver->close)old->driver->close(old->context);
+            old->context=0;old->retired=1;
+        }
+        if(stale_mounted){busy=1;continue;}
+        if(invalidate_partitions){
+            u32 n=0;for(u32 i=0;i<part_count;i++)if(partitions[i].disk_id!=disk)partitions[n++]=partitions[i];
+            part_count=n;disk_tables[disk][0]=0;
+        }
+        partition_generation[disk]=disk_media_generation(disk);
+        if(media.flags&STORAGE_NO_MEDIA){disk_table_status[disk]=STORAGE_IO;continue;}
+        struct PartitionProbe probe={sizeof(probe),disk,(media.flags&STORAGE_CAPACITY_KNOWN)?media.sectors:0,disk_read_sector};
+        int matched=0;disk_table_status[disk]=1;
+        for(u32 t=0;t<table_count;t++){
+            result->size=sizeof(*result);result->count=result->flags=0;
+            int rc=tables[t]->probe(&probe,result);if(rc==1)continue;
+            matched=1;copy(disk_tables[disk],tables[t]->name,16);disk_table_status[disk]=rc;
+            if(rc||result->count>PARTITION_MAX_ENTRIES)break;
+            for(u32 i=0;i<result->count;i++){
+                struct StoragePartitionInfo p=result->entries[i];int duplicate=0;
+                if(!p.sectors||p.first_sector+p.sectors<p.first_sector||(probe.sectors&&p.first_sector+p.sectors>probe.sectors)){disk_table_status[disk]=STORAGE_INVALID;continue;}
+                p.disk_id=disk;p.table[15]=p.uuid[39]=p.type[39]=p.label[79]=0;
+                for(u32 j=0;j<part_count;j++)if(partitions[j].disk_id==disk&&partitions[j].number==p.number){duplicate=1;break;}
+                if(duplicate)continue;
+                if(part_count>=PARTITION_MAX_ENTRIES){disk_table_status[disk]=STORAGE_LIMIT;break;}
+                if(!next_partition_id){disk_table_status[disk]=STORAGE_LIMIT;break;}
+                p.id=next_partition_id++;p.flags|=media.flags&(STORAGE_READ_ONLY|STORAGE_NO_MEDIA);
+                if(p.first_sector>0xffffffffULL||p.sectors>0xffffffffULL||p.first_sector+p.sectors>0x100000000ULL)p.flags|=STORAGE_UNSUPPORTED_LBA;
+                partitions[part_count++]=p;probe_volume(&p);
+            }break;
+        }
+        if(!matched){struct StoragePartitionInfo whole={0};whole.disk_id=disk;whole.sectors=probe.sectors;whole.flags=media.flags;probe_volume(&whole);}
+    }
+    kernel_api_mem_free(result);return busy?STORAGE_BUSY:0;
+}
+void storage_init(void (*print)(const char*)){
+    if(initialized)return;
+    initialized=1;
+    /* Keep boot-selected system/data identities; never reselect by labels here. */
+    for(usize i=0;i<fat32_get_mount_count();i++){
+        struct FsMountInfo info;if(!fat32_get_mount_info(i,&info))continue;
+        struct StoragePartitionInfo p={0};p.disk_id=info.disk_id;p.first_sector=info.partition_start_lba;
+        copy(p.uuid,info.part_uuid,sizeof(p.uuid));add_volume(&p,(int)i,0,0);
+    }
+    load_drivers("/SDOS/DRIVERS/PARTITION",0);load_drivers("/SDOS/DRIVERS/FS",1);
+    int rc=discover();if(print)print(rc?"STORAGE: discovery incomplete.\n":"STORAGE: partition/volume discovery ready.\n");
+}
+static u32 disk_usage(u32 disk){
+    u32 flags=0;
+    for(u32 i=0;i<volume_count;i++){
+        const struct Volume* v=&volumes[i];
+        if(v->info.disk_id!=disk)continue;
+        /* A retired required volume still protects its original disk. */
+        flags|=v->info.flags&STORAGE_PROTECTED;
+        if(!v->retired&&*v->info.mount_path)flags|=STORAGE_IN_USE;
+    }
+    /* Include boot/filesystem mounts not published in the bounded registry. */
+    for(usize i=0;i<fat32_get_mount_count();i++){
+        struct FsMountInfo m;
+        if(!fat32_get_mount_info(i,&m)||m.disk_id!=disk)continue;
+        if(equal(m.mount_path,"/")||equal(m.mount_path,"/data"))flags|=STORAGE_PROTECTED;
+        if(*m.mount_path)flags|=STORAGE_IN_USE;
+    }
+    return flags;
+}
+static int mutation_disk(u32 disk,u32 generation){
+    if(disk>=disk_get_count())return STORAGE_INVALID;
+    u32 usage=disk_usage(disk);
+    if(usage&STORAGE_PROTECTED)return STORAGE_DENIED;
+    if(usage&STORAGE_IN_USE)return STORAGE_BUSY;
+    struct DiskMedia media;
+    if(!disk_check_media(disk)||!disk_get_media(disk,&media)||(media.flags&STORAGE_NO_MEDIA))return STORAGE_IO;
+    if(generation!=disk_media_generation(disk))return STORAGE_BUSY;
+    if(media.flags&STORAGE_PROTECTED)return STORAGE_DENIED;
+    if(media.flags&STORAGE_READ_ONLY)return STORAGE_MEDIA_READ_ONLY;
+    return STORAGE_OK;
+}
+static int create_partition(struct StorageRequest* r){
+    if(r->flags!=STORAGE_CONFIRM_WRITE||r->id>=disk_get_count())return STORAGE_INVALID;
+    const struct StoragePartitionInfo* p=&r->info.partition;
+    if(p->type[0]!='0'||lower(p->type[1])!='c'||p->type[2])return STORAGE_UNSUPPORTED;
+    u32 generation=r->index,number=0;
+    if(!generation)return STORAGE_INVALID;
+    int rc=mutation_disk(r->id,generation);if(rc)return rc;
+    if(partition_generation[r->id]!=generation)return STORAGE_BUSY;
+    if(part_count>=PARTITION_MAX_ENTRIES||!next_partition_id)return STORAGE_LIMIT;
+    if(disk_table_status[r->id]<0)return STORAGE_UNSUPPORTED;
+    if(*disk_tables[r->id]&&!equal(disk_tables[r->id],"MBR"))return STORAGE_UNSUPPORTED;
+    /* Require the table reader before committing a layout we cannot expose. */
+    int have_mbr=0;for(u32 t=0;t<table_count;t++)if(equal(tables[t]->name,"MBR"))have_mbr=1;
+    if(!have_mbr)return STORAGE_UNSUPPORTED;
+    rc=partition_create_mbr(r->id,generation,p->first_sector,p->sectors,&number);
+    if(rc)return rc;
+    /* Add only the new entry. Do not rescan/probe/automount old filesystem data
+       inside the unformatted extent, or alter existing partition identities. */
+    struct StoragePartitionInfo added={0};
+    added.id=next_partition_id++;added.disk_id=r->id;added.number=number;
+    added.first_sector=p->first_sector;added.sectors=p->sectors;
+    copy(added.table,"MBR",sizeof(added.table));copy(added.type,"0c",sizeof(added.type));
+    partitions[part_count++]=added;
+    copy(disk_tables[r->id],"MBR",16);disk_table_status[r->id]=STORAGE_OK;
+    partition_generation[r->id]=generation;r->info.partition=added;
+    return STORAGE_OK;
+}
+static int rename_volume(struct StorageRequest* r,struct Volume* v){
+    if(r->flags!=STORAGE_CONFIRM_WRITE)return STORAGE_INVALID;
+    usize n=0;
+    while(n<sizeof(r->info.volume.label)&&r->info.volume.label[n])n++;
+    if(!n||n>11||r->info.volume.label[0]==' '||r->info.volume.label[n-1]==' ')return STORAGE_INVALID;
+    for(usize i=0;i<n;i++){
+        unsigned char c=(unsigned char)r->info.volume.label[i];
+        if(c<32||c>=127)return STORAGE_INVALID;
+        for(const char* bad="\"*+,./:;<=>?[\\]|";*bad;bad++)if(c==(unsigned char)*bad)return STORAGE_INVALID;
+    }
+    int rc=mutation_disk(v->info.disk_id,v->generation);if(rc)return rc;
+    if(v->info.flags&STORAGE_PROTECTED)return STORAGE_DENIED;
+    if(v->info.flags&STORAGE_READ_ONLY)return STORAGE_MEDIA_READ_ONLY;
+    if(v->fat_index<0||!fat32_set_volume_label)return STORAGE_UNSUPPORTED;
+    rc=fat32_set_volume_label((usize)v->fat_index,r->info.volume.label);
+    if(rc)return rc;
+    char label[12]={0};
+    if(fat32_get_volume_label((usize)v->fat_index,label))return STORAGE_IO;
+    label[11]=0;copy(v->info.label,label,sizeof(v->info.label));r->info.volume=v->info;
+    return STORAGE_OK;
+}
+int storage_control(u32 operation,void* data,usize size){
+    if(operation>=STORAGE_CRYPTO_INFO&&operation<=STORAGE_CRYPTO_GET_PROGRESS)
+        return storage_crypto_control?storage_crypto_control(operation,data,size):STORAGE_UNSUPPORTED;
+    if(operation==STORAGE_DATA_SECURITY||operation==STORAGE_DATA_REKEY)
+        return sdfs_data_security?sdfs_data_security(operation,data,size):STORAGE_UNSUPPORTED;
+    if(operation==STORAGE_READER) {
+        if(!data||size!=sizeof(struct StorageReaderRequest))return STORAGE_INVALID;
+        return disk_reader_info(data);
+    }
+    if(operation==STORAGE_FS_CREATE) {
+        if(!data||size!=sizeof(struct FsCreateRequest))return STORAGE_INVALID;
+        struct FsCreateRequest* r=data;
+        if(r->size!=sizeof(*r))return STORAGE_INVALID;
+        usize n=0;while(n<sizeof(r->path)&&r->path[n])n++;
+        if(!n||n==sizeof(r->path))return STORAGE_INVALID;
+        return fat32_create_file?fat32_create_file(r->path):STORAGE_UNSUPPORTED;
+    }
+    if(operation==STORAGE_VOLUME_SPACE) {
+        if(!data||size!=sizeof(struct StorageSpaceRequest))return STORAGE_INVALID;
+        struct StorageSpaceRequest* r=data;
+        r->flags=0;r->total_bytes=r->used_bytes=r->free_bytes=0;
+        usize n=0;while(n<sizeof(r->mount_path)&&r->mount_path[n])n++;
+        if(r->size!=sizeof(*r)||!n||n==sizeof(r->mount_path)||r->mount_path[0]!='/')return STORAGE_INVALID;
+        for(u32 i=0;i<volume_count;i++) {
+            struct Volume* v=&volumes[i];
+            if(v->retired||!v->driver||!*v->info.mount_path||!equal(r->mount_path,v->info.mount_path))continue;
+            u32 uid=0,groups=0;
+            if(!users_identity(&uid,&groups)||
+               (v->info.owner_uid!=0xffffffffU&&v->info.owner_uid!=uid&&!(groups&1U)))return STORAGE_DENIED;
+            r->flags=v->info.flags&STORAGE_READ_ONLY;
+            struct DiskMedia media;
+            if(!disk_check_media(v->info.disk_id)||v->retired||
+               v->generation!=disk_media_generation(v->info.disk_id)||
+               !disk_get_media(v->info.disk_id,&media)||(media.flags&STORAGE_NO_MEDIA)){
+                r->flags|=STORAGE_NO_MEDIA;return STORAGE_IO;
+            }
+            r->flags|=media.flags&STORAGE_READ_ONLY;
+            /* The external-driver ABI has no allocation counts. Partition
+               size and read-only status do not establish used/free space. */
+            return STORAGE_UNSUPPORTED;
+        }
+        return fat32_volume_space?fat32_volume_space(r):STORAGE_UNSUPPORTED;
+    }
+    if(operation==STORAGE_FS_READ_DIR) {
+        if(!data||size!=sizeof(struct FsReadDirRequest))return STORAGE_INVALID;
+        struct FsReadDirRequest* r=data;
+        if(r->size!=sizeof(*r))return STORAGE_INVALID;
+        usize n=0;while(n<sizeof(r->path)&&r->path[n])n++;
+        if(!n||n==sizeof(r->path))return STORAGE_INVALID;
+        r->entry=(struct FsDirEntry){0};
+        return fat32_list_dir_status?fat32_list_dir_status(r->path,r->index,&r->entry):STORAGE_UNSUPPORTED;
+    }
+    if(operation==STORAGE_FS_CANONICAL) {
+        if(!data||size!=sizeof(struct FsCanonicalRequest))return STORAGE_INVALID;
+        struct FsCanonicalRequest* r=data;
+        if(r->size!=sizeof(*r)||r->write_access>1)return STORAGE_INVALID;
+        usize n=0;while(n<sizeof(r->path)&&r->path[n])n++;
+        if(!n||n==sizeof(r->path))return STORAGE_INVALID;
+        r->resolved[0]=0;
+        if(!fat32_user_canonical)return STORAGE_UNSUPPORTED;
+        return fat32_user_canonical(r->path,r->resolved,sizeof(r->resolved),r->write_access);
+    }
+    if(operation==STORAGE_FS_METADATA_GET||operation==STORAGE_FS_METADATA_SET) {
+        if(!data||size!=sizeof(struct FsMetadataRequest))return STORAGE_INVALID;
+        struct FsMetadataRequest* request=data;
+        if(request->size!=sizeof(*request)||request->fields&~FS_META_ALL)return STORAGE_INVALID;
+        usize n=0;while(n<sizeof(request->path)&&request->path[n])n++;
+        if(!n||n==sizeof(request->path))return STORAGE_INVALID;
+        if(!fat32_metadata)return STORAGE_UNSUPPORTED;
+        /* Path permissions are checked inside FAT, not the superadmin-only
+           disk/partition-management branch below. */
+        return fat32_metadata(request->path,&request->info,request->fields,operation==STORAGE_FS_METADATA_SET);
+    }
+    if(!data||size!=sizeof(struct StorageRequest))return STORAGE_INVALID;
+    struct StorageRequest* r=data;if(r->size!=sizeof(*r))return STORAGE_INVALID;
+    if(operation==STORAGE_DISKS){
+        if(r->index>=disk_get_count())return STORAGE_END;
+        (void)disk_check_media(r->index);
+        if(!disk_get_info(r->index,&r->info.disk))return STORAGE_IO;
+        r->info.disk.flags|=disk_usage(r->index);
+        r->flags=disk_media_generation(r->index);
+        copy(r->info.disk.table,disk_tables[r->index],16);r->info.disk.table_status=disk_table_status[r->index];return 0;
+    }
+    if(operation==STORAGE_PARTITIONS){if(r->index>=part_count)return STORAGE_END;r->info.partition=partitions[r->index];return 0;}
+    if(operation==STORAGE_VOLUMES){
+        for(u32 disk=0;disk<disk_get_count();disk++)if(disk_media_hotplug(disk))(void)disk_check_media(disk);
+        u32 index=0,slot=volume_count;
+        for(u32 i=0;i<volume_count;i++)if(!volumes[i].retired&&index++==r->index){slot=i;break;}
+        if(slot==volume_count)return STORAGE_END;
+        r->info.volume=volumes[slot].info;
+        struct DiskMedia media;if(disk_get_media(r->info.volume.disk_id,&media))r->info.volume.flags|=media.flags;
+        if(volumes[slot].generation!=disk_media_generation(r->info.volume.disk_id))r->info.volume.flags|=STORAGE_NO_MEDIA;
+        return 0;
+    }
+    u32 uid=0,groups=0;if(!users_identity(&uid,&groups)||!(groups&1U))return STORAGE_DENIED;
+    int held __attribute__((cleanup(mutation_leave)))=0;
+    if(__sync_lock_test_and_set(&storage_mutating,1))return STORAGE_BUSY;
+    held=1;
+    /* I/O may yield: never continue validating a caller-owned mutable request. */
+    struct StorageRequest snapshot=*r;struct StorageRequest* output=r;r=&snapshot;
+    if(operation==STORAGE_RESCAN)return discover();
+    if(operation==STORAGE_PARTITION_CREATE){
+        int rc=create_partition(r);if(!rc)output->info=r->info;return rc;
+    }
+    u32 slot=volume_count;
+    for(u32 i=0;i<volume_count;i++)if(!volumes[i].retired&&volumes[i].info.id==r->id){slot=i;break;}
+    if(!r->id||slot==volume_count)return STORAGE_INVALID;
+    if(operation==STORAGE_VOLUME_RENAME){
+        int rc=rename_volume(r,&volumes[slot]);if(!rc)output->info=r->info;return rc;
+    }
+    if(operation==STORAGE_UNMOUNT)return set_mount(slot,"",uid,0);
+    if(operation!=STORAGE_MOUNT)return STORAGE_INVALID;
+    if(!disk_check_media(volumes[slot].info.disk_id)||volumes[slot].retired)return STORAGE_IO;
+    if(volumes[slot].generation!=disk_media_generation(volumes[slot].info.disk_id))return STORAGE_BUSY;
+    struct DiskMedia media;if(!disk_get_media(volumes[slot].info.disk_id,&media)||(media.flags&STORAGE_NO_MEDIA))return STORAGE_IO;
+    if(r->path[31]||r->flags&~STORAGE_READ_ONLY)return STORAGE_INVALID;
+    char path[32];copy(path,r->path,sizeof(path));if(!*path&&default_path(slot,path))return STORAGE_LIMIT;
+    /* A flat /mnt namespace prevents mounting over account/system metadata. */
+    if(!prefix(path,"/mnt")||path[4]!='/'||!path[5])return STORAGE_INVALID;
+    for(usize i=5;path[i];i++)if(path[i]=='/'||path[i]=='\\'||path[i]==':'||path[i]=='.'||(u8)path[i]<32)return STORAGE_INVALID;
+    if(occupied(path,slot))return STORAGE_BUSY;
+    return set_mount(slot,path,uid,r->flags);
+}

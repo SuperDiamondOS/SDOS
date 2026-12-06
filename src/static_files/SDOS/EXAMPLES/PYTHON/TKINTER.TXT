@@ -1,0 +1,63 @@
+SDPython 0.4: Native Tk-Style GUI
+================================
+Run: PYTHON /SDOS/EXAMPLES/PYTHON/TKDEMO.PY
+
+This is a small tkinter-compatible API, not Tcl/Tk or a complete tkinter port.
+tkinter.py lives in /SDOS/PROGRAMS/SDPYTHON/MODULES. It contains ordinary Python
+classes over the interpreter's built-in _tkinter drawing/input backend.
+No changes to the system mouse driver are required.
+
+Supported:
+  import tkinter as tk; from tkinter import Tk, Label, Button
+  Tk, Frame, Label, Button, Entry, StringVar
+  Subclassing these classes, super().__init__(), bound-method callbacks
+  root.title(text), root.title(), root.geometry("380x260")
+  root.mainloop(), root.update(), root.quit(), root.destroy()
+  root.protocol("WM_DELETE_WINDOW", callback)
+  after(milliseconds, callback), after_cancel(timer_id)
+  pack(side="top/bottom/left/right", fill="x/y/both", padx=0, pady=0)
+  place(x=0, y=0, width=pixels, height=pixels), pack_forget()
+  configure/config(text, command, bg, fg, width, height, textvariable, show, state)
+  cget("text"/"state"), widget["text"/"state"] reading and assignment
+  Button.invoke(), Entry.get/insert/delete, StringVar.get/set
+  Entry.insert(0, text), Entry.delete(0, tk.END), focus_set(), winfo_exists()
+  Constants: END, TOP, BOTTOM, LEFT, RIGHT, X, Y, BOTH, NORMAL, DISABLED
+  Colors: #RRGGBB and basic names (black, white, red, green, blue, yellow,
+    gray/grey, navy, cyan, magenta), mapped to the existing SDOS palette.
+
+Controls:
+  Click entries to focus them; type ASCII text. Left/Right move the caret,
+  Backspace/Delete edit. Tab cycles through visible enabled entries/buttons.
+  Enter or Space activates a focused button. Mouse click/release invokes it.
+  Drag the title bar to move the window. X or Escape closes it.
+  The existing SDOS red-outline/black cursor and dirty-frame presenter are used.
+  Closing/error restores text mode when launched from a text terminal; when
+  launched from GUI, the previous graphical canvas is restored instead.
+
+Limits and differences:
+  One root per interpreter run; 128 total widgets/variables, 32 pending timers,
+  1023 bytes of text per widget/variable, ASCII font. No Toplevel/menus/Canvas,
+  grid/expand, event bind, ttk, images, font selection, clipboard or Tcl eval.
+  Use explicit newlines for multiline labels. pack has a simple ordered layout;
+  no full Tk geometry negotiation. Entry width is characters; place is pixels.
+  Timer IDs are integers. The RTC-calibrated CPU clock starts with coarse
+  second ticks, then provides millisecond timing after two RTC edges. after
+  requires a callback, does not start threads, and does not interrupt long code.
+  Callbacks must return promptly. Blocking I/O blocks this single-threaded GUI.
+  Nested event loops raise RuntimeError. Callback exceptions stop the script
+  and restore its display rather than continuing like desktop Tk.
+  configure ignores None options; use an empty string to clear text.
+  GUI-time console print output is deferred until close (up to 8 KiB).
+  The interpreter still retains allocations until script exit (8 MiB arena).
+  Long-lived apps with many callback allocations can exhaust this budget.
+
+Class support:
+  class statements, class/instance attributes, __init__, bound methods,
+  single inheritance, overriding, super() and super(Class, instance), object.
+  getattr/setattr/hasattr, isinstance/issubclass, callable, repr; type(instance)
+  and type() for the supported primitive types. isinstance supports primitive
+  constructors and tuples of types too.
+  __str__, __repr__, __len__, __getitem__, __setitem__, __add__, __call__.
+  Still no multiple inheritance, descriptors/properties, decorators, metaclasses,
+  custom exception subclasses, slots, general operator overloading or GC.
+  Lambda, *args/**kwargs, packages and import * remain unsupported.

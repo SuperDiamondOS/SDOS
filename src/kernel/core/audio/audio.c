@@ -1,0 +1,281 @@
+#include "audio.h"
+#include "fat32.h"
+#include "kernel_api.h"
+
+#define AUDIO_DRIVERS_DIR "/SDOS/DRIVERS/AUDIO"
+#define AUDIO_DRIVER_MAX 4U
+
+typedef int (*audio_int_fn_t)(void);
+typedef int (*audio_open_fn_t)(u32, u8, u8);
+typedef int (*audio_write_fn_t)(const void*, usize);
+typedef void (*audio_stop_fn_t)(void);
+typedef void (*audio_poll_fn_t)(void);
+typedef usize (*audio_buffered_frames_fn_t)(void);
+typedef int (*audio_drain_fn_t)(void);
+
+struct AudioDriver {
+    char name[GPU_NAME_MAX];
+    char path[GPU_DRIVER_PATH_MAX];
+    int handle;
+    int active;
+    int available;
+    u32 sample_rate;
+    u8 channels;
+    u8 bits_per_sample;
+    audio_open_fn_t open;
+    audio_write_fn_t write;
+    audio_stop_fn_t stop;
+    audio_poll_fn_t poll;
+    audio_buffered_frames_fn_t buffered_frames;
+    audio_drain_fn_t drain;
+    audio_buffered_frames_fn_t writable_frames;
+};
+
+static struct AudioDriver g_drivers[AUDIO_DRIVER_MAX];
+static usize g_driver_count;
+static int g_initialized;
+static int master_volume=100;
+int kernel_api_audio_volume(int percent){if(percent<-1||percent>100)return -1;if(percent>=0)master_volume=percent;return master_volume;}
+
+static int lower_char(int c) {
+    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+static int equal_ci(const char* a, const char* b) {
+    usize i = 0U;
+    if (!a || !b) return 0;
+    while (a[i] && b[i]) {
+        if (lower_char(a[i]) != lower_char(b[i])) return 0;
+        i++;
+    }
+    return a[i] == b[i];
+}
+
+static void copy_text(char* out, const char* text, usize capacity) {
+    usize i = 0U;
+    if (!out || capacity == 0U) return;
+    while (text && text[i] && i + 1U < capacity) {
+        out[i] = text[i];
+        i++;
+    }
+    out[i] = 0;
+}
+
+static void join_path(char* out, usize capacity, const char* dir,
+                      const char* name) {
+    usize i = 0U;
+    usize j = 0U;
+    if (!out || capacity == 0U) return;
+    while (dir && dir[i] && i + 1U < capacity) {
+        out[i] = dir[i];
+        i++;
+    }
+    if (i && out[i - 1U] != '/' && i + 1U < capacity) out[i++] = '/';
+    while (name && name[j] && i + 1U < capacity) out[i++] = name[j++];
+    out[i] = 0;
+}
+
+static void driver_name(const char* file, char* out, usize capacity) {
+    usize i = 0U;
+    if (!out || capacity == 0U) return;
+    while (file && file[i] && file[i] != '.' && i + 1U < capacity) {
+        out[i] = file[i];
+        i++;
+    }
+    out[i] = 0;
+}
+
+static int active_index(void) {
+    usize i;
+    for (i = 0U; i < g_driver_count; i++) {
+        if (g_drivers[i].active) return (int)i;
+    }
+    return -1;
+}
+
+static void release_drivers(void) {
+    usize i;
+    for (i = 0U; i < g_driver_count; i++) {
+        if (g_drivers[i].stop) g_drivers[i].stop();
+        if (g_drivers[i].handle > 0) {
+            (void)kernel_api_lib_close(g_drivers[i].handle);
+        }
+    }
+    g_driver_count = 0U;
+}
+
+void kernel_api_audio_refresh(void) {
+    usize index = 0U;
+    struct FsDirEntry entry;
+    if (g_initialized) release_drivers();
+    while (g_driver_count < AUDIO_DRIVER_MAX &&
+           fat32_list_dir(AUDIO_DRIVERS_DIR, index++, &entry) != 0) {
+        struct AudioDriver* driver;
+        audio_int_fn_t version;
+        audio_int_fn_t probe;
+        int handle;
+        if (entry.is_directory) continue;
+        driver = &g_drivers[g_driver_count];
+        join_path(driver->path, sizeof(driver->path), AUDIO_DRIVERS_DIR,
+                  entry.name);
+        handle = kernel_api_lib_open(driver->path);
+        if (handle <= 0) continue;
+        version = (audio_int_fn_t)kernel_api_lib_get_export(
+            handle, "audio_driver_api");
+        probe = (audio_int_fn_t)kernel_api_lib_get_export(handle,
+                                                           "audio_probe");
+        driver->open = (audio_open_fn_t)kernel_api_lib_get_export(
+            handle, "audio_open");
+        driver->write = (audio_write_fn_t)kernel_api_lib_get_export(
+            handle, "audio_write");
+        driver->stop = (audio_stop_fn_t)kernel_api_lib_get_export(
+            handle, "audio_stop");
+        driver->poll = (audio_poll_fn_t)kernel_api_lib_get_export(
+            handle, "audio_poll");
+        driver->buffered_frames = (audio_buffered_frames_fn_t)
+            kernel_api_lib_get_export(handle, "audio_buffered_frames");
+        driver->drain = (audio_drain_fn_t)kernel_api_lib_get_export(
+            handle, "audio_drain");
+        driver->writable_frames = (audio_buffered_frames_fn_t)
+            kernel_api_lib_get_export(handle, "audio_writable_frames");
+#ifdef SDOS_X86_64
+        /* ISA DMA is limited to 24-bit addresses. This identity-mapped window
+           is below the native heap and outside page tables/BOOT2 USB modules. */
+        int (*bind_dma)(void*, usize) = (int (*)(void*, usize))
+            kernel_api_lib_get_export(handle, "audio_bind_dma");
+        if (bind_dma && bind_dma((void*)(usize)(0x00900000U +
+                         g_driver_count * 0x10000U), 0x10000U) != 0) {
+            (void)kernel_api_lib_close(handle);
+            continue;
+        }
+#endif
+        if (!version || version() != 1 || !probe || !driver->open ||
+            !driver->write || !driver->stop) {
+            (void)kernel_api_lib_close(handle);
+            continue;
+        }
+        driver_name(entry.name, driver->name, sizeof(driver->name));
+        driver->handle = handle;
+        driver->active = 0;
+        driver->available = probe() ? 1 : 0;
+        driver->sample_rate = 0U;
+        driver->channels = 0U;
+        driver->bits_per_sample = 0U;
+        g_driver_count++;
+    }
+    g_initialized = 1;
+    if (g_driver_count) {
+        usize i;
+        for (i = 0U; i < g_driver_count; i++) {
+            if (g_drivers[i].available) {
+                g_drivers[i].active = 1;
+                break;
+            }
+        }
+    }
+}
+
+usize kernel_api_audio_get_count(void) {
+    if (!g_initialized) kernel_api_audio_refresh();
+    return g_driver_count;
+}
+
+int kernel_api_audio_get_info(usize index, struct AudioInfo* out_info) {
+    struct AudioDriver* driver;
+    if (!out_info) return -1;
+    if (!g_initialized) kernel_api_audio_refresh();
+    if (index >= g_driver_count) return -1;
+    driver = &g_drivers[index];
+    copy_text(out_info->name, driver->name, sizeof(out_info->name));
+    copy_text(out_info->driver_path, driver->path,
+              sizeof(out_info->driver_path));
+    out_info->active = driver->active;
+    out_info->available = driver->available;
+    out_info->is_builtin = 0;
+    out_info->sample_rate = driver->sample_rate;
+    out_info->channels = driver->channels;
+    out_info->bits_per_sample = driver->bits_per_sample;
+    return 0;
+}
+
+int kernel_api_audio_set_active(const char* name) {
+    usize i;
+    if (!g_initialized) kernel_api_audio_refresh();
+    for (i = 0U; i < g_driver_count; i++) {
+        if (equal_ci(name, g_drivers[i].name) ||
+            equal_ci(name, g_drivers[i].path)) {
+            usize j;
+            if (!g_drivers[i].available) return -2;
+            for (j = 0U; j < g_driver_count; j++) {if(g_drivers[j].active&&j!=i&&g_drivers[j].stop)g_drivers[j].stop();g_drivers[j].active = 0;}
+            g_drivers[i].active = 1;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int kernel_api_audio_open(u32 sample_rate, u8 channels,
+                          u8 bits_per_sample) {
+    int index;
+    int result;
+    if (!g_initialized) kernel_api_audio_refresh();
+    index = active_index();
+    if (index < 0) return -1;
+    result = g_drivers[index].open(sample_rate, channels, bits_per_sample);
+    if (result == 0) {
+        g_drivers[index].sample_rate = sample_rate;
+        g_drivers[index].channels = channels;
+        g_drivers[index].bits_per_sample = bits_per_sample;
+    }
+    return result;
+}
+
+int kernel_api_audio_write(const void* pcm, usize frame_count) {
+    int index = active_index();
+    if (index < 0 || !g_drivers[index].write) return -1;
+    if(!pcm)return -1;
+    if(master_volume==100)return g_drivers[index].write(pcm, frame_count);
+    struct AudioDriver* d=&g_drivers[index];
+    if((d->bits_per_sample!=8&&d->bits_per_sample!=16)||!d->channels||d->channels>2)return -1;
+    /* Per-call storage: no shared scratch buffer when writers yield in a driver. */
+    u16 samples[512];usize done=0,bytes=d->channels*(d->bits_per_sample/8);
+    while(done<frame_count){usize n=frame_count-done;if(n>sizeof(samples)/bytes)n=sizeof(samples)/bytes;
+        const u8* input=(const u8*)pcm+done*bytes;int gain=master_volume;
+        if(d->bits_per_sample==16){for(usize j=0;j<n*d->channels;j++){
+            int v=(short)((unsigned)input[j*2]|((unsigned)input[j*2+1]<<8));samples[j]=(u16)(short)(v*gain/100);}}
+        else{u8* out=(u8*)samples;for(usize j=0;j<n*d->channels;j++)out[j]=(u8)(((int)input[j]-128)*gain/100+128);}
+        int rc=d->write(samples,n);if(rc)return rc;done+=n;
+    }return 0;
+}
+
+void kernel_api_audio_stop(void) {
+    int index = active_index();
+    if (index >= 0 && g_drivers[index].stop) g_drivers[index].stop();
+}
+
+void kernel_api_audio_poll(void) {
+    int index = active_index();
+    if (index >= 0 && g_drivers[index].poll) g_drivers[index].poll();
+}
+
+usize kernel_api_audio_buffered_frames(void) {
+    int index = active_index();
+    if (index < 0 || !g_drivers[index].buffered_frames) return 0U;
+    return g_drivers[index].buffered_frames();
+}
+
+usize kernel_api_audio_writable_frames(void) {
+    int index = active_index();
+    if (index < 0) return 0U;
+    if (g_drivers[index].writable_frames) return g_drivers[index].writable_frames();
+    /* Legacy drivers have small queues. Never try to fill them for seconds. */
+    usize queued = kernel_api_audio_buffered_frames();
+    return queued < 2048U ? 2048U - queued : 0U;
+}
+
+int kernel_api_audio_drain(void) {
+    int index = active_index();
+    if (index < 0) return -1;
+    if (!g_drivers[index].drain) return 0;
+    return g_drivers[index].drain();
+}

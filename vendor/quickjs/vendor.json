@@ -1,0 +1,10 @@
+{
+  "license_directory": "licenses",
+  "folder": "quickjs",
+  "repo": "https://github.com/bellard/quickjs.git",
+  "version": "2026-06-04",
+  "source": "https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz",
+  "archive_sha256": "b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a",
+  "license": "MIT",
+  "integration": "Embedded engine without quickjs-libc or host system calls. __SDOS__ disables OS-thread-dependent Atomics; stack checks remain enabled."
+}

@@ -1,0 +1,9 @@
+{
+  "folder": "bearssl",
+  "repo": "https://www.bearssl.org/git/BearSSL",
+  "version": "0.6 source snapshot",
+  "source": "src and inc",
+  "license": "MIT",
+  "license_directory": "licenses",
+  "integration": "Built once into the SDOS BEARSSL.LIB vendor cache and used by HTTP.LIB for TLS."
+}

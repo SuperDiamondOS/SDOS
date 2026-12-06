@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "vendors": [
+    {
+      "folder": "helix-aac",
+      "path": "vendor/helix-aac",
+      "role": "AAC-LC fixed-point decoder"
+    }
+  ]
+}

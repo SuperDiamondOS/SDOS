@@ -1,0 +1,23 @@
+RTS5129.LIB: native Realtek USB SD reader driver for SDOS
+
+License: GPL-2.0-only. See GPL-2.0.txt in this directory.
+
+Protocol sequences and register definitions are derived from Linux v6.12:
+https://github.com/torvalds/linux/tree/v6.12
+  drivers/misc/cardreader/rtsx_usb.c
+  drivers/mmc/host/rtsx_usb_sdmmc.c
+  include/linux/rtsx_usb.h
+
+Copyright(c) 2009-2013 Realtek Semiconductor Corp. All rights reserved.
+Author: Roger Tseng <rogerable@realtek.com>
+
+SDOS adaptations implement the UsbDeviceHost transport, bounded polled
+single-sector PIO, SD/SDHC card initialization and capacity checks, and
+the SDOS loadable DiskDriver ABI. The adapted source is in the same
+RTS5129.LIB source directory. Retain the source and license notices when
+distributing this module; a compiled binary alone is not its source.
+
+The protocol reference files under research/rtsx-linux-v6.12 are not linked
+into this module. The local adapted code and this license directory are
+self-contained, so vendorcfg.json records them as embedded_sources, not
+as a nonexistent external vendor build dependency.

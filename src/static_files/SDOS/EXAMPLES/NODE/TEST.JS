@@ -1,0 +1,54 @@
+const assert = require('assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { EventEmitter } = require('events');
+assert.strictEqual(1 + 2, 3);
+assert.strictEqual(1234567890123456789n * 10n, 12345678901234567890n);
+class Base { value() { return 7; } }
+class Child extends Base { value() { return super.value() * 6; } }
+assert.strictEqual(new Child().value(), 42);
+assert.strictEqual(Math.sqrt(2) * Math.sqrt(2) > 1.999999999, true);
+assert(Math.abs(Math.sin(Math.PI / 6) - 0.5) < 1e-14);
+assert(Math.abs(Math.log(Math.E) - 1) < 1e-14);
+assert.strictEqual(JSON.parse('{"ok":true}').ok, true);
+assert.strictEqual(/a(b+)c/.exec('abbc')[1], 'bb');
+assert(new Date().getUTCFullYear() >= 2026);
+assert.strictEqual(require.main, module);
+assert.strictEqual(path.resolve('/a/b', '../c'), '/a/c');
+assert.strictEqual(path.join('/', '..', 'abc'), '/abc');
+assert.strictEqual(path.basename('/a/b.js', '.js'), 'b');
+assert.throws(() => Buffer.from('text', 'made-up-encoding'), /not implemented/);
+const bytes = Buffer.from('Hello \u00e9');
+assert.strictEqual(bytes.toString(), 'Hello \u00e9');
+assert.strictEqual(bytes.toString('hex'), '48656c6c6f20c3a9');
+assert.strictEqual(Buffer.from('00ff7f', 'hex')[1], 255);
+assert.strictEqual(Buffer.concat([Buffer.from('a'), Buffer.from('b')]).toString(), 'ab');
+const view = bytes.slice(0, 2); view[0] = 74; assert.strictEqual(bytes[0], 74);
+let emitted = 0; const emitter = new EventEmitter();
+emitter.once('value', n => emitted += n); emitter.emit('value', 9); emitter.emit('value', 9);
+assert.strictEqual(emitted, 9);
+assert.throws(() => emitter.emit('error', new Error('sample')), /sample/);
+assert.throws(() => require('node:child_process'), /not implemented/);
+assert.throws(() => require('./missing-file'), /Cannot find/);
+assert.strictEqual(require('./VALUE'), require('./VALUE.js'));
+assert.strictEqual(require('./VALUE').answer, 42);
+assert.strictEqual(require('./DATA.json').hello, 'SDOS');
+assert.strictEqual(require('./CYCLEA').other, 'B');
+assert.strictEqual(require('./PKG').answer, 42);
+const folder = '/NODETEST';
+fs.mkdirSync(folder, { recursive: true });
+fs.writeFileSync(folder + '/bytes.bin', Buffer.from([0, 255, 7, 0, 128]));
+assert.strictEqual(fs.readFileSync(folder + '/bytes.bin').toString('hex'), '00ff070080');
+fs.appendFileSync(folder + '/bytes.bin', Buffer.from([99]));
+assert.strictEqual(fs.statSync(folder + '/bytes.bin').size, 6);
+fs.renameSync(folder + '/bytes.bin', folder + '/renamed.bin');
+assert(fs.readdirSync(folder).some(n => n.toLowerCase() === 'renamed.bin'));
+fs.unlinkSync(folder + '/renamed.bin'); fs.rmdirSync(folder);
+assert(!fs.existsSync(folder));
+let order = '', timerCount = 0;
+Promise.resolve().then(() => order += 'P');
+const timer = setInterval(() => {
+    timerCount++;
+    if (timerCount === 2) { clearInterval(timer); assert.strictEqual(order, 'PT'); console.log('NODE TEST PASS'); }
+}, 20);
+setTimeout(async () => { assert.strictEqual(await Promise.resolve(42), 42); order += 'T'; }, 1);

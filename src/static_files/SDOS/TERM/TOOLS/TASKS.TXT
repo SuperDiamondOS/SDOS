@@ -1,0 +1,46 @@
+HTOP, TASKCLI and TASKMGR
+=======================
+HTOP                Live CPU/memory monitor, refreshed every 1000 ms.
+HTOP 500            Refresh every 500 ms (accepted range: 100..10000).
+                    Q/Esc quits, R resets memory baseline/peak, arrows scroll.
+                    Run in a GUI terminal to watch other apps in the background.
+TASKCLI ps          One-second process CPU sample and memory reservations.
+TASKCLI info PID    Arguments, exact memory byte counts, lifetime CPU ticks.
+TASKCLI usage       System heap statistics plus a one-second process sample.
+TASKCLI term PID    Terminate a process and descendants. Unsaved data is lost.
+TASKCLI help        Command summary. 'kill' is an alias for 'term'.
+
+TASKMGR opens a managed GUI window, even when launched from the text terminal.
+The GUI launcher also has a Task Manager button (T).
+Select a row with the mouse or Up/Down. T or End task asks for confirmation;
+Y/Yes confirms, N/Cancel/Esc cancels. R refreshes. Q or the window X closes.
+The list and memory summary refresh every second. Arrow buttons scroll rows.
+
+TASKMGR can terminate itself. Tree termination stops children before parents.
+Busy tasks receive a pending termination request and unwind kernel operations
+before cleanup. Termination is not allowed to interrupt unsafe kernel I/O.
+The active window manager is protected; use TEXT to close the GUI session.
+
+Heap used/free describes the shared dynamic allocator, NOT all physical RAM.
+It excludes kernel/static/firmware reservations and separately mapped memory.
+CPU% is the change in a task's CPU ticks divided by elapsed scheduler ticks,
+not its lifetime average. The scheduler samples at 100 Hz on one CPU and
+charges kernel calls to the executing task. Interrupt-disabled time may be
+undersampled. First/new/invalid samples show -- rather than a fake zero.
+The bootstrap/kernel task 0 is not listed, so process percentages need not
+sum to 100. This is tick sampling, not cycle-accurate CPU time.
+
+HEAP is live public-memory-API allocation capacity, including alignment but
+excluding allocator metadata, library images and kernel/shared allocations.
+STACK and IMAGE are reserved backing capacity, not measured stack use or RSS.
+i686 reserves a fixed 256 KiB image slot; x86_64/arm32 report loader backing.
+These columns do not claim total physical memory, virtual size, or RSS.
+Process exit/termination reclaims allocations tagged with that process PID.
+Kernel-owned buffers are not automatically reclaimed with a process. A rising
+system heap with stable OWN totals can therefore still indicate a kernel leak.
+HTOP's delta/peak track heap usage since launch or R, not total bytes allocated.
+Watch both free heap and largest free block when investigating fragmentation.
+The new tools require a kernel with proc_usage. Existing API offsets and the
+ProcessInfo/SystemUsage layouts remain compatible for older applications.
+READY means eligible to run; RUNNING is the task executing the API query.
+Process lists are live and may change while the utility is reading them.

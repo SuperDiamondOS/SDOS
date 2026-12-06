@@ -1,0 +1,132 @@
+#include "platform64.h"
+#include "fat32.h"
+#include "kernel_api.h"
+#include <elf.h>
+#include <string.h>
+#define LIMIT (4UL*1024*1024)
+static int fits(u64 at,u64 n,u64 size){return at<=size && n<=size-at;}
+static int exports_valid(const struct Image64* image) {
+    if(image->size<40 || memcmp(image->base,"KLIB",4) || *(u16*)(image->base+4)!=2)return 0;
+    unsigned count=*(u16*)(image->base+6);u64 table=8UL+count*32UL;
+    if(!count || table>image->size)return 0;
+    for(unsigned i=0;i<count;i++) {
+        const u8* e=image->base+8+i*32;u32 offset=*(const u32*)(e+4);unsigned n=0;
+        while(n<24 && e[8+n])n++;
+        if(!n || n==24 || offset<table || offset>=image->size)return 0;
+    }
+    return 1;
+}
+int image_from_memory64(const void* data,usize length,struct Image64* out,int library) {
+    memset(out,0,sizeof(*out));
+    if(!data || length<sizeof(Elf64_Ehdr) || length>LIMIT)return -1;
+    const u8* file=data;
+    const Elf64_Ehdr* h=(const Elf64_Ehdr*)file;
+    if(memcmp(h->e_ident,ELFMAG,4) || h->e_ident[EI_CLASS]!=ELFCLASS64 || h->e_ident[EI_DATA]!=ELFDATA2LSB ||
+       h->e_machine!=EM_X86_64 || h->e_type!=ET_EXEC || h->e_shentsize!=sizeof(Elf64_Shdr) ||
+       !h->e_shnum || h->e_shnum>1024 || !fits(h->e_shoff,(u64)h->e_shnum*sizeof(Elf64_Shdr),length))goto invalid;
+    const Elf64_Shdr* sections=(const Elf64_Shdr*)(file+h->e_shoff);usize size=0,alignment=4096;
+    for(unsigned i=0;i<h->e_shnum;i++) {
+        const Elf64_Shdr* s=&sections[i];if(!(s->sh_flags&SHF_ALLOC))continue;
+        if((s->sh_flags&SHF_TLS) || !fits(s->sh_addr,s->sh_size,LIMIT) || s->sh_addralign>65536 ||
+            (s->sh_addralign && (s->sh_addralign&(s->sh_addralign-1))) ||
+            (s->sh_type!=SHT_NOBITS && !fits(s->sh_offset,s->sh_size,length)))goto invalid;
+        if(s->sh_addr+s->sh_size>size)size=s->sh_addr+s->sh_size;
+        if(s->sh_addralign>alignment)alignment=s->sh_addralign;
+    }
+    if(!size || h->e_entry>=size)goto invalid;
+    out->allocation=alloc64(size+alignment-1);if(!out->allocation)goto invalid;
+    out->base=(u8*)(((usize)out->allocation+alignment-1)&~(alignment-1));out->size=size;
+    memset(out->base,0,size);
+    for(unsigned i=0;i<h->e_shnum;i++) {
+        const Elf64_Shdr* s=&sections[i];
+        if((s->sh_flags&SHF_ALLOC) && s->sh_type!=SHT_NOBITS)memcpy(out->base+s->sh_addr,file+s->sh_offset,s->sh_size);
+    }
+    for(unsigned i=0;i<h->e_shnum;i++) {
+        const Elf64_Shdr* r=&sections[i];
+        if(r->sh_type!=SHT_RELA)continue;
+        if(r->sh_info>=h->e_shnum || r->sh_link>=h->e_shnum)goto invalid;
+        const Elf64_Shdr* target=&sections[r->sh_info];if(!(target->sh_flags&SHF_ALLOC))continue;
+        const Elf64_Shdr* syms=&sections[r->sh_link];
+        if(r->sh_entsize!=sizeof(Elf64_Rela) || r->sh_size%sizeof(Elf64_Rela) || !fits(r->sh_offset,r->sh_size,length) ||
+           syms->sh_entsize!=sizeof(Elf64_Sym) || !fits(syms->sh_offset,syms->sh_size,length))goto invalid;
+        const Elf64_Rela* entries=(const Elf64_Rela*)(file+r->sh_offset);
+        const Elf64_Sym* symbols=(const Elf64_Sym*)(file+syms->sh_offset);
+        for(usize j=0;j<r->sh_size/sizeof(*entries);j++) {
+            unsigned type=ELF64_R_TYPE(entries[j].r_info);u64 index=ELF64_R_SYM(entries[j].r_info),at=entries[j].r_offset;
+            if(type==R_X86_64_NONE)continue;
+            unsigned width=type==R_X86_64_64?8:4;
+            if(index>=syms->sh_size/sizeof(*symbols) || !fits(at,width,size) || at<target->sh_addr || !fits(at-target->sh_addr,width,target->sh_size))goto invalid;
+            unsigned section=symbols[index].st_shndx;
+            if(section==SHN_UNDEF || (section>=h->e_shnum && section!=SHN_ABS))goto invalid;
+            if(type==R_X86_64_64) {if(section!=SHN_ABS)*(u64*)(out->base+at)+=(usize)out->base;}
+            else if(type==R_X86_64_32 || type==R_X86_64_32S) {
+                if(section!=SHN_ABS) {
+                    u64 value=*(u32*)(out->base+at)+(usize)out->base;
+                    if(value>(type==R_X86_64_32S?0x7fffffffUL:0xffffffffUL))goto invalid;
+                    *(u32*)(out->base+at)=(u32)value;
+                }
+            } else if(type==R_X86_64_PC32 || type==R_X86_64_PLT32) {
+                if(section==SHN_ABS) {
+                    long value=(int)*(u32*)(out->base+at)-(long)(usize)out->base;
+                    if(value<-2147483648L || value>2147483647L)goto invalid;
+                    *(u32*)(out->base+at)=(u32)value;
+                }
+            } else goto invalid;
+        }
+    }
+    out->entry=out->base+h->e_entry;
+    if(library && !exports_valid(out))goto invalid;
+    return 0;
+invalid:
+    free64(out->allocation);memset(out,0,sizeof(*out));return -3;
+}
+int image_load64(const char* path,struct Image64* out,int library) {
+    memset(out,0,sizeof(*out));usize length=0,got=0;
+    if(fat32_get_file_size(path,&length) || length<sizeof(Elf64_Ehdr) || length>LIMIT)return -1;
+    u8* file=alloc64(length);if(!file)return -2;
+    int rc=-3;
+    if(!fat32_read_file(path,file,length,&got) && got==length)
+        rc=image_from_memory64(file,length,out,library);
+    free64(file);return rc;
+}
+void* image_export64(const struct Image64* image,const char* name) {
+    if(!image || !exports_valid(image) || !name)return 0;
+    unsigned count=*(u16*)(image->base+6);
+    for(unsigned i=0;i<count;i++) {
+        const u8* e=image->base+8+i*32;unsigned n=0;
+        while(n<24 && name[n] && name[n]==e[8+n])n++;
+        if(n<24 && !name[n] && !e[8+n])return image->base+*(const u32*)(e+4);
+    }
+    return 0;
+}
+static struct {struct Image64 image;char path[256];unsigned refs,generation;int owner;} libs[64];
+static int equal(const char* a,const char* b){while(*a && *a==*b){a++;b++;}return *a==*b;}
+int kernel_api_lib_open_owned(const char* path,int owner) {
+    if(!fat32_is_file(path))return -1;
+    if(!path)return -1;
+    usize n=0;while(path[n] && n<255)n++;if(!n || n==255)return -1;
+    for(unsigned i=0;i<64;i++)if(libs[i].refs && libs[i].owner==owner && equal(libs[i].path,path)){libs[i].refs++;return (int)(libs[i].generation*128+i+1);}
+    for(unsigned i=0;i<64;i++)if(!libs[i].refs) {
+        int rc=image_load64(path,&libs[i].image,1);if(rc)return rc;
+        memcpy(libs[i].path,path,n+1);libs[i].refs=1;libs[i].owner=owner;libs[i].generation=(libs[i].generation+1)&0xffffff;
+        return (int)(libs[i].generation*128+i+1);
+    }
+    return -4;
+}
+static int slot(int handle){unsigned i=((unsigned)handle&127)-1;return handle>0 && i<64 && libs[i].refs && libs[i].generation==(unsigned)handle/128?(int)i:-1;}
+void* lib_export64(int handle,const char* name) {
+    int i=slot(handle);if(i<0)return 0;u8* base=libs[i].image.base;
+    unsigned count=*(u16*)(base+6);
+    for(unsigned j=0;j<count;j++){u8* e=base+8+j*32;if(equal((char*)e+8,name))return base+*(u32*)(e+4);}return 0;
+}
+int lib_close64(int handle) {int i=slot(handle);if(i<0)return -1;if(!--libs[i].refs){free64(libs[i].image.allocation);memset(&libs[i].image,0,sizeof(libs[i].image));}return 0;}
+int lib_open64(const char* path){return kernel_api_lib_open_owned(path,0);}
+void kernel_api_lib_release_owner(int owner) {
+    if(owner<=0)return;
+    for(unsigned i=0;i<64;i++)if(libs[i].refs && libs[i].owner==owner) {
+        libs[i].refs=0;free64(libs[i].image.allocation);memset(&libs[i].image,0,sizeof(libs[i].image));
+    }
+}
+int kernel_api_lib_open(const char* path){return lib_open64(path);}
+void* kernel_api_lib_get_export(int handle,const char* name){return lib_export64(handle,name);}
+int kernel_api_lib_close(int handle){return lib_close64(handle);}

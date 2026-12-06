@@ -1,0 +1,1 @@
+{"format":1,"vendors":[{"folder":"uacpi","path":"vendor/uacpi","archs":["i686","x86_64"],"role":"ACPI namespace and AML interpreter for battery methods; ARM uses the native stub without uACPI"}]}

@@ -1,0 +1,71 @@
+SDPython: Pygame-Compatible Software Graphics
+===========================================
+Run: PYTHON /SDOS/EXAMPLES/PYTHON/PGDEMO.PY
+Held-key test: PYTHON /SDOS/EXAMPLES/PYTHON/KEYTEST.PY
+Move the paddle with the mouse or arrows. Space pauses. Q or window X exits.
+
+This is a native SDOS subset, not the full pygame/SDL package. No installation
+or external Python modules are needed: import pygame. The existing SDOS mouse
+driver and red-outline cursor are reused, without modifying the driver.
+
+Supported API:
+  pygame.init(), quit(), get_init(), Surface((w,h)), Rect(x,y,w,h)
+  display.set_mode((w,h)), set_caption(text), get_surface(), quit()
+  display.flip(), update(), update(rect), update(None)
+  Surface.fill(color, rect=None), blit(source, dest, area=None)
+  Surface.get_size/get_width/get_height, get_rect(center=(x,y), ...)
+  Surface.get_at/set_at, copy(), convert(), set_colorkey(color/None)
+  draw.rect(surface,color,rect,width=0), line(surface,color,start,end,width=1)
+  draw.circle(surface,color,center,radius,width=0)
+  Rect attributes: x,y,w,h,left,top,right,bottom,width,height,center,centerx,
+    centery,topleft,size. Attribute assignment, copy, move/move_ip,
+    colliderect, collidepoint, clamp_ip. Negative Rect sizes are rejected.
+  event.get/poll/pump/post; event.Event(type,key=...,pos=...,button=...)
+  QUIT, KEYDOWN, KEYUP, MOUSEMOTION, MOUSEBUTTONDOWN, MOUSEBUTTONUP
+  Event.type/key/pos/rel/button/buttons as applicable
+  Keyboard Event.scancode/mod/repeat/unicode
+  key.get_pressed()[K_LEFT] (immutable snapshot), key.get_mods()
+  Held keys are independent of queue capacity; repeats are disabled by default.
+  Two keys can be held and released independently. Arrow keys use SDL2 keycodes.
+  mouse.get_pos(), get_pressed(), set_visible(bool)
+  K_a..K_z, K_LEFT/RIGHT/UP/DOWN, K_SPACE, K_RETURN, K_ESCAPE, K_BACKSPACE, K_TAB
+  time.Clock().tick(framerate=0), get_time(), get_fps()
+  time.get_ticks(), wait(ms), delay(ms)
+  font.Font(None,size), font.SysFont(name,size), font.init()
+  Font.render(text,antialias,color,background=None) returns a Surface.
+  isinstance/type for Surface, Rect, Clock, Font and Event.
+
+Drawing/presentation:
+  All drawing changes an off-screen surface. flip() commits the completed
+  frame. update(rect) commits only that area; update(None) commits nothing.
+  The SDOS dirty-frame presenter handles display output with no blank frame.
+  One movable window with X. FULLSCREEN is the only supported display flag.
+  Logical surface dimensions are fitted to the configured SDOS GUI display;
+  set_mode does not program a new hardware resolution. Prefer 480x320 or less.
+  Colors are RGB tuples, opaque RGBA, or packed RGB integers, quantized to the
+  SDOS 256-color palette. get_at returns the quantized RGBA tuple.
+  Fonts are the built-in ASCII 8x8 font at integer scales, not TrueType.
+  SysFont falls back to that font; antialias is accepted but not applied.
+
+Limits:
+  No mixer/audio, image loading, transforms, sprites/groups, alpha blending,
+  OpenGL display contexts, joystick, resize events or arbitrary event fields.
+  GPU OPENGL 2D/3D are separate native software demos, not pygame GL contexts.
+  In a pygame window Escape is a normal KEYDOWN/KEYUP, not KeyboardInterrupt.
+  Text input uses the US keyboard layout; unicode currently carries ASCII.
+  Posted synthetic events do not change the physical held-key snapshot.
+  Raw keyboard capture is released on quit, script errors and process return.
+  There is no set_repeat API yet. Event queues are bounded; held state remains
+  authoritative even if old queued transitions are dropped during a stall.
+  Timing uses an RTC-calibrated CPU counter. The first two RTC edges are
+  coarse; then timing is millisecond-granular. tick(60) is a cap, not a promise
+  of 60 FPS. Call event.get() and flip() regularly to keep input/display fresh.
+  Single-threaded: blocking file/network calls still block your game loop.
+  Up to 2048x2048 per surface and 32 MiB total pixel storage per run. Pixel
+  buffers are released on script exit; display buffers also on quit/recreate.
+  Python objects still use the interpreter's 8 MiB arena without GC. Cache
+  surfaces/fonts/labels outside the loop; long allocation-heavy runs can hit
+  MemoryError. Unlimited-duration games require future garbage collection.
+  update accepts one rectangle, not a list. Rect is not iterable/indexable.
+  SDPython syntax limits still apply: no tuple unpacking, hex literals, import *.
+  Text printed in graphics mode is deferred until close (up to 8 KiB).

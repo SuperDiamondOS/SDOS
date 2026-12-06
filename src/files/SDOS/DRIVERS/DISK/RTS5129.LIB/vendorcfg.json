@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "vendors": [],
+  "embedded_sources": [
+    {
+      "folder": "linux-rtsx",
+      "repo": "https://github.com/torvalds/linux.git",
+      "version": "v6.12",
+      "source": [
+        "drivers/misc/cardreader/rtsx_usb.c",
+        "drivers/mmc/host/rtsx_usb_sdmmc.c",
+        "include/linux/rtsx_usb.h"
+      ],
+      "role": "GPL-derived register definitions and device initialization/PIO protocol, adapted locally; no external vendor object dependency",
+      "license": "GPL-2.0-only",
+      "license_directory": "licenses"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "vendors": [{
+    "folder": "libwebp",
+    "path": "vendor/libwebp",
+    "role": "Portable lossy VP8 and lossless VP8L still-image decoder"
+  }]
+}

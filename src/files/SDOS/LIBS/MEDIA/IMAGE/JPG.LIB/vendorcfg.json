@@ -1,0 +1,4 @@
+{
+  "format": 1,
+  "vendors": [{"folder": "stb", "path": "vendor/stb", "role": "Baseline and progressive JPEG entropy/IDCT decoder"}]
+}

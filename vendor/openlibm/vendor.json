@@ -1,0 +1,10 @@
+{
+  "license_directory": "licenses",
+  "folder": "openlibm",
+  "repo": "https://github.com/JuliaMath/openlibm.git",
+  "version": "v0.8.7",
+  "source": "https://github.com/JuliaMath/openlibm/archive/refs/tags/v0.8.7.tar.gz",
+  "archive_sha256": "e328a1d59b94748b111e022bca6a9d2fc0481fb57d23c87d90f394b559d4f062",
+  "license": "BSD/ISC and per-file permissive licenses; see LICENSE.md",
+  "integration": "Freestanding double-precision math subset for the SDOS JavaScript runtime. No host libc or system calls."
+}

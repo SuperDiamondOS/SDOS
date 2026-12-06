@@ -1,0 +1,19 @@
+%ifndef SDOS_BITS
+%define SDOS_BITS 32
+%endif
+[BITS SDOS_BITS]
+section .text
+global _start
+extern battery_api, battery_read
+db 'KLIB'
+dw 2,2
+dw 1,0
+dd battery_api-$$
+db 'battery_api',0
+times 24-12 db 0
+dw 2,0
+dd battery_read-$$
+db 'battery_read',0
+times 24-13 db 0
+_start: jmp battery_api
+section .note.GNU-stack noalloc noexec nowrite progbits

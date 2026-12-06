@@ -1,0 +1,54 @@
+MULTIPLE DISPLAYS
+
+GUIEDIT LIST
+GUIEDIT DEBUG
+GUIEDIT REFRESH
+GUIEDIT ENABLE 1
+GUIEDIT MOVE 1 640 0
+GUIEDIT MODE 1 800 600
+GUIEDIT MODES 1
+GUIEDIT RIGHT 1 0
+GUIEDIT BELOW 1 0
+GUIEDIT MIRROR 1 0
+GUIEDIT EXTEND 1
+GUIEDIT DISABLE 1
+GUIEDIT RESET
+GUIEDIT SAVE
+GUIEDIT LOAD
+
+Display IDs are shown by LIST. MODE/RESOLUTION sets one output's physical mode.
+MOVE/POSITION sets its desktop coordinates. LEFT/RIGHT/ABOVE/BELOW align edges.
+These commands work in a GUI terminal too: WM applies the complete layout live.
+MIRROR clones a source at the destination's resolution; EXTEND restores separate
+desktop space. The pointer follows the layout and cannot get lost in gaps.
+SAVE writes /SDOS/CONFIG/DISPLAYS.CFG; saved layouts load once per boot, without
+overwriting later GUIEDIT changes. RESET enables only the primary for recovery.
+
+GUI starts WM.BIN and DESKTOP.BIN. The desktop has fixed application icons and
+a taskbar for switching windows. WM keeps running when individual apps close.
+Drag either bottom window corner to resize; legacy apps are scaled with their
+input coordinates transformed, not given invalidated or resized memory buffers.
+SETTINGS includes per-monitor resolution, layout dragging, enable/disable and
+mirror controls. Test / Apply starts a 15-second keep/revert countdown. Keep
+and save persists the tested layout. Fixed firmware modes cannot be changed.
+TEXT shuts down the whole GUI session, including from inside a GUI terminal,
+and returns to the primary text console even if that GUI output was disabled.
+
+Primary output uses the selected DISPADAP. DISPADAP/GPUDISP.LIB aggregates
+connectors from GPU drivers in /SDOS/DRIVERS/GPU/. QEMUDISP.LIB supplies
+secondary-vga outputs. INTEL.LIB supplies the Lenovo G510 8086:0416 / 17aa:3801
+DDI-B HDMI connector; it leaves the DDI-A internal panel alone. Other GPUs must
+implement the connector API before their HDMI/DP ports can be used.
+
+G510: start at 640x480. Supported EDID timings extend to 1920x1080 at 60 Hz.
+GUI polls plug/unplug, restores off-screen windows and keeps app buffers valid.
+If HDMI fails, use TEXT and GUIEDIT DEBUG for the driver status. Status 4 means
+the firmware already owns a required port/pipe/PLL; try booting unplugged, then
+attach HDMI. RESET keeps the internal primary available. HDMI audio and DP
+are not implemented by the current Intel connector backend.
+
+QEMU test: set MONITORS=2 for qemu.bat or MONITORS=2 ./qemu.sh on x86.
+Alternatively add -device secondary-vga to an existing QEMU invocation.
+The graphical QEMU front end must also expose the additional display console.
+The default primary size is unchanged; additional outputs start at 640x480.
+The desktop is limited to 8192x4320 pixels to bound compositor allocations.

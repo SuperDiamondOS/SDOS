@@ -1,0 +1,14 @@
+{
+  "name": "radeon-firmware",
+  "repository": "https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware",
+  "version": "20251011",
+  "source": "radeon/HAINAN_{pfp,me,ce}.bin",
+  "license": "LICENSE.radeon: AMD binary firmware redistribution permission",
+  "license_directory": "licenses",
+  "sha256": {
+    "HAINAN_pfp.bin": "4fc019dd1bfe960a829cc1fedef208a2195e79ddf41e1f1ad1e3b101e3ee3124",
+    "HAINAN_me.bin": "8c44b593db351bb0cccb4b79ae4fac5f9a5a509321e5f356bcd4113e8c580ff2",
+    "HAINAN_ce.bin": "ff33893f2264ba1bfc070695f9460a533a76f05c34384010718d83f6f564b1d6"
+  },
+  "usage": "Unmodified big-endian Hainan PFP/ME/CE command-processor microcode embedded in RADEON.LIB. This firmware is not reverse engineered or disassembled."
+}
