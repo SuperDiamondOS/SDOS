@@ -61,7 +61,14 @@ static int dns_begin(const char* host) {
     memory_copy(available->canonical,name,string_length(name)+1);
     available->alias_ttl=300;available->edns=1;
     memory_copy(available->server,g_net.dns,4);memory_copy(available->local,g_net.ip,4);
-    available->id=(u16)(0x2200U+dns_generation);available->port=(u16)(40000U+(dns_generation&4095U));
+    /* Random ID and source port (40000-44095, private to DNS), unique among
+       pending queries, so off-path replies must guess about 28 bits. */
+    for(unsigned tries=0;;tries++) {
+        u32 r=net_random32();u16 port=(u16)(40000U+(r&4095U));int busy=0;
+        for(unsigned i=0;i<DNS_QUERIES;i++)
+            if(&dns_queries[i]!=available&&dns_queries[i].state==DNS_PENDING&&dns_queries[i].port==port)busy=1;
+        if(!busy||tries>=64){available->id=(u16)(r>>16);available->port=port;break;}
+    }
     available->started=available->used=now;return available->token;
 }
 static int dns_poll(int token,u8 address[4]) {

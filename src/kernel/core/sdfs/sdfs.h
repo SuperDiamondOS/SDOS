@@ -77,9 +77,16 @@ int sdfs_sync(struct Sdfs *);
 /* Software mutation barrier only. Clearing restores original mount policy;
    it never overrides physical read-only media or a faulted engine. No I/O. */
 int sdfs_set_read_only(struct Sdfs *,int enabled);
+/* Clear a fault left by a failed commit/flush: replay the journal and recount
+   free space exactly as mount does. OK if not faulted; on any failure the
+   engine stays faulted (every call keeps returning IO) and may be retried. */
+int sdfs_recover(struct Sdfs *);
 int sdfs_info(struct Sdfs *, struct SdfsInfo *);
 int sdfs_stat(struct Sdfs *, const char *path, struct SdfsStat *);
 int sdfs_list(struct Sdfs *, const char *path, sdfs_list_fn, void *);
+/* Like sdfs_list, but resumes after the child whose SdfsStat.id was "after"
+   (0 = from the start). NOT_FOUND if that id is no longer a child of path. */
+int sdfs_list_after(struct Sdfs *, const char *path, sdfs_u64 after, sdfs_list_fn, void *);
 int sdfs_create(struct Sdfs *, const char *path);
 int sdfs_mkdir(struct Sdfs *, const char *path);
 int sdfs_delete(struct Sdfs *, const char *path);
@@ -96,6 +103,9 @@ int sdfs_append(struct Sdfs *, const char *path, const void *, sdfs_size,
 int sdfs_resize(struct Sdfs *, const char *path, sdfs_u64 size);
 int sdfs_getattr(struct Sdfs *, const char *path, const char *name, void *out,
                  sdfs_size capacity, sdfs_u64 *value_size);
+/* getattr for an object id from a listing; NOT_FOUND if the id is stale. */
+int sdfs_getattr_at(struct Sdfs *, sdfs_u64 id, const char *name, void *out,
+                    sdfs_size capacity, sdfs_u64 *value_size);
 int sdfs_setattr(struct Sdfs *, const char *path, const char *name,
                  const void *value, sdfs_size length);
 int sdfs_delattr(struct Sdfs *, const char *path, const char *name);

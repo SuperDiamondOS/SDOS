@@ -31,7 +31,8 @@ static int resource_request_headers(const u8* bytes,usize size) {
         usize length=at-begin;
         const char* name=(const char*)bytes+begin;
         for(usize i=0;i<sizeof(forbidden)/sizeof(*forbidden);i++)if(resource_name(name,length,forbidden[i]))return 0;
-        if((length>=6&&resource_name(name,6,"proxy-"))||(length>=4&&resource_name(name,4,"sec-")))return 0;
+        if((length>=6&&resource_name(name,6,"proxy-"))||(length>=4&&resource_name(name,4,"sec-"))||
+           (length>=7&&resource_name(name,7,"x-sdos-")))return 0; /* x-sdos-*: private client control */
         at++;
         while(at<size&&bytes[at]!='\r') {
             u8 c=bytes[at++];if((c<32&&c!='\t')||c>=127)return 0;

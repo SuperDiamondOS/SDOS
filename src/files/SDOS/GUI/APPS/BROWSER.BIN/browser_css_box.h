@@ -21,6 +21,9 @@ struct CssBox {
     const struct BrowserDomNode* node;
     struct BrowserStyle style;
     int x,y,w,h,parent,first_line,end_line;
+    /* Inline-level boxes are sized to their text run once lines are final:
+       kind 1 = text run (with nbsp padding cells), 2 = native form field. */
+    int inline_kind,inline_line,inline_col,inline_end_line,inline_end_col,field;
     unsigned short* cache;
     int cache_w,cache_h,cache_radius,cache_border,cache_opaque;
     unsigned cache_color;
@@ -58,6 +61,9 @@ static int css_animation_started,css_has_animation;
 static void browser_css_paint_layer(struct GuiCanvas*,int,int,int,int,int);
 static void css_extra_clear(void);
 static void browser_css_finish_layout(void);
+static void browser_css_inline_fixup(void);
+static void browser_css_flow_shift_js(const struct BrowserDomNode*,int,int);
+static int browser_css_flow_overlay(void);
 static int css_container_node(const struct BrowserDomNode*,const struct BrowserStyle*);
 static int browser_css_size_field(const struct BrowserDomNode*,usize,int,int);
 static const struct BrowserStyle* browser_css_field_geometry(const struct BrowserField*,int,int,int*,int*,int*,int*);
@@ -120,33 +126,89 @@ static int css_number(const char** input) {
     *input=p;return sign*(n*1000+f*1000/div);
 }
 #include "browser_css_layout.h"
+#ifdef SDOS_BROWSER_SVC
+static int css_named_color(const char* name,unsigned* rgb); /* browser_svc_client.h */
+#else
+#include "browser_css_colors.h"
+#define css_named_color css_named_color_lookup
+#endif
+/* Function arguments in either legacy comma or CSS4 space/slash syntax.
+   Values are css_number fixed point (1/1000); angles become milli-degrees. */
+static int css_color_args(const char** input,int values[4],int percent[4]) {
+    const char* p=*input;int n=0;
+    for(;;){
+        while(html_space(*p)||*p==','||*p=='/')p++;
+        if(*p==')'||!*p||n==4)break;
+        const char* start=p;
+        if(ci_starts(p,"none")){values[n]=0;percent[n++]=0;p+=4;continue;}
+        int v=css_number(&p);if(p==start)return -1;
+        int pc=0;
+        if(*p=='%'){pc=1;p++;}
+        else if(ci_starts(p,"deg"))p+=3;
+        else if(ci_starts(p,"turn")){v=gui_max_int(-1000000,gui_min_int(1000000,v))*360;p+=4;}
+        else if(ci_starts(p,"grad")){v=v/400*360;p+=4;}
+        else if(ci_starts(p,"rad")){v=gui_max_int(-1000000,gui_min_int(1000000,v))*57;p+=3;}
+        values[n]=v;percent[n++]=pc;
+    }
+    while(html_space(*p))p++;
+    if(*p!=')')return -1;
+    *input=p+1;return n;
+}
+static int css_color_byte(int value,int percent) {
+    int v=percent?css_muldiv(value,255,100000):(value+500)/1000;
+    return gui_max_int(0,gui_min_int(255,v));
+}
+static int css_alpha_byte(int value,int percent) {
+    int v=percent?css_muldiv(value,255,100000):css_muldiv(value,255,1000);
+    return gui_max_int(0,gui_min_int(255,v));
+}
+static unsigned css_hsl(int hue,int saturation,int lightness) {
+    /* hue in milli-degrees; saturation/lightness in permille. */
+    hue%=360000;if(hue<0)hue+=360000;
+    saturation=gui_max_int(0,gui_min_int(1000,saturation));lightness=gui_max_int(0,gui_min_int(1000,lightness));
+    int chroma=(1000-gui_abs_int(2*lightness-1000))*saturation/1000;
+    int sector=hue/60;                      /* 0..5999, thousandths of a sector */
+    int x=chroma*(1000-gui_abs_int(sector%2000-1000))/1000;
+    int r=0,g=0,b=0;
+    switch(sector/1000){
+        case 0:r=chroma;g=x;break; case 1:r=x;g=chroma;break; case 2:g=chroma;b=x;break;
+        case 3:g=x;b=chroma;break; case 4:r=x;b=chroma;break; default:r=chroma;b=x;break;
+    }
+    int m=lightness-chroma/2;
+    r=((r+m)*255+500)/1000;g=((g+m)*255+500)/1000;b=((b+m)*255+500)/1000;
+    r=gui_max_int(0,gui_min_int(255,r));g=gui_max_int(0,gui_min_int(255,g));b=gui_max_int(0,gui_min_int(255,b));
+    return (unsigned)r<<16|(unsigned)g<<8|(unsigned)b;
+}
 static unsigned css_rgba(const char** input,int* valid) {
     const char* p=*input;while(html_space(*p))p++;
     int r=0,g=0,b=0,a=255;*valid=1;
+    if(ci_starts(p,"light-dark(")){
+        /* SDOS pages are light: use the first colour, skip the dark one. */
+        p+=11;unsigned light=css_rgba(&p,valid);int depth=1;
+        while(*p&&depth){if(*p=='(')depth++;else if(*p==')')depth--;p++;}
+        *input=p;return light;
+    }
     if(*p=='#'){
         p++;int n=0;while(n<8&&hex_digit(p[n])>=0)n++;
         if(n==3||n==4){r=hex_digit(p[0])*17;g=hex_digit(p[1])*17;b=hex_digit(p[2])*17;if(n==4)a=hex_digit(p[3])*17;}
         else if(n==6||n==8){r=hex_digit(p[0])*16+hex_digit(p[1]);g=hex_digit(p[2])*16+hex_digit(p[3]);b=hex_digit(p[4])*16+hex_digit(p[5]);if(n==8)a=hex_digit(p[6])*16+hex_digit(p[7]);}
         else *valid=0;p+=n;
-    }else if(ci_starts(p,"rgb(")||ci_starts(p,"rgba(")){
-        int alpha=ci_starts(p,"rgba(");p+=alpha?5:4;int channels[4]={0,0,0,255};
-        for(int i=0;i<(alpha?4:3);i++){
-            int v=css_number(&p);if(*p=='%'){v=v*255/100000;p++;}else v=i==3?v*255/1000:v/1000;
-            channels[i]=gui_max_int(0,gui_min_int(255,v));while(html_space(*p))p++;
-            if(i<(alpha?3:2)){if(*p!=','){*valid=0;break;}p++;}
-        }
-        if(*p==')')p++;else *valid=0;r=channels[0];g=channels[1];b=channels[2];a=channels[3];
+    }else if(ci_starts(p,"rgb(")||ci_starts(p,"rgba(")||ci_starts(p,"hsl(")||ci_starts(p,"hsla(")){
+        int hsl=ci_starts(p,"hsl");while(*p!='(')p++;p++;
+        int values[4],percent[4],n=css_color_args(&p,values,percent);
+        if(n<3){*valid=0;while(*p&&*p!=')')p++;if(*p)p++;}
+        else if(hsl){
+            unsigned rgb=css_hsl(values[0],values[1]/100,values[2]/100);
+            r=(int)(rgb>>16);g=(int)(rgb>>8)&255;b=(int)rgb&255;
+        }else{r=css_color_byte(values[0],percent[0]);g=css_color_byte(values[1],percent[1]);b=css_color_byte(values[2],percent[2]);}
+        if(n==4)a=css_alpha_byte(values[3],percent[3]);
     }else{
         char name[24];int n=0;while((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')){if(n<23)name[n++]=*p;p++;}name[n]=0;
-        if(ci_equal(name,"transparent"))a=0;
-        else if(ci_equal(name,"white"))r=g=b=255;
-        else if(ci_equal(name,"black")){}
-        else if(ci_equal(name,"red"))r=255;
-        else if(ci_equal(name,"green"))g=128;
-        else if(ci_equal(name,"blue"))b=255;
-        else if(ci_equal(name,"yellow"))r=g=255;
-        else if(ci_equal(name,"gray")||ci_equal(name,"grey"))r=g=b=128;
-        else *valid=0;
+        *valid=0;
+        if(ci_equal(name,"transparent")){a=0;*valid=1;}
+        else{unsigned rgb;if(css_named_color(name,&rgb)){
+            r=(int)(rgb>>16);g=(int)(rgb>>8)&255;b=(int)rgb&255;*valid=1;
+        }}
     }
     *input=p;return (unsigned)a<<24|(unsigned)r<<16|(unsigned)g<<8|(unsigned)b;
 }
@@ -248,6 +310,7 @@ static int css_record_box(const struct BrowserDomNode* node,const struct Browser
     }
     int index=(int)css_box_count++;struct CssBox* box=&css_boxes[index];
     box->node=node;box->style=*style;box->parent=css_parent;box->x=box->y=box->w=box->h=0;
+    box->inline_kind=0;box->inline_line=box->inline_col=box->inline_end_line=box->inline_end_col=0;box->field=-1;
     if(css_scratch)for(const struct BrowserDomNode* p=node->parent;p;p=p->parent){
         if(p->js_id&&p->js_id<=BROWSER_DOM_MAX_NODES&&css_node_record[p->js_id]){box->parent=(int)css_node_record[p->js_id]-1;break;}
     }
@@ -374,7 +437,7 @@ static int css_raster_box(struct CssBox* box,int w,int h) {
         }
         if((color>>24)!=255)box->cache_opaque=0;
         int is_border=border&&!css_inside_round(x-border,y-border,w-2*border,h-2*border,gui_max_int(0,radius-border));
-        u8 palette=bg.count&&!is_border?css_gradient_palette(color,x,y):rgb_palette((color>>16)&255,(color>>8)&255,color&255);
+        u8 palette=bg.count&&!is_border?css_gradient_palette(color,x,y):css_palette_nearest((color>>16)&255,(color>>8)&255,color&255);
         box->cache[y*w+x]=(unsigned short)((color>>24)<<8|palette);
     }
     return 1;
@@ -387,18 +450,31 @@ static int browser_css_draw_scaled_line(struct GuiCanvas* canvas,const struct Br
     if(!gui_clip_bounds_view(canvas,&clip_x0,&clip_y0,&clip_x1,&clip_y1)||y>=clip_y1||y+8*scale<=clip_y0)return 1;
     if(!canvas->api)return 1;
     usize size=0;const u8* font=canvas->api->font_get_data?canvas->api->font_get_data(FONT_KIND_GUI,&size):0;
+    const struct SdosFontClient* client=canvas->font;
+    int unifont=scale>=2&&client&&client->api&&client->context&&client->api->mask;
     for(usize col=0;col<line->length;col++){
         unsigned cp=(u8)line->text[col]==127?line->codepoints[col]:(u8)line->text[col];
         int left=x+(int)col*8*scale;
         if(left>=clip_x1||left+8*scale+1<=clip_x0)continue;
         int pixels=8*scale;
         if(!line->transparent[col]){
+            /* Cell backgrounds cover the whole 9px row pitch, so runs of
+               coloured text do not show stripes between rows. */
             int x0=gui_max_int(clip_x0,left),y0=gui_max_int(clip_y0,y);
-            int x1=gui_min_int(clip_x1,left+pixels),y1=gui_min_int(clip_y1,y+pixels);
+            int x1=gui_min_int(clip_x1,left+pixels),y1=gui_min_int(clip_y1,y+9*scale);
             if(x1>x0&&y1>y0)gui_fill_rect(canvas,x0,y0,x1-x0,y1-y0,line->background[col]);
         }
+        if(cp==0xA0)continue; /* inline-box padding cell */
         struct SdosFontMask scratch;
-        const struct SdosFontMask* glyph=sdos_font_mask(canvas->font,cp,font,(unsigned)size,(unsigned)pixels,&scratch);
+        const struct SdosFontMask* glyph;
+        if(cp==0x2022||cp==0x25E6||cp==0x25AA){
+            /* List markers: crisp built-in shapes independent of FONT.LIB. */
+            static const u8 marks[3][8]={{0,0,0x18,0x3C,0x3C,0x18,0,0},{0,0,0x18,0x24,0x24,0x18,0,0},{0,0,0x3C,0x3C,0x3C,0x3C,0,0}};
+            const u8* m=marks[cp==0x2022?0:cp==0x25E6?1:2];scratch.size=8;
+            for(unsigned r=0;r<16;r++){unsigned bits=0;if(r<8)for(unsigned b=0;b<8;b++)if(m[r]&(128U>>b))bits|=1U<<b;scratch.rows[r]=bits;}
+            glyph=&scratch;
+        }else if(unifont&&!client->api->mask(client->context,cp,16,&scratch))glyph=&scratch;
+        else glyph=sdos_font_mask(canvas->font,cp,font,(unsigned)size,(unsigned)pixels,&scratch);
         int resolution=(int)glyph->size;
         for(int gy=0;gy<resolution;gy++)for(int gx=0;gx<resolution;gx++){
             if(!(glyph->rows[gy]&(1U<<gx)))continue;

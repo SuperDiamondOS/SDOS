@@ -297,6 +297,42 @@ static void io_failed(u32 id){
     else (void)disk_check_media(id);
 }
 
+/* Transfer retry policy: one attempt plus at most three retries (4 total)
+   for sector reads/writes. Only the final failure reaches io_failed, so media
+   loss/quarantine and filesystem error reporting happen once, after retries.
+   Retries stop early on anything definitive the core can observe: media
+   generation change, removal, quarantine, read-only media or a range that no
+   longer fits (media_range re-validates through the driver's media check).
+   Drivers that retire their transport after an ambiguous transfer (xHCI BOT,
+   RTS5129) report the medium absent/offline here, so no retry is issued.
+   A rewrite of the same caller buffer to the same LBAs is idempotent and
+   finishes before the call returns, so write ordering against later flush
+   barriers is unchanged. Flush is deliberately NOT retried: per ATA/SCSI a
+   failed cache flush may already have dropped the failing cached sectors, and
+   a second flush would then report a durability that does not exist.
+   The disk layer is single-threaded with shared bounce buffers and may run
+   inside task-0 disk callbacks, so the backoff never yields or sleeps; it is
+   a short bounded spin that keeps audio DMA serviced. */
+#define DISK_IO_ATTEMPTS 4U
+static void retry_backoff(u32 retry) {
+    service_audio();
+    for (volatile u32 spin = 0; spin < (retry << 19); spin++) {
+#if defined(__i386__) || defined(__x86_64__)
+        __asm__ volatile ("pause");
+#else
+        __asm__ volatile ("" ::: "memory");
+#endif
+    }
+    service_audio();
+}
+static int retry_allowed(u32 id,u32 generation,u32 lba,u32 count,int write,u32* attempt) {
+    if(++*attempt>=DISK_IO_ATTEMPTS)return 0;
+    if(g_disks[id].quarantined||g_disks[id].media_generation!=generation)return 0;
+    retry_backoff(*attempt);
+    return media_range(id,lba,count,write)&&g_disks[id].media_generation==generation&&
+        !g_disks[id].quarantined;
+}
+
 void disk_set_identity(u32 id,u32 bus,u32 location) {
     if(id>=g_disk_count)return;
     if(g_disks[id].bus!=bus||g_disks[id].location!=location){
@@ -395,10 +431,16 @@ int disk_read_sector(u32 disk_id, u32 lba, void* out_sector) {
         return 0;
     }
     disk = &g_disks[disk_id];
-    if (!disk->present || !disk->read_sector ||
-        !disk->read_sector(disk->context, lba, g_read_bounce)) {
+    if (!disk->present || !disk->read_sector) {
         io_failed(disk_id);
         return 0;
+    }
+    u32 generation = disk->media_generation, attempt = 0;
+    while (!disk->read_sector(disk->context, lba, g_read_bounce)) {
+        if (!retry_allowed(disk_id, generation, lba, 1, 0, &attempt)) {
+            io_failed(disk_id);
+            return 0;
+        }
     }
     memory_copy(out_sector, g_read_bounce, DISK_SECTOR_SIZE);
     service_audio();
@@ -418,9 +460,15 @@ int disk_write_sector(u32 disk_id, u32 lba, const void* in_sector) {
         return 0;
     }
 
-    /* Hardware drivers only receive an identity-mapped, DMA-safe buffer. */
-    memory_copy(g_write_bounce, in_sector, DISK_SECTOR_SIZE);
-    int result=disk->write_sector(disk->context, lba, g_write_bounce) ? 1 : 0;
+    /* Hardware drivers only receive an identity-mapped, DMA-safe buffer.
+       Refill it on every attempt: a failed driver may have touched it. */
+    u32 generation = disk->media_generation, attempt = 0;
+    int result;
+    for (;;) {
+        memory_copy(g_write_bounce, in_sector, DISK_SECTOR_SIZE);
+        result = disk->write_sector(disk->context, lba, g_write_bounce) ? 1 : 0;
+        if (result || !retry_allowed(disk_id, generation, lba, 1, 1, &attempt)) break;
+    }
     if(!result)io_failed(disk_id);
     service_audio();
     return result;
@@ -443,7 +491,9 @@ int disk_read_sectors(u32 id, u32 lba, u32 count, void* out) {
         service_audio();
         if (g_disks[id].read_many) {
             if (!media_range(id,lba,n,0))return 0;
-            if (!g_disks[id].read_many(g_disks[id].context, lba, n, g_bulk_bounce)) {io_failed(id);return 0;}
+            u32 generation = g_disks[id].media_generation, attempt = 0;
+            while (!g_disks[id].read_many(g_disks[id].context, lba, n, g_bulk_bounce))
+                if (!retry_allowed(id, generation, lba, n, 0, &attempt)) {io_failed(id);return 0;}
             memory_copy(p, g_bulk_bounce, n * DISK_SECTOR_SIZE);
         } else {
             for (u32 i=0; i<n; i++) if (!disk_read_sector(id,lba+i,p+i*512U)) return 0;
@@ -462,9 +512,13 @@ int disk_write_sectors(u32 id, u32 lba, u32 count, const void* in) {
         u32 n = count > DISK_BATCH_SECTORS ? DISK_BATCH_SECTORS : count;
         service_audio();
         if (g_disks[id].write_many) {
-            memory_copy(g_bulk_bounce,p,n*DISK_SECTOR_SIZE);
             if (!media_range(id,lba,n,1))return 0;
-            if (!g_disks[id].write_many(g_disks[id].context,lba,n,g_bulk_bounce)) {io_failed(id);return 0;}
+            u32 generation = g_disks[id].media_generation, attempt = 0;
+            for (;;) {
+                memory_copy(g_bulk_bounce,p,n*DISK_SECTOR_SIZE);
+                if (g_disks[id].write_many(g_disks[id].context,lba,n,g_bulk_bounce)) break;
+                if (!retry_allowed(id, generation, lba, n, 1, &attempt)) {io_failed(id);return 0;}
+            }
         } else {
             for (u32 i=0; i<n; i++) if (!disk_write_sector(id,lba+i,p+i*512U)) return 0;
         }

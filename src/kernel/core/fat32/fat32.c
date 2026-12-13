@@ -322,9 +322,18 @@ static void hex32_to_string(u32 value, char out[9]) {
     out[8] = 0;
 }
 
+/* Data clusters are 2..data_clusters+1. Mount caps data_clusters at
+   0x0FFFFFF5, so the bad marker 0x0FFFFFF7 and EOC are never valid. */
+static int cluster_valid(const struct Fat32Mount* mount, u32 cluster) {
+    return cluster >= 2U && cluster - 2U < mount->data_clusters;
+}
+
+/* Callers pass only cluster_valid() clusters; never wraps for those. */
 static u32 cluster_to_lba(const struct Fat32Mount* mount, u32 cluster) {
     return mount->data_start_lba + (cluster - 2U) * (u32)mount->sectors_per_cluster;
 }
+
+static int valid_short_char(char c);
 
 static int pack_component_83(const char* component, char out_name[11]) {
     usize index = 0;
@@ -353,6 +362,10 @@ static int pack_component_83(const char* component, char out_name[11]) {
             continue;
         }
 
+        /* `+ , ; = [ ]` etc. are illegal in short names: use LFN + alias. */
+        if (!valid_short_char(c)) {
+            return 0;
+        }
         c = to_upper(c);
 
         if (!seen_dot) {
@@ -476,6 +489,11 @@ static int should_skip_list_entry(u8 first, u8 attr) {
 }
 
 static u32 read_next_cluster(const struct Fat32Mount* mount, u32 cluster) {
+    /* An out-of-range FAT index is corruption: report it like an I/O error. */
+    if (!cluster_valid(mount, cluster)) {
+        read_errors++;
+        return 0;
+    }
     u32 fat_offset = cluster * 4U;
     u32 sector_lba = mount->fat_start_lba + (fat_offset / 512U);
     u32 sector_offset = fat_offset % 512U;
@@ -488,8 +506,21 @@ static u32 read_next_cluster(const struct Fat32Mount* mount, u32 cluster) {
     return read_u32(data + sector_offset) & 0x0FFFFFFFU;
 }
 
+/* Advance along a chain: 1 = moved to a valid cluster, 0 = end of chain,
+   -1 = I/O error or a link to a free/reserved/bad/out-of-range cluster. */
+static int next_link(const struct Fat32Mount* mount, u32* cluster) {
+    u32 next = read_next_cluster(mount, *cluster);
+    if (next >= FAT32_EOC) return 0;
+    if (!cluster_valid(mount, next)) {
+        read_errors++;
+        return -1;
+    }
+    *cluster = next;
+    return 1;
+}
+
 static int write_fat_entry(const struct Fat32Mount* mount, u32 cluster, u32 value) {
-    if(!mount_live(mount)||(mount->flags&STORAGE_READ_ONLY))return 0;
+    if(!mount_live(mount)||(mount->flags&STORAGE_READ_ONLY)||!cluster_valid(mount,cluster))return 0;
     value &= 0x0FFFFFFFU;
     u32 fat_offset = cluster * 4U;
     u32 sector_index = fat_offset / 512U;
@@ -562,6 +593,7 @@ static int alloc_free_cluster(const struct Fat32Mount* mount, u32* out_cluster) 
 
 static int clear_cluster(const struct Fat32Mount* mount, u32 cluster) {
     u32 i;
+    if (!cluster_valid(mount, cluster)) return 0;
     for (i = 0; i < 512U; i++) {
         sector_buffer[i] = 0;
     }
@@ -577,13 +609,17 @@ static int free_cluster_chain(const struct Fat32Mount* mount, u32 first_cluster)
     u32 cluster = first_cluster;
     usize guard = 0;
     int was_batch=fat_batch,ok=1;
+    if (!cluster_valid(mount, first_cluster)) return 0;
     /* Reuse the bounded FAT cache, but finish this batch before returning.
        Capacity-growth rollback already owns a batch and flushes it itself. */
     fat_batch=1;
 
-    while (cluster >= 2U && cluster < FAT32_EOC) {
+    while (cluster_valid(mount, cluster)) {
         u32 next = read_next_cluster(mount, cluster);
-        if (next<2U || !write_fat_entry(mount, cluster, 0U)) {
+        /* A corrupt link ends the walk before this cluster is freed: never
+           release, or zero, entries beyond it that may belong to another file. */
+        if ((next < FAT32_EOC && !cluster_valid(mount, next)) ||
+            !write_fat_entry(mount, cluster, 0U)) {
             ok=0;break;
         }
         cluster = next;
@@ -645,7 +681,11 @@ static int directory_entry_location(const struct Fat32Mount* mount,
     u32 cluster = dir_cluster;
     usize guard = 0U;
 
-    while (cluster >= 2U && cluster < FAT32_EOC) {
+    if (!cluster_valid(mount, cluster)) {
+        read_errors++;
+        return 0;
+    }
+    for (;;) {
         if (logical_index < entries_per_cluster) {
             *out_lba = cluster_to_lba(mount, cluster) +
                        (u32)(logical_index / 16U);
@@ -653,10 +693,12 @@ static int directory_entry_location(const struct Fat32Mount* mount,
             return 1;
         }
         logical_index -= entries_per_cluster;
-        cluster = read_next_cluster(mount, cluster);
-        if (++guard > 1024U * 1024U) return 0;
+        if (next_link(mount, &cluster) <= 0) return 0;
+        if (++guard > 1024U * 1024U) {
+            read_errors++;
+            return 0;
+        }
     }
-    return 0;
 }
 
 static int write_directory_entry(const struct Fat32Mount* mount,
@@ -681,8 +723,13 @@ static int find_free_dir_slots(const struct Fat32Mount* mount, u32 dir_cluster,
     usize run_length = 0U;
     usize guard = 0U;
 
-    while (cluster >= 2U && cluster < FAT32_EOC) {
+    if (!cluster_valid(mount, cluster)) {
+        read_errors++;
+        return 0;
+    }
+    for (;;) {
         u32 s;
+        int more;
         for (s = 0; s < (u32)mount->sectors_per_cluster; s++) {
             u32 lba = cluster_to_lba(mount, cluster) + s;
             usize e;
@@ -705,8 +752,15 @@ static int find_free_dir_slots(const struct Fat32Mount* mount, u32 dir_cluster,
             }
         }
         last_cluster = cluster;
-        cluster = read_next_cluster(mount, cluster);
-        if (++guard > 1024U * 1024U) return 0;
+        /* Extend only after a real end of chain: a FAT read error or corrupt
+           link must never get last_cluster's entry overwritten. */
+        more = next_link(mount, &cluster);
+        if (more < 0) return 0;
+        if (!more) break;
+        if (++guard > 1024U * 1024U) {
+            read_errors++;
+            return 0;
+        }
     }
 
     {
@@ -716,8 +770,15 @@ static int find_free_dir_slots(const struct Fat32Mount* mount, u32 dir_cluster,
             u32 new_cluster;
             int allocated=alloc_free_cluster(mount,&new_cluster);
             if(allocated<=0)return allocated;
-            if(!clear_cluster(mount,new_cluster)||!write_fat_entry(mount,last_cluster,new_cluster)) {
+            if(!clear_cluster(mount,new_cluster)) {
                 (void)free_cluster_chain(mount,new_cluster);return 0;
+            }
+            if(!write_fat_entry(mount,last_cluster,new_cluster)) {
+                /* FAT#1 may already link it while a mirror write failed:
+                   leak the cluster rather than free a still-linked one. */
+                if(read_next_cluster(mount,last_cluster)>=FAT32_EOC)
+                    (void)free_cluster_chain(mount,new_cluster);
+                return 0;
             }
             last_cluster = new_cluster;
             run_length += entries_per_cluster;
@@ -742,16 +803,20 @@ static void build_dir_entry(u8* entry, const char name83[11], u8 attr, u32 clust
     write_u32(entry + 28, size);
 }
 
+/* 1 = empty, 0 = not empty, -1 = I/O error or corrupt chain (never "empty"). */
 static int directory_is_empty(const struct Fat32Mount* mount, u32 dir_cluster) {
     u32 cluster = dir_cluster;
+    usize guard = 0U;
 
-    while (cluster >= 2U && cluster < FAT32_EOC) {
+    if (!cluster_valid(mount, cluster)) return -1;
+    for (;;) {
         u32 s;
+        int more;
         for (s = 0; s < (u32)mount->sectors_per_cluster; s++) {
             u32 lba = cluster_to_lba(mount, cluster) + s;
             usize e;
             if (!disk_read_sector(mount->disk_id, lba, sector_buffer)) {
-                return 0;
+                return -1;
             }
             for (e = 0; e < 16; e++) {
                 const u8* entry = sector_buffer + e * 32U;
@@ -773,10 +838,11 @@ static int directory_is_empty(const struct Fat32Mount* mount, u32 dir_cluster) {
                 return 0;
             }
         }
-        cluster = read_next_cluster(mount, cluster);
+        more = next_link(mount, &cluster);
+        if (more < 0) return -1;
+        if (!more) return 1;
+        if (++guard > 1024U * 1024U) return -1;
     }
-
-    return 1;
 }
 
 static u8 short_name_checksum(const u8 name[11]) {
@@ -853,6 +919,19 @@ static void fill_entry_info(const u8* entry, u32 lba, u16 offset,
     memory_copy(out_entry->short_name, entry, 11U);
 }
 
+static int is_dot_entry(const struct DirEntryInfo* e) {
+    return e->short_name[0] == '.' && (e->short_name[1] == ' ' ||
+           (e->short_name[1] == '.' && e->short_name[2] == ' '));
+}
+
+/* FAT stores `..` of a root child as cluster 0 (older SDOS builds stored
+   root_cluster); both mean the root directory. */
+static void resolve_dotdot(const struct Fat32Mount* mount, struct DirEntryInfo* e) {
+    if ((e->attributes & FAT_ATTR_DIRECTORY) && e->cluster == 0U &&
+        e->short_name[0] == '.' && e->short_name[1] == '.' && e->short_name[2] == ' ')
+        e->cluster = mount->root_cluster;
+}
+
 static int scan_directory(const struct Fat32Mount* mount,
                           u32 directory_cluster, const char* wanted_name,
                           usize wanted_index, int by_index,
@@ -867,12 +946,20 @@ static int scan_directory(const struct Fat32Mount* mount,
     usize lfn_count = 0U;
     usize lfn_first = 0U;
 
+    usize guard = 0U;
+
     reset_lfn(lfn_name, &lfn_valid, &lfn_expected, &lfn_count);
 
-    while (cluster >= 2U && cluster < FAT32_EOC) {
+    /* A directory start cluster comes from disk: reject it before any LBA math. */
+    if (!cluster_valid(mount, cluster)) {
+        read_errors++;
+        return 0;
+    }
+    for (;;) {
         u32 sector_index;
+        int more;
 
-        for (sector_index = 0; sector_index < (u32)mount->sectors_per_cluster; sector_index++) {
+        for (sector_index = 0;sector_index < (u32)mount->sectors_per_cluster; sector_index++) {
             u32 lba = cluster_to_lba(mount, cluster) + sector_index;
             usize entry_index;
 
@@ -931,6 +1018,7 @@ static int scan_directory(const struct Fat32Mount* mount,
                                     (u16)(entry_index * 32U), directory_cluster,
                                     logical_index, lfn_first, active_lfn_count,
                                     display_name, out_entry);
+                                resolve_dotdot(mount, out_entry);
                                 return 1;
                             }
                             visible_index++;
@@ -942,6 +1030,7 @@ static int scan_directory(const struct Fat32Mount* mount,
                             (u16)(entry_index * 32U), directory_cluster,
                             logical_index, lfn_first, active_lfn_count,
                             display_name, out_entry);
+                        resolve_dotdot(mount, out_entry);
                         return 1;
                     }
                 }
@@ -950,10 +1039,13 @@ static int scan_directory(const struct Fat32Mount* mount,
             }
         }
 
-        cluster = read_next_cluster(mount, cluster);
+        more = next_link(mount, &cluster);
+        if (more <= 0) return 0;
+        if (++guard > 1024U * 1024U) {
+            read_errors++;
+            return 0;
+        }
     }
-
-    return 0;
 }
 
 static int find_in_directory(const struct Fat32Mount* mount,
@@ -1015,8 +1107,12 @@ static int valid_vfat_component(const char* name) {
 static int short_name_exists(const struct Fat32Mount* mount,
                              u32 directory_cluster, const char name[11]) {
     u32 cluster = directory_cluster;
-    while (cluster >= 2U && cluster < FAT32_EOC) {
+    usize guard = 0U;
+    /* Any failure answers "exists", so callers never reuse an unseen alias. */
+    if (!cluster_valid(mount, cluster)) return 1;
+    for (;;) {
         u32 sector_index;
+        int more;
         for (sector_index = 0U;
              sector_index < (u32)mount->sectors_per_cluster; sector_index++) {
             u32 lba = cluster_to_lba(mount, cluster) + sector_index;
@@ -1029,9 +1125,10 @@ static int short_name_exists(const struct Fat32Mount* mount,
                     names_match_83(entry, name)) return 1;
             }
         }
-        cluster = read_next_cluster(mount, cluster);
+        more = next_link(mount, &cluster);
+        if (more < 0 || ++guard > 1024U * 1024U) return 1;
+        if (!more) return 0;
     }
-    return 0;
 }
 
 static int valid_short_char(char c) {
@@ -1065,6 +1162,7 @@ static int make_short_alias(const struct Fat32Mount* mount,
     usize ext_length = 0U;
     usize i;
     u32 number;
+    u32 errors = read_errors;
     for (i = 0U; i < length; i++) {
         if (long_name[i] == '.' && i != 0U && i + 1U < length) dot = i;
     }
@@ -1095,6 +1193,8 @@ static int make_short_alias(const struct Fat32Mount* mount,
         }
         for (i = 0U; i < ext_length; i++) out_name[8U + i] = ext[i];
         if (!short_name_exists(mount, directory_cluster, out_name)) return 1;
+        /* Do not retry a corrupt or unreadable directory 999999 times. */
+        if (read_errors != errors) return 0;
     }
     return 0;
 }
@@ -1137,6 +1237,7 @@ static int create_directory_record(const struct Fat32Mount* mount,
     {
         struct DirEntryInfo collision;
         if (find_in_directory(mount, parent_cluster, name, &collision)) return 0;
+        if (read_errors != errors_before) return 0;
     }
     packed = pack_component_83(name, short_name);
     if (!packed || short_name_exists(mount, parent_cluster, short_name)) {
@@ -1463,8 +1564,9 @@ static void finalize_mount_paths(void) {
         string_copy(g_mounts[g_data_mount].mount_path, "/data", FS_MOUNT_PATH_MAX);
 }
 
+/* partition_sectors: the partition table's length, or 0 when unknown. */
 static int try_add_mount_with_sig(u32 disk_id, u32 partition_lba,
-                                  u32 disk_signature) {
+                                  u32 disk_signature, u32 partition_sectors) {
     struct Fat32Mount* mount;
     u16 bytes_per_sector;
     u16 reserved_sectors;
@@ -1503,8 +1605,12 @@ static int try_add_mount_with_sig(u32 disk_id, u32 partition_lba,
         (mount->sectors_per_cluster & (mount->sectors_per_cluster-1U)) ||
         !reserved_sectors || num_fats>2 || !num_fats || !sectors_per_fat || total<=overhead ||
         sectors_per_fat>0x01FFFFFFU || total-1U>0xffffffffU-partition_lba ||
+        (partition_sectors && total>partition_sectors) ||
         sector_buffer[510]!=0x55||sector_buffer[511]!=0xaa||read_u16(sector_buffer+17)||read_u16(sector_buffer+22)) return 0;
     mount->data_clusters=(total-overhead)/mount->sectors_per_cluster;
+    /* FAT32 addresses at most 0x0FFFFFF5 data clusters (2..0x0FFFFFF6);
+       sectors past that are unusable, so clamp rather than reject. */
+    if (mount->data_clusters>0x0FFFFFF5U) mount->data_clusters=0x0FFFFFF5U;
     if (mount->data_clusters>sectors_per_fat*128U-2U) return 0;
     mount->root_cluster = read_u32(sector_buffer + 44);
     if(mount->root_cluster<2||mount->root_cluster>=mount->data_clusters+2)return 0;
@@ -1535,9 +1641,9 @@ int fat32_discover_partition(u32 disk,u32 lba,u32 sectors,u32 flags){
         if(sectors&&g_mounts[i].total_sectors>sectors)return -1;
         g_mounts[i].flags|=flags&STORAGE_READ_ONLY;return (int)i;
     }
-    int added=try_add_mount_with_sig(disk,lba,0);if(!added)return -1;
+    /* Reject an oversized BPB before the slot is published. */
+    int added=try_add_mount_with_sig(disk,lba,0,sectors);if(!added)return -1;
     usize i=(usize)added-1;
-    if(sectors&&g_mounts[i].total_sectors>sectors){g_mounts[i].ready=0;return -1;}
     g_mounts[i].flags=flags&STORAGE_READ_ONLY;return (int)i;
 }
 extern void volume_mount_changed(usize index) __attribute__((weak));
@@ -1663,9 +1769,11 @@ int fat32_init(void) {
                 continue;
             }
             partition_lba = read_u32(entry + 8);
-            if (partition_lba != 0U) {
+            /* The BPB may not claim sectors beyond its MBR entry (a zero
+               length entry can hold no volume). */
+            if (partition_lba != 0U && read_u32(entry + 12) != 0U) {
                 (void)try_add_mount_with_sig(disk_id, partition_lba,
-                                             disk_sig);
+                                             disk_sig, read_u32(entry + 12));
             }
         }
     }
@@ -1784,7 +1892,7 @@ static int ensure_file_chain_capacity(const struct Fat32Mount* mount,
     u32 last_cluster = first_cluster;
     usize guard = 0;
 
-    if (!mount || first_cluster < 2U) {
+    if (!mount || !cluster_valid(mount, first_cluster)) {
         return 0;
     }
 
@@ -1804,8 +1912,8 @@ static int ensure_file_chain_capacity(const struct Fat32Mount* mount,
         current_clusters = chain_hints[slot].count - 1U;
     }
 
-    while (last_cluster >= 2U && last_cluster < FAT32_EOC) {
-        u32 next_cluster;
+    for (;;) {
+        int more;
 
         current_clusters++;
         if (current_clusters >= required_clusters) {
@@ -1815,17 +1923,14 @@ static int ensure_file_chain_capacity(const struct Fat32Mount* mount,
             chain_hints[slot].last = last_cluster;
             return 1;
         }
-        next_cluster = read_next_cluster(mount, last_cluster);
-        if (next_cluster == 0U) {
+        /* Only a real EOC may be extended; errors/corrupt links fail. */
+        more = next_link(mount, &last_cluster);
+        if (more < 0) {
             return 0;
         }
-        if (next_cluster >= FAT32_EOC) {
+        if (!more) {
             break;
         }
-        if (next_cluster < 2U) {
-            return 0;
-        }
-        last_cluster = next_cluster;
         if (++guard > 1024U * 1024U) {
             return 0;
         }
@@ -1842,7 +1947,12 @@ static int ensure_file_chain_capacity(const struct Fat32Mount* mount,
         int allocated=alloc_free_cluster(mount,&new_cluster);
         if(allocated<=0){ok=allocated;break;}
         if (!write_fat_entry(mount, last_cluster, new_cluster)) {
-            (void)write_fat_entry(mount, new_cluster, 0U);
+            /* FAT#1 may already link it while a mirror failed. Release it
+               only when FAT#1 still ends the chain; if linked, the rollback
+               below frees it with the rest; if unknown, leak it. */
+            u32 link=read_next_cluster(mount,last_cluster);
+            if(link>=FAT32_EOC)(void)write_fat_entry(mount, new_cluster, 0U);
+            else if(link==new_cluster&&!added_first)added_first=new_cluster;
             ok=0; break;
         }
         last_cluster = new_cluster;
@@ -1850,9 +1960,10 @@ static int ensure_file_chain_capacity(const struct Fat32Mount* mount,
         current_clusters++;
     }
 
-    /* A failed growth must not consume the remaining free clusters without
-       publishing them in the file size. Preserve the old chain and contents. */
-    if(ok==STORAGE_NO_SPACE&&added_first) {
+    /* A failed growth (no space or I/O) must not consume free clusters
+       without publishing them in the file size. Restore the old EOC first,
+       then free; if either step fails the added clusters are only leaked. */
+    if(ok<=0&&added_first) {
         if(!write_fat_entry(mount,original_tail,0x0FFFFFFFU)||
            !free_cluster_chain(mount,added_first))ok=0;
     }
@@ -2049,7 +2160,8 @@ static int publish_file_size(const struct Fat32Mount* mount,struct DirEntryInfo*
             if(tail<2U||tail>=max_data_clusters(mount))return 0;
         }
         discard=read_next_cluster(mount,tail);
-        if(discard<2U)return 0;
+        /* Check before publishing: a corrupt tail link must not be freed. */
+        if(discard<FAT32_EOC&&!cluster_valid(mount,discard))return 0;
     }
     if(!disk_read_sector(mount->disk_id,file->dir_entry_lba,sector_buffer))return 0;
     u8* entry=sector_buffer+file->dir_entry_offset;
@@ -2304,7 +2416,9 @@ int fat32_mkdir(const char* path) {
         return -1;
     }
     build_dir_entry(sector_buffer + 0, dot, FAT_ATTR_DIRECTORY, new_cluster, 0);
-    build_dir_entry(sector_buffer + 32, dotdot, FAT_ATTR_DIRECTORY, parent_cluster, 0);
+    /* The FAT spec stores `..` of a root child as 0; resolve_dotdot maps it. */
+    build_dir_entry(sector_buffer + 32, dotdot, FAT_ATTR_DIRECTORY,
+                    parent_cluster == mount->root_cluster ? 0U : parent_cluster, 0);
     if (!disk_write_sector(mount->disk_id, first_lba, sector_buffer)) {
         return -1;
     }
@@ -2338,10 +2452,12 @@ int fat32_rmdir(const char* path) {
     if (!find_path_in_mount(mount, inner_path, &entry)) {
         return -1;
     }
-    if ((entry.attributes & FAT_ATTR_DIRECTORY) == 0) {
+    if ((entry.attributes & FAT_ATTR_DIRECTORY) == 0 || is_dot_entry(&entry) ||
+        entry.cluster == mount->root_cluster) {
         return -1;
     }
-    if (!directory_is_empty(mount, entry.cluster)) {
+    /* Only a fully read, verified-empty directory may be removed. */
+    if (directory_is_empty(mount, entry.cluster) != 1) {
         return -1;
     }
 
@@ -2397,7 +2513,8 @@ int fat32_rename(const char* old_path, const char* new_path) {
         return -1;
     }
     access=mount_write_status(old_mount);if(access)return access;
-    if (!find_in_directory(old_mount, old_parent, old_name, &old_entry)) {
+    if (!find_in_directory(old_mount, old_parent, old_name, &old_entry) ||
+        is_dot_entry(&old_entry)) {
         return -1;
     }
     if (find_in_directory(old_mount, old_parent, new_name, &collision)) {

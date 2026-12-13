@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS App Development - KernelApi reference</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<h2>SDOS App Dev</h2>
+<ul>
+<li><a href="index.html">1. Overview</a></li>
+<li><a href="build.html">2. Project layout &amp; build</a></li>
+<li><a href="quickstart.html">3. Hello world (terminal + GUI)</a></li>
+<li><a class="current" href="api.html">4. KernelApi reference</a></li>
+<li><a href="storage.html">5. Files &amp; storage</a></li>
+<li><a href="gui.html">6. GUI apps &amp; desktop</a></li>
+<li><a href="libraries.html">7. Libraries (.LIB)</a></li>
+<li><a href="debugging.html">8. Debugging &amp; testing</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>KernelApi reference</h1>
+
+<p><code>struct KernelApi</code> is defined in
+<code>src/files/SDOS/LIBS/KERNEL.LIB/user_api.h</code>. It is a table of 109
+function pointers; the x86 implementation table is <code>g_kernel_api</code> in
+<code>src/kernel/core/kernel_api/kernel_api.c</code> (positional initializer) and
+the ARM table is <code>arm_api</code> in
+<code>src/kernel/arch_specific/arm32/runtime.c</code> (designated initializer).
+Apps never receive these tables directly: <code>generate_api_gates.py</code>
+wraps every entry in a preemption-deferring gate, and apps receive that
+gated copy (<code>g_user_api</code>).</p>
+
+<div class="note"><b>ABI rules.</b> The struct is append-only ("older apps keep
+their offsets; new apps need this tail"). Newer members are at the end, so an
+app built against a newer header may run on an older kernel whose table is
+shorter; well-behaved code checks members for <code>NULL</code> before calling
+(e.g. <code>if (api-&gt;uptime_ms) ...</code>) as the tree's apps do. On ARM a
+gate is only installed for non-NULL members.</div>
+
+<div class="note"><b>ARM coverage.</b> All 109 members are populated in
+<code>arm_api</code>. Where the ARM implementation is a stub or behaves
+differently, the row is marked <span class="arm">ARM:</span>. Return value
+conventions below come from the implementations; most calls return 0 on
+success and a negative value on failure unless stated otherwise.</div>
+
+<p>Common types: <code>u8</code>, <code>u16</code>, <code>u32</code>;
+<code>usize</code> is 64-bit on x86_64 (<code>SDOS_X86_64</code>) and 32-bit
+elsewhere.</p>
+
+<h2 id="console">Console and text input</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>print</code></td><td class="sig"><code>void (const char* s)</code></td><td>Write a NUL-terminated string to the process console: the text terminal, the desktop console window you inherited, or the capture buffer when run under <code>term_exec_capture</code>.</td></tr>
+<tr><td><code>clear</code></td><td class="sig"><code>void (void)</code></td><td>Clear the console (desktop console cells reset to blank).</td></tr>
+<tr><td><code>put_char</code></td><td class="sig"><code>void (char c)</code></td><td>Write one character (same routing as <code>print</code>).</td></tr>
+<tr><td><code>read_char</code></td><td class="sig"><code>char (void)</code></td><td>Block until a key is available (loops over <code>read_char_nonblock</code>). Arrow keys are <code>KEY_UP</code>=1, <code>KEY_DOWN</code>=2, <code>KEY_LEFT</code>=3, <code>KEY_RIGHT</code>=4.</td></tr>
+<tr><td><code>read_char_nonblock</code></td><td class="sig"><code>char (void)</code></td><td>Yields, then returns the next key or 0. While the desktop is active it reads the caller's window/console queue and returns 27 (Esc) continuously once a text-mode return is pending.</td></tr>
+<tr><td><code>set_color</code></td><td class="sig"><code>void (u8 color)</code></td><td>Set the terminal's current text attribute byte (stored in <code>terminal_color</code>). Desktop console cells use VGA-style <code>attr&lt;&lt;8 | char</code> (blank = <code>0x0720</code>).</td></tr>
+<tr><td><code>get_color</code></td><td class="sig"><code>u8 (void)</code></td><td>Return the current text attribute.</td></tr>
+<tr><td><code>keyboard_capture</code></td><td class="sig"><code>int (int enabled)</code></td><td>Take (1) or release (0) exclusive raw keyboard input for this PID; -1 if another PID owns it. While captured no cooked characters are produced. Released automatically at process exit.</td></tr>
+<tr><td><code>keyboard_read_event</code></td><td class="sig"><code>int (struct KeyboardEvent* e)</code></td><td>Pop a raw make/break event (<code>keyboard_event.h</code>: <code>type</code> <code>SD_KEY_DOWN/UP</code>, USB-HID <code>scancode</code>, SDL2-style <code>key</code>, <code>modifiers</code>, <code>repeat</code>, <code>text</code>). Only for the capturing PID; -1 otherwise.</td></tr>
+<tr><td><code>keyboard_get_state</code></td><td class="sig"><code>int (u8* held, usize size, u32* modifiers)</code></td><td>Copy the 512-entry held-key array (<code>size</code> must be at least <code>SD_KEY_COUNT</code>) and modifier mask. Capturing PID only.</td></tr>
+<tr><td><code>term_exec_capture</code></td><td class="sig"><code>int (const char* command, char* out, usize size, usize* out_len)</code></td><td>Run <code>/SDOS/TERM/CORE/TERMINAL.BIN -c &lt;command&gt;</code>, wait (yielding) until it and its children finish, and copy everything they printed into <code>out</code> (NUL-terminated, truncated to fit). <code>size</code> must be at least 2.</td></tr>
+</table>
+
+<h2 id="process">Processes and program loading</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>run_bin</code></td><td class="sig"><code>int (const char* path)</code></td><td><code>run_bin_with_args(path, "")</code>.</td></tr>
+<tr><td><code>run_bin_with_args</code></td><td class="sig"><code>int (const char* path, const char* args)</code></td><td>Spawn the program and wait (calling <code>yield</code>) until it exits. x86: returns 0 if it was started, -1 otherwise. <span class="arm">ARM:</span> returns the child's stored result (0 normally, -1 if killed).</td></tr>
+<tr><td><code>get_command_line</code></td><td class="sig"><code>const char* (void)</code></td><td>The argument string given to <code>proc_spawn</code>/<code>run_bin_with_args</code> (max <code>PROC_ARGS_MAX</code> = 1024).</td></tr>
+<tr><td><code>proc_spawn</code></td><td class="sig"><code>int (const char* path, const char* args, int background)</code></td><td>Create a new process with its own stack (128 KiB x86, 256 KiB ARM) and return its PID (&gt; 0) or -1. Fails if <code>path</code> exceeds <code>PROC_PATH_MAX</code> (96) or args exceed 1024. The child inherits the caller's desktop console/window membership and capture. x86 ignores <code>background</code> (all spawned processes are marked background); ARM stores it in <code>is_background</code>. <span class="arm">ARM:</span> also refuses while a desktop text-mode return is pending.</td></tr>
+<tr><td><code>proc_kill</code></td><td class="sig"><code>int (int pid)</code></td><td>Request termination of the PID and all its descendants. Returns -1 if the PID is unknown or any target may not be terminated by this user/desktop. Termination is deferred until the target reaches a safe point.</td></tr>
+<tr><td><code>proc_list</code></td><td class="sig"><code>int (usize index, struct ProcessInfo* out)</code></td><td>Fill the <code>index</code>-th live process (pid, ppid, state, exit_code, is_background, path, args) and return 1; return 0 past the end. Iterate from 0 until it returns 0.</td></tr>
+<tr><td><code>proc_getpid</code></td><td class="sig"><code>int (void)</code></td><td>Caller's PID.</td></tr>
+<tr><td><code>proc_usage</code></td><td class="sig"><code>int (int pid, struct ProcessUsage* out, usize size)</code></td><td>CPU tick counters (100 ticks/s), owned heap bytes/allocations, reserved stack and image bytes for a PID. <code>size</code> must be <code>sizeof(struct ProcessUsage)</code> or larger.</td></tr>
+<tr><td><code>system_usage</code></td><td class="sig"><code>int (struct SystemUsage* out, usize size)</code></td><td>Heap totals/used/free/largest block, allocation and process counts, uptime, scheduler ticks and preemption count.</td></tr>
+<tr><td><code>yield</code></td><td class="sig"><code>void (void)</code></td><td>Give up the CPU. Also polls the network stack and pumps the desktop compositor (x86 <code>kernel_api_yield</code>; ARM <code>cooperate</code> additionally polls audio and flushes video).</td></tr>
+</table>
+
+<h2 id="libraries">Dynamic libraries</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>lib_open</code></td><td class="sig"><code>int (const char* path)</code></td><td>Load (or add a reference to) the caller's private instance of a KLIB library and return a positive handle. Errors are negative; codes differ by loader: i686/ARM <code>library.c</code>: -1 bad path/missing, -2 read failure, -3 table full (64), -4 out of memory, -5 invalid ELF/KLIB, -6 reference overflow; x86_64 <code>elf.c</code>: -1 missing/too large, -2 out of memory, -3 invalid, -4 table full.</td></tr>
+<tr><td><code>lib_get_export</code></td><td class="sig"><code>void* (int handle, const char* name)</code></td><td>Address of the named export, or NULL. Cast to the correct function pointer type.</td></tr>
+<tr><td><code>lib_close</code></td><td class="sig"><code>int (int handle)</code></td><td>Drop a reference; the image is freed at zero. -1 for a stale/invalid handle.</td></tr>
+</table>
+
+<h2 id="memory">Memory</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>mem_alloc</code></td><td class="sig"><code>void* (usize size)</code></td><td>First-fit allocation from the shared kernel heap, 16-byte aligned; NULL on failure or size 0. Tagged with the caller's PID and freed automatically at process exit.</td></tr>
+<tr><td><code>mem_realloc</code></td><td class="sig"><code>void* (void* p, usize size)</code></td><td><code>p==NULL</code> allocates; <code>size==0</code> frees and returns NULL; otherwise grows in place if possible or copies. Returns NULL on failure (old block untouched).</td></tr>
+<tr><td><code>mem_free</code></td><td class="sig"><code>void (void* p)</code></td><td>Free a block; unknown pointers are ignored.</td></tr>
+</table>
+
+<h2 id="fs">Files and filesystems</h2>
+<p>Paths are absolute; a leading <code>~</code> is expanded by the kernel to
+the current user's home. Every call is subject to the permission checks
+described in <a href="storage.html">Files &amp; storage</a>.</p>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>fs_read_file</code></td><td class="sig"><code>int (const char* path, void* data, usize max, usize* out_size)</code></td><td>Read up to <code>max</code> bytes of a whole file; 0 on success, -1 on failure. <code>/dev/zero</code> and <code>/dev/urandom</code> (xorshift, <i>not</i> cryptographic) are special-cased.</td></tr>
+<tr><td><code>fs_read_area</code></td><td class="sig"><code>int (const char* path, usize offset, void* data, usize length, usize* out_read)</code></td><td>Read a byte range (use for large files).</td></tr>
+<tr><td><code>fs_get_file_size</code></td><td class="sig"><code>int (const char* path, usize* out)</code></td><td>File size; 0 on success.</td></tr>
+<tr><td><code>fs_write_file</code></td><td class="sig"><code>int (const char* path, const void* data, usize size)</code></td><td>Create or replace a file; 0 on success, negative on error (permission errors propagate from the path check).</td></tr>
+<tr><td><code>fs_append_file</code></td><td class="sig"><code>int (const char* path, const void* data, usize size)</code></td><td>Append to a file.</td></tr>
+<tr><td><code>fs_delete_file</code></td><td class="sig"><code>int (const char* path)</code></td><td>Delete a file.</td></tr>
+<tr><td><code>fs_mkdir</code> / <code>fs_rmdir</code></td><td class="sig"><code>int (const char* path)</code></td><td>Create / remove a directory.</td></tr>
+<tr><td><code>fs_rename</code></td><td class="sig"><code>int (const char* old_path, const char* new_path)</code></td><td>Rename/move.</td></tr>
+<tr><td><code>fs_is_dir</code> / <code>fs_is_file</code></td><td class="sig"><code>int (const char* path)</code></td><td>Nonzero if the path is an accessible directory / file (0 also when access is denied).</td></tr>
+<tr><td><code>fs_list_dir</code></td><td class="sig"><code>int (const char* path, usize index, struct FsDirEntry* out)</code></td><td>Return nonzero and fill <code>name</code> (up to 256), <code>is_directory</code>, <code>size</code> for the <code>index</code>-th entry; 0 at the end <i>or</i> on error (use <code>storage_control(STORAGE_FS_READ_DIR)</code> to tell them apart).</td></tr>
+<tr><td><code>fs_get_mount_count</code></td><td class="sig"><code>usize (void)</code></td><td>Number of mounts.</td></tr>
+<tr><td><code>fs_get_mount_info</code></td><td class="sig"><code>int (usize index, struct FsMountInfo* out)</code></td><td>Mount path, partition UUID, disk name/id, volume id, start LBA.</td></tr>
+<tr><td><code>fs_symlink</code></td><td class="sig"><code>int (const char* target, const char* link)</code></td><td>Create an SDOS volume link (stored in volume metadata, not a FAT feature).</td></tr>
+<tr><td><code>fs_readlink</code></td><td class="sig"><code>int (const char* link, char* target, usize capacity)</code></td><td>Read a link target.</td></tr>
+<tr><td><code>storage_control</code></td><td class="sig"><code>int (u32 op, void* request, usize size)</code></td><td>Typed requests: disk/partition/volume listing, mount/unmount/rescan and partition/label changes (<code>storage_api.h</code>, mutations need superadmin), file metadata get/set, canonical path, status-aware <code>READ_DIR</code>, exclusive <code>CREATE</code> (<code>fs_metadata.h</code>), free space (<code>storage_space.h</code>), plus <code>storage_view.h</code>, <code>storage_reader.h</code>, <code>storage_crypto.h</code>.</td></tr>
+</table>
+
+<h2 id="time">Time</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>uptime_ms</code></td><td class="sig"><code>u32 (void)</code></td><td>Monotonic milliseconds, wraps after about 49 days. x86 value is scheduler ticks &times; 10 (10 ms resolution). <span class="arm">ARM:</span> board timer.</td></tr>
+<tr><td><code>rtc_get_time</code></td><td class="sig"><code>int (struct RtcDateTime* out)</code></td><td>Wall-clock date/time; <code>year</code> is a two-digit value (ARM converts to <code>year-2000</code>). x86 reads CMOS; <span class="arm">ARM:</span> PL031 RTC, -1 if absent.</td></tr>
+<tr><td><code>rtc_set_time</code></td><td class="sig"><code>int (const struct RtcDateTime* in)</code></td><td>Set the RTC; validates ranges.</td></tr>
+</table>
+
+<h2 id="input">Pointer input</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>mouse_get_state</code></td><td class="sig"><code>int (struct MouseState* out)</code></td><td>x, y, dx, dy, buttons (<code>MOUSE_BTN_LEFT/RIGHT/MIDDLE</code>). Inside the desktop coordinates are relative to your window surface and are -1 when your window is not focused or a drag/resize is in progress; queued click edges are delivered in order.</td></tr>
+<tr><td><code>mouse_set_bounds</code></td><td class="sig"><code>void (int max_x, int max_y)</code></td><td>Clamp the raw pointer; ignored while the desktop is active.</td></tr>
+</table>
+
+<h2 id="video">Video (full-screen, 8-bit indexed)</h2>
+<p>These drive the screen directly and are used by full-screen programs and the
+compositor. Desktop apps should use the window calls below instead.</p>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>video_set_mode</code></td><td class="sig"><code>int (int mode)</code></td><td><code>VIDEO_MODE_TEXT</code> or <code>VIDEO_MODE_GFX_320X200X256</code> (an 8-bit indexed graphics mode; the actual size may be larger). Inside the desktop, requesting text mode requests a desktop-wide return to text. <span class="arm">ARM:</span> graphics is fixed at 640&times;480.</td></tr>
+<tr><td><code>video_set_mode_ex</code></td><td class="sig"><code>int (int mode, int width, int height)</code></td><td>Graphics mode with a requested size. <span class="arm">ARM:</span> only 640&times;480 is accepted.</td></tr>
+<tr><td><code>video_get_info</code></td><td class="sig"><code>int (struct VideoInfo* out)</code></td><td>Mode, width, height, bpp, backend. Inside the desktop width/height are your window surface size.</td></tr>
+<tr><td><code>video_clear</code></td><td class="sig"><code>void (u8 color)</code></td><td>Fill the screen.</td></tr>
+<tr><td><code>video_put_pixel</code></td><td class="sig"><code>void (int x, int y, u8 color)</code></td><td>Plot one pixel.</td></tr>
+<tr><td><code>video_fill_rect</code></td><td class="sig"><code>void (int x, int y, int w, int h, u8 color)</code></td><td>Fill a rectangle.</td></tr>
+<tr><td><code>video_draw_text</code></td><td class="sig"><code>void (int x, int y, u8 color, const char* text)</code></td><td>Draw text with the text font.</td></tr>
+<tr><td><code>video_set_palette_rgb</code></td><td class="sig"><code>void (u8 index, u8 r, u8 g, u8 b)</code></td><td>Change a palette entry.</td></tr>
+<tr><td><code>video_blit_320x200</code></td><td class="sig"><code>void (const u8* frame)</code></td><td>Present a 320&times;200 8-bit frame. <span class="arm">ARM:</span> scaled to 640&times;480.</td></tr>
+<tr><td><code>video_blit_rect</code></td><td class="sig"><code>void (const u8* frame, int stride, int x, int y, int w, int h)</code></td><td>Copy a rectangle of an 8-bit frame buffer to the screen.</td></tr>
+<tr><td><code>video_blit_frame</code></td><td class="sig"><code>void (const u8* frame, int stride)</code></td><td>Copy a whole screen-sized frame.</td></tr>
+<tr><td><code>font_get_data</code></td><td class="sig"><code>const void* (int kind, usize* out_size)</code></td><td><code>FONT_KIND_TEXT</code> (8192 bytes) or <code>FONT_KIND_GUI</code> (2048 bytes, 8&times;8 ASCII) bitmap font currently loaded.</td></tr>
+<tr><td><code>font_set_data</code></td><td class="sig"><code>int (int kind, const void* data, usize size)</code></td><td>Replace a font; size must match exactly.</td></tr>
+</table>
+
+<h2 id="desktop">Desktop and windows</h2>
+<p>Details and the request codes are on <a href="gui.html">GUI apps</a>.</p>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>desktop_start</code></td><td class="sig"><code>int (int op)</code></td><td>Multiplexed desktop control: <code>DESKTOP_CONNECT</code>, <code>DISCONNECT</code>, <code>STATUS</code>, <code>EXIT_PENDING</code>, <code>REQUEST_TEXT</code> (-1), <code>CLIENTS</code>, <code>WINDOW_COUNT</code>, <code>FOCUSED_TASK</code>, window/focus/pid selector ranges, plus <code>START</code>/<code>STOP</code>/<code>SHELL</code> used by WM.BIN and the shell.</td></tr>
+<tr><td><code>window_surface</code></td><td class="sig"><code>int (struct GuiSurface* out)</code></td><td>Get (creating on first call) your window's private double-buffered 8-bit surface: <code>back</code>, <code>front</code>, <code>width</code>, <code>height</code>. Client windows default to 520&times;380.</td></tr>
+<tr><td><code>window_region</code></td><td class="sig"><code>void (int x, int y, int w, int h)</code></td><td>Select which rectangle of the surface is shown as the window.</td></tr>
+<tr><td><code>window_present</code></td><td class="sig"><code>void (const u8* pixels, int stride)</code></td><td>Submit a frame (diffed into the front buffer and damage-tracked), then yield.</td></tr>
+<tr><td><code>console_attach</code></td><td class="sig"><code>int (int child_pid)</code></td><td>Create an 80&times;25 console for the caller and route the child's text output and keyboard to it (used by the GUI terminal).</td></tr>
+<tr><td><code>console_read</code></td><td class="sig"><code>int (u16* cells, usize count)</code></td><td>Copy the caller's 80&times;25 console cells (<code>count</code> &ge; 2000).</td></tr>
+<tr><td><code>desktop_control</code></td><td class="sig"><code>int (u32 op, void* data, usize size)</code></td><td>Typed desktop requests (<code>desktop_api.h</code>): windows list/focus, detach console, tray icons and popups, theme, volume, glass, clipboard (<code>clipboard_api.h</code>), screen capture (<code>screen_capture.h</code>).</td></tr>
+<tr><td><code>monitor_control</code></td><td class="sig"><code>int (u32 op, void* data, usize size)</code></td><td>Multi-monitor queries and configuration (<code>monitor_api.h</code>: COUNT, INFO, CONFIGURE, LAYOUT_GET/SET, ...).</td></tr>
+</table>
+
+<h2 id="drivers">Display, GPU and text-display drivers</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>display_refresh</code></td><td class="sig"><code>void (void)</code></td><td>Rescan display adapter drivers. <span class="arm">ARM:</span> no-op.</td></tr>
+<tr><td><code>display_get_count</code> / <code>display_get_info</code></td><td class="sig"><code>usize (void)</code> / <code>int (usize i, struct DisplayAdapterInfo* out)</code></td><td>Enumerate display adapters (name, driver path, active, available, builtin). <span class="arm">ARM:</span> exactly one (the board display).</td></tr>
+<tr><td><code>display_set_active</code></td><td class="sig"><code>int (const char* name)</code></td><td>Select a display adapter by name.</td></tr>
+<tr><td><code>gpu_refresh</code>, <code>gpu_get_count</code>, <code>gpu_get_info</code>, <code>gpu_set_active</code></td><td class="sig"><code>void()</code>, <code>usize()</code>, <code>int(usize, struct GpuInfo*)</code>, <code>int(const char*)</code></td><td>Enumerate/select GPU acceleration drivers. <span class="arm">ARM:</span> count is always 0, info/set return -1.</td></tr>
+<tr><td><code>textdisp_get_info</code></td><td class="sig"><code>int (usize index, struct TextDisplayInfo* out)</code></td><td>Enumerate text display drivers (<code>/SDOS/DRIVERS/TEXTDISP/</code>).</td></tr>
+<tr><td><code>textdisp_set_active</code></td><td class="sig"><code>int (const char* name)</code></td><td>Select one, e.g. <code>"VGA"</code>, <code>"FRAMEBUF"</code>, <code>"DISPADAP"</code>.</td></tr>
+</table>
+
+<h2 id="audio">Audio</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>audio_refresh</code></td><td class="sig"><code>void (void)</code></td><td>Rescan audio drivers.</td></tr>
+<tr><td><code>audio_get_count</code> / <code>audio_get_info</code></td><td class="sig"><code>usize (void)</code> / <code>int (usize i, struct AudioInfo* out)</code></td><td>Enumerate audio devices (name, driver path, active, current format).</td></tr>
+<tr><td><code>audio_set_active</code></td><td class="sig"><code>int (const char* name)</code></td><td>Select the output device.</td></tr>
+<tr><td><code>audio_open</code></td><td class="sig"><code>int (u32 rate, u8 channels, u8 bits)</code></td><td>Open the active device for PCM output; 0 on success.</td></tr>
+<tr><td><code>audio_write</code></td><td class="sig"><code>int (const void* pcm, usize frames)</code></td><td>Queue interleaved PCM frames (master volume is applied in software for 8/16-bit, 1-2 channels).</td></tr>
+<tr><td><code>audio_writable_frames</code></td><td class="sig"><code>usize (void)</code></td><td>Frames accepted without waiting (optional on older drivers).</td></tr>
+<tr><td><code>audio_buffered_frames</code></td><td class="sig"><code>usize (void)</code></td><td>Frames still queued.</td></tr>
+<tr><td><code>audio_poll</code></td><td class="sig"><code>void (void)</code></td><td>Service the driver (refill DMA).</td></tr>
+<tr><td><code>audio_drain</code></td><td class="sig"><code>int (void)</code></td><td>Wait for queued audio to finish.</td></tr>
+<tr><td><code>audio_stop</code></td><td class="sig"><code>void (void)</code></td><td>Stop playback.</td></tr>
+</table>
+
+<h2 id="net">Network</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>net_get_info</code></td><td class="sig"><code>int (struct NetInfo* out)</code></td><td>NIC availability, MAC, packet counters.</td></tr>
+<tr><td><code>net_get_debug</code></td><td class="sig"><code>int (struct NetDebugInfo* out)</code></td><td>Driver registers, IP/subnet/gateway/DNS, DHCP state, link speed.</td></tr>
+<tr><td><code>net_poll</code></td><td class="sig"><code>void (void)</code></td><td>Process received packets now.</td></tr>
+<tr><td><code>net_send_test</code></td><td class="sig"><code>int (void)</code></td><td>Send a test frame (diagnostics).</td></tr>
+<tr><td><code>net_resolve_host</code></td><td class="sig"><code>int (const char* host, u8 out_ip[4])</code></td><td>DNS lookup to IPv4.</td></tr>
+<tr><td><code>net_ping_host</code></td><td class="sig"><code>int (const char* host, u32 timeout_ms, u32* rtt, u8 ip[4], u8* ttl)</code></td><td>ICMP echo; returns <code>NET_PING_OK</code>, <code>_TIMEOUT</code>, <code>_RESOLVE_FAILED</code> or <code>_NO_NIC</code>.</td></tr>
+<tr><td><code>net_http_get</code></td><td class="sig"><code>int (const char* url, char* out, usize size, usize* len)</code></td><td>Legacy kernel HTTP GET into a buffer. New code should use <code>HTTP/CLIENT.LIB</code> (HTTPS, redirects, POST/PUT, streaming).</td></tr>
+<tr><td><code>net_tcp_connect</code>, <code>net_tcp_send</code>, <code>net_tcp_recv</code>, <code>net_tcp_close</code></td><td class="sig"><code>int(const char*, u16, u32)</code>, <code>int(const void*, usize)</code>, <code>int(void*, usize, usize*, u32)</code>, <code>int(void)</code></td><td>Legacy single-connection TCP. Ownership-checked; <code>recv</code> returns -1 on timeout for compatibility. Prefer <code>TCP.LIB</code>.</td></tr>
+<tr><td><code>net_transport</code></td><td class="sig"><code>int (u32 op, void* request, usize size)</code></td><td>Owned TCP/UDP handles and DNS configuration (<code>NET/TCP.LIB/transport.h</code>). Normally used through <code>TCP.LIB</code>/<code>UDP.LIB</code>.</td></tr>
+<tr><td><code>wifi_control</code></td><td class="sig"><code>int (u32 op, const void* req, void* status, usize status_size)</code></td><td>Wi-Fi radio/session control; the kernel owns the connected radio (<code>wifi_session.h</code>, <code>WIFI.LIB</code>).</td></tr>
+</table>
+
+<h2 id="users">Users</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>user_control</code></td><td class="sig"><code>int (u32 op, const struct UserRequest* req, struct UserInfo* out, usize size)</code></td><td>Account operations from <code>users_api.h</code>: <code>USER_CURRENT</code> (uid, superadmin, name, home, groups), <code>LIST</code>, <code>PROCESS</code>, <code>LOGIN</code>, <code>CREATE</code>/<code>DELETE</code>, groups, <code>SET_HOME</code>, <code>RUN_AS</code>, ... Results <code>USER_OK</code>/<code>DENIED</code>/<code>INVALID</code>/...</td></tr>
+</table>
+
+<h2 id="power">Power</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>power_shutdown</code></td><td class="sig"><code>void (void)</code></td><td>Stop activity, show "ready to shut down / hold power button", halt. Does not return.</td></tr>
+<tr><td><code>power_reboot</code></td><td class="sig"><code>void (void)</code></td><td>x86: keyboard-controller reset. <span class="arm">ARM:</span> PSCI <code>SYSTEM_RESET</code>; prints "Firmware reboot failed." if it returns.</td></tr>
+<tr><td><code>power_suspend</code></td><td class="sig"><code>void (void)</code></td><td>x86: "safe suspend fallback" that waits for a key (ACPI S3 is only detected). <span class="arm">ARM:</span> prints "not supported".</td></tr>
+<tr><td><code>power_hibernate</code></td><td class="sig"><code>void (void)</code></td><td>Hibernate (x86; uses <code>/SDOS/HIBER.BIN</code>). ARCHITECTURES.md states native x64 hibernation is not ready. <span class="arm">ARM:</span> prints "not supported".</td></tr>
+</table>
+
+<div class="unsure">Descriptions were inferred from the implementations in
+<code>kernel_api.c</code>, <code>desktop.c</code>, <code>runtime.c</code>,
+<code>process.c</code>, <code>library.c</code>, <code>elf.c</code> and the
+<code>audio</code>/<code>net</code> dispatchers. The internals of
+<code>power_hibernate</code>, <code>wifi_control</code>, the network stack
+and the driver-enumeration calls were not traced in depth; treat those rows as
+summaries and read the headers named above before relying on edge cases.</div>
+
+<p class="sources">Source references:
+<code>src/files/SDOS/LIBS/KERNEL.LIB/user_api.h</code>, <code>keyboard_event.h</code>,
+<code>desktop_api.h</code>, <code>users_api.h</code>, <code>fs_metadata.h</code>,
+<code>storage_api.h</code>, <code>monitor_api.h</code>,
+<code>src/kernel/core/kernel_api/kernel_api.c</code> (<code>g_kernel_api</code> at ~line 1724 and implementations),
+<code>src/kernel/arch_specific/arm32/runtime.c</code> (<code>arm_api</code>),
+<code>src/kernel/arch_specific/arm32/process.c</code>,
+<code>src/runtime/generate_api_gates.py</code>,
+<code>src/kernel/core/library/library.c</code>,
+<code>src/kernel/arch_specific/x86_64/elf.c</code>,
+<code>src/kernel/core/desktop/desktop.c</code>,
+<code>src/kernel/core/audio/audio.c</code>,
+<code>src/files/SDOS/LIBS/NET/README.md</code>.</p>
+</div>
+</div>
+</body>
+</html>

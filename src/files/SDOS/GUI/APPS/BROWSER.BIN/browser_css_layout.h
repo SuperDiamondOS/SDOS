@@ -9,7 +9,8 @@ enum CssProperty {
     CP_PAD_T,CP_PAD_R,CP_PAD_B,CP_PAD_L,CP_MARGIN_T,CP_MARGIN_R,CP_MARGIN_B,CP_MARGIN_L,
     CP_DISPLAY,CP_DIRECTION,CP_GROW,CP_SHRINK,CP_BASIS,CP_JUSTIFY,CP_ALIGN,
     CP_ROW_GAP,CP_COL_GAP,CP_RATIO,CP_TRANSFORM,CP_COLOR,CP_FONT,
-    CP_GRID_COLUMNS,CP_GRID_ROW,CP_JUSTIFY_ITEMS,CP_OVERFLOW_X,CP_OVERFLOW_Y,CP_COUNT
+    CP_GRID_COLUMNS,CP_GRID_ROW,CP_JUSTIFY_ITEMS,CP_OVERFLOW_X,CP_OVERFLOW_Y,
+    CP_FONT_SIZE,CP_WHITE_SPACE,CP_LIST_STYLE,CP_FLEX_WRAP,CP_COUNT
 };
 struct CssExtra {const struct BrowserCssValue* v[CP_COUNT];unsigned next;};
 static struct CssExtra** css_extras;
@@ -132,6 +133,47 @@ static int browser_css_length(const char* text,int fallback,int base,int depth) 
     if(*p&&!ci_starts(p,"!important"))valid=0;
     return valid?gui_max_int(-2048,gui_min_int(2048,value)):fallback;
 }
+/* The bitmap font has 8px cells (visually ~12px text with double the advance
+   of a proportional font), so CSS pixel sizes map to integer cell scales:
+   ordinary body sizes (<22px) stay at 1, 2em/32px headings become 2, and
+   each further ~13px adds one. Relative units resolve against the parent. */
+static int css_font_px_scale(int px) {
+    if(px<22)return 1;
+    return gui_max_int(2,gui_min_int(5,(px+6)/13));
+}
+static int css_font_scale(const char* value,int parent_scale) {
+    if(!value)return parent_scale;
+    while(html_space(*value))value++;
+    int parent_px=gui_max_int(1,parent_scale)*16;
+    static const struct {const char* name;int px;} keywords[]={
+        {"xx-small",9},{"x-small",10},{"small",13},{"medium",16},{"large",18},
+        {"x-large",24},{"xx-large",32},{"xxx-large",48}};
+    for(unsigned i=0;i<sizeof(keywords)/sizeof(keywords[0]);i++)if(ci_starts(value,keywords[i].name)){
+        const char* rest=value+str_len(keywords[i].name);
+        if(!*rest||html_space(*rest)||*rest=='!'||*rest=='/')return css_font_px_scale(keywords[i].px);
+    }
+    if(ci_starts(value,"smaller"))return gui_max_int(1,parent_scale-1);
+    if(ci_starts(value,"larger"))return gui_min_int(5,parent_scale+(parent_scale>1));
+    if(ci_starts(value,"inherit"))return parent_scale;
+    /* Drop a font-shorthand "/line-height" and any !important suffix. */
+    char size[128];usize used=0;int depth=0;
+    for(const char* q=value;*q&&used+1<sizeof(size);q++){
+        if(*q=='(')depth++;else if(*q==')'&&depth)depth--;
+        else if(!depth&&(*q=='/'||*q=='!'))break;
+        size[used++]=*q;
+    }
+    while(used&&html_space(size[used-1]))used--;
+    size[used]=0;
+    const char* p=size;
+    if((*p>='0'&&*p<='9')||*p=='.'){
+        int n=css_number(&p);
+        if(*p=='%')return css_font_px_scale(css_muldiv(n,parent_px,100000));
+        if(ci_starts(p,"em"))return css_font_px_scale(css_muldiv(n,parent_px,1000));
+    }
+    /* px, pt, rem, viewport units and min()/max()/clamp()/calc() (em=16px). */
+    int px=browser_css_length(size,-1,parent_px,0);
+    return px<0?parent_scale:css_font_px_scale(px);
+}
 static void css_extra_quad(struct BrowserStyle* s,int property,const char* value) {
     char part[4][128];int count=0;const char* p=value;
     while(*p&&count<4){p=css_next_value(p,part[count],sizeof(part[count]));if(!part[count][0])break;count++;}
@@ -143,7 +185,8 @@ static void css_extra_declaration(struct BrowserStyle* s,const char* property,co
     static const char* names[CP_COUNT]={"min-width","max-width","min-height","max-height","left","top","right","bottom",
         "padding-top","padding-right","padding-bottom","padding-left","margin-top","margin-right","margin-bottom","margin-left",
         "display","flex-direction","flex-grow","flex-shrink","flex-basis","justify-content","align-items","row-gap","column-gap","aspect-ratio","transform","color","font",
-        "grid-template-columns","grid-row","justify-items","overflow-x","overflow-y"};
+        "grid-template-columns","grid-row","justify-items","overflow-x","overflow-y",
+        "font-size","white-space","list-style-type","flex-wrap"};
     for(int i=0;i<CP_COUNT;i++)if(ci_equal(property,names[i])){css_extra_set(s,i,value);return;}
     if(ci_equal(property,"padding"))css_extra_quad(s,CP_PAD_T,value);
     else if(ci_equal(property,"overflow")){css_extra_set(s,CP_OVERFLOW_X,value);css_extra_set(s,CP_OVERFLOW_Y,value);}
@@ -151,6 +194,10 @@ static void css_extra_declaration(struct BrowserStyle* s,const char* property,co
     else if(ci_equal(property,"inset")){
         char part[4][128];int n=0;const char* p=value;while(*p&&n<4){p=css_next_value(p,part[n],sizeof(part[n]));if(!part[n][0])break;n++;}
         if(n){css_extra_set(s,CP_TOP,part[0]);css_extra_set(s,CP_RIGHT,part[n>1?1:0]);css_extra_set(s,CP_BOTTOM,part[n>2?2:0]);css_extra_set(s,CP_LEFT,part[n>3?3:n>1?1:0]);}
+    }else if(ci_equal(property,"list-style"))css_extra_set(s,CP_LIST_STYLE,value);
+    else if(ci_equal(property,"flex-flow")){
+        if(ci_find(value,"column"))css_extra_set(s,CP_DIRECTION,"column");
+        if(ci_find(value,"wrap"))css_extra_set(s,CP_FLEX_WRAP,ci_find(value,"nowrap")?"nowrap":"wrap");
     }else if(ci_equal(property,"place-items"))css_extra_set(s,CP_ALIGN,value);
     else if(ci_equal(property,"gap")){
         char a[128],b[128];const char* p=css_next_value(value,a,sizeof(a));css_next_value(p,b,sizeof(b));
@@ -188,6 +235,7 @@ static void css_extra_resolve(struct BrowserStyle* s,const struct BrowserStyle* 
     if(s->has_height)s->height=css_constraint(s,s->height,0,h);
     const char* p=css_property(s,CP_COLOR);if(p&&ci_equal(p,"inherit"))s->foreground=parent->foreground;
     p=css_property(s,CP_FONT);if(p&&ci_equal(p,"inherit")){s->font_scale=parent->font_scale;s->bold=parent->bold;}
+    p=css_property(s,CP_FONT_SIZE);if(p){s->font_scale=css_font_scale(p,parent->font_scale);s->has_font_scale=1;}
     p=css_property(s,CP_OVERFLOW_Y);if(p){s->overflow_hidden=!ci_equal(p,"visible");s->box_flags|=CSS_OVERFLOW;}
     p=css_property(parent,CP_DISPLAY);
     if(s->position<2&&p&&(ci_equal(p,"grid")||ci_equal(p,"flex")||ci_equal(p,"inline-flex")||ci_equal(p,"inline-grid"))){s->block=1;s->has_block=1;}
@@ -231,4 +279,89 @@ static struct CssGeometry css_positioned_geometry(const struct BrowserStyle* s,s
     int x=cb.x+((s->edges&1)?s->left+s->margin_left:(s->edges&4)?cb.w-s->right-s->margin_right-w:s->margin_left);
     int y=cb.y+((s->edges&2)?s->top+s->margin_top:(s->edges&8)?cb.h-s->bottom-s->margin_bottom-h:s->margin_top);
     css_translate(s,w,h,&x,&y);return (struct CssGeometry){x,y,w,h};
+}
+
+/* @media evaluation against the page viewport (a 1x, light-scheme, mouse
+   screen). Unknown features never match, so print/retina-only blocks stay
+   off; viewport width/height use the same values as vw/vh. */
+static int css_media_length(const char* p,const char* end) {
+    while(p<end&&html_space(*p))p++;
+    int n=css_number(&p);
+    if(ci_starts(p,"em")||ci_starts(p,"rem"))return css_muldiv(n,16,1000);
+    return n/1000;
+}
+static int css_media_feature(const char* p,const char* end) {
+    int vw=css_view_width?css_view_width:(int)g_layout_columns*8,vh=g_css_view_height;
+    while(p<end&&html_space(*p))p++;
+    const char* name=p;while(p<end&&(*p=='-'||(*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')))p++;
+    usize length=(usize)(p-name);char key[40];if(length>=sizeof(key))return 0;
+    for(usize i=0;i<length;i++)key[i]=lower_char(name[i]);
+    key[length]=0;
+    while(p<end&&html_space(*p))p++;
+    if(p>=end)return ci_equal(key,"color")||ci_equal(key,"hover")||ci_equal(key,"pointer")||ci_equal(key,"any-hover")||ci_equal(key,"any-pointer");
+    if(*p==':'){
+        p++;while(p<end&&html_space(*p))p++;
+        int value=css_media_length(p,end);
+        if(ci_equal(key,"min-width"))return vw>=value;
+        if(ci_equal(key,"max-width"))return vw<=value;
+        if(ci_equal(key,"width"))return vw==value;
+        if(ci_equal(key,"min-height"))return vh>=value;
+        if(ci_equal(key,"max-height"))return vh<=value;
+        if(ci_equal(key,"orientation"))return ci_starts(p,"landscape")?vw>=vh:ci_starts(p,"portrait")?vh>vw:0;
+        if(ci_equal(key,"prefers-color-scheme"))return ci_starts(p,"light");
+        if(ci_equal(key,"prefers-reduced-motion")||ci_equal(key,"prefers-contrast"))return ci_starts(p,"no-preference");
+        if(ci_equal(key,"hover")||ci_equal(key,"any-hover"))return ci_starts(p,"hover");
+        if(ci_equal(key,"pointer")||ci_equal(key,"any-pointer"))return ci_starts(p,"fine");
+        if(ci_equal(key,"min-resolution")||ci_equal(key,"max-resolution")){
+            int ratio=css_number(&p);if(ci_starts(p,"dpi"))ratio/=96;else if(ci_starts(p,"dpcm"))ratio=ratio*254/9600;
+            return key[1]=='i'?ratio<=1000:ratio>=1000;
+        }
+        if(ci_equal(key,"-webkit-min-device-pixel-ratio")||ci_equal(key,"min-device-pixel-ratio"))return css_number(&p)<=1000;
+        if(ci_equal(key,"-webkit-max-device-pixel-ratio")||ci_equal(key,"max-device-pixel-ratio"))return css_number(&p)>=1000;
+        if(ci_equal(key,"display-mode"))return ci_starts(p,"browser");
+        return 0;
+    }
+    /* Level 4 range syntax: (width >= 600px), (width < 40em). */
+    int dimension=ci_equal(key,"width")?vw:ci_equal(key,"height")?vh:-1;
+    if(dimension<0)return 0;
+    int op=0;
+    if(p+1<end&&p[0]=='>'&&p[1]=='='){op=1;p+=2;}else if(p+1<end&&p[0]=='<'&&p[1]=='='){op=2;p+=2;}
+    else if(*p=='>'){op=3;p++;}else if(*p=='<'){op=4;p++;}else if(*p=='='){op=5;p++;}
+    if(!op)return 0;
+    int value=css_media_length(p,end);
+    return op==1?dimension>=value:op==2?dimension<=value:op==3?dimension>value:op==4?dimension<value:dimension==value;
+}
+static int css_media_matches(const char* p,const char* end) {
+    while(p<end){
+        const char* stop=p;int depth=0;
+        while(stop<end&&(depth||*stop!=',')){if(*stop=='(')depth++;else if(*stop==')'&&depth)depth--;stop++;}
+        int negate=0,match=1,first=1;const char* q=p;
+        while(q<stop){
+            while(q<stop&&html_space(*q))q++;
+            if(q>=stop)break;
+            if(*q=='('){
+                const char* close=q+1;int d=1;while(close<stop&&d){if(*close=='(')d++;else if(*close==')')d--;if(d)close++;}
+                if(!css_media_feature(q+1,close))match=0;
+                q=close<stop?close+1:stop;
+            }else{
+                const char* word=q;while(q<stop&&!html_space(*q)&&*q!='(')q++;
+                char token[16];usize n=(usize)(q-word);if(n>=sizeof(token))n=sizeof(token)-1;
+                for(usize i=0;i<n;i++)token[i]=lower_char(word[i]);
+                token[n]=0;
+                if(first&&ci_equal(token,"not"))negate=1;
+                else if(ci_equal(token,"print")||ci_equal(token,"speech")||ci_equal(token,"tty")||ci_equal(token,"tv")||ci_equal(token,"projection")||ci_equal(token,"handheld")||ci_equal(token,"braille")||ci_equal(token,"embossed")||ci_equal(token,"aural"))match=0;
+                else if(ci_equal(token,"or"))break; /* bounded subset: or-lists treated by first clause */
+            }
+            first=0;
+        }
+        if(match!=negate)return 1;
+        p=stop<end?stop+1:end;
+    }
+    return 0;
+}
+static int css_supports_matches(const char* p,const char* end) {
+    while(p<end&&html_space(*p))p++;
+    /* Feature queries are optimistic except explicit negations: the blocks
+       they guard are usually progressive enhancements of supported layout. */
+    return !(end-p>=3&&ci_starts(p,"not")&&(p[3]==' '||p[3]=='('));
 }

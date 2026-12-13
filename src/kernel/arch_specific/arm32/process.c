@@ -82,8 +82,12 @@ int arm_spawn(const char* path,const char* args,int background) {
     p->stack=kernel_api_mem_alloc(STACK_BYTES);if(!p->stack)goto failed;
     if(desktop_inherit(id,task_current()))goto failed;
     p->info.pid=next_pid+1;p->info.ppid=arm_pid();p->info.state=PROC_STATE_READY;p->info.is_background=background;
-    {const char* wm="/SDOS/GUI/CORE/WM.BIN";usize i=0;while(path[i]&&path[i]==wm[i])i++;if(!path[i]&&!wm[i])p->info.ppid=0;}
-    p->capture=process_at(task_current())->capture;
+    /* The window manager is detached: it must not inherit an output capture,
+       or term_exec_capture would wait for it until text mode returns. */
+    int detached=0;
+    {const char* wm="/SDOS/GUI/CORE/WM.BIN";usize i=0;while(path[i]&&path[i]==wm[i])i++;if(!path[i]&&!wm[i])detached=1;}
+    if(detached)p->info.ppid=0;
+    p->capture=detached?0:process_at(task_current())->capture;
     if(task_create(id,p->stack,STACK_BYTES,process_entry))goto failed;
     next_pid=p->info.pid;p->reserved=0;return p->info.pid;
 failed:

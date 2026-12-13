@@ -127,6 +127,9 @@ if /I "%BOOT_MODE%"=="efi" (
     if not exist "%SCRIPT_DIR%build\obj\%ARCH%" mkdir "%SCRIPT_DIR%build\obj\%ARCH%"
     set "EFI_VARS=%SCRIPT_DIR%build\obj\%ARCH%\edk2-i386-vars.fd"
     if not exist "!EFI_VARS!" copy /Y "!EFI_VARS_TEMPLATE!" "!EFI_VARS!" >nul
+    rem Refresh the writable copy when the firmware template is newer, like qemu.sh.
+    powershell -NoProfile -Command "exit [int]((Get-Item -LiteralPath $env:EFI_VARS_TEMPLATE).LastWriteTimeUtc -gt (Get-Item -LiteralPath $env:EFI_VARS).LastWriteTimeUtc)" >nul 2>nul
+    if errorlevel 1 copy /Y "!EFI_VARS_TEMPLATE!" "!EFI_VARS!" >nul
     set FIRMWARE_ARGS=-drive if=pflash,format=raw,unit=0,readonly=on,file="!EFI_FIRMWARE!" -drive if=pflash,format=raw,unit=1,file="!EFI_VARS!"
 )
 

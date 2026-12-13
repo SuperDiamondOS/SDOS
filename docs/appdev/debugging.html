@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS App Development - Debugging and testing</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<h2>SDOS App Dev</h2>
+<ul>
+<li><a href="index.html">1. Overview</a></li>
+<li><a href="build.html">2. Project layout &amp; build</a></li>
+<li><a href="quickstart.html">3. Hello world (terminal + GUI)</a></li>
+<li><a href="api.html">4. KernelApi reference</a></li>
+<li><a href="storage.html">5. Files &amp; storage</a></li>
+<li><a href="gui.html">6. GUI apps &amp; desktop</a></li>
+<li><a href="libraries.html">7. Libraries (.LIB)</a></li>
+<li><a class="current" href="debugging.html">8. Debugging &amp; testing</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Debugging and testing</h1>
+
+<h2>On-target tools</h2>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>KERNELDBG [-o /path/report.txt]</code></td><td>Runs <code>/SDOS/TERM/TOOLS/KERNDBG.BIN</code> (the terminal maps the long name to the 8.3 file). Prints a report (up to about 60 KB): current PID, presence of every KernelApi member, processes, mounts, RTC, network and video/input state. With <code>-o</code> the report is written to a file instead, e.g. <code>KERNELDBG -o ~/kdbg.txt</code>, which you can copy off the image.</td></tr>
+<tr><td><code>ANALYZE &lt;path-to-bin&gt;</code></td><td>Heuristic static scan of an executable (files up to 16 MiB) that classifies instructions and KernelApi slot usage. On ARM it requires an ARM32 ELF. ARCHITECTURES.md: "a heuristic instruction/API scan, not a complete x86 or x86_64 disassembler".</td></tr>
+<tr><td><code>HTOP</code>, <code>TASKCLI</code></td><td>Process lists and usage (built on <code>proc_list</code>, <code>proc_usage</code>, <code>system_usage</code>); <code>GUI/APPS/TASKMGR.BIN</code> is the desktop version.</td></tr>
+<tr><td><code>/SDOS/TERM/TEST/PREEMPT.BIN</code></td><td>Self-test: two non-yielding workers must both progress and keep SIMD/register state across context switches. Prints <code>PREEMPT PASS</code> or <code>PREEMPT FAIL</code>.</td></tr>
+<tr><td><code>/SDOS/GUI/TEST/WINTEST.BIN</code>, <code>TRAYTEST.BIN</code></td><td>Desktop stress/sample clients.</td></tr>
+</table>
+<p>Kernel symbols for the last build are in
+<code>build/obj/&lt;arch&gt;/symbols.txt</code> (output of <code>nm</code> on the
+kernel ELF), useful when a fault handler prints an address. Printing with
+<code>api-&gt;print</code> remains the primary debugging technique; for
+post-mortem logs append to a file in your home with
+<code>fs_append_file</code>.</p>
+
+<h2>Tests in <code>tests/</code></h2>
+<p>The folder holds two kinds of tests:</p>
+<ul>
+<li><b>Host unit tests</b> (<code>*.sh</code> + <code>*.c</code>): compile
+kernel or library sources with the host GCC, usually with
+<code>-fsanitize=address,undefined</code>, and run them on Linux/WSL. Examples:
+<code>sh tests/desktop_test.sh</code> (compositor),
+<code>sh tests/net_transport_test.sh</code>, <code>sh tests/http_stream_test.sh</code>,
+<code>sh tests/library_test.sh</code> (relocating loader; expects
+<code>build/dist/i686/...</code> libraries to exist, so build i686 first),
+<code>tests/volume_test.sh</code>, <code>tests/users_test.sh</code>,
+<code>tests/task_test.c</code> / <code>task_tools_test.sh</code>.
+Python build checks: <code>tests/unified_build_test.py</code>,
+<code>build_cache_test.py</code>, <code>build_modularity_test.py</code>.</li>
+<li><b>QEMU smoke tests</b> (<code>*.ps1</code>, run from Windows PowerShell):
+they boot a built image, drive it with the QEMU monitor
+(<code>sendkey</code>) and read the text screen back with <code>pmemsave</code>
+(text buffer at <code>0x3000</code>, falling back to VGA <code>0xb8000</code>).
+Examples: <code>tests/desktop_smoke.ps1 -Arch i686</code> or
+<code>-Arch x86_64</code> (optional <code>-Storage ide|usb|ehci|uhci</code>,
+<code>-Qemu &lt;path&gt;</code>, <code>-ImagePath</code>),
+<code>tests/preempt_smoke.ps1</code>, <code>tests/x64_smoke.ps1</code>,
+<code>tests/arm32_smoke.ps1</code>, <code>tests/arm32_display.ps1 -Gui</code>,
+<code>tests/window_manager_smoke.ps1</code>. They default to a QEMU path under
+<code>D:\Programs\Qemu</code>; pass <code>-Qemu</code> otherwise. QEMU tests
+use snapshots, not a physical disk.</li>
+</ul>
+<p>To test a new app the same way: build and package an image, then copy the
+<code>SendText</code>/<code>TextScreen</code> helpers from
+<code>desktop_smoke.ps1</code>, type your command and match the expected
+output. For logic that does not need hardware, factor it into a header or
+<code>.c</code> file you can compile on the host as the existing
+<code>*_test.c</code> files do.</p>
+<p>Board-level ARM tests live in <code>src/build/tests/</code>
+(<code>rpi_smoke.ps1</code>, <code>rpi_loader_test.py</code>, ...).</p>
+
+<h2 id="pitfalls">Common pitfalls</h2>
+
+<h3>Size limits</h3>
+<ul>
+<li><b>Stack:</b> 128 KiB (i686, x86_64) or 256 KiB (ARM), no guard page.
+Never put large arrays on the stack.</li>
+<li><b>i686 image:</b> code + data + bss must fit in 256 KiB
+(<code>0x140000..0x180000</code>). So on i686 large buffers must come from
+<code>mem_alloc</code>, not <code>static</code>. BROWSER.BIN builds with
+<code>-Os -ffunction-sections ... --gc-sections</code> on i686 to fit.</li>
+<li><code>proc_spawn</code> paths are limited to 95 characters
+(<code>PROC_PATH_MAX</code> 96) and arguments to 1023.</li>
+<li>Libraries: at most 4 MiB per image and 64 loaded instances
+system-wide.</li>
+</ul>
+
+<h3>No libc</h3>
+<p>Apps are freestanding. There is no <code>printf</code>,
+<code>strlen</code>, <code>malloc</code> (use <code>api-&gt;mem_alloc</code>),
+<code>memcpy</code> or file streams. In-tree apps carry tiny private helpers;
+a typical set to copy:</p>
+<pre><code>static usize str_len(const char* s) { usize n = 0; while (s[n]) n++; return n; }
+static int str_eq(const char* a, const char* b) { while (*a &amp;&amp; *a == *b) { a++; b++; } return *a == *b; }
+static void str_copy(char* d, const char* s, usize cap) {
+    usize i = 0; if (!cap) return;
+    while (s[i] &amp;&amp; i + 1 &lt; cap) { d[i] = s[i]; i++; }
+    d[i] = 0;
+}
+static void u32_to_dec(u32 v, char out[11]) {
+    char r[10]; int n = 0, j = 0;
+    do { r[n++] = (char)('0' + v % 10U); v /= 10U; } while (v);
+    while (n) out[j++] = r[--n];
+    out[j] = 0;
+}</code></pre>
+<p>What the build does provide:</p>
+<ul>
+<li><b>arm32:</b> every unit links <code>src/runtime/arm32/memory.c</code>
+(weak <code>memcpy</code>, <code>memset</code>, <code>memmove</code>, the
+<code>__aeabi_mem*</code> helpers, <code>__fpclassifyd/f</code>),
+<code>context.S</code> (<code>sdos_context_save/restore</code>, see
+<code>app_cpu.h</code>) and libgcc (integer division, soft-float). Newlib
+headers are on the include path, but no newlib library is linked.</li>
+<li><b>x86_64:</b> libgcc is linked (<code>gcc -m64 -print-libgcc-file-name</code>).</li>
+<li><b>i686:</b> libgcc is <i>not</i> linked for apps. Avoid 64-bit
+<code>/</code> and <code>%</code> (they need <code>__udivdi3</code> etc.);
+<code>gui_common.h</code> implements its own bounded division "without an i686
+libgcc ABI" for this reason.</li>
+<li><b>x86 (both):</b> the compiler may emit <code>memcpy</code>/<code>memset</code>
+calls for structure copies and large initializers; define them yourself if
+linking fails (see <code>NET/TCP.LIB/memory.c</code>).</li>
+<li><code>app_cpu.h</code> offers <code>sdos_cycles()</code> (TSC / ARM
+counter), <code>sdos_cpu_relax()</code> and setjmp-like
+<code>sdos_context_save/restore</code>.</li>
+</ul>
+
+<h3>Floating point and SIMD</h3>
+<table>
+<tr><th>Target</th><th>Default</th><th>What in-tree code does</th></tr>
+<tr><td>i686</td><td>No SIMD restrictions in the base flags; x87 code is fine. <code>SDOS_NO_SIMD=1</code> adds <code>-mno-mmx -mno-sse -mno-sse2 -msoft-float</code>.</td><td>BROWSER, QUICKJS, H264 use <code>-mno-sse -mno-sse2 -mno-mmx -mfpmath=387</code> on i686.</td></tr>
+<tr><td>x86_64</td><td><code>-mno-sse -mno-sse2 -mno-mmx</code>: float/double code generally will not compile as-is.</td><td>H264.LIB and QUICKJS.LIB add <code>-msse2 -mfpmath=sse</code> on x86_64. The scheduler saves x87/MMX/SSE state per task.</td></tr>
+<tr><td>arm32</td><td><code>-mfloat-abi=soft</code>, no FPU instructions.</td><td>Floating point works through libgcc soft-float (slow).</td></tr>
+</table>
+<p>i686 apps get no <code>-O</code> level from the target flags (libraries do
+get <code>-Os</code>); add <code>SDOS_CFLAGS="-Os"</code> if size matters.</p>
+
+<h3>Scheduling and responsiveness</h3>
+<ul>
+<li>Kernel calls are not preempted. A single huge <code>fs_read_file</code> or
+blocking network call stalls everything else; read in chunks with
+<code>fs_read_area</code> and <code>yield()</code> between them.</li>
+<li>In GUI loops call <code>yield()</code> (or <code>gui_idle</code>) every
+iteration; the compositor and network are pumped from yields.</li>
+<li>Handle Esc and <code>DESKTOP_EXIT_PENDING</code>, or the return to text
+mode waits for you.</li>
+</ul>
+
+<h3>Memory and addresses</h3>
+<ul>
+<li>There is no memory protection; a bad pointer can corrupt the kernel.</li>
+<li>Heap pointers are valid in every process (PREEMPT.BIN passes a heap address
+to its workers as a command-line argument), but on i686 each process's app
+image at <code>0x140000</code> is private, so never pass a pointer to your
+<code>static</code> data to another process. <code>term_exec_capture</code>
+copies output into a heap buffer for exactly this reason.</li>
+<li>Do not keep using memory or library pointers after the owning process
+exits: the kernel frees them.</li>
+</ul>
+
+<h3>Other gotchas</h3>
+<ul>
+<li>Check optional KernelApi members for <code>NULL</code> before use.</li>
+<li><code>app_main</code> has no exit code; see the <a href="quickstart.html">quick start</a>.</li>
+<li><code>/dev/urandom</code> is not cryptographically secure.</li>
+<li>Normal users can only write under their home; see
+<a href="storage.html">Files &amp; storage</a>.</li>
+<li>Keep package names 8.3.</li>
+</ul>
+
+<p class="sources">Source references:
+<code>src/files/SDOS/TERM/TOOLS/KERNDBG.BIN/main.c</code>,
+<code>src/files/SDOS/TERM/TOOLS/ANALYZE.BIN/main.c</code>,
+<code>src/files/SDOS/TERM/CORE/TERMINAL.BIN/main.c</code> (<code>binary_alias</code>),
+<code>src/files/SDOS/TERM/TEST/PREEMPT.BIN/main.c</code>,
+<code>tests/desktop_smoke.ps1</code>, <code>tests/desktop_test.sh</code>,
+<code>tests/library_test.sh</code>, <code>src/ARCHITECTURES.md</code>,
+<code>src/build/targets.json</code>, <code>src/build/build.py</code>
+(<code>link</code>, <code>unit</code>, <code>NO_SIMD</code>, <code>OPT</code>),
+<code>src/runtime/arm32/memory.c</code>, <code>src/files/SDOS/LIBS/KERNEL.LIB/app_cpu.h</code>,
+<code>src/files/SDOS/GUI/CORE/GUI.BIN/gui_common.h</code>,
+<code>src/files/SDOS/LIBS/NET/TCP.LIB/memory.c</code>,
+package build.conf files of BROWSER.BIN, H264.LIB, QUICKJS.LIB,
+<code>src/kernel/core/kernel_api/kernel_api.c</code> (<code>kernel_api_term_exec_capture</code>).</p>
+</div>
+</div>
+</body>
+</html>

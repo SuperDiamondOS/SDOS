@@ -14,14 +14,19 @@ typedef u16 Char16;
 #define EFIAPI __attribute__((cdecl))
 #define EFI_SUCCESS 0U
 #define EFI_ERROR(status) (((status) & 0x80000000U) != 0U)
+#define EFI_LOAD_ERROR 0x80000001U
+#define EFI_OUT_OF_RESOURCES 0x80000009U
 #define EFI_ALLOCATE_ANY_PAGES 0U
 #define EFI_ALLOCATE_ADDRESS 2U
 #define EFI_LOADER_DATA 2U
 #define KEXT_ADDRESS 0x00200000U
 #define KEXT_MAX_SIZE 524288U
 #define KEXT_RUNTIME_SIZE 0x00080000U
+#define KEXT_BSS_ADDRESS 0x00350000U
+#define KEXT_BSS_END 0x00400000U
 #define APP_MEMORY_SIZE 0x00900000U
 #define BOOT_MODULE_COUNT 6U
+#define MEMORY_RANGE_MAX 256U
 
 struct EfiGuid {
     u32 data1;
@@ -128,6 +133,8 @@ typedef EfiStatus (EFIAPI *EfiFileOpen)(struct EfiFile*, struct EfiFile**,
                                         const Char16*, u64, u64);
 typedef EfiStatus (EFIAPI *EfiFileClose)(struct EfiFile*);
 typedef EfiStatus (EFIAPI *EfiFileRead)(struct EfiFile*, usize*, void*);
+typedef EfiStatus (EFIAPI *EfiFileGetInfo)(struct EfiFile*,
+                                           const struct EfiGuid*, usize*, void*);
 struct EfiFile {
     u64 revision;
     EfiFileOpen open;
@@ -137,7 +144,7 @@ struct EfiFile {
     void* write;
     void* get_position;
     void* set_position;
-    void* get_info;
+    EfiFileGetInfo get_info;
     void* set_info;
     void* flush;
 };
@@ -162,7 +169,15 @@ struct EfiBootModuleSpec {
     u32 address;
     usize max_size;
 };
-struct KernelMemoryRange;
+/* Same 24-byte E820 layout BOOT2 hands to the kernel. */
+struct KernelMemoryRange {
+    u32 base_low;
+    u32 base_high;
+    u32 length_low;
+    u32 length_high;
+    u32 type;
+    u32 attributes;
+} __attribute__((packed));
 struct KernelExtApi {
     void (*print)(const char*);
     void (*put_char)(char);
@@ -217,6 +232,10 @@ static const struct EfiGuid g_simple_fs_guid = {
     0x964E5B22U, 0x6459U, 0x11D2U,
     {0x8EU, 0x39U, 0x00U, 0xA0U, 0xC9U, 0x69U, 0x72U, 0x3BU}
 };
+static const struct EfiGuid g_file_info_guid = {
+    0x09576E92U, 0x6D3FU, 0x11D2U,
+    {0x8EU, 0x39U, 0x00U, 0xA0U, 0xC9U, 0x69U, 0x72U, 0x3BU}
+};
 static const Char16 g_kext_path[] = {
     '\\', 'S', 'D', 'O', 'S', '\\', 'K', 'E', 'R', 'N', 'E', 'X', 'T',
     '.', 'B', 'I', 'N', 0
@@ -263,8 +282,69 @@ static volatile u16* const g_vga = (volatile u16*)0x000B8000U;
 static usize g_cursor;
 static u8 g_color = 0x07U;
 static u8 g_memory_map[65536] __attribute__((aligned(16)));
+static struct KernelMemoryRange g_memory_ranges[MEMORY_RANGE_MAX];
 
 static void firmware_print(const char* text);
+
+/* Size the file first: a read capped at the maximum cannot report overflow. */
+static int file_fits(struct EfiFile* file, usize max_size, usize* size) {
+    u64 info[64];
+    usize info_size = sizeof(info);
+    EfiStatus status = file->get_info(file, &g_file_info_guid, &info_size, info);
+    /* EFI_FILE_INFO: Size, then FileSize. */
+    if (EFI_ERROR(status) || info[1] == 0ULL || info[1] > max_size) return 0;
+    *size = (usize)info[1];
+    return 1;
+}
+
+static int file_read_exact(struct EfiFile* file, usize size, void* buffer) {
+    usize read_size = size;
+    EfiStatus status = file->read(file, &read_size, buffer);
+    return !EFI_ERROR(status) && read_size == size;
+}
+
+/* Hand the kernel the final firmware map as E820 ranges. Only conventional
+   memory is usable: loader, boot-services and runtime memory still back this
+   loader's data, the boot modules and the stack until the kernel takes over. */
+static usize convert_memory_map(usize map_size, usize descriptor_size) {
+    usize count = 0U;
+    usize offset;
+    if (descriptor_size < 40U) return 0U;
+    for (offset = 0U; offset + descriptor_size <= map_size;
+         offset += descriptor_size) {
+        const u8* descriptor = g_memory_map + offset;
+        u32 efi_type = *(const u32*)descriptor;
+        u64 base = *(const u64*)(descriptor + 8U);
+        u64 length = *(const u64*)(descriptor + 24U) << 12;
+        u32 type = 2U;
+        if (!length) continue;
+        if (efi_type == 7U) type = 1U;
+        else if (efi_type == 9U) type = 3U;
+        else if (efi_type == 10U) type = 4U;
+        else if (efi_type == 8U) type = 5U;
+        if (count) {
+            struct KernelMemoryRange* last = &g_memory_ranges[count - 1U];
+            u64 last_base = ((u64)last->base_high << 32) | last->base_low;
+            u64 last_length = ((u64)last->length_high << 32) | last->length_low;
+            if (last->type == type && last_base + last_length == base) {
+                last_length += length;
+                last->length_low = (u32)last_length;
+                last->length_high = (u32)(last_length >> 32);
+                continue;
+            }
+        }
+        /* Descriptors never overlap, so dropping overflow loses RAM only. */
+        if (count == MEMORY_RANGE_MAX) break;
+        g_memory_ranges[count].base_low = (u32)base;
+        g_memory_ranges[count].base_high = (u32)(base >> 32);
+        g_memory_ranges[count].length_low = (u32)length;
+        g_memory_ranges[count].length_high = (u32)(length >> 32);
+        g_memory_ranges[count].type = type;
+        g_memory_ranges[count].attributes = 1U;
+        count++;
+    }
+    return count;
+}
 
 static void load_boot_modules(struct EfiBootServices* bs,
                               struct EfiFile* root) {
@@ -274,7 +354,7 @@ static void load_boot_modules(struct EfiBootServices* bs,
         const struct EfiBootModuleSpec* spec = &g_boot_module_specs[i];
         struct EfiFile* module_file = 0;
         u64 address = spec->address;
-        usize read_size = spec->max_size;
+        usize file_size = 0U;
         EfiStatus status;
 
         g_boot_modules[i].path = spec->path;
@@ -285,6 +365,11 @@ static void load_boot_modules(struct EfiBootServices* bs,
             firmware_print("EFI boot driver missing; skipped.\n");
             continue;
         }
+        if (!file_fits(module_file, spec->max_size, &file_size)) {
+            module_file->close(module_file);
+            firmware_print("EFI boot driver empty or too large; skipped.\n");
+            continue;
+        }
         status = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_LOADER_DATA,
                                     (spec->max_size + 4095U) / 4096U,
                                     &address);
@@ -293,16 +378,15 @@ static void load_boot_modules(struct EfiBootServices* bs,
             firmware_print("EFI boot driver address unavailable; skipped.\n");
             continue;
         }
-        status = module_file->read(module_file, &read_size,
-                                   (void*)(usize)spec->address);
-        module_file->close(module_file);
-        if (EFI_ERROR(status) || read_size == 0U ||
-            read_size > spec->max_size) {
+        if (!file_read_exact(module_file, file_size,
+                             (void*)(usize)spec->address)) {
+            module_file->close(module_file);
             firmware_print("EFI boot driver read failed; skipped.\n");
             continue;
         }
+        module_file->close(module_file);
         g_boot_modules[i].address = (void*)(usize)spec->address;
-        g_boot_modules[i].size = read_size;
+        g_boot_modules[i].size = file_size;
     }
 }
 
@@ -520,7 +604,8 @@ EfiStatus EFIAPI efi_main(EfiHandle image_handle,
     struct EfiFile* file = 0;
     u64 load_address = KEXT_ADDRESS;
     u64 app_memory_address = 0U;
-    usize read_size = KEXT_MAX_SIZE;
+    u64 bss_address = KEXT_BSS_ADDRESS;
+    usize kext_size = 0U;
     usize map_size;
     usize map_key = 0U;
     usize descriptor_size = 0U;
@@ -551,12 +636,26 @@ EfiStatus EFIAPI efi_main(EfiHandle image_handle,
         firmware_print("Could not open \\SDOS\\KERNEXT.BIN.\n");
         return status;
     }
+    if (!file_fits(file, KEXT_MAX_SIZE, &kext_size)) {
+        file->close(file);
+        root->close(root);
+        firmware_print("KERNEXT.BIN is empty or too large.\n");
+        return EFI_LOAD_ERROR;
+    }
     status = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_LOADER_DATA,
                                 (KEXT_RUNTIME_SIZE + 4095U) / 4096U,
                                 &load_address);
     if (EFI_ERROR(status) || load_address != KEXT_ADDRESS) {
         firmware_print("Could not reserve the kernel load address.\n");
-        return status;
+        return EFI_ERROR(status) ? status : EFI_OUT_OF_RESOURCES;
+    }
+    /* The kernel zeroes its NOLOAD BSS; keep firmware allocations out of it. */
+    status = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_LOADER_DATA,
+                                (KEXT_BSS_END - KEXT_BSS_ADDRESS) / 4096U,
+                                &bss_address);
+    if (EFI_ERROR(status) || bss_address != KEXT_BSS_ADDRESS) {
+        firmware_print("Could not reserve the kernel BSS.\n");
+        return EFI_ERROR(status) ? status : EFI_OUT_OF_RESOURCES;
     }
     status = bs->allocate_pages(EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_DATA,
                                 (APP_MEMORY_SIZE + 4095U) / 4096U,
@@ -564,17 +663,17 @@ EfiStatus EFIAPI efi_main(EfiHandle image_handle,
     if (EFI_ERROR(status) ||
         app_memory_address > 0xFFFFFFFFULL - APP_MEMORY_SIZE) {
         firmware_print("Could not reserve application memory.\n");
-        return status;
+        return EFI_ERROR(status) ? status : EFI_OUT_OF_RESOURCES;
     }
     g_kernel_api.app_memory_base = (u32)app_memory_address;
     g_kernel_api.app_memory_size = APP_MEMORY_SIZE;
-    status = file->read(file, &read_size, (void*)KEXT_ADDRESS);
-    file->close(file);
-    if (EFI_ERROR(status) || read_size == 0U || read_size > KEXT_MAX_SIZE) {
+    if (!file_read_exact(file, kext_size, (void*)KEXT_ADDRESS)) {
+        file->close(file);
         root->close(root);
         firmware_print("KERNEXT.BIN read failed.\n");
-        return status;
+        return EFI_LOAD_ERROR;
     }
+    file->close(file);
     firmware_print("Loading native boot driver modules...\n");
     load_boot_modules(bs, root);
     root->close(root);
@@ -590,6 +689,10 @@ EfiStatus EFIAPI efi_main(EfiHandle image_handle,
         if (!EFI_ERROR(status)) break;
     }
     if (EFI_ERROR(status)) return status;
+    /* No allocation may happen after the final map; convert it in place. */
+    g_kernel_api.memory_map_count = convert_memory_map(map_size,
+                                                       descriptor_size);
+    if (g_kernel_api.memory_map_count) g_kernel_api.memory_map = g_memory_ranges;
 
     *(volatile u32*)(usize)0x0f00U=0U;
     vga_set_text_mode();

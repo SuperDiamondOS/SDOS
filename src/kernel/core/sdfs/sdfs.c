@@ -26,10 +26,21 @@ struct Sdfs {
     sdfs_u8 scratch[PAGE], bitmap_scratch[PAGE], journal[512];
     sdfs_u32 data_span;
     sdfs_u8 data[EXTENT_BYTES], work[EXTENT_BYTES], encoded[SDFS_DATA_BYTES];
+    /* In-memory only. "changes" moves on every page edit, commit or dropped
+       transaction, so a cached chain position is never used across any
+       modification. The cursor turns sequential stream reads from O(n) per
+       call (walk from the head) into O(1) amortized. */
+    sdfs_u64 changes, cursor_changes, cursor_head, cursor_page, cursor_prev, cursor_index;
+    sdfs_u32 cursor_valid;
 };
 
 static void zero(void *p, sdfs_size n) {
     sdfs_u8 *d = p; while (n--) *d++ = 0;
+}
+/* Volatile so decrypted names/pages are not left in the heap after free. */
+static void wipe_free(struct SdfsIo io, void *p, sdfs_size n) {
+    volatile sdfs_u8 *d = p; while (n--) *d++ = 0;
+    io.free(io.context, p);
 }
 static void copy(void *d, const void *s, sdfs_size n) {
     sdfs_u8 *a = d; const sdfs_u8 *b = s; while (n--) *a++ = *b++;
@@ -126,6 +137,7 @@ static int read_page(struct Sdfs *f,sdfs_u64 id,sdfs_u8 *out) {
 }
 static int edit(struct Sdfs *f,sdfs_u64 id,sdfs_u8 **out,int fresh) {
     sdfs_u32 i;
+    ++f->changes;
     if(id<f->bitmap_start || id>=f->info.total_blocks)return SDFS_CORRUPT;
     if(id<f->bitmap_start+f->bitmap_count)f->bitmap_cache_valid=0;
     for(i=0;i<f->count;i++) if(f->pages[i].id==id) {
@@ -138,6 +150,7 @@ static int edit(struct Sdfs *f,sdfs_u64 id,sdfs_u8 **out,int fresh) {
     return 0;
 }
 static void tx_begin(struct Sdfs *f) {
+    if(f->count)++f->changes;
     f->count=0; f->tx_allocated=0; f->tx_freed=0; f->bitmap_cache_valid=0;
 }
 static void journal_header(struct Sdfs *f,int dirty) {
@@ -180,7 +193,17 @@ static int journal_replay(struct Sdfs *f) {
     sdfs_u32 i,j,n;
     if(!(f->info.features&SDFS_FEATURE_JOURNAL))return 0;
     if(f->io.read(f->io.context,8,1,f->journal)<0)return SDFS_IO;
-    if(rd32(f->journal+508)!=sdfs_crc32(f->journal,508))return SDFS_CORRUPT;
+    if(rd32(f->journal+508)!=sdfs_crc32(f->journal,508)) {
+        /* A torn header write (power loss mid-sector). Both header writes in
+           commit_inner are bracketed by barriers: a torn COMMIT header means no
+           home block was written yet, a torn CLEAN header means all home blocks
+           were already durable. Either way the home state is consistent, so
+           this is a clean journal (the full graph check still runs after).
+           Refusing to mount here would strand the volume after one bad cut. */
+        if(f->info.read_only)return 0;
+        f->sequence=0; journal_header(f,0); TRY(header_write(f));
+        return barrier(f);
+    }
     f->sequence=rd64(f->journal+8); n=rd32(f->journal+16);
     if(equal(f->journal,"SDJCLEAN",8))return n ? SDFS_CORRUPT : 0;
     if(!equal(f->journal,"SDJCOM1\0",8) || !n || n>SDFS_JOURNAL_IMAGES)
@@ -347,6 +370,15 @@ static int stream_read(struct Sdfs *f,sdfs_u64 head,sdfs_u64 size,sdfs_u64 offse
     if(offset>=size || !length)return 0;
     if((sdfs_u64)length>size-offset)length=(sdfs_size)(size-offset);
     wanted=divsmall(offset,SDFS_DATA_BYTES,&within);
+    /* Resume a sequential read where the previous call stopped. Valid only
+       while no page changed: then the chain behind this head is identical. */
+    /* Name streams (path lookups) never touch the cursor, so lookups between
+       two reads of the same file do not evict it. */
+    if(!name && f->cursor_valid && f->cursor_changes==f->changes && f->cursor_head==head &&
+       head && f->cursor_index<=wanted) {
+        id=f->cursor_page; prev=f->cursor_prev;
+    }
+    if(!name)f->cursor_valid=0;
     while(length) {
         sdfs_size amount=SDFS_DATA_BYTES-within;
         if(amount>length)amount=length;
@@ -356,6 +388,10 @@ static int stream_read(struct Sdfs *f,sdfs_u64 head,sdfs_u64 size,sdfs_u64 offse
             if(index+f->data_span>wanted)break;
             if(++visited>f->info.total_blocks)return SDFS_CORRUPT;
             prev=index+f->data_span; id=next;
+        }
+        if(id && !name) {
+            f->cursor_head=head; f->cursor_page=id; f->cursor_prev=prev;
+            f->cursor_index=index; f->cursor_changes=f->changes; f->cursor_valid=1;
         }
         if(id && index<=wanted) {
             sdfs_size at=(sdfs_size)(wanted-index)*SDFS_DATA_BYTES+within;
@@ -439,13 +475,20 @@ struct Window {
     sdfs_u64 base, previous, next, old[EXTENT_PAGES];
     sdfs_u32 count;
 };
-static int window_load(struct Sdfs *f,const struct Inode *n,sdfs_u64 base,struct Window *w) {
+/* start: optional linked page known to end at or before base (the last page
+   the caller stored for the preceding window), so overwrites do not rewalk. */
+static int window_load(struct Sdfs *f,const struct Inode *n,sdfs_u64 base,struct Window *w,
+                       sdfs_u64 start) {
     sdfs_u64 id=n->head,next,index,end=0,seen=0;
     zero(w,sizeof(*w)); w->base=base; zero(f->work,EXTENT_BYTES);
     if(n->tail) {
         TRY(data_get(f,n->tail,&next,&index));
         if(next)return SDFS_CORRUPT;
         if(index+f->data_span<=base) { w->previous=n->tail; return 0; }
+    }
+    if(start) {
+        TRY(data_get(f,start,&next,&index));
+        if(index+f->data_span<=base) { w->previous=start; end=index+f->data_span; id=next; }
     }
     while(id) {
         if(++seen>f->info.total_blocks)return SDFS_CORRUPT;
@@ -466,7 +509,8 @@ static int window_load(struct Sdfs *f,const struct Inode *n,sdfs_u64 base,struct
     }
     return 0;
 }
-static int window_store(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,const struct Window *w) {
+static int window_store(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,const struct Window *w,
+                        sdfs_u64 *last) {
     sdfs_u64 ids[EXTENT_PAGES],head;
     sdfs_u32 slots[EXTENT_PAGES],count=0,span=0,i,j;
     sdfs_size packed=0; sdfs_u8 *p;
@@ -493,11 +537,12 @@ static int window_store(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,const struct
     if(w->previous) { TRY(edit(f,w->previous,&p,0)); wr64(p+8,head); seal(p); }
     else n->head=head;
     if(!w->next)n->tail=count?ids[count-1]:w->previous;
+    if(last)*last=count?ids[count-1]:w->previous;
     return inode_put(f,nid,n);
 }
 static int write_compressed(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,sdfs_u64 offset,
                             const void *data,sdfs_size length,sdfs_size *done) {
-    const sdfs_u8 *src=data;
+    const sdfs_u8 *src=data; sdfs_u64 hint=0;
     *done=0;
     if((sdfs_u64)length>MAX64-offset)return SDFS_RANGE;
     while(length) {
@@ -506,10 +551,10 @@ static int write_compressed(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,sdfs_u64
         sdfs_size at=(sdfs_size)(logical&(EXTENT_PAGES-1))*SDFS_DATA_BYTES+within;
         sdfs_size take=EXTENT_BYTES-at;
         if(take>length)take=length;
-        tx_begin(f); TRY(window_load(f,n,logical&~(sdfs_u64)(EXTENT_PAGES-1),&w));
+        tx_begin(f); TRY(window_load(f,n,logical&~(sdfs_u64)(EXTENT_PAGES-1),&w,hint));
         copy(f->work+at,src,take);
         if(offset+take>n->size)n->size=offset+take;
-        TRY(window_store(f,nid,n,&w)); TRY(commit(f));
+        TRY(window_store(f,nid,n,&w,&hint)); TRY(commit(f));
         offset+=take; src+=take; length-=take; *done+=take;
     }
     return 0;
@@ -517,7 +562,7 @@ static int write_compressed(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,sdfs_u64
 /* Each public write commits small bounded chunks. No whole-file allocation. */
 static int write_inode(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,sdfs_u64 offset,
                        const void *data,sdfs_size length,sdfs_size *done) {
-    const sdfs_u8 *src=data; sdfs_u64 logical; sdfs_u32 within;
+    const sdfs_u8 *src=data; sdfs_u64 logical,hint=0; sdfs_u32 within;
     if(f->info.compression==SDFS_COMPRESSION_RLE)
         return write_compressed(f,nid,n,offset,data,length,done);
     *done=0;
@@ -525,13 +570,20 @@ static int write_inode(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,sdfs_u64 offs
     logical=divsmall(offset,SDFS_DATA_BYTES,&within);
     while(length) {
         sdfs_u64 id=n->head,previous=0,next=0,index=0,seen=0,previndex=MAX64;
-        sdfs_u8 *p; sdfs_size take=SDFS_DATA_BYTES-within;
+        sdfs_u8 *p; sdfs_size take=SDFS_DATA_BYTES-within; int located=0;
         if(take>length)take=length;
         tx_begin(f);
         if(n->tail) {
             TRY(data_get(f,n->tail,&next,&index));
             if(next)return SDFS_CORRUPT;
-            if(index<=logical) { id=n->tail; if(index<logical) { previous=id; id=0; } }
+            if(index<=logical) { located=1; id=n->tail; if(index<logical) { previous=id; id=0; } }
+        }
+        /* An overwrite continues after the page this call wrote last (it holds
+           logical-1 and stays linked), instead of rewalking from the head:
+           rewriting an existing n-page file is O(n), not O(n^2). */
+        if(!located && hint) {
+            TRY(data_get(f,hint,&next,&index));
+            if(index<logical) { previous=hint; previndex=index; id=next; }
         }
         while(id) {
             if(++seen>f->info.total_blocks)return SDFS_CORRUPT;
@@ -553,6 +605,7 @@ static int write_inode(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,sdfs_u64 offs
         TRY(edit(f,id,&p,0)); copy(p+32+within,src,take); seal(p);
         if(offset+take>n->size)n->size=offset+take;
         TRY(inode_put(f,nid,n)); TRY(commit(f));
+        hint=id;
         offset+=take; src+=take; length-=take; *done+=take; within=0; ++logical;
     }
     return 0;
@@ -664,11 +717,23 @@ int sdfs_append(struct Sdfs *f,const char *p,const void *data,sdfs_size len,sdfs
     return write_path(f,p,0,data,len,done,1);
 }
 
-static int list_inner(struct Sdfs *f,const char *path,sdfs_list_fn fn,void *ctx,int attrs) {
+static int list_inner(struct Sdfs *f,const char *path,sdfs_list_fn fn,void *ctx,int attrs,
+                      sdfs_u64 after) {
     struct Inode p,n; sdfs_u64 pid,id,prev=0,seen=0;
     TRY(resolve(f,path,&pid,&p));
     if(!attrs && p.type!=SDFS_DIRECTORY)return SDFS_NOT_DIR;
     id=attrs?p.attrs:p.child;
+    if(after) {
+        /* Resume after an entry returned earlier. A stale cursor (entry gone
+           or moved) is reported as NOT_FOUND; callers restart from the top. */
+        int r;
+        if(!pointer(f,after))return SDFS_NOT_FOUND;
+        r=inode_get(f,after,&n);
+        if(r)return r==SDFS_CORRUPT ? SDFS_NOT_FOUND : r;
+        if(n.parent!=pid || n.orphan || (attrs?n.type!=SDFS_ATTRIBUTE:n.type==SDFS_ATTRIBUTE))
+            return SDFS_NOT_FOUND;
+        prev=after; id=n.next;
+    }
     while(id) {
         struct SdfsStat st; char *name; sdfs_size got; int r;
         if(++seen>f->info.total_blocks)return SDFS_CORRUPT;
@@ -684,7 +749,7 @@ static int list_inner(struct Sdfs *f,const char *path,sdfs_list_fn fn,void *ctx,
             name[got]=0; st.id=id; st.size=n.size; st.type=(sdfs_u32)n.type;
             r=fn(ctx,name,got,&st);
         }
-        f->io.free(f->io.context,name);
+        wipe_free(f->io,name,(sdfs_size)n.name_len+1);
         if(r)return r;
         prev=id; id=n.next;
     }
@@ -692,11 +757,15 @@ static int list_inner(struct Sdfs *f,const char *path,sdfs_list_fn fn,void *ctx,
 }
 int sdfs_list(struct Sdfs *f,const char *path,sdfs_list_fn fn,void *ctx) {
     int r; if(!fn)return SDFS_INVALID;
-    TRY(enter(f,0)); r=list_inner(f,path,fn,ctx,0); return leave(f,r);
+    TRY(enter(f,0)); r=list_inner(f,path,fn,ctx,0,0); return leave(f,r);
+}
+int sdfs_list_after(struct Sdfs *f,const char *path,sdfs_u64 after,sdfs_list_fn fn,void *ctx) {
+    int r; if(!fn)return SDFS_INVALID;
+    TRY(enter(f,0)); r=list_inner(f,path,fn,ctx,0,after); return leave(f,r);
 }
 int sdfs_listattrs(struct Sdfs *f,const char *path,sdfs_list_fn fn,void *ctx) {
     int r; if(!fn)return SDFS_INVALID;
-    TRY(enter(f,0)); r=list_inner(f,path,fn,ctx,1); return leave(f,r);
+    TRY(enter(f,0)); r=list_inner(f,path,fn,ctx,1,0); return leave(f,r);
 }
 static int attr_find(struct Sdfs *f,const char *path,const char *name,
                      sdfs_u64 *pid,struct Inode *p,sdfs_u64 *id,struct Inode *n) {
@@ -704,11 +773,19 @@ static int attr_find(struct Sdfs *f,const char *path,const char *name,
     TRY(resolve(f,path,pid,p));
     return find(f,*pid,p,name,length(name),1,id,n);
 }
-int sdfs_getattr(struct Sdfs *f,const char *path,const char *name,void *out,
-                 sdfs_size capacity,sdfs_u64 *size) {
+static int getattr_inner(struct Sdfs *f,const char *path,sdfs_u64 owner,const char *name,
+                         void *out,sdfs_size capacity,sdfs_u64 *size) {
     struct Inode p,n; sdfs_u64 pid,id; sdfs_size got; int r;
-    if(!size || (!out && capacity))return SDFS_INVALID;
-    *size=0; TRY(enter(f,0)); r=attr_find(f,path,name,&pid,&p,&id,&n);
+    if(path)r=attr_find(f,path,name,&pid,&p,&id,&n);
+    else if(!name || !*name)r=SDFS_INVALID;
+    else if(!pointer(f,owner))r=SDFS_NOT_FOUND;
+    else {
+        /* Owner from a listing of this mount; reject stale/non-owner ids. */
+        r=inode_get(f,owner,&p);
+        if(r==SDFS_CORRUPT || (!r && (p.type==SDFS_ATTRIBUTE || p.orphan ||
+           (!p.parent && owner!=f->info.root_id))))r=SDFS_NOT_FOUND;
+        if(!r)r=find(f,owner,&p,name,length(name),1,&id,&n);
+    }
     if(!r) {
         *size=n.size;
         if(out) {
@@ -716,6 +793,20 @@ int sdfs_getattr(struct Sdfs *f,const char *path,const char *name,void *out,
             else r=stream_read(f,n.head,n.size,0,out,(sdfs_size)n.size,&got,0);
         }
     }
+    return r;
+}
+int sdfs_getattr(struct Sdfs *f,const char *path,const char *name,void *out,
+                 sdfs_size capacity,sdfs_u64 *size) {
+    int r;
+    if(!size || (!out && capacity) || !path)return SDFS_INVALID;
+    *size=0; TRY(enter(f,0)); r=getattr_inner(f,path,0,name,out,capacity,size);
+    return leave(f,r);
+}
+int sdfs_getattr_at(struct Sdfs *f,sdfs_u64 owner,const char *name,void *out,
+                    sdfs_size capacity,sdfs_u64 *size) {
+    int r;
+    if(!size || (!out && capacity))return SDFS_INVALID;
+    *size=0; TRY(enter(f,0)); r=getattr_inner(f,0,owner,name,out,capacity,size);
     return leave(f,r);
 }
 static int setattr_inner(struct Sdfs *f,const char *path,const char *name,
@@ -723,8 +814,12 @@ static int setattr_inner(struct Sdfs *f,const char *path,const char *name,
     struct Inode p,n,old; sdfs_u64 pid,id,oldid=0; sdfs_size done; int r;
     if(!name || !*name || (len && !value))return SDFS_INVALID;
     TRY(reclaim_inner(f,0));
-    r=attr_find(f,path,name,&pid,&p,&oldid,&old);
+    /* Resolve the owner first: a missing path must fail, not attach the
+       attribute to the deepest existing ancestor left behind by resolve. */
+    TRY(resolve(f,path,&pid,&p));
+    r=find(f,pid,&p,name,length(name),1,&oldid,&old);
     if(r!=0 && r!=SDFS_NOT_FOUND)return r;
+    if(r)oldid=0;
     TRY(draft(f,SDFS_ATTRIBUTE,name,length(name),&id,&n));
     TRY(write_inode(f,id,&n,0,value,len,&done));
     tx_begin(f); TRY(attach(f,pid,&p,id,&n,1));
@@ -783,10 +878,10 @@ static int resize_compressed(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,sdfs_u6
     sdfs_u32 within; sdfs_size at;
     cut=divsmall(size,SDFS_DATA_BYTES,&within);
     at=(sdfs_size)(cut&(EXTENT_PAGES-1))*SDFS_DATA_BYTES+within;
-    tx_begin(f); TRY(window_load(f,n,cut&~(sdfs_u64)(EXTENT_PAGES-1),&w));
+    tx_begin(f); TRY(window_load(f,n,cut&~(sdfs_u64)(EXTENT_PAGES-1),&w,0));
     zero(f->work+at,EXTENT_BYTES-at);
     detached=w.next; w.next=0; n->size=size;
-    TRY(window_store(f,nid,n,&w));
+    TRY(window_store(f,nid,n,&w,0));
     if(detached) {
         zero(&tmp,sizeof(tmp)); tmp.type=SDFS_FILE; tmp.head=detached;
         tmp.tail=oldtail; tmp.size=oldsize;
@@ -842,7 +937,7 @@ int sdfs_set_read_only(struct Sdfs *f,int enabled) {
     return SDFS_OK;
 }
 void sdfs_unmount(struct Sdfs *f) {
-    if(f && !f->busy)f->io.free(f->io.context,f);
+    if(f && !f->busy)wipe_free(f->io,f,sizeof(*f));
 }
 
 static int super_read(struct Sdfs *f) {
@@ -989,8 +1084,24 @@ int sdfs_mount(const struct SdfsIo *io,struct Sdfs **out) {
     if(!r)r=bitmap_scan(f);
     if(!r)r=check_graph(f);
     if(!r && !f->info.read_only)r=reclaim_inner(f,0);
-    if(r) { io->free(io->context,f); return r; }
+    if(r) { wipe_free(*io,f,sizeof(*f)); return r; }
     *out=f; return 0;
+}
+/* With a journal, a failed commit leaves the media at the last committed state
+   or with a complete COMMIT image the replay finishes; only the in-memory
+   sequence, free count and allocation hint may be stale. Rebuild those as
+   mount does. Without a journal a commit may be torn: re-run the full check. */
+int sdfs_recover(struct Sdfs *f) {
+    int r;
+    if(!f)return SDFS_INVALID;
+    if(f->busy)return SDFS_BUSY;
+    if(!f->faulted)return 0;
+    f->busy=1; tx_begin(f); ++f->changes;
+    r=journal_replay(f);
+    if(!r)r=bitmap_scan(f);
+    if(!r && !(f->info.features&SDFS_FEATURE_JOURNAL))r=check_graph(f);
+    if(!r) { f->faulted=0; f->hint=f->first; }
+    return leave(f,r);
 }
 static int format_inner(struct Sdfs *f,const struct SdfsFormat *opts) {
     sdfs_u64 i,b,id; sdfs_u8 *p=f->scratch; struct Inode root; sdfs_size len=length(opts->label),used;
@@ -1035,5 +1146,5 @@ int sdfs_format(const struct SdfsIo *io,const struct SdfsFormat *opts) {
     f->info.root_id=f->bitmap_start+f->bitmap_count; f->control=f->info.root_id+1;
     f->first=f->control+1;
     r=f->first>=f->info.total_blocks-1 ? SDFS_NO_SPACE : format_inner(f,opts);
-    io->free(io->context,f); return r;
+    wipe_free(*io,f,sizeof(*f)); return r;
 }

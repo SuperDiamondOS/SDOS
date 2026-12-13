@@ -1,0 +1,53 @@
+{
+  "common_kernel": ["core/boot/kernel_boot.c", "core/disk/disk.c", "core/disk/drivers.c", "core/disk/fs_dispatch.c", "core/encryption/provider.c", "core/fat32/fat32.c", "core/sdfs/sdfs.c", "core/sdfs/sdfs_mount.c", "core/sdfs/read_cache.c", "core/sdfs/crypto.c", "core/sdfs/crypto_runtime.c", "core/sdfs/encrypted_io.c", "core/sdfs/encrypted_io_v2.c", "core/sdfs/secure_random.c", "core/sdfs/secure_mount.c", "core/volume/volume.c", "core/terminal/terminal.c", "core/textdisp/textdisp.c", "core/task/task.c", "core/media_wait/media_wait.c", "core/desktop/desktop.c", "core/monitors/monitors.c", "core/users/users.c", "core/users/password.c", "core/net_dispatch/hotspot_router.c"],
+  "x86_kernel": ["core/boot/services.c", "core/kernel_api/kernel_api.c", "core/net_dispatch/net_dispatch.c", "core/audio/audio.c", "arch_specific/x86/ata_disk.c", "arch_specific/x86/keyboard.c", "arch_specific/x86/mouse.c", "arch_specific/x86/usb_input.c", "arch_specific/x86/paging.c", "arch_specific/x86/boot_hw.c"],
+  "targets": {
+    "i686": {
+      "family": "x86", "toolchain": "gcc", "bits": 32,
+      "cflags": "-m32 -ffreestanding -fno-pie -fno-stack-protector -nostdlib -nostartfiles -nodefaultlibs -Wall -Wextra",
+      "ldflags": "-m elf_i386", "asm_format": "elf32",
+      "kernel_sources": ["core/library/library.c"],
+      "kernel_entry": ["arch_specific/i686/entry.asm"],
+      "kernel_linker": "arch_specific/i686/kernel.ld",
+      "kernel_format": "binary", "kernel_limit": 524288,
+      "app_entry": "src/runtime/bin_entry.asm", "module_linker": null,
+      "bootloaders": ["mbr", "efi"],
+      "efi_cflags": "-fno-ident -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-function-sections -fno-data-sections -mno-mmx -mno-sse -mno-sse2"
+    },
+    "x86_64": {
+      "family": "x86", "toolchain": "gcc", "bits": 64,
+      "cflags": "-m64 -DSDOS_X86_64 -Os -ffreestanding -fno-pie -fno-stack-protector -fno-builtin -fno-strict-aliasing -fno-tree-vectorize -fno-delete-null-pointer-checks -ffunction-sections -fdata-sections -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -Wall -Wextra",
+      "ldflags": "-m elf_x86_64", "asm_format": "elf64",
+      "kernel_sources": ["arch_specific/x86_64/main.c", "arch_specific/x86_64/memory.c", "arch_specific/x86_64/elf.c", "arch_specific/x86_64/usb.c"],
+      "kernel_entry": ["arch_specific/x86_64/start.asm", "arch_specific/x86_64/faults.asm"],
+      "kernel_linker": "arch_specific/x86_64/kernel64.ld",
+      "kernel_format": "binary", "kernel_limit": 524288,
+      "app_entry": "src/kernel/arch_specific/x86_64/bin_entry.asm",
+      "module_linker": "src/kernel/arch_specific/x86_64/module64.ld",
+      "bootloaders": ["mbr"]
+    },
+    "arm32": {
+      "family": "arm", "toolchain": "llvm", "bits": 32,
+      "cflags": "--target=arm-none-eabi -mcpu=cortex-a15 -marm -mfloat-abi=soft -mno-unaligned-access -DSDOS_ARM32 -Os -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra",
+      "ldflags": "", "asm_format": null,
+      "kernel_sources": ["core/library/library.c", "core/net_dispatch/net_dispatch.c", "core/audio/audio.c", "arch_specific/arm32/main.c", "arch_specific/arm32/runtime.c", "arch_specific/arm32/process.c"],
+      "kernel_entry": ["arch_specific/arm32/start.S", "arch_specific/arm32/task_arch.S"],
+      "kernel_linker": "arch_specific/arm32/kernel.ld",
+      "kernel_format": "elf", "kernel_limit": 0,
+      "app_entry": null, "module_linker": "src/runtime/arm32/module.ld",
+      "bootloaders": ["virt"]
+    }
+  },
+  "arm_boards": {
+    "virt": {
+      "board_sources": ["arch_specific/arm32/devices.c", "arch_specific/arm32/boards/virt.c"]
+    },
+    "rpi1b+": {
+      "cflags": "--target=arm-none-eabi -mcpu=arm1176jzf-s -marm -mfloat-abi=soft -mno-unaligned-access -DSDOS_ARM32 -DSDOS_RPI1 -Os -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra",
+      "board_sources": ["arch_specific/arm32/boards/rpi1.c"],
+      "kernel_entry": ["arch_specific/arm32/boards/rpi1_start.S", "arch_specific/arm32/task_arch.S"],
+      "kernel_linker": "arch_specific/arm32/boards/rpi1.ld",
+      "bootloaders": ["rpi1"]
+    }
+  }
+}

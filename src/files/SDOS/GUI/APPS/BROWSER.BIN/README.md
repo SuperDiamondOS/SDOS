@@ -36,6 +36,29 @@ cooperative I/O never switch owners while on their stacks.
 Focused tests and offline guest instructions are in `tests/browser_tabs_test.sh`,
 `tests/browser_tabs_compile.sh`, and `tests/browser_tabs_smoke.md`.
 
+## Extensions and Chromulator
+
+`browser_extensions.h` defines a compiled-in extension API (request-header,
+TLS-profile, navigator-script and page-loaded hooks). Open `about:extensions`
+(or press Ctrl+Shift+E) to enable/disable extensions; the state is saved in
+`~/.AppData/SDOS/browser/EXTENS.CFG` (`id=0|1` lines).
+
+The built-in **Chromulator** extension (enabled by default) presents the
+browser as desktop Linux Chromium; the version is the single constant
+`CHROMULATOR_MAJOR` in `browser_ext_chromulator.h`. It sends Chromium's UA,
+`sec-ch-ua*` client hints and `Sec-Fetch-*` (HTTPS/localhost only),
+per-destination `Accept` values, strict-origin-when-cross-origin `Referer`, and
+Chromium header order, over HTTP/1.1. Deliberate deviations: `Accept-Encoding:
+identity` (no content decoders), `Connection: close`, ALPN `http/1.1` only.
+Its TLS ClientHello (built by `BEARSSL.LIB/tls_client_profile.h`) has
+Chromium's cipher list/order with GREASE (JA4 cipher hash `8daaf6152771`, as
+Chromium), GREASE extensions/groups/versions, permuted extensions, key_share,
+supported_versions (TLS 1.2 only), compress_certificate, ALPS, ECH GREASE and
+BoringSSL padding. It cannot send extended_master_secret, session_ticket,
+status_request or SCT (servers answer them and BearSSL cannot process the
+answers), and remains TLS 1.2, so JA4 is `t12d1513h1_...` rather than
+Chromium's `t13d1516h2_...`. CURL.BIN and other callers are unchanged.
+
 ## DevTools shortcuts
 
 With the browser window focused, press `Ctrl+F12` to open or close the panel,

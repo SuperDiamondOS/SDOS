@@ -34,6 +34,8 @@ static struct BrowserElfSection bm_section(const u8* p,int wide) {
 static void browser_module_close(const struct KernelApi* api,struct BrowserModule* m) {
     if(m->allocation)api->mem_free(m->allocation);*m=(struct BrowserModule){0};
 }
+#ifndef SDOS_BROWSER_SVC
+#define BROWSER_MODULE_ERROR "JavaScript: private QUICKJS.LIB unavailable/invalid"
 static int browser_module_load(const struct KernelApi* api,const u8* file,usize length,struct BrowserModule* m) {
     *m=(struct BrowserModule){0};
 #ifdef SDOS_X86_64
@@ -152,6 +154,7 @@ static int browser_module_load(const struct KernelApi* api,const u8* file,usize 
 invalid:
     browser_module_close(api,m);return -1;
 }
+#endif
 static void* browser_module_export(const struct BrowserModule* m,const char* name) {
     if(!m->base)return 0;
     unsigned count=(unsigned)bm_read(m->base+6,2);
@@ -160,6 +163,14 @@ static void* browser_module_export(const struct BrowserModule* m,const char* nam
         if(n<24&&!name[n]&&!e[8+n])return m->base+(usize)bm_read(e+4,4);}
     return 0;
 }
+#ifdef SDOS_BROWSER_SVC
+/* i686: the relocating loader lives in BROWSVC.LIB (browser_svc.h). */
+#define BROWSER_MODULE_ERROR (g_svc?"JavaScript: private QUICKJS.LIB unavailable/invalid":g_svc_error)
+static int browser_module_open(const struct KernelApi* api,struct BrowserModule* m) {
+    *m=(struct BrowserModule){0};
+    return g_svc?g_svc->module_open(api,m):-1;
+}
+#else
 static int browser_module_open(const struct KernelApi* api,struct BrowserModule* m) {
     *m=(struct BrowserModule){0};
     const char* path="/SDOS/LIBS/LANG/QUICKJS.LIB";usize size=0,got=0;
@@ -168,4 +179,5 @@ static int browser_module_open(const struct KernelApi* api,struct BrowserModule*
     int rc=api->fs_read_file(path,file,size,&got)||got!=size?-1:browser_module_load(api,file,size,m);
     api->mem_free(file);return rc;
 }
+#endif
 #endif

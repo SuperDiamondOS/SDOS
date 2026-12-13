@@ -108,7 +108,11 @@ static int ata_wait_ready(const struct AtaDisk* disk) {
         if (status == 0x00U || status == 0xFFU) {
             return 0;
         }
-        if ((status & (ATA_STATUS_ERR | ATA_STATUS_DF)) != 0U) {
+        /* ERR describes the previous command and stays set until the next
+           command is written, so it must not block issuing one: otherwise a
+           single transient error would fail every later transfer (and every
+           retry) forever. A device fault is not transient. */
+        if ((status & ATA_STATUS_DF) != 0U) {
             return 0;
         }
         if ((status & ATA_STATUS_BSY) == 0U) {

@@ -3,7 +3,9 @@
 
 #define LIB_COUNT 64U
 #define LIB_PATH_SIZE 256U
-#define LIB_LIMIT (4U * 1024U * 1024U)
+/* No library size policy: a library may use as much heap as is free. This only
+   keeps 32-bit offset/size arithmetic (and size+alignment) from wrapping. */
+#define LIB_LIMIT 0x40000000U
 #define LIB_ALIGNMENT 4096U
 
 /* Positive handles include a generation, so a stale close cannot unload a

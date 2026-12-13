@@ -1,0 +1,99 @@
+/* SDOS application developer docs. Plain CSS, no external resources.
+   Kept simple (block layout + one flex row) so SDOS's own browser can render it. */
+html { background: #ffffff; color: #1d2228; }
+body {
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 17px;
+  line-height: 1.55;
+  background: #ffffff;
+  color: #1d2228;
+}
+a { color: #1a5fb4; }
+a:visited { color: #6a3d9a; }
+
+.layout { display: flex; align-items: flex-start; }
+.nav {
+  width: 230px;
+  min-width: 230px;
+  padding: 18px 14px;
+  background: #f1f3f5;
+  border-right: 1px solid #d5d9de;
+  font-family: Verdana, Arial, sans-serif;
+  font-size: 14px;
+}
+.nav h2 { font-size: 15px; margin: 0 0 10px 0; }
+.nav ul { list-style: none; margin: 0; padding: 0; }
+.nav li { margin: 0 0 6px 0; }
+.nav a { text-decoration: none; }
+.nav a.current { font-weight: bold; color: #1d2228; }
+.content { padding: 18px 32px 40px 32px; max-width: 920px; }
+
+h1, h2, h3 { font-family: Verdana, Arial, sans-serif; line-height: 1.25; }
+h1 { font-size: 26px; margin-top: 6px; }
+h2 { font-size: 20px; margin-top: 30px; border-bottom: 1px solid #d5d9de; padding-bottom: 4px; }
+h3 { font-size: 17px; margin-top: 22px; }
+
+code, pre, kbd { font-family: "Courier New", Consolas, monospace; font-size: 14px; }
+code { background: #eef0f2; padding: 0 3px; }
+pre {
+  background: #f6f8fa;
+  border: 1px solid #d5d9de;
+  padding: 10px 12px;
+  overflow: auto;
+  line-height: 1.4;
+}
+pre code { background: transparent; padding: 0; }
+
+table { border-collapse: collapse; margin: 10px 0 18px 0; width: 100%; }
+th, td {
+  border: 1px solid #d5d9de;
+  padding: 5px 8px;
+  text-align: left;
+  vertical-align: top;
+  font-size: 15px;
+}
+th { background: #eef0f2; font-family: Verdana, Arial, sans-serif; font-size: 14px; }
+td code { white-space: nowrap; }
+td.sig code { white-space: normal; }
+
+.note, .warn, .unsure {
+  border-left: 4px solid #1a5fb4;
+  background: #eef4fb;
+  padding: 8px 12px;
+  margin: 14px 0;
+}
+.warn { border-left-color: #b35900; background: #fdf3e7; }
+.unsure { border-left-color: #6a3d9a; background: #f4eefa; }
+.sources {
+  margin-top: 36px;
+  padding-top: 10px;
+  border-top: 1px solid #d5d9de;
+  font-size: 14px;
+  color: #4a525b;
+}
+.arm { color: #b35900; font-weight: bold; }
+
+@media (prefers-color-scheme: dark) {
+  html, body { background: #16191d; color: #d9dde2; }
+  a { color: #7fb2ff; }
+  a:visited { color: #c3a2ef; }
+  .nav { background: #1e2227; border-right-color: #343a42; }
+  .nav a.current { color: #ffffff; }
+  h2 { border-bottom-color: #343a42; }
+  code { background: #262b31; }
+  pre { background: #1e2227; border-color: #343a42; }
+  th, td { border-color: #343a42; }
+  th { background: #262b31; }
+  .note { background: #1b2635; border-left-color: #7fb2ff; }
+  .warn { background: #2e2316; border-left-color: #e09b4a; }
+  .unsure { background: #261f30; border-left-color: #c3a2ef; }
+  .sources { border-top-color: #343a42; color: #9aa3ad; }
+  .arm { color: #e09b4a; }
+}
+
+@media (max-width: 760px) {
+  .layout { display: block; }
+  .nav { width: auto; min-width: 0; border-right: 0; border-bottom: 1px solid #d5d9de; }
+  .content { padding: 14px 16px 30px 16px; }
+}

@@ -11,7 +11,10 @@ struct BrowserCooperativeIo {
     u32 last_service;
     int serviced, servicing, cancelled;
 };
+/* BROWSVC.LIB maps this name onto BROWSER.BIN's variable instead. */
+#ifndef BROWSER_COOPERATIVE_IO_EXTERNAL
 static struct BrowserCooperativeIo* browser_active_io;
+#endif
 
 static void browser_cooperative_service(struct BrowserCooperativeIo* io) {
     if(!io || !io->service || io->servicing)return;

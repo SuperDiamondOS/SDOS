@@ -242,12 +242,23 @@ static int load_journal(struct SdfsEncryptedV2* v) {
     if(!good[0]&&!good[1])return SDFS_AUTH;
     unsigned best=good[1]&&(!good[0]||u64(v->journal[1]+16)>u64(v->journal[0]+16));
     if(good[0]&&good[1]&&u64(v->journal[0]+16)==u64(v->journal[1]+16)&&memcmp(v->journal[0],v->journal[1],512))return SDFS_AUTH;
-    unsigned char* j=v->journal[best];v->journal_slot=best;v->journal_generation=u64(j+16);
-    v->pending=u32(j+12);v->pending_block=u64(j+24);
-    if(v->pending){
+    /* Home writes happen only after a pending descriptor is published, and the
+       redo payload is never reused before the following idle descriptor. A
+       pending descriptor whose redo does not authenticate therefore names an
+       unacknowledged store (reordered by a drive without barriers, or redo
+       media damage): its home record is old, new, or individually failing
+       verify_record. Fall back to the older idle descriptor rather than
+       refusing to unlock the whole volume. Never fall back to a pending one. */
+    for(unsigned retry=0;;retry=1){
+        unsigned char* j=v->journal[best];v->journal_slot=best;v->journal_generation=u64(j+16);
+        v->pending=u32(j+12);v->pending_block=u64(j+24);
+        if(!v->pending)break;
         if(v->physical.read(v->physical.context,JPAYLOAD,9,v->redo))return SDFS_IO;
-        if(u64(v->redo+RGEN)!=u64(j+56)||u64(v->redo+REPOCH)!=u64(j+64)||memcmp(v->redo+RTAG,j+72,16))return SDFS_AUTH;
-        int rc=verify_record(v,v->pending_block,v->redo);if(rc)return rc;
+        int rc=u64(v->redo+RGEN)!=u64(j+56)||u64(v->redo+REPOCH)!=u64(j+64)||memcmp(v->redo+RTAG,j+72,16)?
+            SDFS_AUTH:verify_record(v,v->pending_block,v->redo);
+        if(!rc)break;
+        if(rc!=SDFS_AUTH||retry||!good[best^1U]||u32(v->journal[best^1U]+12))return rc;
+        best^=1U;
     }
     update_flags(v);return 0;
 }

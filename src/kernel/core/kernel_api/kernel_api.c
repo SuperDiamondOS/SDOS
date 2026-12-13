@@ -26,7 +26,7 @@
 #define HIBER_SNAPSHOT_PATH "/SDOS/HIBER.BIN"
 #define TERMINAL_APP_PATH "/SDOS/TERM/CORE/TERMINAL.BIN"
 #define HIBER_MAGIC 0x52424948U
-#define HIBER_VERSION 3U
+#define HIBER_VERSION 4U
 #define HIBER_APP_MEMORY_ADDRESS 0x01000000U
 #define HIBER_APP_CONTEXT_COUNT 33U
 #define HIBER_APP_MEMORY_SIZE (HIBER_APP_CONTEXT_COUNT * USER_APP_MAX_SIZE)
@@ -624,7 +624,11 @@ static struct HeapBlock* g_heap_first = 0;
 static u32 g_heap_base = KERNEL_HEAP_BASE;
 static u32 g_heap_size = KERNEL_HEAP_SIZE;
 
+/* Mirrors paging_set_app_memory: UEFI relocates the i686 app slots. */
+static u32 g_app_memory_base = HIBER_APP_MEMORY_ADDRESS;
+
 void kernel_api_configure_heap(const struct KernelExtApi* boot) {
+    if (boot && boot->app_memory_base) g_app_memory_base = boot->app_memory_base;
     if (!g_heap_first) heap_choose_region(boot, &g_heap_base, &g_heap_size);
 }
 
@@ -683,6 +687,7 @@ struct HiberSnapshotHeader {
     u32 cpu_eflags;
     u32 cpu_cs;
     u32 cpu_cr3;
+    u32 app_memory_base;
 };
 
 static char scancode_to_ascii(u8 scancode, int shift) {
@@ -731,6 +736,8 @@ static void string_copy(char* dst, const char* src, usize max_len) {
 
     dst[i] = 0;
 }
+
+static int string_fits(const char* s,usize max){usize n=0;while(n<max&&s[n])n++;return n<max;}
 
 static int strings_equal(const char* a, const char* b) {
     usize i = 0;
@@ -1938,7 +1945,7 @@ void kernel_api_power_hibernate(void) {
     at += process_bytes;
     memory_copy(at, g_current_cmdline, sizeof(g_current_cmdline));
     at += sizeof(g_current_cmdline);
-    memory_copy(at, (const void*)(usize)HIBER_APP_MEMORY_ADDRESS,
+    memory_copy(at, (const void*)(usize)g_app_memory_base,
                 HIBER_APP_MEMORY_SIZE);
     at += HIBER_APP_MEMORY_SIZE;
     memory_copy(at, (const void*)(usize)HIBER_FRAMEBUFFER_ADDRESS,
@@ -1965,6 +1972,7 @@ void kernel_api_power_hibernate(void) {
     header->current_pid = (u32)g_current_pid;
     header->next_pid = (u32)g_next_pid;
     header->page_context = (u32)paging_get_current_context();
+    header->app_memory_base = g_app_memory_base;
     __asm__ volatile (
         "movl %%eax, 0(%0)\n\t"
         "movl %%ebx, 4(%0)\n\t"
@@ -2041,9 +2049,17 @@ int kernel_api_hibernation_restore(void) {
         kernel_api_mem_free(snapshot);
         return -1;
     }
+    if (header->app_memory_base != g_app_memory_base) {
+        /* Firmware placed the app slots elsewhere this boot; never copy the
+           image over memory that may now belong to the heap or firmware. */
+        (void)fat32_write_file(HIBER_SNAPSHOT_PATH, &clear, sizeof(clear));
+        kernel_api_mem_free(snapshot);
+        terminal_print("Hibernation image discarded: application memory moved since it was saved.\n");
+        return 0;
+    }
     terminal_print("Hibernation image found. Restoring managed memory...\n");
     at = snapshot + sizeof(*header) + process_bytes + sizeof(g_current_cmdline);
-    memory_copy((void*)(usize)HIBER_APP_MEMORY_ADDRESS, at, HIBER_APP_MEMORY_SIZE);
+    memory_copy((void*)(usize)g_app_memory_base, at, HIBER_APP_MEMORY_SIZE);
     at += HIBER_APP_MEMORY_SIZE;
     /* A framebuffer is only interactive together with the exact suspended
        process CPU context. Keep the newly initialized display instead of
@@ -2678,6 +2694,8 @@ int kernel_api_console_attach(int pid) {
 
 int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     if(task_termination_requested(task_current())||!path||!*path||g_next_pid<=0)return -1;
+    /* A truncated path could name, and launch, a different file. */
+    if(!string_fits(path,PROC_PATH_MAX)||(args&&!string_fits(args,PROC_ARGS_MAX)))return -1;
     int slot=alloc_process_slot();
     (void)background;
     if(slot<0)return -1;
@@ -2689,11 +2707,14 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     kernel_api_mem_free(p->stack);
     p->stack=stack;p->image=0;
     p->pid=g_next_pid;
-    p->parent_pid=strings_equal(path,"/SDOS/GUI/CORE/WM.BIN")?0:g_current_pid;
+    int detached=strings_equal(path,"/SDOS/GUI/CORE/WM.BIN");
+    p->parent_pid=detached?0:g_current_pid;
     p->page_context=slot+1;p->state=PROC_STATE_READY;p->exit_code=0;p->is_background=1;
     string_copy(p->path,path,sizeof(p->path));
     string_copy(p->args,args?args:"",sizeof(p->args));
-    task_set_data(slot+1,TASK_DATA_CAPTURE,capture_at(task_current()));
+    /* Detached WM.BIN outlives the capturing command; it must neither write
+       into its buffer nor keep term_exec_capture waiting. */
+    task_set_data(slot+1,TASK_DATA_CAPTURE,detached?0:capture_at(task_current()));
     if(task_create(slot+1,p->stack,128U*1024U,process_entry)) {
         desktop_release(slot+1);task_set_data(slot+1,TASK_DATA_CAPTURE,0);
         kernel_api_mem_free(p->stack);p->stack=0;p->used=0;return -1;
@@ -3131,19 +3152,26 @@ int kernel_api_term_exec_capture(const char* command,char* data,usize size,usize
     if(command[i])return -1;
     args[n]=0;data[0]=0;*length=0;
     int id=task_current();
-    struct Capture capture={data,size,0};
+    /* Children write while their own CR3 is live: the caller's buffer may sit
+       in its private app window, so capture into identity-mapped heap. */
+    if(size>(usize)-1-sizeof(struct Capture))return -1;
+    struct Capture* capture=kernel_api_mem_alloc(sizeof(*capture)+size);
+    if(!capture)return -1;
+    capture->data=(char*)(capture+1);capture->capacity=size;capture->length=0;capture->data[0]=0;
     struct Capture* previous=capture_at(id);
-    task_set_data(id,TASK_DATA_CAPTURE,&capture);
+    task_set_data(id,TASK_DATA_CAPTURE,capture);
     int pid=kernel_api_proc_spawn(TERMINAL_APP_PATH,args,1);
     task_set_data(id,TASK_DATA_CAPTURE,previous);
-    if(pid<0)return -1;
+    if(pid<0){kernel_api_mem_free(capture);return -1;}
     for(;;) {
         int live=0;
-        for(int t=1;t<task_capacity();t++)if(task_live(t) && capture_at(t)==&capture)live=1;
+        for(int t=1;t<task_capacity();t++)if(task_live(t) && capture_at(t)==capture)live=1;
         if(!live)break;
         kernel_api_yield();
     }
-    *length=capture.length;
+    memory_copy(data,capture->data,capture->length+1U);
+    *length=capture->length;
+    kernel_api_mem_free(capture);
     return 0;
 }
 

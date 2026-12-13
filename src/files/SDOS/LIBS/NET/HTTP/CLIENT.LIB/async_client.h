@@ -74,7 +74,11 @@ static int async_headers(const char* headers, char* out) {
         }
         usize size=(usize)(end-p);
         if(size+3U>HTTP_REQUEST_MAX-used)return 0;
-        memcpy(out+used,p,size);used+=size;out[used++]='\r';out[used++]='\n';
+        /* Private control lines (X-SDOS-Profile) are validated but not sent.
+           This client always uses HTTP/1.1 with Connection after Host. */
+        if(!request_is_control(p,end)) {
+            memcpy(out+used,p,size);used+=size;out[used++]='\r';out[used++]='\n';
+        }
         p=end;
         if(p<limit) {
             if(limit-p<2 || p[0]!='\r'||p[1]!='\n')return 0;

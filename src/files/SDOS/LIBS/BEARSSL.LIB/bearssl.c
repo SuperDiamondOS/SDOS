@@ -49,6 +49,8 @@ struct TcpIoContext {
     const struct KernelApi* api;
     int eof;
     u32 timeout_retries;
+    int tls_profile;      /* TLS_PROFILE_* for the first (ClientHello) record */
+    int hello_written;
 };
 
 static const char* k_ca_paths[] = {
@@ -152,6 +154,10 @@ br_prng_seeder br_prng_seeder_system(const char** name) {
     (void)name;
     return 0;
 }
+
+#include "tls_client_profile.h"
+static u8 g_tls_hello[TLS_PROFILE_HELLO_MAX];
+static const char* k_alpn_http11[] = {"http/1.1"};
 
 static usize str_len(const char* s) {
     usize n = 0;
@@ -551,6 +557,16 @@ static int tcp_low_write(void* ctx, const unsigned char* data, size_t len) {
     if (!io || !io->api || !io->api->net_tcp_send || !data || len == 0U) {
         return -1;
     }
+    if (!io->hello_written) {
+        io->hello_written = 1;
+        if (io->tls_profile == TLS_PROFILE_CHROMIUM) {
+            size_t n = tls_profile_rewrite(&g_tls_sc.eng, data, len, g_tls_hello, sizeof(g_tls_hello));
+            if (n) {
+                /* BearSSL's record is consumed in full; the rewritten one is sent. */
+                return io->api->net_tcp_send(g_tls_hello, (usize)n) != 0 ? -1 : (int)len;
+            }
+        }
+    }
     if (io->api->net_tcp_send(data, (usize)len) != 0) {
         return -1;
     }
@@ -811,14 +827,26 @@ static int http_response_complete(const char* data, usize length) {
     usize i;
 
     if (!data) return 0;
-    for (i = 0U; i + 3U < length; i++) {
-        if (data[i] == '\r' && data[i + 1U] == '\n' &&
-            data[i + 2U] == '\r' && data[i + 3U] == '\n') {
-            header_end = i + 4U;
-            break;
+    for (;;) {
+        header_end = 0U;
+        for (i = 0U; i + 3U < length; i++) {
+            if (data[i] == '\r' && data[i + 1U] == '\n' &&
+                data[i + 2U] == '\r' && data[i + 3U] == '\n') {
+                header_end = i + 4U;
+                break;
+            }
         }
+        if (header_end == 0U) return 0;
+        /* HTTP/1.1 servers may send interim 1xx responses (e.g. 103 Early
+           Hints) before the final one; they carry no body. */
+        if (header_end > 12U && range_starts_with_ci(data, length, "HTTP/1.") &&
+            data[8] == ' ' && data[9] == '1' && !(data[10] == '0' && data[11] == '1')) {
+            data += header_end;
+            length -= header_end;
+            continue;
+        }
+        break;
     }
-    if (header_end == 0U) return 0;
 
     line_start = 0U;
     while (line_start + 1U < header_end) {
@@ -865,17 +893,24 @@ static int tls_write_http_request(const struct ParsedUrl* u,const char* method,
                                   const char* content_type,const void* body,
                                   usize body_length,const char* request_headers) {
     char content_length[16];
+    int profile=request_profile(request_headers);
     static const char p2[]=" HTTP/1.0\r\nHost: ";
+    static const char p2_profile[]=" HTTP/1.1\r\nHost: ";
     static const char p3[]="\r\n"
         "Accept: text/html,application/xhtml+xml,image/png,image/*;q=0.8,*/*;q=0.5\r\n"
         "Accept-Language: en-US,en;q=0.9\r\n"
         "Accept-Charset: utf-8\r\n";
+    static const char p3_profile[]="\r\nConnection: close\r\n";
     if(br_sslio_write_all(&g_tls_ioc,method,str_len(method))!=0||
        br_sslio_write_all(&g_tls_ioc," ",1U)!=0||
        br_sslio_write_all(&g_tls_ioc,u->path,str_len(u->path))!=0||
-       br_sslio_write_all(&g_tls_ioc,p2,sizeof(p2)-1U)!=0||
-       br_sslio_write_all(&g_tls_ioc,u->host,str_len(u->host))!=0||
-       br_sslio_write_all(&g_tls_ioc,p3,sizeof(p3)-1U)!=0)return -1;
+       br_sslio_write_all(&g_tls_ioc,profile?p2_profile:p2,(profile?sizeof(p2_profile):sizeof(p2))-1U)!=0||
+       br_sslio_write_all(&g_tls_ioc,u->host,str_len(u->host))!=0)return -1;
+    if(profile&&u->port!=443U) {
+        char port[16];uint_text(u->port,port);
+        if(br_sslio_write_all(&g_tls_ioc,":",1U)!=0||br_sslio_write_all(&g_tls_ioc,port,str_len(port))!=0)return -1;
+    }
+    if(br_sslio_write_all(&g_tls_ioc,profile?p3_profile:p3,(profile?sizeof(p3_profile):sizeof(p3))-1U)!=0)return -1;
     if(!request_has_header(request_headers,"User-Agent")&&
        br_sslio_write_all(&g_tls_ioc,HTTP_DEFAULT_USER_AGENT,sizeof(HTTP_DEFAULT_USER_AGENT)-1U)!=0)return -1;
     if(body_length>0U) {
@@ -887,11 +922,16 @@ static int tls_write_http_request(const struct ParsedUrl* u,const char* method,
            br_sslio_write_all(&g_tls_ioc,content_length,str_len(content_length))!=0||
            br_sslio_write_all(&g_tls_ioc,"\r\n",2U)!=0)return -1;
     }
-    if(request_headers&&request_headers[0]&&
-       (br_sslio_write_all(&g_tls_ioc,request_headers,str_len(request_headers))!=0||
-        (request_headers[str_len(request_headers)-1U]!='\n'&&
-         br_sslio_write_all(&g_tls_ioc,"\r\n",2U)!=0)))return -1;
-    if(br_sslio_write_all(&g_tls_ioc,"Connection: close\r\n\r\n",21U)!=0||
+    /* Write caller lines one by one; private control lines never reach the wire. */
+    for(const char* p=request_headers;p&&*p;) {
+        const char* end=p;while(*end&&*end!='\r'&&*end!='\n')end++;
+        if(end>p&&!request_is_control(p,end)&&
+           (br_sslio_write_all(&g_tls_ioc,p,(usize)(end-p))!=0||
+            br_sslio_write_all(&g_tls_ioc,"\r\n",2U)!=0))return -1;
+        p=end;while(*p=='\r'||*p=='\n')p++;
+    }
+    if((profile?br_sslio_write_all(&g_tls_ioc,"\r\n",2U):
+        br_sslio_write_all(&g_tls_ioc,"Connection: close\r\n\r\n",21U))!=0||
        (body_length>0U&&br_sslio_write_all(&g_tls_ioc,body,body_length)!=0)||
        br_sslio_flush(&g_tls_ioc)!=0)return -1;
     return 0;
@@ -960,6 +1000,14 @@ static int https_request_tls(const struct KernelApi* api, const struct ParsedUrl
     }
     fill_entropy(api, u->host, entropy, sizeof(entropy));
     br_ssl_engine_inject_entropy(&g_tls_sc.eng, entropy, sizeof(entropy));
+    ioctx.tls_profile = request_profile(request_headers) == HTTP_PROFILE_CHROMIUM ?
+                        TLS_PROFILE_CHROMIUM : TLS_PROFILE_NONE;
+    ioctx.hello_written = 0;
+    if (ioctx.tls_profile == TLS_PROFILE_CHROMIUM) {
+        /* Advertised by the rewritten hello as well; BearSSL must know it so a
+           server's ALPN reply is accepted. h2 is not implemented. */
+        br_ssl_engine_set_protocol_names(&g_tls_sc.eng, k_alpn_http11, 1U);
+    }
 
     if (!br_ssl_client_reset(&g_tls_sc, u->host, 0)) {
         (void)api->net_tcp_close();
@@ -969,6 +1017,7 @@ static int https_request_tls(const struct KernelApi* api, const struct ParsedUrl
     ioctx.api = api;
     ioctx.eof = 0;
     ioctx.timeout_retries = 0;
+    ioctx.hello_written = 0;
     br_sslio_init(&g_tls_ioc, &g_tls_sc.eng, tcp_low_read, &ioctx, tcp_low_write, &ioctx);
 
     if (tls_write_http_request(u,method,content_type,body,body_length,request_headers) != 0) {

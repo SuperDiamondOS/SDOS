@@ -523,7 +523,7 @@ static void browser_js_start(const struct KernelApi* api) {
     if(!js_nodes||!js_boxes||!js_requests||!js_overlays){browser_js_stop();set_status("JavaScript: page host allocation failed");return;}
     for(unsigned i=0;i<=BROWSER_DOM_MAX_NODES;i++){js_nodes[i]=0;js_boxes[i]=(struct JsBox){0};}
     if(browser_tab_row_height) {
-        if(browser_module_open(api,&js_module)){browser_js_stop();set_status("JavaScript: private QUICKJS.LIB unavailable/invalid");return;}
+        if(browser_module_open(api,&js_module)){browser_js_stop();set_status(BROWSER_MODULE_ERROR);return;}
     } else {
         js_library=api->lib_open("/SDOS/LIBS/LANG/QUICKJS.LIB");
         if(js_library<0){browser_js_stop();set_status("JavaScript: QUICKJS.LIB unavailable");return;}
@@ -542,6 +542,10 @@ static void browser_js_start(const struct KernelApi* api) {
     double dimensions[]={browser_viewport_width(),g_css_view_height};
     if(rc||js_register(g_document.root,0)||js->call("__init",g_url,dimensions,2,0,0)){js_log_error();browser_js_stop();return;}
     if(js_frame_state){double root[]={0,0};js->call("__frameInit",g_url,root,2,0,0);}
+    {   /* Extensions (e.g. Chromulator) align navigator.* with the HTTP identity. */
+        const char* identity=browser_extensions_navigator_script();
+        if(identity&&js->eval(identity,str_len(identity),"extensions"))js_log_error();
+    }
     js_dirty=1;js_relayout();
     if(js_scripts(g_document.root)||js->call("__loaded","",0,0,0,0)||js->jobs())js_log_error();
     js_dirty=1;
@@ -835,6 +839,7 @@ static int js_http_open(void) {
     }
     return -1;
 }
+static int js_fetch_destination=-1;
 struct JsSyncRequest {
     struct HttpTlsPolicy tls;
     struct BrowserCooperativeIo io;
@@ -845,6 +850,9 @@ struct JsSyncRequest {
 };
 static int js_request_method_policy_in(int realm,const char* target,const char* extra,int method,const u8* body,usize body_size,
                              int redirect_error,int omit_credentials,struct HttpResponse* response,int cooperate,int classic) {
+    /* Fetch destination for extension headers: set by the caller for one call. */
+    int destination=js_fetch_destination>=0?js_fetch_destination:classic?BROWSER_DEST_SCRIPT:BROWSER_DEST_EMPTY;
+    js_fetch_destination=-1;
     response_init(response);if(!js_script_origin_in(realm,target,classic))return -10004;
     struct JsFrame* frame=js_frame_by_realm(realm);const char* base=frame?frame->url:g_url;
     if(method<0||method>2||(classic&&method))return -10007;
@@ -866,7 +874,8 @@ static int js_request_method_policy_in(int realm,const char* target,const char* 
     for(int hop=0;hop<8;) {
         if(!js_script_origin_in(realm,url,classic)){rc=-10004;break;}
         int credentials=!omit_credentials&&(!classic||js_request_origin(realm,url));
-        browser_request_headers(url,credentials,headers,4096);
+        browser_request_headers_for(url,base,destination,method?BROWSER_FETCH_UPLOAD:0,safe_headers,
+                                    credentials,headers,sizeof(scratch->headers)-BROWSER_SCRIPT_HEADERS_MAX);
         str_append(headers,sizeof(scratch->headers),safe_headers);
         /* Both current HTTP library paths own upload framing and Content-Type. */
         if(content_type[0]&&!method) {

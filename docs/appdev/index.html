@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS App Development - Overview</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<h2>SDOS App Dev</h2>
+<ul>
+<li><a class="current" href="index.html">1. Overview</a></li>
+<li><a href="build.html">2. Project layout &amp; build</a></li>
+<li><a href="quickstart.html">3. Hello world (terminal + GUI)</a></li>
+<li><a href="api.html">4. KernelApi reference</a></li>
+<li><a href="storage.html">5. Files &amp; storage</a></li>
+<li><a href="gui.html">6. GUI apps &amp; desktop</a></li>
+<li><a href="libraries.html">7. Libraries (.LIB)</a></li>
+<li><a href="debugging.html">8. Debugging &amp; testing</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>SDOS application development</h1>
+
+<p>This guide is for people writing a new SDOS program (a terminal tool or a
+desktop window app) or a loadable library. Everything here was derived from the
+source tree in this repository; where the code was ambiguous, the page says so
+in a purple "unsure" box rather than guessing.</p>
+
+<h2>What SDOS is</h2>
+<p>SDOS is a hobby operating system with one shared kernel source tree
+(<code>src/kernel/core/</code>) and per-architecture backends
+(<code>src/kernel/arch_specific/{i686,x86_64,arm32}/</code>, plus
+<code>arch_specific/x86/</code> for hardware code shared by both x86 targets).
+The kernel boots, mounts FAT32, reads <code>/SDOS/CONFIG/KERNEL.INI</code> and
+launches the configured startup program (currently
+<code>startup=/SDOS/EZBOOT/EZBOOT.BIN</code>). The shell, desktop and all
+tools are ordinary packages built from <code>src/files/</code>.</p>
+
+<h2>Supported targets</h2>
+<table>
+<tr><th>Target</th><th>Toolchain / format</th><th>App binary</th><th>Boot / package</th></tr>
+<tr><td><code>i686</code></td><td>GCC <code>-m32</code>, NASM</td>
+<td>Flat binary linked at <code>0x140000</code> by the package's
+<code>user_bin.ld</code>; max 256 KiB (<code>0x140000..0x180000</code>)</td>
+<td>BIOS/MBR (<code>--mbr-img</code>) or IA32 EFI (<code>--efi-img</code>)</td></tr>
+<tr><td><code>x86_64</code></td><td>GCC <code>-m64 -mno-sse</code>, NASM</td>
+<td>ELF64 with relocations (<code>module64.ld</code>, &lt; 4 MiB), loaded anywhere</td>
+<td>MBR only (EFI64 not implemented)</td></tr>
+<tr><td><code>arm32</code> <code>BOARD=virt</code></td><td>LLVM/clang, Cortex-A15, soft-float</td>
+<td>ELF32 with relocations (<code>src/runtime/arm32/module.ld</code>, &lt; 4 MiB)</td>
+<td>QEMU <code>virt</code> loads the kernel ELF directly; <code>--virt-img</code> builds the FAT32 storage disk</td></tr>
+<tr><td><code>arm32</code> <code>BOARD=rpi1b+</code></td><td>LLVM/clang, ARM1176 (<code>-DSDOS_RPI1</code>)</td>
+<td>Same as virt</td><td><code>--rpi-img</code> SD-card image with Pi firmware</td></tr>
+</table>
+<p>The same <code>src/files</code> app directories build for every target;
+a package opts in through <code>SDOS_ARCHS</code> in its <code>build.conf</code>.
+x86 binaries are not executable on ARM, and i686 flat apps / ELF32 libraries
+are not executable on x86_64.</p>
+
+<h2>Execution model: what it means for your app</h2>
+<ul>
+<li><b>Everything runs in ring 0 (kernel mode).</b> There is no MMU-based
+isolation on ARM and no user/kernel privilege boundary on x86. A wild pointer
+in your app can corrupt the kernel. Private app storage is <i>not</i> a
+security boundary (ARCHITECTURES.md says so explicitly).</li>
+<li><b>Single CPU, preemptive.</b> The x86 scheduler is driven by a 100 Hz PIT
+interrupt; ARM uses the board timer. An app that never calls
+<code>api-&gt;yield()</code> is still preempted (see
+<code>/SDOS/TERM/TEST/PREEMPT.BIN</code>). Each task has its own stack context
+and x87/MMX/SSE save area on x86. This is not SMP.</li>
+<li><b>Kernel calls are guarded, long I/O is not preempted.</b> Every
+<code>KernelApi</code> entry goes through a generated gate
+(<code>src/runtime/generate_api_gates.py</code> creates
+<code>api_gates.h</code>) that defers timer preemption while kernel state is
+changing. A long disk or network call therefore holds the CPU; prefer
+bounded chunks and call <code>yield()</code> in loops.</li>
+<li><b>Be cooperative anyway.</b> <code>yield()</code> also pumps the network
+stack and the desktop compositor (<code>kernel_api_yield</code> calls
+<code>net_background_poll()</code> and <code>desktop_pump()</code>), and
+<code>read_char_nonblock()</code> yields before checking input. GUI loops in
+the tree call <code>gui_idle()</code> (which is <code>api-&gt;yield()</code>)
+once per iteration.</li>
+<li><b>Stacks are fixed.</b> <code>proc_spawn</code> allocates a
+<b>128 KiB</b> stack per process on i686/x86_64
+(<code>kernel_api_proc_spawn</code>) and <b>256 KiB</b> on ARM
+(<code>STACK_BYTES</code> in <code>arch_specific/arm32/process.c</code>).
+There is no guard page: put large buffers in <code>static</code> storage or
+<code>mem_alloc</code> them.</li>
+<li><b>One shared heap.</b> <code>mem_alloc</code> is a first-fit allocator
+over a single kernel heap (16-byte aligned). Allocations made through the API
+are tagged with your PID and released automatically when the process exits or
+is killed, together with its open library instances, sockets and desktop
+window.</li>
+<li><b>Per-task library instances.</b> <code>lib_open</code> loads a separate
+copy of a library for each task, so a library's mutable globals are not
+shared between unrelated apps. Opening the same path twice in one task
+returns a reference-counted handle to the same instance.</li>
+<li><b>Process addressing on i686.</b> Every i686 process gets its own paging
+context, so each sees its own 256 KiB app window at <code>0x140000</code>.
+On x86_64 and ARM images are heap-allocated and relocated.</li>
+<li><b>No libc.</b> Apps are compiled <code>-ffreestanding</code> and receive a
+single <code>const struct KernelApi*</code>. See
+<a href="debugging.html#pitfalls">pitfalls</a> for what runtime helpers do and
+do not exist.</li>
+</ul>
+
+<div class="warn">Because there is no memory protection, a "secure" design that
+relies on hiding data from other processes is not possible today. File
+permissions (see <a href="storage.html">Files &amp; storage</a>) are enforced
+by the kernel's path checks for API callers, not by hardware.</div>
+
+<h2>Where to start</h2>
+<ol>
+<li>Read <a href="build.html">Project layout &amp; build</a> to learn how a
+folder under <code>src/files</code> becomes an installed file.</li>
+<li>Copy the <a href="quickstart.html">hello world</a> examples.</li>
+<li>Keep <a href="api.html">the KernelApi reference</a> open while coding.</li>
+</ol>
+
+<p class="sources">Source references: <code>src/README.md</code>,
+<code>src/ARCHITECTURES.md</code>, <code>src/kernel/core/README.md</code>,
+<code>src/build/targets.json</code>,
+<code>src/kernel/core/kernel_api/kernel_api.c</code> (<code>kernel_api_proc_spawn</code>,
+<code>kernel_api_yield</code>, heap functions),
+<code>src/kernel/arch_specific/arm32/process.c</code>,
+<code>src/kernel/core/library/library.c</code>,
+<code>src/static_files/SDOS/CONFIG/KERNEL.INI</code>.</p>
+</div>
+</div>
+</body>
+</html>

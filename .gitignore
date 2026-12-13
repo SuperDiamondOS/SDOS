@@ -1,0 +1,27 @@
+.codex
+build
+# "build" above also matched the build system itself; keep src/build versioned.
+!src/build/
+__pycache__/
+.factory-cache
+dist
+isos_for_vms
+research
+hardware-reports
+src_old
+tests
+.build.sh.swp
+qemu-debug.log
+qemu-screen.png
+qemu-screen.ppm
+qemu-usb.png
+qemu-usb.ppm
+rickroll.mp4
+
+.aider*
+vendor/ladybird
+vendor/countly
+rufuslug.txt
+old_unused_src_but_modern
+src_expansions
+dont_touch_this_file_its_my_logs.txt

@@ -48,8 +48,39 @@ struct BdState {
     int open, tab, x, y, w, h, cols, rows, list_rows, detail_y, detail_rows;
     u32 next_id;
 };
-/* The only static storage is a pointer, including in i686 builds. */
+#ifdef SDOS_BROWSER_SVC
+/* i686 BROWSER.BIN: the code below lives in BROWSVC.LIB and operates on this
+   binary's bd_state (declared in browser_svc_client.h) through the host table. */
+static int bd_is_open(void) { return bd_state && bd_state->open; }
+static void bd_toggle(void) {
+    if (bd_state) {
+        bd_state->open = !bd_state->open;
+        bd_state->w = bd_state->h = 0;
+    }
+}
+static int bd_init(const struct KernelApi* api, void (*evalfn)(const char*)) {
+    return g_svc ? g_svc->bd_init(api, evalfn) : -1;
+}
+static void bd_shutdown(void) { if (g_svc) g_svc->bd_shutdown(); }
+static void bd_log(const char* level, const char* text) { if (g_svc) g_svc->bd_log(level, text); }
+static u32 bd_net_begin(const char* url) { return g_svc ? g_svc->bd_net_begin(url) : 0; }
+static void bd_net_update(u32 id, usize bytes) { if (g_svc) g_svc->bd_net_update(id, bytes); }
+static void bd_net_end(u32 id, int status, const char* error, usize bytes) {
+    if (g_svc) g_svc->bd_net_end(id, status, error, bytes);
+}
+static int bd_key(const struct KeyboardEvent* event) { return g_svc ? g_svc->bd_key(event) : 0; }
+static int bd_pointer(int x, int y, unsigned buttons, unsigned previous) {
+    return g_svc ? g_svc->bd_pointer(x, y, buttons, previous) : 0;
+}
+static void bd_draw(struct GuiCanvas* c, int x, int y, int w, int h) {
+    if (g_svc) g_svc->bd_draw(c, x, y, w, h);
+}
+#else
+/* The only static storage is a pointer, including in i686 builds. BROWSVC.LIB
+   defines BD_STATE_EXTERNAL and maps bd_state onto BROWSER.BIN's variable. */
+#ifndef BD_STATE_EXTERNAL
 static struct BdState* bd_state;
+#endif
 
 static int bd_min(int a, int b) { return a < b ? a : b; }
 static int bd_max(int a, int b) { return a > b ? a : b; }
@@ -488,5 +519,6 @@ static int bd_pointer(int x, int y, unsigned buttons, unsigned previous) {
     }
     return 1;
 }
+#endif /* SDOS_BROWSER_SVC */
 
 #endif

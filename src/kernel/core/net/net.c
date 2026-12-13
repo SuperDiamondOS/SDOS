@@ -131,6 +131,9 @@ static u32 route_arp_last;
 static u32 tcp_now(void);
 static struct {int valid;u8 ip[4],mac[6];u32 learned;} arp_cache[8];
 static u32 arp_learned;
+/* Replies are learned only for addresses we asked about, once per request. */
+static struct {int valid;u8 ip[4];u32 sent;} arp_pending[8];
+#define ARP_PENDING_MS 5000U
 static u8 g_rx_buffer[RX_BUFFER_TOTAL];
 static u8 g_rx_frame[RX_FRAME_MAX];
 static u8 g_tx_buffers[4][TX_BUFFER_SIZE];
@@ -485,6 +488,12 @@ static void arp_send_request(const u8 target_ip[4]) {
         pkt[14 + i] = g_net.ip[i];
         pkt[24 + i] = target_ip[i];
     }
+    unsigned slot=0;u32 now=tcp_now();
+    for(unsigned n=0;n<8;n++) {
+        if(!arp_pending[n].valid||bytes_equal(arp_pending[n].ip,target_ip,4)){slot=n;break;}
+        if((u32)(now-arp_pending[n].sent)>(u32)(now-arp_pending[slot].sent))slot=n;
+    }
+    arp_pending[slot].valid=1;arp_pending[slot].sent=now;memory_copy(arp_pending[slot].ip,target_ip,4);
     send_ethernet_frame(bcast, ETH_TYPE_ARP, pkt, sizeof(pkt));
 }
 
@@ -628,10 +637,17 @@ static void process_arp(const u8* eth, const u8* arp, usize arp_len) {
     op = read_be16(arp + 6);
     if (op == ARP_OP_REPLY) {
         if(!bytes_equal(arp+24,g_net.ip,4)||!bytes_equal(eth+6,arp+8,6))return;
+        /* Unsolicited or duplicate replies cannot redirect a neighbour (or the
+           gateway): the first reply consumes the outstanding request. */
+        unsigned slot=0;u32 now=tcp_now();
+        for(slot=0;slot<8;slot++)if(arp_pending[slot].valid&&bytes_equal(arp_pending[slot].ip,arp+14,4))break;
+        if(slot==8)return;
+        arp_pending[slot].valid=0;
+        if((u32)(now-arp_pending[slot].sent)>=ARP_PENDING_MS)return;
         memory_copy(g_net.arp_mac, arp + 8, 6);
         memory_copy(g_net.arp_ip, arp + 14, 4);
         g_net.arp_valid = 1;
-        unsigned slot=0;u32 now=tcp_now();arp_learned=now;
+        slot=0;arp_learned=now;
         for(unsigned n=0;n<8;n++) {
             if(!arp_cache[n].valid||bytes_equal(arp_cache[n].ip,arp+14,4)){slot=n;break;}
             if((u32)(now-arp_cache[n].learned)>(u32)(now-arp_cache[slot].learned))slot=n;
@@ -684,6 +700,7 @@ static void process_icmp(const u8* ipv4, usize ip_len, const u8 src_ip[4], const
 }
 
 static usize string_length(const char* s);
+#include "net_random.h"
 #include "dns_engine.h"
 
 static int dns_manual;
@@ -898,6 +915,7 @@ static void process_ipv4(const u8* eth, const u8* ipv4, usize ip_len) {
 
 static void receive_port_frame(const u8* frame, u32 length) {
     if (length < 14 || length > 1514) return;
+    net_random_stir(length ^ ((u32)frame[length - 1] << 16) ^ ((u32)frame[13] << 24));
     if (port_mode == NET_PORT_LAN) {
         if (port_receive) port_receive(port_context, frame, length, tcp_now());
         return;
@@ -1025,7 +1043,7 @@ void net_init(void) {
     route_arp_pending = 0;
     tcp_reset();
     dns_invalidate();
-    memory_set(arp_cache,0,sizeof(arp_cache));
+    memory_set(arp_cache,0,sizeof(arp_cache));memory_set(arp_pending,0,sizeof(arp_pending));
     for(int i=0;i<UDP_SOCKETS;i++)udp_sockets[i].port=0;
 #ifdef SDOS_EXTERNAL_NIC
     memory_set(&g_net,0,sizeof(g_net));

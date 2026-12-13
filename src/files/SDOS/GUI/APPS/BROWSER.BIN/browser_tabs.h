@@ -55,7 +55,7 @@ static struct BrowserTab* browser_tabs[BROWSER_TAB_LIMIT];
 static unsigned browser_tab_next_id=1;
 static int browser_tab_count,browser_tab_active,browser_tab_action;
 static unsigned browser_tab_owned,browser_tab_held;
-enum { BT_NEW=1,BT_CLOSE,BT_NEXT,BT_PREVIOUS,BT_BACK,BT_FORWARD };
+enum { BT_NEW=1,BT_CLOSE,BT_NEXT,BT_PREVIOUS,BT_BACK,BT_FORWARD,BT_EXTENSIONS };
 
 static void browser_tab_save(struct BrowserTab* tab) {
     for(usize i=0;i<sizeof(browser_tab_fields)/sizeof(*browser_tab_fields);i++){
@@ -199,7 +199,10 @@ static void browser_tabs_history(const struct KernelApi* api,int direction) {
 static void browser_tabs_key_reset(void) {browser_tab_owned=browser_tab_held=0;}
 static int browser_tabs_key(const struct KeyboardEvent* e) {
     if(!browser_tab_count)return 0;
-    unsigned bit=e->scancode==23?1:e->scancode==26?2:e->scancode==43?4:e->scancode==80?8:e->scancode==79?16:0;
+    /* Scancodes are USB HID usages (T=23, W=26, Tab=43); 'E' is 8.
+       Ctrl+Shift+E opens about:extensions. */
+    unsigned bit=e->scancode==23?1:e->scancode==26?2:e->scancode==43?4:e->scancode==80?8:e->scancode==79?16:
+                 e->scancode==8&&((e->modifiers&3)||e->type==SD_KEY_UP)?32:0;
     if(!bit)return 0;
     int owned=(browser_tab_owned&bit)!=0;
     if(e->type==SD_KEY_UP){browser_tab_owned&=~bit;browser_tab_held&=~bit;return owned;}
@@ -207,10 +210,10 @@ static int browser_tabs_key(const struct KeyboardEvent* e) {
     int fresh=!e->repeat&&!(browser_tab_held&bit);browser_tab_held|=bit;
     int ctrl=(e->modifiers&192)&&!(e->modifiers&(768|3072));
     int alt=(e->modifiers&768)&&!(e->modifiers&(192|3072));
-    if(!((bit<8&&ctrl)||(bit>=8&&alt)))return owned;
+    if(!(((bit<8||bit==32)&&ctrl)||((bit==8||bit==16)&&alt)))return owned;
     if(!fresh&&!owned)return 0;
     browser_tab_owned|=bit;
-    if(fresh&&!browser_tab_action)browser_tab_action=bit==1?BT_NEW:bit==2?BT_CLOSE:bit==4?((e->modifiers&3)?BT_PREVIOUS:BT_NEXT):bit==8?BT_BACK:BT_FORWARD;
+    if(fresh&&!browser_tab_action)browser_tab_action=bit==1?BT_NEW:bit==2?BT_CLOSE:bit==4?((e->modifiers&3)?BT_PREVIOUS:BT_NEXT):bit==8?BT_BACK:bit==32?BT_EXTENSIONS:BT_FORWARD;
     return 1;
 }
 static int browser_tabs_dispatch(const struct KernelApi* api) {
@@ -220,6 +223,7 @@ static int browser_tabs_dispatch(const struct KernelApi* api) {
     else if(action==BT_CLOSE){if(browser_tabs_close(api,browser_tab_active)==1)return -1;}
     else if(action==BT_NEXT||action==BT_PREVIOUS)browser_tabs_switch(api,(browser_tab_active+browser_tab_count+(action==BT_NEXT?1:-1))%browser_tab_count);
     else if(action==BT_BACK||action==BT_FORWARD)browser_tabs_history(api,action==BT_BACK?-1:1);
+    else if(action==BT_EXTENSIONS){load_page(api,"about:extensions");g_address_focus=0;}
     return 1;
 }
 static int browser_tab_width(int ww) {return gui_max_int(1,(ww-80)/gui_max_int(1,browser_tab_count));}

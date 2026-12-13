@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS App Development - GUI apps and the desktop</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<h2>SDOS App Dev</h2>
+<ul>
+<li><a href="index.html">1. Overview</a></li>
+<li><a href="build.html">2. Project layout &amp; build</a></li>
+<li><a href="quickstart.html">3. Hello world (terminal + GUI)</a></li>
+<li><a href="api.html">4. KernelApi reference</a></li>
+<li><a href="storage.html">5. Files &amp; storage</a></li>
+<li><a class="current" href="gui.html">6. GUI apps &amp; desktop</a></li>
+<li><a href="libraries.html">7. Libraries (.LIB)</a></li>
+<li><a href="debugging.html">8. Debugging &amp; testing</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>GUI apps and the desktop</h1>
+
+<h2>Architecture in one paragraph</h2>
+<p>The compositor lives in the kernel (<code>src/kernel/core/desktop/desktop.c</code>).
+One process, <code>/SDOS/GUI/CORE/WM.BIN</code>, becomes the desktop
+<i>owner</i>: it switches to graphics, calls <code>desktop_start(DESKTOP_START)</code>
+and from then on drives mouse dispatch, window moves/resizes, stacking,
+cursor and scan-out. An optional <i>shell</i> (taskbar/launcher) registers with
+<code>DESKTOP_SHELL</code>. Every other GUI program is a <i>client</i> that owns
+one private, double-buffered, 8-bit indexed window surface. Clients only
+submit pixels and read input; they never touch the screen directly. Running
+<code>GUI</code> starts the same desktop on all three architectures.</p>
+
+<h2>Client lifecycle</h2>
+<ol>
+<li><b>Connect.</b> Call <code>desktop_start(DESKTOP_CONNECT)</code> in a loop:
+it returns <code>1</code> while WM.BIN is being started (it spawns
+<code>WM.BIN --session</code> if no desktop is running), <code>0</code> when
+connected, <code>-1</code> on failure or while the desktop is shutting down.
+Yield between attempts.</li>
+<li><b>Detach the console</b> (optional): <code>desktop_control(DESK_DETACH_CONSOLE, 0, 0)</code>
+stops your process from consuming keyboard input of the terminal that
+launched you.</li>
+<li><b>Get a surface.</b> <code>window_surface(&amp;s)</code> allocates (on first
+call) a <code>width&times;height</code> back and front buffer. Client surfaces
+are <b>520&times;380</b> by default (<code>desktop_dimensions</code>); the
+shell and owner get the full screen. Inside the desktop,
+<code>video_get_info</code> reports your surface size.</li>
+<li><b>Choose the visible rectangle</b> with <code>window_region(x, y, w, h)</code>.
+That rectangle of the surface becomes the window. The user can resize the
+window afterwards; the compositor then scales your region, and
+<code>mouse_get_state</code> maps pointer coordinates back into surface
+coordinates for you.</li>
+<li><b>Draw</b> 8-bit palette indices into <code>s.back</code> (stride =
+<code>s.width</code>) and call <code>window_present(s.back, s.width)</code>.
+The kernel diffs it into the front buffer, invalidates only the changed box
+and then yields.</li>
+<li><b>Read input</b> each frame: <code>read_char_nonblock()</code> for keys
+(only the focused window receives them) and <code>mouse_get_state()</code>
+(x/y are -1 and buttons 0 unless your window is focused and nothing is being
+dragged). Up to 16 button-change events are queued per window.</li>
+<li><b>Exit</b> when you read Esc (27), when your own close control is hit, or
+when <code>desktop_start(DESKTOP_EXIT_PENDING)</code> returns nonzero. Then
+call <code>desktop_start(DESKTOP_DISCONNECT)</code> and return.</li>
+</ol>
+
+<h3>Close, Escape and returning to text mode</h3>
+<ul>
+<li>Clicking the top-right 16 pixels of a window's title area makes the
+compositor <b>queue Esc (27)</b> to that window. Treat 27 as "close".</li>
+<li>When the shell has focus and the user clicks elsewhere, the shell receives
+27 as well; normal apps do not need to care.</li>
+<li><code>TEXT</code> in the GUI terminal (TEXT.BIN) and the launcher's Text
+Mode button call <code>desktop_start(DESKTOP_REQUEST_TEXT)</code>. From then
+on <code>read_char_nonblock()</code> returns 27 to every desktop client and
+<code>DESKTOP_EXIT_PENDING</code> is true. The owner waits until clients have
+returned through their normal exit paths, tears the surfaces down and
+restores the original text shell. <b>Windows are closed, not suspended.</b></li>
+<li>The kernel never frees a running app's stack underneath it; an app that
+ignores Esc or sits in long I/O delays the return to text mode.</li>
+<li>If a GUI program was launched directly from text mode (no desktop) and
+switched video modes itself, the loader switches back to text mode when it
+returns.</li>
+</ul>
+
+<h2>Using the shared helpers (gui_common.h)</h2>
+<p>All in-tree GUI apps include <code>GUI/CORE/GUI.BIN/gui_common.h</code>
+(header-only, already on the include path). <code>gui_canvas_init(&amp;c, api, w, h)</code>
+tries <code>window_surface</code> first; on success the canvas is
+<i>managed</i> (<code>c.managed=1</code>, <code>c.view_w/h</code> = surface
+size) and <code>gui_present</code> calls <code>window_region</code> for the
+rectangle you last drew with <code>gui_draw_window</code> /
+<code>gui_window_draw_standard</code> (or the whole surface if you drew none or
+several), then <code>window_present</code>. Without a desktop it falls back to
+full-screen drawing through the <code>video_*</code> calls and fixed
+framebuffer addresses.</p>
+<table>
+<tr><th>Helper</th><th>Purpose</th></tr>
+<tr><td><code>gui_canvas_init</code>, <code>gui_canvas_close</code></td><td>Create/release a canvas (close also releases the FONT.LIB lease).</td></tr>
+<tr><td><code>gui_clear</code>, <code>gui_fill_rect</code>, <code>gui_put_pixel_abs</code>, <code>gui_fill_rect_abs</code></td><td>Drawing in view or absolute pixel coordinates.</td></tr>
+<tr><td><code>gui_draw_text</code>, <code>gui_draw_char</code></td><td>UTF-8 text, 8 px advance, 9 px line height.</td></tr>
+<tr><td><code>gui_draw_window</code>, <code>gui_window_draw_standard</code>, <code>gui_window_hit_title</code>, <code>gui_window_hit_close</code></td><td>Standard frame with title bar and an "X" box; hit tests.</td></tr>
+<tr><td><code>gui_clip_rect</code>, <code>gui_clip_reset</code></td><td>Clipping.</td></tr>
+<tr><td><code>gui_mouse_sample</code></td><td>Mouse state plus <code>left_pressed</code>/<code>left_released</code> edges and view coordinates.</td></tr>
+<tr><td><code>gui_present</code></td><td>Present the frame (managed or full-screen).</td></tr>
+<tr><td><code>gui_idle</code></td><td><code>api-&gt;yield()</code>.</td></tr>
+<tr><td><code>gui_ticks</code></td><td><code>uptime_ms()/55</code> (legacy 18.2 Hz tick unit).</td></tr>
+</table>
+<p>Raw usage without the helpers (what <code>gui_present</code> boils down to):</p>
+<pre><code>struct GuiSurface s;
+if (api-&gt;window_surface(&amp;s) != 0) return;
+int w = 240, h = 120;                       /* must fit inside s.width x s.height */
+for (int y = 0; y &lt; h; y++)
+    for (int x = 0; x &lt; w; x++)
+        s.back[y * s.width + x] = (u8)(y &lt; 14 ? 60 : 232);
+api-&gt;window_region(0, 0, w, h);
+api-&gt;window_present(s.back, s.width);       /* yields afterwards */</code></pre>
+
+<h2 id="palette">Colours</h2>
+<p>Surfaces and the full-screen modes use one global 256-entry palette. The
+kernel's default (<code>monitors.c</code>) is the familiar xterm-style
+layout: 0-15 basic colours, 16-231 a 6&times;6&times;6 RGB cube
+(index <code>16 + 36r + 6g + b</code>, levels 0, 95, 135, 175, 215, 255),
+232-255 a grey ramp from 8 to 238. The ARM backend initialises its own copy
+with slightly different values for 0-15 and the cube. Palette entries can be
+changed system-wide with <code>video_set_palette_rgb</code>, so avoid doing
+that from an ordinary windowed app.</p>
+
+<h2>Desktop requests (desktop_control)</h2>
+<p>Defined in <code>desktop_api.h</code> (plus <code>clipboard_api.h</code>,
+<code>screen_capture.h</code>, <code>theme_api.h</code>):</p>
+<table>
+<tr><th>Operation</th><th>Use</th></tr>
+<tr><td><code>DESK_DETACH_CONSOLE</code></td><td>Stop reading the parent terminal's keyboard.</td></tr>
+<tr><td><code>DESK_WINDOW</code>, <code>DESK_WINDOW_LIST</code>, <code>DESK_WINDOW_FOCUS</code></td><td>Query visible app windows (<code>struct DeskWindow</code>) and raise one.</td></tr>
+<tr><td><code>TRAY_PUT</code>, <code>TRAY_REMOVE</code>, <code>TRAY_EVENT</code>, <code>TRAY_POPUP</code></td><td>Tray icon (16&times;16 indexed pixels, 255 = transparent in TRAYTEST), click/open events and an app-drawn popup (max <code>TRAY_POPUP_W</code>&times;<code>TRAY_POPUP_H</code> = 288&times;192). Entries are removed at process exit.</td></tr>
+<tr><td><code>DESK_VOLUME</code></td><td>-1 reads, 0..100 sets the software PCM master gain.</td></tr>
+<tr><td><code>DESK_CLIPBOARD_SET/GET/CLEAR</code></td><td>Text, file and file-list clipboard (<code>CLIPBOARD_CAPACITY</code> 1024).</td></tr>
+<tr><td><code>DESK_CAPTURE</code></td><td>Screen capture (<code>screen_capture.h</code>).</td></tr>
+<tr><td><code>DESK_THEME</code>, <code>DESK_GLASS</code>, <code>DESK_REGIONS</code>, <code>DESK_REVISION</code>, ...</td><td>Used by the shell/theme code; ordinary apps do not need them.</td></tr>
+</table>
+<p>See <code>GUI/TEST/TRAYTEST.BIN/main.c</code> for a complete tray example.</p>
+
+<h2>Fonts</h2>
+<ul>
+<li><code>/SDOS/FONTS/TEXT.FNT</code> (8192 bytes) is the text-mode/terminal
+font; the ARM renderer reads 32 bytes per glyph and draws 8&times;16 cells.
+<code>BLUETEXT.FNT</code> is an alternative of the same size.</li>
+<li><code>/SDOS/FONTS/GUI.FNT</code> (2048 bytes) is the 8&times;8 GUI font
+(256 glyphs &times; 8 rows).</li>
+<li><code>font_get_data(FONT_KIND_TEXT|FONT_KIND_GUI, &amp;size)</code> returns
+the live copy; <code>font_set_data</code> replaces it (size must match).</li>
+<li>For characters beyond ASCII, <code>gui_draw_text</code> decodes UTF-8 and
+uses <code>/SDOS/LIBS/GRAPHICS/FONT.LIB</code> (Unifont-based,
+<code>sdos_font_api</code> export, ABI version 1) through
+<code>LIBS/GRAPHICS/FONT/font.h</code> (<code>sdos_font_open</code>,
+<code>sdos_font_mask</code>, <code>sdos_font_close</code>). If the library is
+missing, ASCII still renders from GUI.FNT and other code points show a
+"missing glyph" box.</li>
+</ul>
+
+<h2>Full-screen programs (no desktop)</h2>
+<p>A program can instead call <code>video_set_mode_ex(VIDEO_MODE_GFX_320X200X256, w, h)</code>
+(see <code>gui_enter_graphics_mode</code>) and draw with
+<code>video_blit_rect</code>/<code>video_blit_frame</code>. If the desktop is
+active, <code>video_set_mode(VIDEO_MODE_TEXT)</code> instead requests the
+desktop-wide text return. On ARM only 640&times;480 graphics is available.</p>
+
+<p class="sources">Source references: <code>src/kernel/core/desktop/desktop.c</code>
+(<code>desktop_start</code>, <code>desktop_dimensions</code>, <code>desktop_surface</code>,
+<code>desktop_region</code>, <code>desktop_present</code>, <code>desktop_pump</code>,
+<code>desktop_mouse</code>, <code>desktop_key</code>, <code>desktop_control</code>),
+<code>src/files/SDOS/LIBS/KERNEL.LIB/user_api.h</code>, <code>desktop_api.h</code>,
+<code>clipboard_api.h</code>, <code>screen_capture.h</code>,
+<code>src/files/SDOS/GUI/CORE/GUI.BIN/gui_common.h</code>,
+<code>src/files/SDOS/GUI/TEST/WINTEST.BIN/main.c</code>,
+<code>src/files/SDOS/GUI/TEST/TRAYTEST.BIN/main.c</code>,
+<code>src/files/SDOS/TERM/TEXT.BIN/main.c</code>,
+<code>src/kernel/core/monitors/monitors.c</code>,
+<code>src/kernel/arch_specific/arm32/runtime.c</code>,
+<code>src/files/SDOS/LIBS/GRAPHICS/FONT/font.h</code>,
+<code>src/files/SDOS/LIBS/GRAPHICS/FONT.LIB/</code>,
+<code>src/ARCHITECTURES.md</code> ("Shared GUI Desktop").</p>
+</div>
+</div>
+</body>
+</html>

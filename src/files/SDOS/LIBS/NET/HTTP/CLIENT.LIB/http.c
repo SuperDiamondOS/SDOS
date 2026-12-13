@@ -687,14 +687,15 @@ static int http_request_over_tcp_alloc(const struct KernelApi* api,
     }
     if(!api->net_tcp_connect || !api->net_tcp_send || !api->net_tcp_recv || !api->net_tcp_close)
         return HTTP_ERR_BAD_ARGS;
+    int profile=request_profile(request_headers);
     request[0] = 0;
     append_text(request, sizeof(request), method);
     append_text(request, sizeof(request), " ");
     append_text(request, sizeof(request), url->path);
-    append_text(request, sizeof(request), middle);
+    append_text(request, sizeof(request), profile ? " HTTP/1.1\r\nHost: " : middle);
     append_text(request, sizeof(request), url->host);
     if(url->port!=80){append_text(request,sizeof(request),":");append_uint(request,sizeof(request),url->port);}
-    append_text(request, sizeof(request), suffix);
+    append_text(request, sizeof(request), profile ? "\r\nConnection: close\r\n" : suffix);
     if(!request_has_header(request_headers,"User-Agent"))
         append_text(request,sizeof(request),HTTP_DEFAULT_USER_AGENT);
     if (body_length > 0U || strings_equal_ci(method,"POST") || strings_equal_ci(method,"PUT")) {
@@ -711,12 +712,14 @@ static int http_request_over_tcp_alloc(const struct KernelApi* api,
         }
     }
     if (request_headers && request_headers[0]) {
-        append_text(request, sizeof(request), request_headers);
-        if (request[str_len(request) - 1U] != '\n') {
-            append_text(request, sizeof(request), "\r\n");
+        usize used = str_len(request);
+        /* Control lines (X-SDOS-Profile) are consumed here, never sent. */
+        if (request_public_headers(request_headers, request + used,
+                                   sizeof(request) - used) == (usize)-1) {
+            return HTTP_ERR_BAD_ARGS;
         }
     }
-    append_text(request, sizeof(request), "Connection: close\r\n\r\n");
+    append_text(request, sizeof(request), profile ? "\r\n" : "Connection: close\r\n\r\n");
     request_len = str_len(request);
     if (request_len + 1U >= sizeof(request)) {
         return HTTP_ERR_BAD_ARGS;
@@ -1085,7 +1088,12 @@ static int request_redirect_headers(const char* in,char* out,usize capacity,int 
         int range=stream_name(in,name,"Content-Range");
         int body_header=range||stream_name(in,name,"Content-Type")||stream_name(in,name,"Content-Length")||
             stream_name(in,name,"Content-Encoding")||stream_name(in,name,"Transfer-Encoding");
-        int identity=stream_name(in,name,"User-Agent");
+        /* Browser identity is not a credential: keep it across origins so a
+           redirected request still describes the same client. */
+        int identity=stream_name(in,name,"User-Agent")||stream_name(in,name,HTTP_PROFILE_HEADER)||
+            stream_name(in,name,"Accept")||stream_name(in,name,"Accept-Language")||
+            stream_name(in,name,"Accept-Encoding")||stream_name(in,name,"Upgrade-Insecure-Requests")||
+            (name>=6&&stream_name(in,6,"sec-ch"))||(name>=10&&stream_name(in,10,"Sec-Fetch-"));
         int keep=cross_origin?(identity||(!drop_body&&range)||(keep_range&&stream_name(in,name,"Range"))):!(drop_body&&body_header);
         if(keep&&end>in) {
             usize size=(usize)(end-in);if(size+3>capacity-used)return 0;
@@ -1095,6 +1103,21 @@ static int request_redirect_headers(const char* in,char* out,usize capacity,int 
     }
     out[used]=0;return 1;
 }
+/* HTTP/1.1 (profile) requests may receive interim 1xx responses before the
+   final one. They have no body; drop them so status/headers/body are final. */
+static usize response_skip_informational(char* raw, usize raw_len) {
+    unsigned n;
+    for (n = 0U; n < 16U && raw; n++) {
+        int status = response_status(raw, raw_len);
+        usize header = raw_header_size(raw, raw_len);
+        if (status < 100 || status > 199 || status == 101 || !header) break;
+        memmove(raw, raw + header, raw_len - header);
+        raw_len -= header;
+        raw[raw_len] = 0;
+    }
+    return raw_len;
+}
+
 static int request_allocated(const struct KernelApi* api,
                                const char* method, const char* url,
                                const char* content_type,
@@ -1170,6 +1193,7 @@ static int request_allocated(const struct KernelApi* api,
         if (result != 0) {
             break;
         }
+        raw_len = response_skip_informational(raw, raw_len);
         if (!response_append_headers(api, out_response, current_url,
                                      raw, raw_len)) {
             result = HTTP_ERR_OUT_OF_MEMORY;

@@ -51,6 +51,8 @@ u32 disk_register(const char* name, disk_read_fn read_sector,
 usize disk_get_count(void);
 u32 disk_get_id(usize index);
 const char* disk_get_name(u32 disk_id);
+/* Sector transfers make up to 4 attempts (1 + 3 retries) while the medium is
+   unchanged, present and in range; only the final failure is reported. */
 int disk_read_sector(u32 disk_id, u32 lba, void* out_sector);
 int disk_write_sector(u32 disk_id, u32 lba, const void* in_sector);
 int disk_set_bulk(u32 disk_id, disk_read_many_fn read, disk_write_many_fn write);

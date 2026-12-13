@@ -38,88 +38,14 @@ static void browser_net_end(unsigned,int,int,usize);
 static void browser_paint_record(struct GuiCanvas*,int,int,int,int,int,int);
 static void browser_paint_invalidate(int);
 
-/* A small diagnostic page remains available even if response allocation fails. */
-#define BROWSER_ERROR_PAGE_MAX 8192U
-#define BROWSER_URL_MAX 512U
-#define BROWSER_LINE_COUNT 1024
-#define BROWSER_LINE_CHARS 100
-#define BROWSER_LINK_COUNT 24
-#define BROWSER_FIELD_COUNT 32
-#define BROWSER_FORM_COUNT 6
-#define BROWSER_CSS_COUNT 256
-#define BROWSER_FIELD_VALUE_MAX 256
-#define BROWSER_IMAGE_COUNT 32
-#define BROWSER_OPTION_COUNT 128
-#define BROWSER_OPTION_TEXT_MAX 64
-#define BROWSER_FORM_BODY_MAX 8192U
-#define BROWSER_STYLESHEET_COUNT 8U
-#define BROWSER_IFRAME_COUNT 4U
-#define BROWSER_IFRAME_MAX_DEPTH 2
-#define BROWSER_SUBRESOURCE_MAX (512U * 1024U)
-#define BROWSER_FRAME_DOCUMENT_MAX (8U * 1024U * 1024U)
-#define BROWSER_IMAGE_RESOURCE_MAX (4U * 1024U * 1024U)
-#define BROWSER_VIDEO_RESOURCE_MAX (256U * 1024U * 1024U)
-#define BROWSER_MEDIA_RANGE_MIN (256U * 1024U)
-#define BROWSER_MEDIA_RANGE_MAX (8U * 1024U * 1024U)
-#define BROWSER_MEDIA_PREBUFFER_SECONDS 30U
-#define BROWSER_MEDIA_LOW_WATER_SECONDS 10U
-#define BROWSER_MEDIA_TARGET_SECONDS 30U
-#define BROWSER_AUDIO_QUEUE_SECONDS 10U
-
-typedef int (*http_request_alloc_t)(const struct KernelApi*, const char*, int,
-                                    struct HttpResponse*);
-typedef int (*http_request_body_alloc_t)(const struct KernelApi*, const char*,
-                                         const char*, const char*, const void*,
-                                         usize, int, struct HttpResponse*);
-typedef int (*http_request_ex_alloc_t)(const struct KernelApi*, const char*,
-                                       const char*, const char*, const void*,
-                                       usize, const char*, int,
-                                       struct HttpResponse*);
+#include "browser_shared.h"
 static int browser_http_ex(const struct KernelApi*,http_request_ex_alloc_t,
                           const char*,const char*,const char*,const void*,usize,
                           const char*,int,struct HttpResponse*);
-typedef void (*http_response_free_t)(const struct KernelApi*, struct HttpResponse*);
 static int browser_http_policy(const struct KernelApi*,http_request_ex_alloc_t,
     const char*,const char*,const char*,const void*,usize,const char*,int,struct HttpResponse*,
     const struct HttpTlsPolicy*);
-typedef int (*http_request_stream_t)(const struct KernelApi*,const char*,const char*,int,
-                                     const struct HttpStreamSink*,struct HttpResponse*);
 #include "browser_tls_transport.h"
-typedef int (*image_decode_t)(const struct KernelApi*, const u8*, usize,
-                              struct BrowserBitmap*);
-typedef int (*image_decode_scaled_t)(const struct KernelApi*, const u8*, usize,
-                                     u32, u32, struct BrowserBitmap*);
-typedef int (*mp4_get_video_info_t)(const u8*, usize, struct Mp4VideoInfo*);
-typedef int (*mp4_get_avc_config_t)(const u8*, usize, u8*, usize, usize*);
-typedef int (*mp4_get_video_sample_t)(const u8*, usize, u32,
-                                      struct Mp4VideoSample*);
-typedef int (*mp4_sample_to_annexb_t)(const u8*, usize, u8, u8*, usize,
-                                      usize*);
-typedef int (*mp4_get_audio_info_t)(const u8*, usize, struct Mp4AudioInfo*);
-typedef int (*mp4_get_audio_config_t)(const u8*, usize, u8*, usize, usize*);
-typedef int (*mp4_get_audio_sample_t)(const u8*, usize, u32,
-                                      struct Mp4AudioSample*);
-typedef void* (*h264_decoder_create_t)(const struct KernelApi*);
-typedef int (*h264_decoder_decode_t)(void*, const u8*, usize,
-                                     struct H264DecodedFrame*);
-typedef void (*h264_decoder_destroy_t)(void*);
-typedef int (*mp3_probe_t)(const u8*, usize, struct Mp3StreamInfo*);
-typedef void* (*mp3_decoder_create_t)(const struct KernelApi*, const u8*, usize);
-typedef int (*mp3_decoder_decode_t)(void*, short*, usize, usize*, u32*, u8*);
-typedef int (*mp3_decoder_seek_t)(void*, u32);
-typedef void (*mp3_decoder_destroy_t)(void*);
-typedef void* (*aac_decoder_create_raw_t)(const struct KernelApi*, const u8*,
-                                          usize);
-typedef int (*aac_probe_t)(const u8*, usize, struct AacStreamInfo*);
-typedef void* (*aac_decoder_create_t)(const struct KernelApi*, const u8*,
-                                      usize);
-typedef int (*aac_decoder_decode_t)(void*, const u8*, usize, short*, usize,
-                                    usize*, u32*, u8*);
-typedef void (*aac_decoder_destroy_t)(void*);
-
-#define BROWSER_IMAGE_PENDING 0
-#define BROWSER_IMAGE_READY 1
-#define BROWSER_IMAGE_FAILED 2
 
 struct BrowserStyle {
     u8 foreground;
@@ -234,71 +160,6 @@ struct BrowserCssRule {
     const struct BrowserDomNode* source;
 };
 
-struct BrowserImage {
-    const struct BrowserDomNode* layout_node;
-    int line;
-    int indent_px;
-    int align;
-    int display_width;
-    int display_height;
-    int box_width;
-    int box_height;
-    int width_requested;
-    int height_requested;
-    int state;
-    int animated;
-    int video;
-    int audio;
-    int audio_codec;
-    int video_loaded;
-    int video_playing;
-    int video_loop;
-    int video_configured;
-    int video_error;
-    u32 animation_frame;
-    u32 animation_ticks;
-    u32 video_sample;
-    u32 video_position;
-    struct PlaybackTimeline video_clock;
-    u32 video_output_sample;
-    u32 video_catchup_checked;
-    struct H264DecodedFrame video_frame;
-    u32 video_frame_ms;
-    int video_frame_ready;
-    u32 audio_sample;
-    u32 audio_frames_submitted;
-    u32 audio_start_ms;
-    u32 audio_sync_tick;
-    int media_buffering;
-    u32 video_sync_ms;
-    int video_control_x;
-    int video_control_y;
-    int video_control_width;
-    char url[BROWSER_URL_MAX];
-    char media_url[BROWSER_URL_MAX];
-    char alt[64];
-    u8* video_data;
-    struct MediaCache* media_cache;
-    usize video_size;
-    usize video_capacity;
-    usize media_total_size;
-    usize media_range_size;
-    int media_error;
-    int media_http_status;
-    int media_range_state;
-    int media_download_all;
-    int media_index_probed;
-    u8 media_failures;
-    u32 media_video_samples;
-    u32 media_audio_samples;
-    int video_has_audio;
-    void* video_decoder;
-    void* audio_decoder;
-    struct Mp4VideoInfo video_info;
-    struct Mp4AudioInfo audio_info;
-    struct BrowserBitmap bitmap;
-    struct BrowserAnimation animation;
-};
 
 struct BrowserIframeBox {
     int top_line;
@@ -377,47 +238,13 @@ static int g_iframe_depth;
 static struct BrowserIframeBox g_iframe_boxes[BROWSER_IFRAME_COUNT];
 static usize g_layout_columns = 72U;
 static u32 g_media_idle_frames;
-static int g_mp4_handle = -1;
-static int g_h264_handle = -1;
-static int g_mp3_handle = -1;
-static int g_aac_handle = -1;
-static mp4_get_video_info_t g_mp4_get_video_info;
-static mp4_get_avc_config_t g_mp4_get_avc_config;
-static mp4_get_video_sample_t g_mp4_get_video_sample;
-static mp4_sample_to_annexb_t g_mp4_sample_to_annexb;
-static mp4_get_audio_info_t g_mp4_get_audio_info;
-static mp4_get_audio_config_t g_mp4_get_audio_config;
-static mp4_get_audio_sample_t g_mp4_get_audio_sample;
 static http_request_stream_t g_media_stream_request;
 static int g_media_stream_available;
 static struct BrowserImage* g_media_receiving;
-static const struct Mp4StreamApi* g_mp4_stream;
-static h264_decoder_create_t g_h264_decoder_create;
-static h264_decoder_decode_t g_h264_decoder_decode;
 static h264_decoder_destroy_t g_h264_decoder_destroy;
-static const char* (*g_h264_last_error)(void);
-static mp3_probe_t g_mp3_probe;
-static mp3_decoder_create_t g_mp3_decoder_create;
-static mp3_decoder_decode_t g_mp3_decoder_decode;
-static mp3_decoder_seek_t g_mp3_decoder_seek;
 static mp3_decoder_destroy_t g_mp3_decoder_destroy;
-static aac_decoder_create_raw_t g_aac_decoder_create_raw;
-static aac_probe_t g_aac_probe;
-static aac_decoder_create_t g_aac_decoder_create;
-static aac_decoder_decode_t g_aac_decoder_decode;
 static aac_decoder_destroy_t g_aac_decoder_destroy;
-static int g_video_clock_state;
-static u32 g_video_clock_second;
-static PlaybackCycles g_video_clock_boundary;
-static PlaybackCycles g_video_clock_last;
-static u32 g_video_cycles_per_ms;
-static u32 g_video_clock_ticks;
-static u32 g_video_rtc_ticks;
-static PlaybackCycles g_video_rtc_poll;
-static PlaybackCycles g_video_rtc_edge_gap;
-static u32 g_video_clock_slew;
 #include "cooperative_io.h"
-static struct BrowserCooperativeIo g_playback_io;
 static void service_stream_playback(const struct KernelApi* api);
 
 static void draw_browser(struct GuiCanvas* canvas, int wx, int wy, int ww, int wh,
@@ -425,43 +252,7 @@ static void draw_browser(struct GuiCanvas* canvas, int wx, int wy, int ww, int w
 static void render_dom_node(const struct BrowserDomNode* node,
                             const struct BrowserStyle* inherited, int form);
 
-static usize str_len(const char* text) {
-    usize n = 0;
-    while (text && text[n]) {
-        n++;
-    }
-    return n;
-}
-
-static void str_copy(char* dst, const char* src, usize cap) {
-    usize i = 0;
-    if (!dst || cap == 0U) {
-        return;
-    }
-    while (src && src[i] && i + 1U < cap) {
-        dst[i] = src[i];
-        i++;
-    }
-    dst[i] = 0;
-}
-
-static void byte_copy(void* destination, const void* source, usize length) {
-    u8* out = (u8*)destination;
-    const u8* in = (const u8*)source;
-    usize i;
-    for (i = 0U; i < length; i++) out[i] = in[i];
-}
-
-static void str_append(char* dst, usize cap, const char* src) {
-    usize used = str_len(dst);
-    usize i = 0;
-    while (src && src[i] && used + 1U < cap) {
-        dst[used++] = src[i++];
-    }
-    if (cap > 0U) {
-        dst[used] = 0;
-    }
-}
+#include "browser_text.h"
 
 static void image_slot_reset(struct BrowserImage* image) {
     if (!image) return;
@@ -549,33 +340,12 @@ static void image_slot_reset(struct BrowserImage* image) {
     image->animation.delay_cs = 0;
 }
 
-static int ci_char(char a, char b) {
-    if (a >= 'a' && a <= 'z') {
-        a = (char)(a - ('a' - 'A'));
-    }
-    if (b >= 'a' && b <= 'z') {
-        b = (char)(b - ('a' - 'A'));
-    }
-    return a == b;
-}
-
 static int ci_equal(const char* a, const char* b) {
     usize i = 0;
     while (a && b && a[i] && b[i] && ci_char(a[i], b[i])) {
         i++;
     }
     return a && b && a[i] == 0 && b[i] == 0;
-}
-
-static int ci_starts(const char* text, const char* prefix) {
-    usize i = 0;
-    while (prefix && prefix[i]) {
-        if (!text || !text[i] || !ci_char(text[i], prefix[i])) {
-            return 0;
-        }
-        i++;
-    }
-    return 1;
 }
 
 static const char* ci_find(const char* text, const char* needle) {
@@ -619,88 +389,50 @@ static int hex_digit(char c) {
     return -1;
 }
 
-static u8 rgb_palette(int r, int g, int b) {
-    r = (r * 5 + 127) / 255;
-    g = (g * 5 + 127) / 255;
-    b = (b * 5 + 127) / 255;
-    return (u8)(16 + r * 36 + g * 6 + b);
+/* CSS colours also consider the 24-step grey ramp (232..255), which is much
+   closer than the 6x6x6 cube for the near-greys common on web pages. Video
+   frames keep the cheaper cube-only rgb_palette above. */
+static u8 css_palette_nearest(int r, int g, int b) {
+    int cr = (r * 5 + 127) / 255, cg = (g * 5 + 127) / 255, cb = (b * 5 + 127) / 255;
+    int dr = r - cr * 51, dg = g - cg * 51, db = b - cb * 51;
+    int cube = dr * dr + dg * dg + db * db;
+    int level = ((r + g + b) / 3 - 8 + 5) / 10;
+    if (level < 0) level = 0;
+    if (level > 23) level = 23;
+    int v = 8 + level * 10;
+    int gray = (r - v) * (r - v) + (g - v) * (g - v) + (b - v) * (b - v);
+    return gray < cube ? (u8)(232 + level) : (u8)(16 + cr * 36 + cg * 6 + cb);
 }
 
-static int css_decimal(const char** input, int* found) {
-    const char* p = *input;
-    int value = 0;
-    *found = 0;
-    while (html_space(*p)) p++;
-    while (*p >= '0' && *p <= '9') {
-        value = value * 10 + (*p++ - '0');
-        *found = 1;
-        if (value > 100000) break;
-    }
-    *input = p;
-    return value;
-}
-
+static unsigned css_rgba(const char** input, int* valid);
+static unsigned css_blend(unsigned bottom, unsigned top);
+/* Accepts any CSS colour token inside a declaration value ("1px solid #ccc",
+   "white url(x)"): the first token that parses as a colour wins. Translucent
+   colours are composited over white because the backdrop of a text cell is not
+   known while the cascade runs. "transparent" keeps the inherited fallback. */
 static u8 css_color(const char* value, u8 fallback) {
-    int r = -1;
-    int g = -1;
-    int b = -1;
     if (!value) return fallback;
-    while (html_space(*value)) value++;
-    if (value[0] == '#' && str_len(value) >= 4U) {
-        int r0 = hex_digit(value[1]);
-        int g0;
-        int b0;
-        if (str_len(value) >= 7U) {
-            int r1 = hex_digit(value[2]);
-            int g1 = hex_digit(value[4]);
-            int b1 = hex_digit(value[6]);
-            g0 = hex_digit(value[3]);
-            b0 = hex_digit(value[5]);
-            if (r0 >= 0 && r1 >= 0 && g0 >= 0 && g1 >= 0 && b0 >= 0 && b1 >= 0) {
-                r = r0 * 16 + r1;
-                g = g0 * 16 + g1;
-                b = b0 * 16 + b1;
-            }
-        } else {
-            g0 = hex_digit(value[2]);
-            b0 = hex_digit(value[3]);
-            if (r0 >= 0 && g0 >= 0 && b0 >= 0) {
-                r = r0 * 17;
-                g = g0 * 17;
-                b = b0 * 17;
-            }
+    const char* p = value;
+    for (int tokens = 0; *p && tokens < 8; tokens++) {
+        while (html_space(*p) || *p == ',') p++;
+        if (!*p) break;
+        const char* start = p;
+        int valid = 0;
+        unsigned color = css_rgba(&p, &valid);
+        if (valid && p != start && (!*p || html_space(*p) || *p == ',' || *p == '!' || *p == ';')) {
+            unsigned alpha = color >> 24;
+            if (!alpha) return fallback;
+            if (alpha < 255) color = css_blend(0xffffffffU, color);
+            return css_palette_nearest((int)((color >> 16) & 255), (int)((color >> 8) & 255), (int)(color & 255));
         }
-    } else if (ci_starts(value, "rgb(" ) || ci_starts(value, "rgba(")) {
-        const char* p = value + (ci_starts(value, "rgba(") ? 5 : 4);
-        int found;
-        r = css_decimal(&p, &found);
-        if (!found) r = -1;
-        while (*p && *p != ',') p++;
-        if (*p == ',') p++;
-        g = css_decimal(&p, &found);
-        if (!found) g = -1;
-        while (*p && *p != ',') p++;
-        if (*p == ',') p++;
-        b = css_decimal(&p, &found);
-        if (!found) b = -1;
+        p = start;
+        int depth = 0;
+        while (*p && (depth || (!html_space(*p) && *p != ','))) {
+            if (*p == '(') depth++;
+            else if (*p == ')' && depth) depth--;
+            p++;
+        }
     }
-    if (r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255) {
-        return rgb_palette(r, g, b);
-    }
-    if (ci_equal(value, "black")) return 0;
-    if (ci_equal(value, "white")) return 231;
-    if (ci_equal(value, "red")) return 196;
-    if (ci_equal(value, "green")) return 34;
-    if (ci_equal(value, "blue")) return 27;
-    if (ci_equal(value, "navy")) return 18;
-    if (ci_equal(value, "yellow")) return 226;
-    if (ci_equal(value, "cyan") || ci_equal(value, "aqua")) return 51;
-    if (ci_equal(value, "magenta") || ci_equal(value, "fuchsia")) return 201;
-    if (ci_equal(value, "silver")) return 250;
-    if (ci_equal(value, "gray") || ci_equal(value, "grey")) return 244;
-    if (ci_equal(value, "maroon")) return 88;
-    if (ci_equal(value, "purple")) return 90;
-    if (ci_equal(value, "orange")) return 208;
     return fallback;
 }
 
@@ -880,7 +612,7 @@ static void css_font_shorthand(struct BrowserStyle* style,const char* value) {
         if(size){
             /* css_next_value keeps balanced functions (including spaces)
                together. css_length stops at /line-height after the size. */
-            style->font_scale=gui_max_int(1,gui_min_int(5,(css_length(token,9)+3)/8));
+            style->font_scale=css_font_scale(token,1);css_extra_set(style,CP_FONT_SIZE,token);
             style->has_font_scale=1;style->bold=bold;style->has_bold=1;return;
         }
         if(ci_equal(token,"bold")||ci_equal(token,"bolder"))bold=1;
@@ -930,7 +662,8 @@ static void style_declarations(struct BrowserStyle* style,
                           ci_starts(value, "900");
             style->has_bold = 1;
         } else if(ci_equal(property,"font-size")) {
-            style->font_scale=gui_max_int(1,gui_min_int(5,(css_length(value,9)+3)/8));
+            /* Relative sizes are re-resolved against the parent in css_extra_resolve. */
+            style->font_scale=css_font_scale(value,1);
             style->has_font_scale=1;
         } else if (ci_equal(property, "font")) {
             css_font_shorthand(style,value);
@@ -944,6 +677,7 @@ static void style_declarations(struct BrowserStyle* style,
                 style->block = ci_starts(value, "block") ||
                                ci_starts(value, "flex") ||
                                ci_starts(value, "grid") ||
+                               ci_starts(value, "list-item") ||
                                ci_starts(value, "table");
                 style->has_block = 1;
             }
@@ -1051,6 +785,13 @@ static void parse_css_rules(const char* begin, const char* end) {
             continue;
         }
         while (brace < end && *brace != '{') brace++;
+        if (*p == '@') {
+            /* Statement at-rules (@charset, @import, @layer a,b;) end at ';'
+               and must not swallow the following rule. */
+            const char* semi = p;
+            while (semi < brace && *semi != ';') semi++;
+            if (semi < brace) { p = semi + 1; continue; }
+        }
         if (brace >= end) break;
         end_brace = brace + 1;
         int nesting=1;char quote=0;
@@ -1062,8 +803,16 @@ static void parse_css_rules(const char* begin, const char* end) {
         }
         if (end_brace >= end) break;
         if(ci_starts(p,"@keyframes"))css_parse_keyframe(p,brace,end_brace);
-        /* Unsupported conditional blocks are skipped as a whole. */
-        if(*p=='@'){p=end_brace+1;continue;}
+        if(*p=='@'){
+            /* Matching @media/@supports/@layer blocks are parsed in place;
+               other at-rule blocks are skipped as a whole. */
+            static int at_depth;
+            int nested=(ci_starts(p,"@media")&&css_media_matches(p+6,brace))||
+                       (ci_starts(p,"@supports")&&css_supports_matches(p+9,brace))||
+                       ci_starts(p,"@layer");
+            if(nested&&at_depth<4){at_depth++;parse_css_rules(brace+1,end_brace);at_depth--;}
+            p=end_brace+1;continue;
+        }
         style_default(&parsed);
         style_declarations(&parsed, brace + 1, end_brace);
         selector_begin = p;
@@ -1262,6 +1011,14 @@ static void clear_images(const struct KernelApi* api) {
     g_image_count = 0U;
 }
 
+static usize g_space_line;   /* g_line_count right after the last vertical space */
+static int g_space_rows;     /* rows that space reserved */
+static int g_white_space_pre, g_pre_fresh;
+static int g_flow_depth;     /* >0 while laying out side-by-side flow columns */
+static int flow_scale(const struct BrowserStyle* style) {
+    /* Rows shared by several columns have one glyph scale. */
+    return g_flow_depth || style->font_scale < 1 ? 1 : style->font_scale;
+}
 static void reset_page_layout(void) {
     usize i;
     browser_paint_invalidate(1);
@@ -1296,6 +1053,8 @@ static void reset_page_layout(void) {
     g_iframe_count = 0U;
     g_iframe_depth = 0;
     g_media_idle_frames = 0U;
+    g_space_line = 0U;
+    g_white_space_pre = g_pre_fresh = 0;
 }
 
 static struct BrowserLine* current_line(void) {
@@ -1317,7 +1076,18 @@ static void new_line(void) {
 
 static void add_vertical_space(int pixels) {
     int rows = (pixels + 4) / 9;
+    if (rows <= 0) return;
+    if (g_space_line == g_line_count && current_line()->length == 0U) {
+        /* Adjoining block margins collapse to the larger one. */
+        int extra = rows - g_space_rows;
+        if (extra <= 0) return;
+        g_space_rows = rows;
+        rows = extra;
+    } else {
+        g_space_rows = rows;
+    }
     while (rows-- > 0 && g_line_count < BROWSER_LINE_COUNT) new_line();
+    g_space_line = g_line_count;
 }
 
 static u32 browser_line_codepoint(const struct BrowserLine* line, usize col) {
@@ -1332,11 +1102,14 @@ static void put_char(u32 c, const struct BrowserStyle* style) {
                            (usize)(g_layout_indent_px / 8) : 0U;
     usize line_limit = g_layout_columns > indent_columns ?
                        g_layout_columns - indent_columns : 1U;
-    if(style->font_scale>1)line_limit/=(usize)style->font_scale;
+    int scale = flow_scale(style);
+    if(scale>1)line_limit/=(usize)scale;
     if (line_limit >= BROWSER_LINE_CHARS) line_limit = BROWSER_LINE_CHARS - 1U;
     if (line_limit < 1U) line_limit = 1U;
     if (line->length >= line_limit) {
         new_line();
+        /* A collapsible space at a soft wrap is dropped, not carried over. */
+        if (c == ' ' && !g_white_space_pre) return;
         line = current_line();
     }
     if (line->length == 0U) line->align = style->align;
@@ -1346,7 +1119,7 @@ static void put_char(u32 c, const struct BrowserStyle* style) {
     line->underline[line->length] = (u8)(style->underline != 0);
     line->transparent[line->length] = (u8)(style->painted != 0);
     line->content_width=css_content_width;
-    if(style->font_scale>line->font_scale)line->font_scale=style->font_scale;
+    if(scale>line->font_scale)line->font_scale=scale;
     line->codepoints[line->length] = c;
     line->text[line->length++] = c < 127 ? (char)c : 127;
     line->text[line->length] = 0;
@@ -1781,6 +1554,73 @@ static void merge_style(struct BrowserStyle* target, const struct BrowserStyle* 
     target->edges|=source->edges;
 }
 
+/* User-agent defaults (a subset of the HTML rendering section), expressed in
+   this renderer's metrics: one 9px text row is 1em, list/quote indents are
+   three 8px cells. Author rules override these through the has_* flags. */
+static void dom_ua_style(const struct BrowserDomNode* node,
+                         const struct BrowserStyle* inherited,
+                         struct BrowserStyle* out) {
+    static const char* heading_sizes[6] = {"2em", "1.5em", "1.17em", "1em", ".83em", ".67em"};
+    static const char* spaced[] = {"p", "ul", "ol", "dl", "blockquote", "pre", "figure",
+                                   "address", "menu", "dir", "listing", "xmp", "details"};
+    const struct BrowserDomNode* parent = node->parent;
+    int nested_list = parent && (browser_dom_is(parent, "li") || browser_dom_is(parent, "ul") ||
+                                 browser_dom_is(parent, "ol") || browser_dom_is(parent, "dd"));
+    if (browser_dom_is(node, "a") && browser_dom_attr(node, "href")) {
+        out->foreground = 27;
+        out->underline = 1;
+    }
+    for (int level = 0; level < 6; level++) {
+        static const char* names[6] = {"h1", "h2", "h3", "h4", "h5", "h6"};
+        if (!browser_dom_is(node, names[level])) continue;
+        out->bold = 1;
+        out->font_scale = css_font_scale(heading_sizes[level], inherited->font_scale);
+        out->margin_top = out->margin_bottom = 9;
+    }
+    for (usize i = 0U; i < sizeof(spaced) / sizeof(spaced[0]); i++) {
+        if (browser_dom_is(node, spaced[i])) {
+            if (!(nested_list && (browser_dom_is(node, "ul") || browser_dom_is(node, "ol"))))
+                out->margin_top = out->margin_bottom = 9;
+            break;
+        }
+    }
+    if (browser_dom_is(node, "ul") || browser_dom_is(node, "ol") ||
+        browser_dom_is(node, "menu") || browser_dom_is(node, "dir")) out->padding_left = 24;
+    if (browser_dom_is(node, "blockquote") || browser_dom_is(node, "figure"))
+        out->margin_left = out->margin_right = 24;
+    if (browser_dom_is(node, "dd")) out->margin_left = 24;
+    if (browser_dom_is(node, "b") || browser_dom_is(node, "strong") ||
+        browser_dom_is(node, "em") || browser_dom_is(node, "th") ||
+        browser_dom_is(node, "dt") || browser_dom_is(node, "summary")) out->bold = 1;
+    if (browser_dom_is(node, "th") || browser_dom_is(node, "caption")) out->align = 1;
+    if (browser_dom_is(node, "u") || browser_dom_is(node, "ins")) out->underline = 1;
+    if (browser_dom_is(node, "mark")) {
+        out->box_background = css_intern("#ffff00");
+        out->foreground = 0;
+    }
+    if (browser_dom_is(node, "hr")) out->box_background = css_intern("#c6c6c6");
+    if (browser_dom_is(node, "caption") && parent && browser_dom_is(parent, "table")) {
+        const char* border = browser_dom_attr(parent, "border");
+        if (border && !(border[0] == '0' && !border[1])) out->padding_bottom = 5;
+    }
+    if (browser_dom_is(node, "td") || browser_dom_is(node, "th")) {
+        const struct BrowserDomNode* table = parent;
+        for (int up = 0; table && up < 3 && !browser_dom_is(table, "table"); up++) table = table->parent;
+        out->padding_left = out->padding_right = 4;
+        if (table && browser_dom_is(table, "table")) {
+            const char* border = browser_dom_attr(table, "border");
+            if (border && !(border[0] == '0' && !border[1])) {
+                /* Ruled cells get half a text row above and below. */
+                out->padding_top = 4;
+                out->padding_bottom = 5;
+                out->border_width = 1;
+                out->border_color = 0xff808080U;
+                out->box_flags |= CSS_BORDER;
+            }
+        }
+    }
+}
+
 static void dom_style(const struct BrowserDomNode* node,
                       const struct BrowserStyle* inherited,
                       struct BrowserStyle* out) {
@@ -1804,16 +1644,7 @@ static void dom_style(const struct BrowserDomNode* node,
         out->border_color = 0xff808080U;
         out->box_flags |= CSS_BORDER;
     }
-    if (browser_dom_is(node, "a")) {
-        out->foreground = 27;
-        out->underline = 1;
-    }
-    if (browser_dom_is(node, "h1") || browser_dom_is(node, "h2") ||
-        browser_dom_is(node, "h3")) {
-        out->bold = 1;
-    }
-    if (browser_dom_is(node, "b") || browser_dom_is(node, "strong") ||
-        browser_dom_is(node, "em")) out->bold = 1;
+    dom_ua_style(node, inherited, out);
     for (i = 0U; i < g_css_count; i++) {
         if ((!g_css[i].scope||g_css[i].scope==browser_dom_scope(node))&&selector_matches(node, g_css[i].selector)) {
             merge_style(out, &g_css[i].style);
@@ -1851,19 +1682,33 @@ static void put_dom_text(const char* text, const struct BrowserStyle* style) {
         } else {
             codepoint = decode_utf8(&p, end);
         }
-        if (codepoint == 9U || codepoint == 10U || codepoint == 13U ||
-            codepoint == 32U || codepoint == 160U) {
+        if (g_white_space_pre) {
+            /* white-space: pre — keep spaces and newlines; the first newline
+               directly after the opening tag is not rendered. */
+            int fresh = g_pre_fresh;
+            g_pre_fresh = 0;
+            if (codepoint == 13U) continue;
+            if (codepoint == 10U) { if (!fresh) new_line(); continue; }
+            if (codepoint == 9U) {
+                do put_char(' ', style); while (current_line()->length % 8U);
+                continue;
+            }
+            put_char(codepoint == 160U ? ' ' : codepoint, style);
+        } else if (codepoint == 9U || codepoint == 10U || codepoint == 13U ||
+            codepoint == 32U) {
             struct BrowserLine* line = current_line();
             if (line->length > 0U && line->text[line->length - 1U] != ' ') {
                 put_char(' ', style);
             }
+        } else if (codepoint == 160U) {
+            put_char(' ', style);
         } else {
             struct BrowserLine* line=current_line();
-            if(style->font_scale>1&&line->length&&line->text[line->length-1]==' '){
+            if(line->length&&line->text[line->length-1]==' '){
                 const char* next=p;usize word=1;
                 while(next<end&&!html_space(*next)){(void)decode_utf8(&next,end);word++;}
                 usize columns=g_layout_columns>(usize)(g_layout_indent_px/8)?g_layout_columns-(usize)(g_layout_indent_px/8):1;
-                columns/=(usize)style->font_scale;
+                columns/=(usize)flow_scale(style);
                 if(word<=columns&&line->length+word>columns){line->text[--line->length]=0;new_line();}
             }
             put_char(codepoint, style);
@@ -1887,7 +1732,14 @@ static int dom_block(const struct BrowserDomNode* node) {
            browser_dom_is(node, "p") || browser_dom_is(node, "section") ||
            browser_dom_is(node, "summary") ||
            browser_dom_is(node, "table") || browser_dom_is(node, "tr") ||
-           browser_dom_is(node, "ul");
+           browser_dom_is(node, "ul") || browser_dom_is(node, "h5") ||
+           browser_dom_is(node, "h6") || browser_dom_is(node, "dd") ||
+           browser_dom_is(node, "dt") || browser_dom_is(node, "caption") ||
+           browser_dom_is(node, "hgroup") || browser_dom_is(node, "menu") ||
+           browser_dom_is(node, "legend") || browser_dom_is(node, "search") ||
+           browser_dom_is(node, "td") || browser_dom_is(node, "th") ||
+           browser_dom_is(node, "thead") || browser_dom_is(node, "tbody") ||
+           browser_dom_is(node, "tfoot");
 }
 
 static void finish_dom_box(const struct BrowserStyle* style, int is_block,
@@ -1901,7 +1753,7 @@ static void finish_dom_box(const struct BrowserStyle* style, int is_block,
             used_rows++;
         }
     }
-    add_vertical_space(style->margin_bottom + style->padding_bottom);
+    if (is_block) add_vertical_space(style->margin_bottom + style->padding_bottom);
 }
 
 static void dom_attr_text(const struct BrowserDomNode* node, const char* name,
@@ -1934,6 +1786,14 @@ static void render_dom_input(const struct BrowserDomNode* node, int form,
         render_field(form, 1, 0, 0, 0, name, value, "", 0U, 1U);
     } else if (ci_equal(type, "hidden")) {
         render_field(form, 0, 1, 0, 0, name, value, "", 0U, 0U);
+    } else if (ci_equal(type, "checkbox") || ci_equal(type, "radio")) {
+        /* Display-only control state (not yet submitted or toggled). */
+        struct BrowserStyle box = *style;
+        int checked = browser_dom_attr(node, "checked") != 0;
+        box.underline = 0;
+        if (ci_equal(type, "radio")) put_text(checked ? "(*)" : "( )", &box);
+        else put_text(checked ? "[x]" : "[ ]", &box);
+        put_char(' ', &box);
     } else if (!type[0] || ci_equal(type, "text") || ci_equal(type, "search") ||
                ci_equal(type, "password") || ci_equal(type, "email") ||
                ci_equal(type, "url") || ci_equal(type, "tel") ||
@@ -2142,7 +2002,14 @@ static int fetch_resource_from(const char* base_url, const char* resource,
         return result;
     }
     if (!g_media_request_ex || !g_media_response_free) return -1;
-    (void)browser_request_headers(url, 1, cookie_header, sizeof(cookie_header));
+    /* Callers are distinguished by their size limit: stylesheets, images
+       (base_url is the image itself), and iframe documents. */
+    (void)browser_request_headers_for(url,
+        max_bytes == BROWSER_IMAGE_RESOURCE_MAX ? g_url : base_url,
+        max_bytes == BROWSER_IMAGE_RESOURCE_MAX ? BROWSER_DEST_IMAGE :
+        max_bytes == BROWSER_FRAME_DOCUMENT_MAX ? BROWSER_DEST_IFRAME :
+        max_bytes == BROWSER_SUBRESOURCE_MAX ? BROWSER_DEST_STYLE : BROWSER_DEST_EMPTY,
+        0, 0, 1, cookie_header, sizeof(cookie_header));
     result = browser_http_ex(g_media_api, g_media_request_ex, "GET", url, 0, 0, 0U,
                                 cookie_header, 1, response);
     if (response->headers && response->headers_length) {
@@ -2818,6 +2685,521 @@ static void render_dom_iframe(const struct BrowserDomNode* node,
     box->bottom_line=(int)g_line_count-1;
 }
 
+static int g_hr_line = -1;
+static int g_body_first_line = -1, g_body_end_line = -1;
+/* Inline-level elements with their own background/border paint a box around
+   their text run (see browser_css_inline_fixup), not across the whole row. */
+static int css_inline_box(const struct BrowserDomNode* node, const struct BrowserStyle* s) {
+    static const char* excluded[] = {"img", "input", "button", "select", "textarea", "video",
+        "audio", "canvas", "svg", "iframe", "br", "hr", "table", "tr", "td", "th", "li",
+        "object", "embed", "picture"};
+    if (s->block || dom_block(node) || s->position >= 2 || s->has_width || s->has_height) return 0;
+    if (!s->box_background && !s->border_width) return 0;
+    for (usize i = 0U; i < sizeof(excluded) / sizeof(excluded[0]); i++)
+        if (browser_dom_is(node, excluded[i])) return 0;
+    const char* display = css_property(s, CP_DISPLAY);
+    return !display || ci_equal(display, "inline") || ci_equal(display, "inline-block");
+}
+static void css_inline_pad(const struct BrowserStyle* style, int count) {
+    struct BrowserStyle pad = *style;
+    pad.painted = 1;
+    pad.underline = 0;
+    while (count-- > 0) put_char(0xA0U, &pad);
+}
+static void append_roman(char* out, usize cap, int value, int upper) {
+    static const int values[] = {1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1};
+    static const char* lower[] = {"m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"};
+    static const char* capital[] = {"M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"};
+    for (int i = 0; i < 13 && value > 0; i++)
+        while (value >= values[i]) { str_append(out, cap, upper ? capital[i] : lower[i]); value -= values[i]; }
+}
+/* Outside list marker: the first row of the item hangs left into the list's
+   padding so wrapped lines align with the item text. */
+static void put_list_marker(const struct BrowserDomNode* node,
+                            const struct BrowserStyle* list,
+                            const struct BrowserStyle* item) {
+    const char* type = css_property(item, CP_LIST_STYLE);
+    if (!type) type = css_property(list, CP_LIST_STYLE);
+    if (type && ci_find(type, "none")) return;
+    const struct BrowserDomNode* parent = node->parent;
+    int ordered = parent && browser_dom_is(parent, "ol");
+    if (type && (ci_find(type, "decimal") || ci_find(type, "alpha") ||
+                 ci_find(type, "latin") || ci_find(type, "roman"))) ordered = 1;
+    else if (type && (ci_find(type, "disc") || ci_find(type, "circle") || ci_find(type, "square"))) ordered = 0;
+    char marker[24];
+    marker[0] = 0;
+    struct BrowserStyle style = *item;
+    style.underline = 0;
+    if (ordered) {
+        int number = 1;
+        const char* start = parent ? browser_dom_attr(parent, "start") : 0;
+        if (start) number = (int)positive_number(start, 1U);
+        for (const struct BrowserDomNode* c = parent ? parent->first_child : 0; c && c != node; c = c->next_sibling)
+            if (c->type == BROWSER_DOM_ELEMENT && browser_dom_is(c, "li")) number++;
+        const char* value = browser_dom_attr(node, "value");
+        if (value) number = (int)positive_number(value, (usize)number);
+        if (type && (ci_find(type, "alpha") || ci_find(type, "latin")) && number >= 1 && number <= 26) {
+            marker[0] = (char)((ci_find(type, "upper") ? 'A' : 'a') + number - 1);
+            marker[1] = 0;
+        } else if (type && ci_find(type, "roman") && number >= 1 && number < 4000) {
+            append_roman(marker, sizeof(marker), number, ci_find(type, "upper") != 0);
+        } else {
+            char digits[12];
+            int n = 0;
+            unsigned v = (unsigned)gui_max_int(0, number);
+            do { digits[n++] = (char)('0' + v % 10U); v /= 10U; } while (v && n < 11);
+            for (int i = 0; i < n; i++) marker[i] = digits[n - 1 - i];
+            marker[n] = 0;
+        }
+        str_append(marker, sizeof(marker), ". ");
+    } else {
+        int depth = 0;
+        for (const struct BrowserDomNode* p = parent ? parent->parent : 0; p && depth < 8; p = p->parent)
+            if (browser_dom_is(p, "ul") || browser_dom_is(p, "ol") || browser_dom_is(p, "menu")) depth++;
+        if (type && ci_find(type, "circle")) depth = 1;
+        else if (type && ci_find(type, "square")) depth = 2;
+        else if (type && ci_find(type, "disc")) depth = 0;
+        u32 bullet = depth == 0 ? 0x2022U : depth == 1 ? 0x25E6U : 0x25AAU;
+        int scale = flow_scale(&style);
+        struct BrowserLine* line = current_line();
+        if (line->length == 0U) line->indent_px = gui_max_int(0, g_layout_indent_px - 16 * scale);
+        put_char(bullet, &style);
+        put_char(' ', &style);
+        return;
+    }
+    int scale = flow_scale(&style);
+    struct BrowserLine* line = current_line();
+    if (line->length == 0U)
+        line->indent_px = gui_max_int(0, g_layout_indent_px - (int)str_len(marker) * 8 * scale);
+    put_text(marker, &style);
+}
+
+/* ---- Side-by-side normal flow: flex/grid rows and table rows -------------
+   Each item is laid out as an ordinary column in fresh lines below the row;
+   its cells are then merged into the row's lines and everything recorded for
+   those lines (links, fields, media, CSS/JS boxes) moves with them. Shared
+   rows use 1x glyphs (flow_scale). All arithmetic is int; widths are px. */
+#define FLOW_MAX_ITEMS 24
+static short g_flow_shift[BROWSER_LINE_COUNT];
+static struct BrowserLine g_flow_tmp;
+static int g_table_widths[FLOW_MAX_ITEMS], g_table_columns = -1;
+
+struct FlowMeasure { int run, word, max, min, budget; };
+
+static void flow_measure_text(const char* t, struct FlowMeasure* m) {
+    for (; t && *t; t++) {
+        unsigned char c = (unsigned char)*t;
+        if (c == ' ' || c == '\n' || c == '\t' || c == '\r') {
+            if (m->word) { if (m->word > m->min) m->min = m->word; m->word = 0; m->run++; }
+        } else if ((c & 0xC0U) != 0x80U) { m->word++; m->run++; }
+    }
+    if (m->run > m->max) m->max = m->run;
+    if (m->word > m->min) m->min = m->word;
+}
+
+/* Max-content (longest unbroken run) and min-content (longest word) in cells. */
+static void flow_measure(const struct BrowserDomNode* n, const struct BrowserStyle* inherited,
+                         struct FlowMeasure* m, int depth, int in_row) {
+    if (!n || m->budget-- <= 0) return;
+    if (n->type == BROWSER_DOM_TEXT) { flow_measure_text(n->text, m); return; }
+    if (n->type != BROWSER_DOM_ELEMENT) return;
+    if (browser_dom_is(n, "script") || browser_dom_is(n, "style") ||
+        browser_dom_is(n, "template") || browser_dom_is(n, "head")) return;
+    struct BrowserStyle st;
+    dom_style(n, inherited, &st);
+    if (st.hidden) return;
+    int extra = 0;
+    if (browser_dom_is(n, "input")) {
+        const char* type = browser_dom_attr(n, "type");
+        const char* value = browser_dom_attr(n, "value");
+        if (type && ci_equal(type, "hidden")) return;
+        if (type && (ci_equal(type, "checkbox") || ci_equal(type, "radio"))) extra = 4;
+        else if (type && (ci_equal(type, "submit") || ci_equal(type, "button") || ci_equal(type, "reset")))
+            extra = (value ? (int)str_len(value) : 6) + 2;
+        else extra = (int)positive_number(browser_dom_attr(n, "size"), 20U) + 2;
+    } else if (browser_dom_is(n, "select")) extra = 14;
+    else if (browser_dom_is(n, "textarea")) extra = (int)positive_number(browser_dom_attr(n, "cols"), 30U) + 2;
+    else if (browser_dom_is(n, "img") || browser_dom_is(n, "svg") || browser_dom_is(n, "video") ||
+             browser_dom_is(n, "canvas") || browser_dom_is(n, "iframe"))
+        extra = ((int)positive_number(browser_dom_attr(n, "width"), 16U) + 7) / 8;
+    if (!extra && depth > 0 && st.has_width) extra = (css_outer_size(&st, 1, st.width) + 7) / 8;
+    if (extra) {
+        if (extra > 256) extra = 256;
+        m->word = 0; m->run += extra;
+        if (extra > m->min) m->min = extra;
+        if (m->run > m->max) m->max = m->run;
+        return;
+    }
+    int block = depth > 0 && !in_row && (dom_block(n) || st.block || browser_dom_is(n, "br"));
+    const char* display = css_property(&st, CP_DISPLAY), *dir = css_property(&st, CP_DIRECTION);
+    /* Children of a flex row or table row sit side by side: their widths add. */
+    int row = browser_dom_is(n, "tr") || (display && (ci_equal(display, "flex") || ci_equal(display, "inline-flex")) &&
+              !(dir && !ci_starts(dir, "row")));
+    int spacing = row ? 1 + css_dimension(css_property(&st, CP_COL_GAP), 0, 0) / 8 : 0;
+    if (block) m->run = m->word = 0;
+    if (browser_dom_is(n, "button")) m->run += 2;
+    if (depth < 10)
+        for (const struct BrowserDomNode* c = browser_dom_render_first(n); c; c = browser_dom_render_next(c)) {
+            flow_measure(c, &st, m, depth + 1, row);
+            if (row && c->type == BROWSER_DOM_ELEMENT) { m->run += spacing; m->word = 0; if (m->run > m->max) m->max = m->run; }
+        }
+    if (block) m->run = m->word = 0;
+}
+
+static void flow_intrinsic(const struct BrowserDomNode* n, const struct BrowserStyle* inherited,
+                           int* max_px, int* min_px) {
+    struct FlowMeasure m = {0, 0, 0, 0, 400};
+    flow_measure(n, inherited, &m, 0, 0);
+    if (m.max > 512) m.max = 512;
+    if (m.min > m.max) m.min = m.max;
+    *max_px = m.max * 8;
+    *min_px = m.min * 8;
+}
+
+/* Shrink-to-fit distribution of `room` px over n items. */
+static void flow_distribute(int* w, const int* min, const int* max, int n, int room, int fill) {
+    int sum_max = 0, sum_min = 0;
+    for (int i = 0; i < n; i++) { sum_max += max[i]; sum_min += min[i]; }
+    for (int i = 0; i < n; i++) {
+        if (sum_max <= room) {
+            w[i] = max[i];
+            if (fill && sum_max > 0) w[i] += (room - sum_max) * max[i] / sum_max;
+        } else if (sum_min < room && sum_max > sum_min) {
+            w[i] = min[i] + (max[i] - min[i]) * (room - sum_min) / (sum_max - sum_min);
+        } else {
+            w[i] = sum_min > 0 ? min[i] * room / sum_min : room / n;
+        }
+        if (w[i] < 8) w[i] = 8;
+    }
+}
+
+static int flow_merge_line(struct BrowserLine* dst, const struct BrowserLine* src, int right_px) {
+    int len = (int)src->length;
+    int target = (src->indent_px - dst->indent_px + 4) / 8;
+    if (src->align && len) {
+        int right = right_px;
+        if (src->content_width > 0 && src->indent_px + src->content_width < right)
+            right = src->indent_px + src->content_width;
+        int room = (right - src->indent_px) / 8 - len;
+        if (room > 0) target += src->align == 1 ? room / 2 : room;
+    }
+    if (target < (int)dst->length) target = (int)dst->length;
+    if (target > BROWSER_LINE_CHARS - 1) target = BROWSER_LINE_CHARS - 1;
+    if (!len) return target;
+    while ((int)dst->length < target) {
+        usize at = dst->length++;
+        dst->text[at] = ' '; dst->codepoints[at] = ' ';
+        dst->foreground[at] = 0; dst->background[at] = g_page_background;
+        dst->bold[at] = dst->underline[at] = 0; dst->transparent[at] = 1;
+    }
+    for (int c = 0; c < len && dst->length < BROWSER_LINE_CHARS - 1; c++) {
+        usize at = dst->length++;
+        dst->text[at] = src->text[c]; dst->codepoints[at] = src->codepoints[c];
+        dst->foreground[at] = src->foreground[c]; dst->background[at] = src->background[c];
+        dst->bold[at] = src->bold[c]; dst->underline[at] = src->underline[c];
+        dst->transparent[at] = src->transparent[c];
+    }
+    dst->text[dst->length] = 0;
+    return target;
+}
+
+/* Lay out `count` items side by side at xs/ws (px, relative to the indent). */
+static void flow_row(const struct BrowserDomNode* const* items, const int* xs, const int* ws,
+                     int count, const struct BrowserStyle* parent, int form, int stretch) {
+    if (current_line()->length) new_line();
+    int base = g_layout_indent_px, old_containing = css_containing_w, old_content = css_content_width;
+    usize old_columns = g_layout_columns;
+    int r = (int)g_line_count - 1, row_end = r, records[FLOW_MAX_ITEMS];
+    g_flow_depth++;
+    for (int i = 0; i < count; i++) {
+        records[i] = -1;
+        if (g_line_count + 2U >= BROWSER_LINE_COUNT) break;
+        int a = (int)g_line_count - 1;
+        usize links = g_link_count, fields = g_field_count, images = g_image_count, iframes = g_iframe_count;
+        unsigned boxes = css_box_count;
+        g_layout_indent_px = base + xs[i];
+        g_layout_columns = (usize)gui_max_int(1, (g_layout_indent_px + ws[i]) / 8);
+        css_containing_w = css_content_width = ws[i];
+        css_y_adjust = 0;
+        g_space_line = 0U;
+        struct BrowserLine* first = current_line();
+        first->length = 0U; first->align = 0; first->indent_px = g_layout_indent_px;
+        first->content_width = ws[i]; first->font_scale = 1; first->text[0] = 0;
+        render_dom_node(items[i], parent, form);
+        if (current_line()->length) new_line();
+        int h = (int)g_line_count - 1 - a, delta = a - r;
+        if (boxes < css_box_count && css_boxes && css_boxes[boxes].node == items[i]) records[i] = (int)boxes;
+        for (int k = 0; k < h; k++) {
+            struct BrowserLine* dst = &g_lines[r + k];
+            g_flow_tmp = g_lines[a + k];
+            if (r + k >= row_end) {
+                dst->length = 0U; dst->align = 0; dst->indent_px = base;
+                dst->content_width = old_content; dst->font_scale = 1; dst->text[0] = 0;
+            }
+            g_flow_shift[k] = (short)flow_merge_line(dst, &g_flow_tmp, base + xs[i] + ws[i]);
+        }
+        for (usize j = links; j < g_link_count; j++) {
+            struct BrowserLink* l = &g_links[j];
+            if (l->start_line >= a && l->start_line < a + h) {
+                l->start += (usize)g_flow_shift[l->start_line - a]; l->start_line -= delta;
+            }
+            if (l->end_line >= a + h && h > 0) {
+                l->end_line = a + h - 1 - delta; l->end = g_lines[l->end_line].length;
+            } else if (l->end_line >= a && l->end_line < a + h) {
+                l->end += (usize)g_flow_shift[l->end_line - a]; l->end_line -= delta;
+            }
+        }
+        for (usize j = fields; j < g_field_count; j++) {
+            struct BrowserField* f = &g_fields[j];
+            if (f->line >= a && f->line < a + h) { f->start += (usize)g_flow_shift[f->line - a]; f->line -= delta; }
+        }
+        for (usize j = images; j < g_image_count; j++) if (g_images[j].line >= a) g_images[j].line -= delta;
+        for (usize j = iframes; j < g_iframe_count; j++) {
+            struct BrowserIframeBox* f = &g_iframe_boxes[j];
+            if (f->top_line >= a) { f->top_line -= delta; f->bottom_line -= delta; f->y_px -= delta * 9; }
+        }
+        for (unsigned j = boxes; css_boxes && j < css_box_count; j++) {
+            struct CssBox* b = &css_boxes[j];
+            b->y -= delta * 9; b->first_line -= delta;
+            if (b->inline_kind == 1) {
+                if (b->inline_line >= a && b->inline_line < a + h) b->inline_col += g_flow_shift[b->inline_line - a];
+                if (b->inline_end_line >= a && b->inline_end_line < a + h) b->inline_end_col += g_flow_shift[b->inline_end_line - a];
+                b->inline_line -= delta; b->inline_end_line -= delta;
+            }
+        }
+        if (delta) browser_css_flow_shift_js(items[i], 0, -delta * 9);
+        if (r + h > row_end) row_end = r + h;
+        g_line_count = (usize)row_end + 1U;
+        struct BrowserLine* next = current_line();
+        next->length = 0U; next->align = 0; next->indent_px = base;
+        next->content_width = old_content; next->font_scale = 1; next->text[0] = 0;
+    }
+    g_flow_depth--;
+    g_layout_indent_px = base; g_layout_columns = old_columns;
+    css_containing_w = old_containing; css_content_width = old_content;
+    css_y_adjust = 0; g_space_line = 0U;
+    current_line()->indent_px = base;
+    /* Items fill their column; with stretch, their bottoms align. */
+    int bottom = 0;
+    for (int i = 0; i < count; i++) {
+        if (records[i] < 0) continue;
+        struct CssBox* b = &css_boxes[records[i]];
+        if (b->inline_kind) { records[i] = -1; continue; }
+        if (!b->style.has_width) b->w = gui_max_int(0, ws[i] - b->style.margin_left - b->style.margin_right);
+        bottom = gui_max_int(bottom, b->y + b->h + b->style.margin_bottom);
+    }
+    for (int i = 0; i < count; i++) {
+        if (records[i] < 0) continue;
+        struct CssBox* b = &css_boxes[records[i]];
+        if (stretch && !b->style.has_height && bottom - b->style.margin_bottom - b->y > b->h)
+            b->h = bottom - b->style.margin_bottom - b->y;
+        browser_js_box(items[i], b->x, b->y, b->w, b->h, 0, !b->style.pointer_none);
+    }
+}
+
+static int flow_cell(int px) { return px <= 0 ? 0 : (px + 4) / 8 * 8; }
+static int flow_round(int px) { return px <= 8 ? 8 : (px + 4) / 8 * 8; }
+
+/* Column widths for a table, shared by all of its rows. Returns the column
+   count, or -1 when the table is too wide for side-by-side rows. */
+static int flow_table_columns(const struct BrowserDomNode* table, const struct BrowserStyle* s, int* widths) {
+    int mins[FLOW_MAX_ITEMS], maxs[FLOW_MAX_ITEMS], n = 0, rows = 0;
+    for (int i = 0; i < FLOW_MAX_ITEMS; i++) mins[i] = maxs[i] = 0;
+    for (const struct BrowserDomNode* g = browser_dom_render_first(table); g; g = browser_dom_render_next(g)) {
+        int group = browser_dom_is(g, "thead") || browser_dom_is(g, "tbody") || browser_dom_is(g, "tfoot");
+        if (!group && !browser_dom_is(g, "tr")) continue;
+        const struct BrowserDomNode* tr = group ? browser_dom_render_first(g) : g;
+        for (; tr; tr = group ? browser_dom_render_next(tr) : 0) {
+            if (!browser_dom_is(tr, "tr")) continue;
+            if (++rows > 200) break;
+            int col = 0;
+            for (const struct BrowserDomNode* cell = browser_dom_render_first(tr); cell; cell = browser_dom_render_next(cell)) {
+                if (!browser_dom_is(cell, "td") && !browser_dom_is(cell, "th")) continue;
+                int span = (int)positive_number(browser_dom_attr(cell, "colspan"), 1U);
+                if (span < 1) span = 1;
+                if (col + span > FLOW_MAX_ITEMS) return -1;
+                if (span == 1) {
+                    struct BrowserStyle cs;
+                    int max_px, min_px;
+                    dom_style(cell, s, &cs);
+                    int inset = gui_max_int(16, cs.padding_left + cs.padding_right + 2 * cs.border_width);
+                    if (cs.has_width) max_px = min_px = css_outer_size(&cs, 1, cs.width);
+                    else { flow_intrinsic(cell, s, &max_px, &min_px); max_px += inset; min_px += inset; }
+                    if (max_px > maxs[col]) maxs[col] = max_px;
+                    if (min_px > mins[col]) mins[col] = min_px;
+                }
+                col += span;
+            }
+            if (col > n) n = col;
+        }
+    }
+    if (n <= 0) return -1;
+    for (int i = 0; i < n; i++) if (maxs[i] < 16) maxs[i] = mins[i] = 16;
+    int room = (int)g_layout_columns * 8 - g_layout_indent_px;
+    int fill = 0;
+    if (s->has_width) {
+        int wanted = css_outer_size(s, 1, s->width);
+        if (wanted < room) room = wanted;
+        fill = 1;
+    }
+    if (room < 8 * n) room = 8 * n;
+    flow_distribute(widths, mins, maxs, n, room, fill);
+    for (int i = 0; i < n; i++) widths[i] = flow_round(widths[i]);
+    return n;
+}
+
+static int flow_grid_tracks(const char* t, int room, int gap) {
+    if (!t) return 0;
+    while (*t == ' ') t++;
+    if (ci_starts(t, "repeat(")) {
+        t += 7;
+        if (*t >= '0' && *t <= '9') return (int)positive_number(t, 1U);
+        /* repeat(auto-fill|auto-fit, minmax(Npx, 1fr)) */
+        const char* p = t;
+        while (*p && !(*p >= '0' && *p <= '9')) p++;
+        int min = browser_css_length(p, 160, room, 0);
+        if (min < 8) min = 160;
+        int n = (room + gap) / (min + gap);
+        return n < 1 ? 1 : n;
+    }
+    int n = 0, depth = 0, in_token = 0;
+    for (; *t; t++) {
+        if (*t == '(') depth++;
+        else if (*t == ')') depth--;
+        if (*t == ' ' && depth == 0) in_token = 0;
+        else if (!in_token) { in_token = 1; if (depth == 0) n++; }
+    }
+    return n;
+}
+
+/* Returns 1 when the children were laid out as side-by-side rows. */
+static int render_flow_children(const struct BrowserDomNode* node, const struct BrowserStyle* s, int form) {
+    int table_row = browser_dom_is(node, "tr"), grid = 0;
+    if (!table_row) {
+        const char* display = css_property(s, CP_DISPLAY), *dir = css_property(s, CP_DIRECTION);
+        if (!display) return 0;
+        grid = ci_equal(display, "grid") || ci_equal(display, "inline-grid");
+        if (!grid && !ci_equal(display, "flex") && !ci_equal(display, "inline-flex")) return 0;
+        if (!grid && dir && !ci_starts(dir, "row")) return 0;
+    }
+    if (g_flow_depth >= 4 || g_line_count + 8U >= BROWSER_LINE_COUNT || browser_css_flow_overlay()) return 0;
+    const struct BrowserDomNode* items[FLOW_MAX_ITEMS];
+    int base[FLOW_MAX_ITEMS], mins[FLOW_MAX_ITEMS], grow[FLOW_MAX_ITEMS], spans[FLOW_MAX_ITEMS];
+    int count = 0, room = (int)g_layout_columns * 8 - g_layout_indent_px;
+    if (room < 16) return 0;
+    for (const struct BrowserDomNode* c = browser_dom_render_first(node); c; c = browser_dom_render_next(c)) {
+        if (c->type == BROWSER_DOM_TEXT) {
+            const char* t = c->text;
+            while (t && *t && html_space(*t)) t++;
+            if (!t || !*t) continue;
+        } else if (c->type != BROWSER_DOM_ELEMENT) continue;
+        if (count >= FLOW_MAX_ITEMS) return 0;
+        items[count++] = c;
+    }
+    if (!count) return 0;
+    int gap = table_row ? 0 : css_dimension(css_property(s, CP_COL_GAP), 0, room);
+    int row_gap = table_row ? 0 : css_dimension(css_property(s, CP_ROW_GAP), 0, room);
+    const char* wrap = css_property(s, CP_FLEX_WRAP);
+    int wraps = grid || (wrap && ci_starts(wrap, "wrap"));
+    int tracks = grid ? flow_grid_tracks(css_property(s, CP_GRID_COLUMNS), room, gap) : 0;
+    if (grid && tracks < 1) tracks = 1;
+    if (tracks > FLOW_MAX_ITEMS) tracks = FLOW_MAX_ITEMS;
+    struct BrowserStyle cs;
+    for (int i = 0; i < count; i++) {
+        spans[i] = 1; grow[i] = 0;
+        if (items[i]->type != BROWSER_DOM_ELEMENT) {
+            flow_intrinsic(items[i], s, &base[i], &mins[i]);
+            continue;
+        }
+        dom_style(items[i], s, &cs);
+        int margins = cs.margin_left + cs.margin_right;
+        if (table_row) {
+            spans[i] = (int)positive_number(browser_dom_attr(items[i], "colspan"), 1U);
+            if (spans[i] < 1) spans[i] = 1;
+        }
+        if (cs.hidden) { base[i] = mins[i] = 0; spans[i] = 0; continue; }
+        const char* basis = css_property(&cs, CP_BASIS);
+        int b = basis && !ci_starts(basis, "auto") && !ci_starts(basis, "content") ?
+                browser_css_length(basis, -1, room, 0) : -1;
+        if (b >= 0) {
+            if (!cs.border_box) b += cs.padding_left + cs.padding_right + 2 * cs.border_width;
+            base[i] = b + margins;
+            mins[i] = gui_min_int(base[i], 64);
+        } else if (cs.has_width) {
+            base[i] = mins[i] = css_outer_size(&cs, 1, cs.width) + margins;
+        } else {
+            int inset = cs.padding_left + cs.padding_right + 2 * cs.border_width + margins;
+            flow_intrinsic(items[i], s, &base[i], &mins[i]);
+            base[i] += inset + 8; mins[i] += inset + 8;
+        }
+        const char* g = css_property(&cs, CP_GROW);
+        if (g) grow[i] = css_number(&g);
+    }
+    const char* justify = css_property(s, CP_JUSTIFY);
+    const char* align = css_property(s, CP_ALIGN);
+    int stretch = table_row || grid || !align || ci_starts(align, "stretch") || ci_starts(align, "normal");
+    int xs[FLOW_MAX_ITEMS], ws[FLOW_MAX_ITEMS];
+    int start = 0;
+    while (start < count) {
+        int end = start, used = 0;
+        if (table_row && g_table_columns > 0) {
+            /* Cells take the table's shared column grid. */
+            int col = 0;
+            for (end = start; end < count; end++) {
+                int span = spans[end], w = 0;
+                if (!span) { xs[end] = 0; ws[end] = 8; continue; }
+                for (int k = 0; k < span; k++) w += col + k < g_table_columns ? g_table_widths[col + k] : 16;
+                xs[end] = used; ws[end] = w; used += w; col += span;
+            }
+        } else if (grid) {
+            int cell = (room - gap * (tracks - 1)) / tracks;
+            if (cell < 8) cell = 8;
+            for (end = start; end < count && end - start < tracks; end++) {
+                xs[end] = flow_cell((end - start) * (cell + gap));
+                ws[end] = flow_round(cell);
+            }
+        } else {
+            /* Flex line: take items while their bases fit (or one if none fit). */
+            for (end = start; end < count; end++) {
+                int add = base[end] + (end > start ? gap : 0);
+                if (wraps && end > start && used + add > room) break;
+                used += add;
+            }
+            int n = end - start, free = room - used, total_grow = 0;
+            for (int i = start; i < end; i++) total_grow += grow[i];
+            int w[FLOW_MAX_ITEMS];
+            for (int i = start; i < end; i++) w[i - start] = base[i];
+            if (free > 0 && total_grow > 0) {
+                for (int i = start; i < end; i++) w[i - start] += free * grow[i] / total_grow;
+                free = 0;
+            } else if (free < 0) {
+                int fit = room - gap * (n - 1);
+                flow_distribute(w, mins + start, base + start, n, fit, 0);
+                free = 0;
+            }
+            int x = 0, spacing = gap;
+            if (free > 0 && justify) {
+                if (ci_starts(justify, "flex-end") || ci_starts(justify, "end") || ci_starts(justify, "right")) x = free;
+                else if (ci_starts(justify, "center")) x = free / 2;
+                else if (ci_starts(justify, "space-between") && n > 1) spacing += free / (n - 1);
+                else if (ci_starts(justify, "space-around")) { spacing += free / n; x = free / n / 2; }
+                else if (ci_starts(justify, "space-evenly")) { spacing += free / (n + 1); x = free / (n + 1); }
+            }
+            for (int i = start; i < end; i++) {
+                int left = flow_cell(x), right = flow_cell(x + w[i - start]);
+                if (i == end - 1 && right > room && left < room) right = room / 8 * 8;
+                xs[i] = left; ws[i] = gui_max_int(8, right - left);
+                x += w[i - start] + spacing;
+            }
+        }
+        if (end <= start) end = start + 1;
+        if (start > 0 && row_gap > 0) add_vertical_space(row_gap);
+        flow_row(items + start, xs + start, ws + start, end - start, s, form, stretch);
+        start = end;
+    }
+    return 1;
+}
+
 static void render_dom_node_body(const struct BrowserDomNode* node,
                             const struct BrowserStyle* inherited, int form) {
     const struct BrowserDomNode* child;
@@ -2854,7 +3236,8 @@ static void render_dom_node_body(const struct BrowserDomNode* node,
     is_block = dom_block(node) || style.block;
     if (browser_dom_is(node, "span")&&!style.block) is_block = 0;
     if (is_block && current_line()->length > 0U) new_line();
-    if (style.margin_top + style.padding_top > 0) {
+    /* Vertical margins/padding of inline boxes do not break the line. */
+    if (is_block && style.margin_top + style.padding_top > 0) {
         if (current_line()->length > 0U) new_line();
         add_vertical_space(style.margin_top + style.padding_top);
     }
@@ -2862,7 +3245,11 @@ static void render_dom_node_body(const struct BrowserDomNode* node,
     previous_indent = g_layout_indent_px;
     if (is_block) {
         g_layout_indent_px += style.margin_left + style.padding_left;
-        if (g_layout_indent_px > 320) g_layout_indent_px = 320;
+        {
+            /* Keep at least a few cells of text room inside the current width. */
+            int limit = gui_max_int(gui_max_int(320, previous_indent), (int)g_layout_columns * 8 - 64);
+            if (g_layout_indent_px > limit) g_layout_indent_px = limit;
+        }
         current_line()->indent_px = g_layout_indent_px;
     }
     current_line()->align = style.align;
@@ -2873,13 +3260,14 @@ static void render_dom_node_body(const struct BrowserDomNode* node,
         return;
     }
     if (browser_dom_is(node, "hr")) {
-        put_text("------------------------------------------------", &style);
+        /* The rule itself is the CSS box painted mid-row (render_dom_node). */
+        g_hr_line = (int)g_line_count - 1;
         new_line();
         finish_dom_box(&style, 0, box_start);
         g_layout_indent_px = previous_indent;
         return;
     }
-    if (browser_dom_is(node, "li")) put_text("* ", &style);
+    if (browser_dom_is(node, "li")) put_list_marker(node, inherited, &style);
     if (browser_dom_is(node, "form")) {
         char action[BROWSER_URL_MAX];
         char method[8];
@@ -2994,11 +3382,34 @@ static void render_dom_node_body(const struct BrowserDomNode* node,
         g_layout_indent_px = previous_indent;
         return;
     }
-    child = browser_dom_render_first(node);
-    while (child) {
-        render_dom_node(child, &style, child_form);
-        child = browser_dom_render_next(child);
+    int pre_saved = g_white_space_pre;
+    {
+        const char* ws = css_property(&style, CP_WHITE_SPACE);
+        int pre_tag = browser_dom_is(node, "pre") || browser_dom_is(node, "listing") ||
+                      browser_dom_is(node, "xmp") || browser_dom_is(node, "plaintext");
+        if (ws) g_white_space_pre = ci_starts(ws, "pre") || ci_starts(ws, "break-spaces");
+        else if (pre_tag) g_white_space_pre = 1;
+        if (pre_tag) g_pre_fresh = 1;
     }
+    int table_saved[FLOW_MAX_ITEMS], table_saved_count = g_table_columns;
+    int is_table = browser_dom_is(node, "table");
+    if (is_table) {
+        for (int i = 0; i < FLOW_MAX_ITEMS; i++) table_saved[i] = g_table_widths[i];
+        g_table_columns = flow_table_columns(node, &style, g_table_widths);
+    }
+    if (!render_flow_children(node, &style, child_form)) {
+        child = browser_dom_render_first(node);
+        while (child) {
+            render_dom_node(child, &style, child_form);
+            child = browser_dom_render_next(child);
+        }
+    }
+    if (is_table) {
+        for (int i = 0; i < FLOW_MAX_ITEMS; i++) g_table_widths[i] = table_saved[i];
+        g_table_columns = table_saved_count;
+    }
+    g_white_space_pre = pre_saved;
+    g_pre_fresh = 0;
     if (link_started) {
         const struct BrowserLink* link = &g_links[g_active_link];
         if (link->start_line == (int)(g_line_count - 1U) &&
@@ -3011,8 +3422,11 @@ static void render_dom_node_body(const struct BrowserDomNode* node,
         }
         close_link();
     }
-    if (browser_dom_is(node, "td") || browser_dom_is(node, "th")) put_text("  ", &style);
+    if ((browser_dom_is(node, "td") || browser_dom_is(node, "th")) && !g_flow_depth) put_text("  ", &style);
     if (browser_dom_is(node, "body")) g_page_background = style.background;
+    if (is_block && current_line()->length > 0U) new_line();
+    g_body_first_line = (int)box_start;
+    g_body_end_line = (int)g_line_count - 1;
     finish_dom_box(&style, is_block, box_start);
     g_layout_indent_px = previous_indent;
 }
@@ -3041,8 +3455,17 @@ static void render_css_container(const struct BrowserDomNode* node,
     int inset=s->border_width*2+s->padding_left+s->padding_right;
     int w=s->has_width?s->width:gui_max_int(0,available-s->margin_left-s->margin_right);
     if(s->has_width&&!s->border_box)w=gui_min_int(2048,w+inset);
+    if(!s->has_width){
+        const char* max_w=css_property(s,CP_MAX_W);
+        if(max_w&&!ci_starts(max_w,"none")){int m=css_dimension(max_w,2048,available);if(!s->border_box)m+=inset;if(m<w)w=gui_max_int(0,m);}
+    }
     int cw=gui_max_int(0,w-inset),x=g_layout_indent_px+s->margin_left,y=css_cursor_y();
-    if((s->margin_auto||inherited->center)&&w<available)x=g_layout_indent_px+(available-w)/2;
+    {
+        const char* ml=css_property(s,CP_MARGIN_L),*mr=css_property(s,CP_MARGIN_R);
+        int auto_l=ml&&ci_starts(ml,"auto"),auto_r=mr&&ci_starts(mr,"auto");
+        if(((auto_l&&auto_r)||(s->margin_auto&&!ml&&!mr)||inherited->center)&&w<available)x=g_layout_indent_px+(available-w)/2;
+        else if(auto_l&&!auto_r&&w<available)x=g_layout_indent_px+available-w-s->margin_right;
+    }
     int vertical=s->border_width*2+s->padding_top+s->padding_bottom;
     int h=s->has_height?s->height+(s->border_box?0:vertical):0;
     h=gui_min_int(2048,h);
@@ -3057,6 +3480,9 @@ static void render_css_container(const struct BrowserDomNode* node,
     css_advance_to(y+s->border_width+s->padding_top);
     current_line()->indent_px=g_layout_indent_px;current_line()->content_width=cw;
     int content_y=css_cursor_y();
+    int pre_saved=g_white_space_pre;
+    {const char* ws=css_property(s,CP_WHITE_SPACE);if(ws)g_white_space_pre=ci_starts(ws,"pre")||ci_starts(ws,"break-spaces");}
+    if(!render_flow_children(node,s,form))
     for(const struct BrowserDomNode* child=browser_dom_render_first(node);child;child=browser_dom_render_next(child)){
         usize first_field=g_field_count;render_dom_node(child,s,form);
         if(first_field<g_field_count){
@@ -3064,6 +3490,7 @@ static void render_css_container(const struct BrowserDomNode* node,
             if(bottom>=0)css_advance_to(((bottom+8)/9)*9);
         }
     }
+    g_white_space_pre=pre_saved;
     if(current_line()->length)new_line();
     if(!s->has_height){
         int bottom=css_cursor_y();
@@ -3104,14 +3531,48 @@ static void render_dom_node(const struct BrowserDomNode* node,const struct Brows
     }
     int y=(int)(g_line_count-1)*9,x=g_layout_indent_px;
     usize field=g_field_count,iframe=g_iframe_count,media=g_image_count;
+    int inline_box=record>=0&&node&&node->type==BROWSER_DOM_ELEMENT&&css_inline_box(node,&style);
+    int inline_line=0,inline_col=0;
+    if(inline_box){
+        inline_line=(int)g_line_count-1;inline_col=(int)current_line()->length;
+        css_inline_pad(&style,(style.padding_left+style.border_width+4)/8);
+    }
+    g_body_first_line=-1;
     render_dom_node_body(node,inherited,form);
     if(node&&node->type==BROWSER_DOM_ELEMENT){
+        int block=(dom_block(node)||style.block)&&!(browser_dom_is(node,"span")&&!style.block);
+        int first=g_body_first_line,last=g_body_end_line;
+        if(block&&first>=0&&last>=first&&!style.has_height&&!browser_dom_is(node,"hr")){
+            /* Block box = content rows plus padding, excluding margin rows. */
+            x+=style.margin_left;
+            y=first*9-style.padding_top;
+        }
         if(field<g_field_count&&(browser_dom_is(node,"button")||browser_dom_is(node,"input")||browser_dom_is(node,"textarea")||browser_dom_is(node,"select"))){
             struct BrowserField* f=&g_fields[field];
             f->js_id=node->js_id;
             browser_js_box(node,g_lines[f->line].indent_px+(int)f->start*8,f->line*9,(int)f->width*8,15,0,!style.pointer_none);
+            if(record>=0){css_boxes[record].inline_kind=2;css_boxes[record].field=(int)field;}
         }else browser_js_box(node,x,y,(int)g_layout_columns*8-x,(int)g_line_count*9-y,0,!style.pointer_none);
         if(record>=0){css_boxes[record].x=x;css_boxes[record].y=y;css_boxes[record].w=style.has_width?style.width:(int)g_layout_columns*8-x;css_boxes[record].h=style.has_height?style.height:(int)g_line_count*9-y;}
+        if(record>=0&&block&&first>=0&&last>=first&&!style.has_height&&!browser_dom_is(node,"hr")){
+            css_boxes[record].w=style.has_width?css_outer_size(&style,1,style.width):gui_max_int(0,(int)g_layout_columns*8-x-style.margin_right);
+            css_boxes[record].h=(last-first)*9+style.padding_top+style.padding_bottom;
+            browser_js_box(node,x,y,css_boxes[record].w,css_boxes[record].h,0,!style.pointer_none);
+        }
+        if(record>=0&&browser_dom_is(node,"hr")&&g_hr_line>=0){
+            /* A 2px rule centred in its row; author height/width still apply. */
+            int hx=x+style.margin_left,hw=style.has_width?css_outer_size(&style,1,style.width):gui_max_int(0,(int)g_layout_columns*8-hx-style.margin_right);
+            int hh=style.has_height?gui_max_int(1,css_outer_size(&style,0,style.height)):2;
+            css_boxes[record].x=hx;css_boxes[record].y=g_hr_line*9+4-hh/2;css_boxes[record].w=hw;css_boxes[record].h=hh;
+            browser_js_box(node,hx,css_boxes[record].y,hw,hh,0,!style.pointer_none);
+            g_hr_line=-1;
+        }
+        if(inline_box){
+            css_inline_pad(&style,(style.padding_right+style.border_width+4)/8);
+            struct CssBox* b=&css_boxes[record];
+            b->inline_kind=1;b->inline_line=inline_line;b->inline_col=inline_col;
+            b->inline_end_line=(int)g_line_count-1;b->inline_end_col=(int)current_line()->length;
+        }
         if(media<g_image_count&&g_images[media].layout_node==node){
             struct BrowserImage* image=&g_images[media];
             int width=image->box_width+2*style.border_width+style.padding_left+style.padding_right;
@@ -3197,6 +3658,7 @@ static void normalize_submit_rows(void) {
             line->background[at] = 231U;
             line->bold[at] = 0U;
             line->underline[at] = 0U;
+            line->transparent[at] = 1U; /* the controls paint themselves */
         }
         line->text[total] = 0;
         total = 0U;
@@ -3244,6 +3706,7 @@ static void parse_page(const struct KernelApi* api) {
     while (g_line_count > 1U && g_lines[g_line_count - 1U].length == 0U) {
         g_line_count--;
     }
+    browser_css_inline_fixup();
 }
 
 static void set_status(const char* text) {
@@ -3622,6 +4085,22 @@ static void show_loading_page(const struct KernelApi* api, const char* url,
     gui_present(g_ui_canvas);
 }
 
+/* about:extensions: internal page listing browser_extensions.h entries. */
+static void render_extensions_page(const struct KernelApi* api, const char* url) {
+    browser_extensions_command(api, url, g_url);
+    show_loading_page(api, "about:extensions", "Extensions");
+    g_page = g_error_page;
+    g_page_capacity = BROWSER_ERROR_PAGE_MAX;
+    browser_extensions_page(g_page, g_page_capacity);
+    g_page_length = str_len(g_page);
+    str_copy(g_url, "about:extensions", sizeof(g_url));
+    str_copy(g_address, "about:extensions", sizeof(g_address));
+    g_address_cursor = str_len(g_address);
+    parse_page(api);
+    str_copy(g_status, "Extensions", sizeof(g_status));
+    g_status_color = 34U;
+}
+
 static int load_page_internal(const struct KernelApi* api, const char* url,
                               const char* method, const char* content_type,
                               const void* body, usize body_length,
@@ -3652,6 +4131,17 @@ static int load_page_internal(const struct KernelApi* api, const char* url,
         return -1;
     }
     browser_tls_discard(api,&browser_tls);browser_tls.security=BROWSER_TLS_UNKNOWN;
+    if (browser_extensions_url(url)) {
+        render_extensions_page(api, url);
+        return 0;
+    }
+    /* Typed address/reload are browser-initiated; links, forms and meta
+       refresh are initiated by the current document (Sec-Fetch-Site, Referer). */
+    char nav_initiator[BROWSER_URL_MAX];
+    nav_initiator[0] = 0;
+    if (url != g_address && url != g_url &&
+        (ci_starts(g_url, "http://") || ci_starts(g_url, "https://")))
+        str_copy(nav_initiator, g_url, sizeof(nav_initiator));
     if (ci_starts(url, "http://") || ci_starts(url, "https://") ||
         ci_starts(url, "file://")) {
         str_copy(normalized, url, sizeof(normalized));
@@ -3752,8 +4242,11 @@ static int load_page_internal(const struct KernelApi* api, const char* url,
         g_response.headers_length = 0U;
         g_response.headers_capacity = 0U;
         g_response.headers_owned = 0;
-        (void)browser_request_headers(request_url, 1, cookie_header,
-                                           sizeof(cookie_header));
+        (void)browser_request_headers_for(request_url, nav_initiator[0] ? nav_initiator : 0,
+            BROWSER_DEST_DOCUMENT,
+            (meta_redirects ? 0U : BROWSER_FETCH_USER_ACTIVATED) |
+            (ci_equal(active_method, "GET") ? 0U : BROWSER_FETCH_UPLOAD),
+            0, 1, cookie_header, sizeof(cookie_header));
         const struct HttpTlsPolicy* policy=navigation_policy.flags?&navigation_policy:0;
         final_unverified=policy!=0;
         if(policy)restricted_redirects=1;
@@ -3902,6 +4395,7 @@ static int load_page_internal(const struct KernelApi* api, const char* url,
     g_page_capacity = BROWSER_ERROR_PAGE_MAX;
     g_page_length = 0U;
     browser_js_start(api);
+    browser_extensions_page_loaded(g_url, g_response.status);
     return 0;
 }
 
@@ -3955,1792 +4449,12 @@ static void close_media_http(const struct KernelApi* api, int handle) {
     if (api && api->lib_close) api->lib_close(handle);
 }
 
-static int open_aac_codec(const struct KernelApi* api) {
-    if (g_aac_decoder_create_raw && g_aac_decoder_decode) return 1;
-    if (!api || !api->lib_open || !api->lib_get_export || !api->lib_close) return 0;
-    g_aac_handle = api->lib_open("/SDOS/LIBS/MEDIA/AUDIO/AAC.LIB");
-    if (g_aac_handle < 0) return 0;
-    g_aac_probe = (aac_probe_t)api->lib_get_export(g_aac_handle, "aac_probe");
-    g_aac_decoder_create = (aac_decoder_create_t)
-        api->lib_get_export(g_aac_handle, "aac_decoder_create");
-    g_aac_decoder_create_raw = (aac_decoder_create_raw_t)
-        api->lib_get_export(g_aac_handle, "aac_decoder_create_raw");
-    g_aac_decoder_decode = (aac_decoder_decode_t)
-        api->lib_get_export(g_aac_handle, "aac_decoder_decode");
-    g_aac_decoder_destroy = (aac_decoder_destroy_t)
-        api->lib_get_export(g_aac_handle, "aac_decoder_destroy");
-    if (!g_aac_probe || !g_aac_decoder_create ||
-        !g_aac_decoder_create_raw || !g_aac_decoder_decode ||
-        !g_aac_decoder_destroy) {
-        api->lib_close(g_aac_handle);
-        g_aac_handle = -1;
-        g_aac_probe = 0;
-        g_aac_decoder_create = 0;
-        g_aac_decoder_create_raw = 0;
-        g_aac_decoder_decode = 0;
-        g_aac_decoder_destroy = 0;
-        return 0;
-    }
-    return 1;
-}
-
-static int open_video_codecs(const struct KernelApi* api) {
-    if (g_mp4_get_video_info && g_h264_decoder_create) return 1;
-    if (!api || !api->lib_open || !api->lib_get_export || !api->lib_close) return 0;
-    g_mp4_handle = api->lib_open("/SDOS/LIBS/MEDIA/VIDEO/MP4.LIB");
-    if (g_mp4_handle < 0) return 0;
-    g_h264_handle = api->lib_open("/SDOS/LIBS/MEDIA/VIDEO/CODEC/H264.LIB");
-    if (g_h264_handle < 0) {
-        api->lib_close(g_mp4_handle);
-        g_mp4_handle = -1;
-        return 0;
-    }
-    int (*version)(void)=(int (*)(void))api->lib_get_export(g_h264_handle,"media_api");
-    if(!version || version()!=SDOS_H264_LIB_API) {
-        api->lib_close(g_h264_handle);api->lib_close(g_mp4_handle);
-        g_h264_handle=g_mp4_handle=-1;return 0;
-    }
-    g_h264_last_error=(const char* (*)(void))api->lib_get_export(g_h264_handle,"h264_last_error");
-    g_mp4_get_video_info = (mp4_get_video_info_t)
-        api->lib_get_export(g_mp4_handle, "mp4_get_video_info");
-    g_mp4_get_avc_config = (mp4_get_avc_config_t)
-        api->lib_get_export(g_mp4_handle, "mp4_get_avc_config");
-    g_mp4_get_video_sample = (mp4_get_video_sample_t)
-        api->lib_get_export(g_mp4_handle, "mp4_get_video_sample");
-    g_mp4_sample_to_annexb = (mp4_sample_to_annexb_t)
-        api->lib_get_export(g_mp4_handle, "mp4_sample_to_annexb");
-    g_mp4_get_audio_info = (mp4_get_audio_info_t)
-        api->lib_get_export(g_mp4_handle, "mp4_get_audio_info");
-    g_mp4_get_audio_config = (mp4_get_audio_config_t)
-        api->lib_get_export(g_mp4_handle, "mp4_get_audio_config");
-    g_mp4_get_audio_sample = (mp4_get_audio_sample_t)
-        api->lib_get_export(g_mp4_handle, "mp4_get_audio_sample");
-    const struct Mp4StreamApi* (*stream_api)(void)=
-        (const struct Mp4StreamApi* (*)(void))api->lib_get_export(g_mp4_handle,"mp4_stream_api");
-    g_mp4_stream=stream_api?stream_api():0;
-    if(g_mp4_stream && g_mp4_stream->version!=1U)g_mp4_stream=0;
-    g_h264_decoder_create = (h264_decoder_create_t)
-        api->lib_get_export(g_h264_handle, "h264_decoder_create");
-    g_h264_decoder_decode = (h264_decoder_decode_t)
-        api->lib_get_export(g_h264_handle, "h264_decoder_decode");
-    g_h264_decoder_destroy = (h264_decoder_destroy_t)
-        api->lib_get_export(g_h264_handle, "h264_decoder_destroy");
-    if (!g_mp4_get_video_info || !g_mp4_get_avc_config ||
-        !g_mp4_get_video_sample || !g_mp4_sample_to_annexb ||
-        !g_h264_decoder_create || !g_h264_decoder_decode ||
-        !g_h264_decoder_destroy) {
-        api->lib_close(g_h264_handle);
-        api->lib_close(g_mp4_handle);
-        g_h264_handle = -1;
-        g_mp4_handle = -1;
-        g_mp4_get_video_info = 0;
-        g_mp4_get_avc_config = 0;
-        g_mp4_get_video_sample = 0;
-        g_mp4_sample_to_annexb = 0;
-        g_h264_decoder_create = 0;
-        g_h264_decoder_decode = 0;
-        g_h264_decoder_destroy = 0;
-        return 0;
-    }
-    (void)open_aac_codec(api);
-    return 1;
-}
-
-static void close_video_codecs(const struct KernelApi* api) {
-    if (api && api->lib_close) {
-        if (g_h264_handle >= 0) api->lib_close(g_h264_handle);
-        if (g_mp4_handle >= 0) api->lib_close(g_mp4_handle);
-        if (g_aac_handle >= 0) api->lib_close(g_aac_handle);
-    }
-    g_h264_handle = -1;
-    g_mp4_handle = -1;
-    g_aac_handle = -1;
-    g_mp4_get_video_info = 0;
-    g_mp4_get_avc_config = 0;
-    g_mp4_get_video_sample = 0;
-    g_mp4_sample_to_annexb = 0;
-    g_mp4_get_audio_info = 0;
-    g_mp4_get_audio_config = 0;
-    g_mp4_get_audio_sample = 0;
-    g_mp4_stream = 0;
-    g_h264_decoder_create = 0;
-    g_h264_decoder_decode = 0;
-    g_h264_decoder_destroy = 0;
-    g_aac_decoder_create_raw = 0;
-    g_aac_probe = 0;
-    g_aac_decoder_create = 0;
-    g_aac_decoder_decode = 0;
-    g_aac_decoder_destroy = 0;
-}
-
-static int open_audio_codec(const struct KernelApi* api) {
-    if (g_mp3_probe && g_mp3_decoder_create) return 1;
-    if (!api || !api->lib_open || !api->lib_get_export || !api->lib_close) return 0;
-    g_mp3_handle = api->lib_open("/SDOS/LIBS/MEDIA/AUDIO/MP3.LIB");
-    if (g_mp3_handle < 0) return 0;
-    g_mp3_probe = (mp3_probe_t)api->lib_get_export(g_mp3_handle, "mp3_probe");
-    g_mp3_decoder_create = (mp3_decoder_create_t)api->lib_get_export(
-        g_mp3_handle, "mp3_decoder_create");
-    g_mp3_decoder_decode = (mp3_decoder_decode_t)api->lib_get_export(
-        g_mp3_handle, "mp3_decoder_decode");
-    g_mp3_decoder_seek = (mp3_decoder_seek_t)api->lib_get_export(
-        g_mp3_handle, "mp3_decoder_seek");
-    g_mp3_decoder_destroy = (mp3_decoder_destroy_t)api->lib_get_export(
-        g_mp3_handle, "mp3_decoder_destroy");
-    if (!g_mp3_probe || !g_mp3_decoder_create || !g_mp3_decoder_decode ||
-        !g_mp3_decoder_seek || !g_mp3_decoder_destroy) {
-        api->lib_close(g_mp3_handle);
-        g_mp3_handle = -1;
-        g_mp3_probe = 0;
-        g_mp3_decoder_create = 0;
-        g_mp3_decoder_decode = 0;
-        g_mp3_decoder_seek = 0;
-        g_mp3_decoder_destroy = 0;
-        return 0;
-    }
-    return 1;
-}
-
-static void close_audio_codec(const struct KernelApi* api) {
-    if (api && api->audio_stop) api->audio_stop();
-    if (api && api->lib_close && g_mp3_handle >= 0) {
-        api->lib_close(g_mp3_handle);
-    }
-    g_mp3_handle = -1;
-    g_mp3_probe = 0;
-    g_mp3_decoder_create = 0;
-    g_mp3_decoder_decode = 0;
-    g_mp3_decoder_seek = 0;
-    g_mp3_decoder_destroy = 0;
-}
-
-static int video_frame_to_bitmap(const struct KernelApi* api,
-                                 struct BrowserImage* image,
-                                 const struct H264DecodedFrame* frame) {
-    u32 visible_width;
-    u32 visible_height;
-    u32 output_width;
-    u32 output_height;
-    usize output_pixels;
-    const u8* y_plane;
-    const u8* u_plane;
-    const u8* v_plane;
-    u32 chroma_stride;
-    u32 y;
-    if (!api || !image || !frame || !frame->data || frame->width == 0U ||
-        frame->height == 0U) return 0;
-    visible_width = image->video_info.width;
-    visible_height = image->video_info.height;
-    if (visible_width == 0U || visible_width > frame->width) visible_width = frame->width;
-    if (visible_height == 0U || visible_height > frame->height) visible_height = frame->height;
-    output_width = visible_width;
-    output_height = visible_height;
-    if (output_width > (u32)image->box_width) {
-        output_height = (visible_height * (u32)image->box_width) / visible_width;
-        output_width = (u32)image->box_width;
-    }
-    if (output_height > (u32)image->box_height) {
-        output_width = (output_width * (u32)image->box_height) / output_height;
-        output_height = (u32)image->box_height;
-    }
-    if (output_width == 0U) output_width = 1U;
-    if (output_height == 0U) output_height = 1U;
-    output_pixels = (usize)output_width * output_height;
-    if (!image->bitmap.pixels || !image->bitmap.alpha ||
-        image->bitmap.width != output_width || image->bitmap.height != output_height) {
-        browser_bitmap_destroy(api, &image->bitmap);
-        image->bitmap.pixels = (u8*)api->mem_alloc(output_pixels);
-        image->bitmap.alpha = (u8*)api->mem_alloc(output_pixels);
-        if (!image->bitmap.pixels || !image->bitmap.alpha) {
-            browser_bitmap_destroy(api, &image->bitmap);
-            return 0;
-        }
-        image->bitmap.width = output_width;
-        image->bitmap.height = output_height;
-    }
-    y_plane = frame->data;
-    u_plane = y_plane + (usize)frame->width * frame->height;
-    chroma_stride = frame->width / 2U;
-    v_plane = u_plane + (usize)chroma_stride * (frame->height / 2U);
-    for (y = 0U; y < output_height; y++) {
-        u32 source_y = (y * visible_height) / output_height;
-        u32 x;
-        for (x = 0U; x < output_width; x++) {
-            u32 source_x = (x * visible_width) / output_width;
-            int luma = (int)y_plane[(usize)source_y * frame->width + source_x] -
-                       (frame->full_range?0:16);
-            int cb = (int)u_plane[(usize)(source_y / 2U) * chroma_stride +
-                                  source_x / 2U] - 128;
-            int cr = (int)v_plane[(usize)(source_y / 2U) * chroma_stride +
-                                  source_x / 2U] - 128;
-            int r;
-            int g;
-            int b;
-            usize at = (usize)y * output_width + x;
-            if (luma < 0) luma = 0;
-            int scale=frame->full_range?256:298;
-            int rc=frame->color_matrix?(frame->full_range?403:459):(frame->full_range?359:409);
-            int gc1=frame->color_matrix?(frame->full_range?48:55):(frame->full_range?88:100);
-            int gc2=frame->color_matrix?(frame->full_range?120:136):(frame->full_range?183:208);
-            int bc=frame->color_matrix?(frame->full_range?475:541):(frame->full_range?454:516);
-            r = (scale * luma + rc * cr + 128) >> 8;
-            g = (scale * luma - gc1 * cb - gc2 * cr + 128) >> 8;
-            b = (scale * luma + bc * cb + 128) >> 8;
-            if (r < 0) r = 0; else if (r > 255) r = 255;
-            if (g < 0) g = 0; else if (g > 255) g = 255;
-            if (b < 0) b = 0; else if (b > 255) b = 255;
-            image->bitmap.pixels[at] = rgb_palette(r, g, b);
-            image->bitmap.alpha[at] = 255U;
-        }
-    }
-    image->display_width = (int)output_width;
-    image->display_height = (int)output_height;
-    image->state = BROWSER_IMAGE_READY;
-    return 1;
-}
-
-static PlaybackCycles video_cycle_read(void) {
-#ifdef SDOS_BROWSER_TEST
-    extern PlaybackCycles browser_test_cycles;
-    return browser_test_cycles;
-#else
-    return sdos_cycles();
-#endif
-}
-
-static u32 video_clock_ms(const struct KernelApi* api) {
-#if defined(SDOS_ARM32) && !defined(SDOS_BROWSER_TEST)
-    if(api && api->uptime_ms) {
-        /* The ARM architectural timer already has a known frequency. */
-        g_video_clock_state=3;
-        g_video_clock_ticks=api->uptime_ms();
-        return g_video_clock_ticks;
-    }
-#endif
-    PlaybackCycles cycle = video_cycle_read();
-    PlaybackCycles poll_gap=cycle-g_video_rtc_poll;
-    struct RtcDateTime rtc;
-    u32 second;
-    u32 rtc_interval=1000U;
-    if (g_video_clock_state == 3) {
-        u32 elapsed=playback_divide(cycle-g_video_clock_last,g_video_cycles_per_ms);
-        g_video_clock_last+=(PlaybackCycles)elapsed*g_video_cycles_per_ms;
-        u32 held=elapsed<g_video_clock_slew ? elapsed : g_video_clock_slew;
-        g_video_clock_slew-=held;
-        g_video_clock_ticks+=elapsed-held;
-        /* Read RTC edges often enough to avoid a one-second polling phase
-           error, but never make rendering wait for an edge. */
-        rtc_interval=playback_divide(cycle-g_video_rtc_poll,g_video_cycles_per_ms);
-        if(rtc_interval<20U)
-            return g_video_clock_ticks;
-        g_video_rtc_poll=cycle;
-    }
-    if (!api || !api->rtc_get_time || api->rtc_get_time(&rtc) != 0) {
-        return g_video_clock_ticks;
-    }
-    if(g_video_clock_state!=3)g_video_rtc_poll=cycle;
-    second = ((u32)rtc.hour * 60U + (u32)rtc.minute) * 60U +
-             (u32)rtc.second;
-    if (g_video_clock_state == 0) {
-        g_video_clock_second = second;
-        g_video_clock_boundary = cycle;
-        g_video_rtc_edge_gap=0;
-        g_video_clock_state = 1;
-    } else if (second != g_video_clock_second) {
-        u32 elapsed_seconds = second >= g_video_clock_second
-                            ? second - g_video_clock_second
-                            : second + 86400U - g_video_clock_second;
-        if(g_video_clock_state==3) {
-            if(elapsed_seconds>10U) g_video_rtc_ticks=g_video_clock_ticks;
-            else g_video_rtc_ticks+=elapsed_seconds*1000U;
-            /* A newly observed RTC edge happened since our previous poll.
-               Use that uncertainty, and slew ahead clocks without reversal. */
-            if(rtc_interval>999U) rtc_interval=999U;
-            if(rtc_interval<20U) rtc_interval=20U;
-            if(g_video_clock_ticks<g_video_rtc_ticks)
-                g_video_clock_ticks=g_video_rtc_ticks;
-            else if(g_video_clock_ticks-g_video_rtc_ticks>rtc_interval)
-                g_video_clock_slew=g_video_clock_ticks-g_video_rtc_ticks-rtc_interval;
-            if(elapsed_seconds==1U && rtc_interval<=50U &&
-               g_video_rtc_edge_gap<=(PlaybackCycles)g_video_cycles_per_ms*50U) {
-                u32 measured=playback_divide(cycle-g_video_clock_boundary,1000U);
-                if(measured>=1000U && measured<=100000000U)
-                    g_video_cycles_per_ms=(g_video_cycles_per_ms*3U+measured)/4U;
-            }
-        } else {
-            g_video_clock_ticks+=elapsed_seconds*1000U;
-            g_video_rtc_ticks=g_video_clock_ticks;
-            if(g_video_clock_state==2 && elapsed_seconds==1U) {
-                PlaybackCycles period=cycle-g_video_clock_boundary;
-                u32 cycles=playback_divide(period,1000U);
-                /* A TLS handshake may hide most of an RTC second. Calibrate
-                   only when BOTH edges were observed with short poll gaps. */
-                if(cycles>=1000U && cycles<=100000000U &&
-                   poll_gap*20U<=period && g_video_rtc_edge_gap*20U<=period) {
-                    g_video_cycles_per_ms=cycles;g_video_clock_state=3;
-                    g_video_clock_last=cycle;g_video_rtc_poll=cycle;
-                }
-            } else {
-                g_video_clock_state=2;
-            }
-        }
-        g_video_clock_second = second;
-        g_video_clock_boundary = cycle;
-        g_video_rtc_edge_gap=poll_gap;
-    }
-    return g_video_clock_ticks;
-}
-
-static void update_video_clock(const struct KernelApi* api,struct BrowserImage* image) {
-    u32 now=video_clock_ms(api);
-    u32 queued=api->audio_buffered_frames ? api->audio_buffered_frames() : 0U;
-    int audio_master=image->video_has_audio && api->audio_buffered_frames &&
-        (image->audio_sample<image->audio_info.sample_count || queued ||
-         image->media_range_state!=2);
-    playback_tick(&image->video_clock,now);
-    image->video_sync_ms=image->video_clock.milliseconds;
-    if(audio_master) {
-        u32 position=playback_audio_position(image->audio_start_ms,
-            image->audio_frames_submitted,queued,image->audio_info.sample_rate);
-        u32 drift=position>image->video_sync_ms ? position-image->video_sync_ms : image->video_sync_ms-position;
-        /* Use sound-device precision only near the RTC-anchored timeline.
-           An underrun must not turn that timeline into a slow-motion clock. */
-        if(drift<=100U) image->video_sync_ms=position;
-    }
-    /* A fragmented file's duration can describe only the downloaded prefix. */
-    image->video_position=playback_scale(image->video_sync_ms,1000U,
-                                        image->video_info.timescale);
-    if(image->media_range_state==2 && image->video_position>image->video_info.duration)
-        image->video_position=image->video_info.duration;
-}
-
-static int media_video_info(const struct BrowserImage* image,struct Mp4VideoInfo* out) {
-    return image->media_cache?image->media_cache->mp4->video_info(image->media_cache->index,out):
-        g_mp4_get_video_info(image->video_data,image->video_size,out);
-}
-static int media_audio_info(const struct BrowserImage* image,struct Mp4AudioInfo* out) {
-    return image->media_cache?image->media_cache->mp4->audio_info(image->media_cache->index,out):
-        g_mp4_get_audio_info(image->video_data,image->video_size,out);
-}
-static int media_video_sample(const struct BrowserImage* image,u32 index,struct Mp4VideoSample* out) {
-    return image->media_cache?image->media_cache->mp4->video_sample(image->media_cache->index,index,out):
-        g_mp4_get_video_sample(image->video_data,image->video_size,index,out);
-}
-static int media_audio_sample(const struct BrowserImage* image,u32 index,struct Mp4AudioSample* out) {
-    return image->media_cache?image->media_cache->mp4->audio_sample(image->media_cache->index,index,out):
-        g_mp4_get_audio_sample(image->video_data,image->video_size,index,out);
-}
-static int media_sample_ready(const struct BrowserImage* image,u32 offset,u32 size) {
-    return image->media_cache?media_cache_has(image->media_cache,offset,size):
-        offset<=image->video_size && size<=image->video_size-offset;
-}
-static const u8* media_sample_data(struct BrowserImage* image,u32 offset,u32 size) {
-    if(!media_sample_ready(image,offset,size))return 0;
-    return image->media_cache?media_cache_data(image->media_cache,offset,size):image->video_data+offset;
-}
-static int media_config(const struct BrowserImage* image,int audio,u8* out,usize capacity,usize* size) {
-    if(image->media_cache)return image->media_cache->mp4->config(image->media_cache->index,audio,out,capacity,size);
-    return audio?g_mp4_get_audio_config(image->video_data,image->video_size,out,capacity,size):
-        g_mp4_get_avc_config(image->video_data,image->video_size,out,capacity,size);
-}
-
-static u32 video_sample_ms(const struct BrowserImage* image,u32 index) {
-    struct Mp4VideoSample sample;
-    if(media_video_sample(image,index,&sample)!=0)
-        return 0xffffffffU;
-    return playback_scale(sample.decode_time,image->video_info.timescale,1000U);
-}
-
-static int decode_next_video_sample(const struct KernelApi* api,
-                                    struct BrowserImage* image) {
-    struct Mp4VideoSample sample;
-    struct H264DecodedFrame frame;
-    usize config_size = 0U;
-    usize sample_size = 0U;
-    usize stream_size;
-    u8* stream;
-    int result;
-    if (!api || !image || !image->video_decoder || (!image->video_data && !image->media_cache) ||
-        image->video_sample >= image->video_info.sample_count) return -1;
-    result = media_video_sample(image,image->video_sample,&sample);
-    if (result != 0) return -2;
-    const u8* sample_data=media_sample_data(image,sample.offset,sample.size);
-    if(!sample_data)return -2;
-    if (!image->video_configured) {
-        result = media_config(image,0,0,0U,&config_size);
-        if (result != 0 || config_size > 65536U) return -3;
-    }
-    result = g_mp4_sample_to_annexb(sample_data,
-                                    sample.size, image->video_info.nal_length_size,
-                                    0, 0U, &sample_size);
-    if (result != 0 || sample_size == 0U ||
-        config_size > 0xFFFFFFFFU - sample_size) return -4;
-    stream_size = config_size + sample_size;
-    stream = (u8*)api->mem_alloc(stream_size);
-    if (!stream) return -5;
-    if (config_size > 0U &&
-        media_config(image,0,stream,config_size,&config_size) != 0) {
-        api->mem_free(stream);
-        return -3;
-    }
-    if (g_mp4_sample_to_annexb(sample_data, sample.size,
-                               image->video_info.nal_length_size,
-                               stream + config_size, stream_size - config_size,
-                               &sample_size) != 0) {
-        api->mem_free(stream);
-        return -4;
-    }
-    result = g_h264_decoder_decode(image->video_decoder, stream,
-                                   config_size + sample_size, &frame);
-    api->mem_free(stream);
-    image->video_configured = 1;
-    image->video_sample++;
-    if (result < 0) return -6;
-    if(result==0) {
-        image->video_frame=frame;
-        /* Decoder output is presentation ordered, including delayed B-frames. */
-        image->video_frame_ms=video_sample_ms(image,image->video_output_sample++);
-        image->video_frame_ready=1;
-    }
-    return result == 0 ? 0 : 1;
-}
-
-static int restart_video_decoder(const struct KernelApi* api,
-                                 struct BrowserImage* image) {
-    if (!api || !image || !g_h264_decoder_create || !g_h264_decoder_destroy) return 0;
-    if (image->video_decoder) g_h264_decoder_destroy(image->video_decoder);
-    image->video_decoder = g_h264_decoder_create(api);
-    image->video_sample = 0U;
-    image->video_output_sample = 0U;
-    image->video_frame_ready = 0;
-    image->video_catchup_checked = 0U;
-    image->video_configured = 0;
-    return image->video_decoder != 0;
-}
-
-static int header_name_at(const char* text, usize length, usize offset,
-                          const char* name) {
-    usize i = 0U;
-    while (name[i]) {
-        char a;
-        char b;
-        if (offset + i >= length) return 0;
-        a = text[offset + i];
-        b = name[i];
-        if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
-        if (b >= 'A' && b <= 'Z') b = (char)(b + ('a' - 'A'));
-        if (a != b) return 0;
-        i++;
-    }
-    return 1;
-}
-
-static int parse_content_range(const char* headers, usize headers_length,
-                               usize* out_start, usize* out_end,
-                               usize* out_total) {
-    static const char name[] = "content-range:";
-    usize i;
-    if (!headers || !out_start || !out_end || !out_total) return 0;
-    for (i = 0U; i + sizeof(name) - 1U < headers_length; i++) {
-        usize at;
-        usize start = 0U;
-        usize end = 0U;
-        usize total = 0U;
-        if (i > 0U && headers[i - 1U] != '\n') continue;
-        if (!header_name_at(headers, headers_length, i, name)) continue;
-        at = i + sizeof(name) - 1U;
-        while (at < headers_length &&
-               (headers[at] == ' ' || headers[at] == '\t')) at++;
-        if (!header_name_at(headers, headers_length, at, "bytes")) return 0;
-        at += 5U;
-        while (at < headers_length && headers[at] == ' ') at++;
-        if (at >= headers_length || headers[at] < '0' || headers[at] > '9') {
-            return 0;
-        }
-        while (at < headers_length && headers[at] >= '0' &&
-               headers[at] <= '9') {
-            usize digit=(usize)(headers[at++] - '0');
-            if(start>(0xFFFFFFFFU-digit)/10U)return 0;
-            start = start * 10U + digit;
-        }
-        if (at >= headers_length || headers[at++] != '-') return 0;
-        if(at>=headers_length || headers[at]<'0' || headers[at]>'9')return 0;
-        while (at < headers_length && headers[at] >= '0' &&
-               headers[at] <= '9') {
-            usize digit=(usize)(headers[at++] - '0');
-            if(end>(0xFFFFFFFFU-digit)/10U)return 0;
-            end = end * 10U + digit;
-        }
-        if (at >= headers_length || headers[at++] != '/') return 0;
-        if (at >= headers_length || headers[at] < '0' || headers[at] > '9') {
-            return 0;
-        }
-        while (at < headers_length && headers[at] >= '0' &&
-               headers[at] <= '9') {
-            usize digit=(usize)(headers[at++] - '0');
-            if(total>(0xFFFFFFFFU-digit)/10U)return 0;
-            total = total * 10U + digit;
-        }
-        if (at<headers_length && headers[at]!='\r' && headers[at]!='\n' && headers[at]!=' ')return 0;
-        if (end < start || total == 0U || end >= total) return 0;
-        *out_start = start;
-        *out_end = end;
-        *out_total = total;
-        return 1;
-    }
-    return 0;
-}
-
-static void append_usize_text(char* text, usize capacity, usize value) {
-    char digits[16];
-    usize count = 0U;
-    do {
-        digits[count++] = (char)('0' + value % 10U);
-        value /= 10U;
-    } while (value && count < sizeof(digits));
-    while (count) {
-        char one[2];
-        one[0] = digits[--count];
-        one[1] = 0;
-        str_append(text, capacity, one);
-    }
-}
-
-static u32 media_duration_seconds(const struct BrowserImage* image) {
-    u32 seconds;
-    if (!image || !image->video_info.timescale) return 0U;
-    seconds = image->video_info.duration / image->video_info.timescale;
-    if (image->video_info.duration % image->video_info.timescale) seconds++;
-    return seconds ? seconds : 1U;
-}
-
-static usize media_bytes_per_second(const struct BrowserImage* image) {
-    u32 seconds = media_duration_seconds(image);
-    usize bytes;
-    if (!image || !seconds) return 0U;
-    if (image->video_info.fragmented && image->video_size) {
-        bytes = image->video_size / seconds;
-        if (image->video_size % seconds) bytes++;
-        return bytes ? bytes : 1U;
-    }
-    if (!image->media_total_size) return 0U;
-    bytes = image->media_total_size / seconds;
-    if (image->media_total_size % seconds) bytes++;
-    return bytes ? bytes : 1U;
-}
-
-static u32 media_buffered_seconds(const struct BrowserImage* image) {
-    usize bytes_per_second = media_bytes_per_second(image);
-    if (image && image->video_info.fragmented) {
-        return media_duration_seconds(image);
-    }
-    if (!bytes_per_second) return 0U;
-    return (u32)(image->video_size / bytes_per_second);
-}
-
-static u32 media_video_lead_seconds(const struct BrowserImage* image) {
-    u32 lead=0U;
-    struct Mp4VideoSample last;
-    if(image->media_video_samples && image->video_info.timescale &&
-       media_video_sample(image,image->media_video_samples-1U,&last)==0) {
-        u32 end=last.decode_time+last.duration;
-        lead=end>image->video_position ?
-             (end-image->video_position)/image->video_info.timescale : 0U;
-    }
-    return lead;
-}
-static u32 media_audio_lead_seconds(const struct BrowserImage* image) {
-    if(image->audio_info.track_id && image->audio_info.timescale && g_mp4_get_audio_sample) {
-        struct Mp4AudioSample audio;
-        u32 audio_lead=0U;
-        if(image->media_audio_samples && media_audio_sample(image,image->media_audio_samples-1U,&audio)==0) {
-            u32 end=playback_scale(audio.decode_time+audio.duration,
-                                   image->audio_info.timescale,1000U);
-            u32 position=image->video_clock.milliseconds;
-            audio_lead=end>position ? (end-position)/1000U : 0U;
-        }
-        return audio_lead;
-    }
-    return media_video_lead_seconds(image);
-}
-static u32 media_buffer_lead_seconds(const struct BrowserImage* image) {
-    u32 lead=media_video_lead_seconds(image),audio=media_audio_lead_seconds(image);
-    if(audio<lead)lead=audio;
-    return lead;
-}
-
-static int media_prebuffer_ready(const struct BrowserImage* image) {
-    if(!image->media_video_samples)return 0;
-    return image->media_range_state==2 ||
-        media_buffer_lead_seconds(image)>=BROWSER_MEDIA_PREBUFFER_SECONDS;
-}
-static int start_buffered_video(const struct KernelApi*,struct BrowserImage*);
-
-static void configure_media_range(struct BrowserImage* image) {
-    usize bytes_per_second;
-    usize wanted;
-    if (!image) return;
-    if(image->media_download_all) {
-        image->media_range_size=image->media_cache && image->media_cache->ready?
-            BROWSER_MEDIA_RANGE_MAX:BROWSER_MEDIA_RANGE_MIN;
-        return;
-    }
-    bytes_per_second = media_bytes_per_second(image);
-    if (!bytes_per_second) return;
-    /* Playback receives each body fragment immediately. Larger ranges now
-       amortize TLS setup without hiding data until the response completes. */
-    u32 seconds=image->video_loaded && (g_media_stream_available ||
-                ci_starts(image->media_url,"file://"))?20U:4U;
-    if(!image->video_loaded) {
-        u32 lead=media_buffer_lead_seconds(image);
-        if(lead<BROWSER_MEDIA_PREBUFFER_SECONDS && BROWSER_MEDIA_PREBUFFER_SECONDS-lead<seconds)
-            seconds=BROWSER_MEDIA_PREBUFFER_SECONDS-lead;
-    }
-    if (bytes_per_second > BROWSER_MEDIA_RANGE_MAX / seconds) {
-        wanted = BROWSER_MEDIA_RANGE_MAX;
-    } else {
-        wanted = bytes_per_second * seconds;
-    }
-    if (wanted < BROWSER_MEDIA_RANGE_MIN) wanted = BROWSER_MEDIA_RANGE_MIN;
-    if (wanted > BROWSER_MEDIA_RANGE_MAX) wanted = BROWSER_MEDIA_RANGE_MAX;
-    image->media_range_size = wanted;
-}
-
-static void refresh_mp4_stream_metadata(struct BrowserImage* image) {
-    struct Mp4VideoInfo video_info;
-    struct Mp4AudioInfo audio_info;
-    if (!image || (!image->video_data && !image->media_cache) || !g_mp4_get_video_info) return;
-    if (media_video_info(image,&video_info) == 0 &&
-        (!image->video_info.track_id || video_info.track_id == image->video_info.track_id)) {
-        image->video_info = video_info;
-    }
-    if (g_mp4_get_audio_info &&
-        media_audio_info(image,&audio_info) == 0 &&
-        (!image->audio_info.track_id || audio_info.track_id == image->audio_info.track_id)) {
-        image->audio_info = audio_info;
-    }
-    /* Sample-table duration can include media bytes not downloaded yet.
-       Find the readable prefix separately for each interleaved track. */
-    u32 low=0U,high=image->video_info.sample_count;
-    while(low<high) {
-        u32 mid=low+(high-low)/2U; struct Mp4VideoSample sample;
-        if(media_video_sample(image,mid,&sample)==0 && sample.offset<=image->video_size &&
-           sample.size<=image->video_size-sample.offset) low=mid+1U;
-        else high=mid;
-    }
-    image->media_video_samples=low;
-    low=0U;high=image->audio_info.sample_count;
-    while(low<high && g_mp4_get_audio_sample) {
-        u32 mid=low+(high-low)/2U; struct Mp4AudioSample sample;
-        if(media_audio_sample(image,mid,&sample)==0 && sample.offset<=image->video_size &&
-           sample.size<=image->video_size-sample.offset) low=mid+1U;
-        else high=mid;
-    }
-    image->media_audio_samples=low;
-}
-
-/* Returns 1 when complete, 0 when another range is needed, and -1 on error. */
-static int media_fail(struct BrowserImage* image, int error) {
-    image->media_error=error;
-    return -1;
-}
-
-static usize media_capacity(usize current, usize needed) {
-    if (needed > BROWSER_VIDEO_RESOURCE_MAX) return 0U;
-    if (current >= needed) return current;
-    /* Avoid doubling an 80 MiB movie into a 128 MiB allocation, and leave
-       memory for reference frames and audio decoding. */
-    usize step=needed>8U*1024U*1024U?1024U*1024U:BROWSER_MEDIA_RANGE_MIN;
-    if(current>8U*1024U*1024U && needed<current+current/2U)needed=current+current/2U;
-    usize capacity=(needed+step-1U)/step*step;
-    return capacity>BROWSER_VIDEO_RESOURCE_MAX?BROWSER_VIDEO_RESOURCE_MAX:capacity;
-}
-
-static int reserve_media_cache(const struct KernelApi* api,struct BrowserImage* image,
-                               usize needed,usize total) {
-    if(needed>BROWSER_VIDEO_RESOURCE_MAX) return 0;
-    if(image->video_capacity>=needed) return 1;
-    usize capacity=media_capacity(image->video_capacity,needed);
-    /* Reserve the known compressed file size once, rather than repeatedly
-       copying tens of MiB during playback. Fall back on smaller RAM machines. */
-    usize preferred=total>=needed && total<=BROWSER_VIDEO_RESOURCE_MAX ? total : capacity;
-    u8* next=image->video_data ? api->mem_realloc(image->video_data,preferred) :
-                               api->mem_alloc(preferred);
-    if(!next && preferred!=capacity) {
-        preferred=capacity;
-        next=image->video_data ? api->mem_realloc(image->video_data,preferred) :
-                                api->mem_alloc(preferred);
-    }
-    if(!next) return 0;
-    image->video_data=next;image->video_capacity=preferred;
-    return 1;
-}
-
-static void media_error_status(struct BrowserImage* image) {
-    const char* reason=image->media_error==-10001?(image->media_cache?
-        "Video exceeds the 32-bit file address range":"Media exceeds contiguous buffer limit"):
-        image->media_error==-10002?"Not enough RAM for the video cache":
-        image->media_error==-10003?"Invalid or inconsistent HTTP byte range":
-        image->media_error==-10004?"Video file read failed":
-        image->media_error==-10005?"HTTP media library unavailable":
-        image->media_error==-10006?"Invalid MP4 streaming metadata":
-        image->media_error==-10007?"Server ignored Range; movie cannot fit in RAM":"Video transfer failed";
-    str_copy(g_status,reason,sizeof(g_status));
-    str_append(g_status,sizeof(g_status)," (HTTP ");
-    append_usize_text(g_status,sizeof(g_status),(usize)image->media_http_status);
-    str_append(g_status,sizeof(g_status),", code ");
-    if(image->media_error<0)str_append(g_status,sizeof(g_status),"-");
-    append_usize_text(g_status,sizeof(g_status),image->media_error<0?
-        0U-(u32)image->media_error:(u32)image->media_error);
-    str_append(g_status,sizeof(g_status),")");
-}
-
-static u32 media_audio_at_ms(const struct BrowserImage* image,u32 ms) {
-    u32 low=0U,high=image->audio_info.sample_count;
-    while(low<high) {
-        struct Mp4AudioSample sample;u32 mid=low+(high-low)/2U;
-        if(media_audio_sample(image,mid,&sample)!=0 ||
-           playback_scale(sample.decode_time,image->audio_info.timescale,1000U)>ms)high=mid;
-        else low=mid+1U;
-    }
-    return low?low-1U:0U;
-}
-
-static void discard_played_media(struct BrowserImage* image) {
-    struct MediaCache* c=image->media_cache;
-    if(!c || !image->video_loaded || image->media_download_all)return;
-    u32 before=c->end;
-    struct Mp4VideoSample v;
-    if(media_video_sample(image,image->video_sample,&v)==0 && v.offset<before)before=v.offset;
-    if(image->video_has_audio) {
-        struct Mp4AudioSample a;
-        if(media_audio_sample(image,image->audio_sample,&a)==0 && a.offset<before)before=a.offset;
-        /* Keep the queued audio's compressed packets for pause/resume, not
-           just packets after the decoder's ten-second-ahead position. */
-        u32 ms=image->video_clock.milliseconds;
-        if(ms>1000U)ms-=1000U;else ms=0U;
-        if(media_audio_sample(image,media_audio_at_ms(image,ms),&a)==0 && a.offset<before)before=a.offset;
-    }
-    if(c->scan<before)before=c->scan;
-    media_cache_discard(c,before);
-}
-
-static int accept_rolling_media(struct BrowserImage* image,const u8* data,u32 size,u32 total) {
-    struct MediaCache* c=image->media_cache;
-    int was_ready=c->ready;
-    if(image->media_download_all && total>c->limit)return media_fail(image,-10001);
-    if(!media_cache_append(c,data,size))return media_fail(image,-10002);
-    image->media_total_size=total;
-    if(!media_cache_parse(c,total))return media_fail(image,-10006);
-    /* A non-fast-start MP4 may have its moov after a multi-gigabyte mdat.
-       Read root headers/metadata first instead of filling RAM with undecodable
-       payload. Once moov is known, fetch the first samples, not the file again. */
-    if(!image->media_download_all && !c->ready && c->scan>c->end && c->scan<total) {
-        media_cache_clear(c,c->scan);
-    } else if(!image->media_download_all && !was_ready && c->ready) {
-        struct Mp4VideoSample v;struct Mp4AudioSample a;
-        u32 first=c->end;
-        if(c->mp4->video_sample(c->index,0U,&v)==0 && v.offset<first)first=v.offset;
-        if(c->mp4->audio_sample(c->index,0U,&a)==0 && a.offset<first)first=a.offset;
-        if(first<c->base)media_cache_clear(c,first);
-    }
-    image->video_size=c->end;
-    image->video_capacity=c->end-c->base;
-    image->media_range_state=c->end==total?2:1;
-    image->media_failures=0U;
-    return image->media_range_state==2?1:0;
-}
-
-struct MediaReceive {
-    const struct KernelApi* api;
-    struct BrowserImage* image;
-    u32 start, limit, end, total, last_report, metadata_end;
-    int accepted;
-    int whole_response;
-};
 static int g_media_progress_dirty;
-static int media_content_length(const struct HttpResponse* response,u32* length) {
-    for(usize i=0;i<response->headers_length;i++) {
-        if(i && response->headers[i-1]!='\n')continue;
-        if(!header_name_at(response->headers,response->headers_length,i,"content-length:"))continue;
-        usize at=i+15U;u32 n=0U;int digits=0;
-        while(at<response->headers_length && (response->headers[at]==' ' || response->headers[at]=='\t'))at++;
-        while(at<response->headers_length && response->headers[at]>='0' && response->headers[at]<='9') {
-            u32 digit=(u32)(response->headers[at++]-'0');
-            if(n>(0xffffffffU-digit)/10U)return -1;
-            n=n*10U+digit;digits=1;
-        }
-        if(!digits)return -1;
-        *length=n;return 1;
-    }
-    return 0;
-}
-static void media_download_status(struct BrowserImage* image) {
-    g_status[0]=0;
-    if(!image->video_loaded) {
-        str_append(g_status,sizeof(g_status),"Prebuffer: ");
-        u32 seconds=media_buffer_lead_seconds(image);
-        if(seconds>BROWSER_MEDIA_PREBUFFER_SECONDS)seconds=BROWSER_MEDIA_PREBUFFER_SECONDS;
-        append_usize_text(g_status,sizeof(g_status),seconds);
-        str_append(g_status,sizeof(g_status)," / 30s. ");
-    } else str_append(g_status,sizeof(g_status),"Downloading in background: ");
-    append_usize_text(g_status,sizeof(g_status),image->video_size/1024U);
-    if(image->media_total_size) {
-        str_append(g_status,sizeof(g_status)," / ");
-        append_usize_text(g_status,sizeof(g_status),image->media_total_size/1024U);
-    }
-    str_append(g_status,sizeof(g_status)," KiB");
-    g_status_color=image->video_loaded?34U:214U;g_media_progress_dirty=1;
-}
-static void publish_media_download(const struct KernelApi* api,struct BrowserImage* image) {
-    refresh_mp4_stream_metadata(image);
-    if(image->media_download_all) {
-        /* Codecs were loaded before opening HTTP. This starts decoding only,
-           never a nested request, even if the server sends a single HTTP 200. */
-        if(g_h264_decoder_create)(void)start_buffered_video(api,image);
-        if(!image->video_error)media_download_status(image);
-    }
-}
-static int media_receive_headers(void* context,const struct HttpResponse* response) {
-    struct MediaReceive* rx=context;usize start,end,total;
-    rx->image->media_http_status=response->status;
-    if(rx->image->media_download_all && response->status==200 && rx->start==0U) {
-        /* A server need not support Range. Stream its entire response into
-           paged RAM, bounded by the same memory budget as ranged downloads. */
-        rx->end=rx->image->media_cache->limit;rx->total=0U;
-        int known=media_content_length(response,&rx->total);
-        if(known<0 || (known && (!rx->total || rx->total>rx->end))) {
-            rx->image->media_error=known<0?-10003:-10001;return -1;
-        }
-        if(known)rx->end=rx->total;
-        rx->image->media_total_size=rx->total;
-        rx->accepted=1;rx->whole_response=1;return 0;
-    }
-    if(response->status!=206 || !parse_content_range(response->headers,response->headers_length,&start,&end,&total) ||
-       start!=rx->start || end<start || end-start>=rx->limit || end>=total ||
-       (rx->image->media_total_size && total!=rx->image->media_total_size)) {
-        rx->image->media_error=-10003;return -1;
-    }
-    if(rx->image->media_download_all && total>rx->image->media_cache->limit) {
-        rx->image->media_error=-10001;return -1;
-    }
-    rx->end=end+1U;rx->total=total;rx->accepted=1;return 0;
-}
-static int media_receive_data(void* context,const u8* data,usize size) {
-    struct MediaReceive* rx=context;struct BrowserImage* image=rx->image;
-    if(!rx->accepted || image->media_cache->end>rx->end || size>rx->end-image->media_cache->end) {
-        image->media_error=rx->whole_response?-10001:-10003;return -1;
-    }
-    if(accept_rolling_media(image,data,size,rx->total)<0)return -1;
-    /* Avoid walking MP4 sample tables for every 1 KiB TCP read. Bytes are
-       committed immediately; publish newly readable samples in small batches. */
-    if(image->video_size-rx->metadata_end>=16384U || image->video_size==rx->end) {
-        publish_media_download(rx->api,image);rx->metadata_end=image->video_size;
-    }
-    if(image->media_download_all) {
-        service_stream_playback(rx->api);
-        return 0;
-    }
-    u32 now=video_clock_ms(rx->api);
-    if((u32)(now-rx->last_report)>=500U) {
-        rx->last_report=now;g_status[0]=0;
-        str_append(g_status,sizeof(g_status),"Buffer: video ");
-        append_usize_text(g_status,sizeof(g_status),media_video_lead_seconds(image));
-        str_append(g_status,sizeof(g_status),"s, audio ");
-        append_usize_text(g_status,sizeof(g_status),media_audio_lead_seconds(image));
-        str_append(g_status,sizeof(g_status),"s, PCM ");
-        append_usize_text(g_status,sizeof(g_status),rx->api->audio_buffered_frames && image->audio_info.sample_rate?
-            rx->api->audio_buffered_frames()/image->audio_info.sample_rate:0U);
-        str_append(g_status,sizeof(g_status),"s (fetching)");g_status_color=34U;
-    }
-    return 0;
-}
-static int download_rolling_media(const struct KernelApi* api,struct BrowserImage* image) {
-    struct MediaCache* c=image->media_cache;
-    if(image->media_range_state==2)return 1;
-    discard_played_media(image);
-    u32 chunk=image->media_range_size?image->media_range_size:BROWSER_MEDIA_RANGE_MIN;
-    u32 room=media_cache_room(c);
-    if(!room)return image->media_download_all?media_fail(image,-10001):0;
-    if(chunk>room)chunk=room;
-    if(chunk>0xffffffffU-c->end)chunk=0xffffffffU-c->end;
-    if(image->media_total_size && chunk>image->media_total_size-c->end)
-        chunk=image->media_total_size-c->end;
-    if(!chunk)return media_fail(image,-10003);
-    if(ci_starts(image->media_url,"file://")) {
-        char path[BROWSER_URL_MAX];usize total=0U,loaded=0U;
-        if(!file_url_to_path(image->media_url,path,sizeof(path)) || !api->fs_get_file_size ||
-           !api->fs_read_area || api->fs_get_file_size(path,&total)!=0 || c->end>=total)
-            return media_fail(image,-10004);
-        if(chunk>total-c->end)chunk=total-c->end;
-        if(image->media_download_all && total>c->limit)return media_fail(image,-10001);
-        int incremental=image->video_loaded || image->media_download_all;
-        u8* buffer=api->mem_alloc(incremental?16384U:chunk);
-        if(!buffer)return media_fail(image,-10002);
-        u32 at=0U,start=c->end;
-        g_media_receiving=image;
-        while(at<chunk) {
-            u32 n=chunk-at;if(n>16384U)n=16384U;
-            service_stream_playback(api);
-            u8* destination=incremental?buffer:buffer+at;
-            if(api->fs_read_area(path,start+at,destination,n,&loaded)!=0 || loaded!=n)break;
-            if(incremental) {
-                if(accept_rolling_media(image,buffer,n,total)<0)break;
-                publish_media_download(api,image);
-            }
-            at+=n;
-        }
-        g_media_receiving=0;
-        int rc=at==chunk?(incremental?(image->media_range_state==2?1:0):
-               accept_rolling_media(image,buffer,chunk,total)):media_fail(image,-10004);
-        api->mem_free(buffer);return rc;
-    }
-    char headers[4200];int handle;
-    headers[0]=0;
-    (void)browser_request_headers(image->media_url,1,headers,sizeof(headers));
-    str_append(headers,sizeof(headers),"Range: bytes=");
-    append_usize_text(headers,sizeof(headers),c->end);
-    str_append(headers,sizeof(headers),"-");
-    append_usize_text(headers,sizeof(headers),c->end+chunk-1U);
-    str_append(headers,sizeof(headers),"\r\n");
-    if(!open_media_http(api,&handle))return media_fail(image,-10005);
-    struct HttpResponse response;response_init(&response);
-    g_playback_io.api=*api;g_playback_io.real=api;g_playback_io.service=service_stream_playback;
-    g_playback_io.api.net_tcp_recv=browser_cooperative_recv;
-    browser_active_io=&g_playback_io;
-    if((image->video_loaded || image->media_download_all) && g_media_stream_request) {
-        struct MediaReceive rx={api,image,c->end,chunk,0U,0U,0U,c->end,0,0};
-        struct HttpStreamSink sink={&rx,media_receive_headers,media_receive_data};
-        g_media_receiving=image;
-        unsigned log=browser_net_begin(image->media_url);
-        int rc=browser_tls_stream(&g_playback_io.api,g_media_stream_request,image->media_url,headers,1,&sink,&response,
-            browser_tls_resource(&browser_tls,g_url,image->media_url));
-        browser_net_end(log,response.status,rc,response.body_length);
-        g_media_receiving=0;browser_active_io=0;
-        if(!rc && rx.whole_response && c->end) {
-            rx.end=c->end;rx.total=c->end;
-            image->media_total_size=c->end;image->media_range_state=2;
-            if(!media_cache_parse(c,c->end))rc=-10006;
-        }
-        if(response.final_url[0])str_copy(image->media_url,response.final_url,sizeof(image->media_url));
-        if(rc || !rx.accepted || c->end!=rx.end) {
-            if(image->media_error>-10000)image->media_error=rc?rc:-10003;
-            image->media_failures++;
-            rc=image->media_error<=-10000 || rx.whole_response?-1:(image->media_failures<3U?-2:-1);
-            /* Retain validated bytes from interrupted responses. The next
-               request starts at the new end, never at the old range start. */
-        } else { image->media_failures=0U;rc=image->media_range_state==2?1:0; }
-        g_media_response_free(api,&response);close_media_http(api,handle);return rc;
-    }
-    int rc=browser_http_ex(&g_playback_io.api,g_media_request_ex,"GET",image->media_url,0,0,0U,headers,1,&response);
-    browser_active_io=0;image->media_http_status=response.status;
-    if(!rc && response.body && response.body_length) {
-        usize start=0U,end=0U,total=0U;
-        if(response.status==206 && parse_content_range(response.headers,response.headers_length,&start,&end,&total) &&
-           start==c->end && end>=start && end-start<chunk && end<total &&
-           response.body_length==end-start+1U && (!image->media_total_size || total==image->media_total_size)) {
-            rc=accept_rolling_media(image,(const u8*)response.body,response.body_length,total);
-        } else if(response.status==200 && c->base==0U && response.body_length<=c->limit) {
-            media_cache_clear(c,0U);
-            rc=accept_rolling_media(image,(const u8*)response.body,response.body_length,response.body_length);
-        } else rc=media_fail(image,response.status==200?-10007:-10003);
-        if(response.final_url[0])str_copy(image->media_url,response.final_url,sizeof(image->media_url));
-    } else {
-        image->media_error=rc?rc:-10003;
-        image->media_failures++;
-        rc=image->media_failures<3U?-2:-1;
-    }
-    g_media_response_free(api,&response);close_media_http(api,handle);
-    return rc;
-}
-
-static int download_media_step(const struct KernelApi* api,
-                               struct BrowserImage* image) {
-    struct HttpResponse response;
-    char request_headers[4200];
-    char range_line[96];
-    usize requested_start;
-    usize requested_end;
-    usize range_start = 0U;
-    usize range_end = 0U;
-    usize range_total = 0U;
-    usize needed;
-    int handle;
-    int result;
-
-    if (!api || !image || !image->media_url[0]) return -1;
-    if(image->media_cache)return download_rolling_media(api,image);
-    if(image->media_range_state==2) return 1;
-    if (ci_starts(image->media_url, "file://")) {
-        char path[BROWSER_URL_MAX];
-        usize total = 0U;
-        usize chunk;
-        usize loaded = 0U;
-        if (!file_url_to_path(image->media_url, path, sizeof(path)) ||
-            !api->fs_get_file_size || !api->fs_read_area ||
-            api->fs_get_file_size(path, &total) != 0) return media_fail(image,-10004);
-        if(total>BROWSER_VIDEO_RESOURCE_MAX) return media_fail(image,-10001);
-        if (image->video_size >= total) {
-            image->media_total_size = total;
-            image->media_range_state = 2;
-            return 1;
-        }
-        chunk = total - image->video_size;
-        if (chunk > (image->media_range_size ? image->media_range_size :
-                                               BROWSER_MEDIA_RANGE_MIN)) {
-            chunk = image->media_range_size ? image->media_range_size :
-                                              BROWSER_MEDIA_RANGE_MIN;
-        }
-        needed = image->video_size + chunk;
-        if(!reserve_media_cache(api,image,needed,total)) return media_fail(image,-10002);
-        while(chunk) {
-            usize slice=chunk>16384U?16384U:chunk;
-            service_stream_playback(api);
-            if(api->fs_read_area(path,image->video_size,
-                image->video_data+image->video_size,slice,&loaded)!=0 || loaded!=slice) return media_fail(image,-10004);
-            image->video_size+=loaded; chunk-=loaded;
-        }
-        image->media_total_size = total;
-        image->media_range_state = image->video_size >= total ? 2 : 1;
-        image->media_failures = 0U;
-        return image->video_size >= total ? 1 : 0;
-    }
-    requested_start = image->video_size;
-    requested_end = requested_start +
-        (image->media_range_size ? image->media_range_size :
-                                   BROWSER_MEDIA_RANGE_MIN) - 1U;
-    if (image->media_total_size && requested_end >= image->media_total_size) {
-        requested_end = image->media_total_size - 1U;
-    }
-    request_headers[0] = 0;
-    (void)browser_request_headers(image->media_url, 1, request_headers,
-                                       sizeof(request_headers));
-    range_line[0] = 0;
-    str_append(range_line, sizeof(range_line), "Range: bytes=");
-    append_usize_text(range_line, sizeof(range_line), requested_start);
-    str_append(range_line, sizeof(range_line), "-");
-    append_usize_text(range_line, sizeof(range_line), requested_end);
-    str_append(range_line, sizeof(range_line), "\r\n");
-    str_append(request_headers, sizeof(request_headers), range_line);
-
-    if (!open_media_http(api, &handle)) return media_fail(image,-10005);
-    response_init(&response);
-    g_playback_io.api=*api;
-    g_playback_io.real=api;
-    g_playback_io.service=service_stream_playback;
-    g_playback_io.api.net_tcp_recv=browser_cooperative_recv;
-    browser_active_io=&g_playback_io;
-    result = browser_http_ex(&g_playback_io.api, g_media_request_ex, "GET", image->media_url, 0, 0, 0U,
-                                request_headers, 1, &response);
-    browser_active_io=0;
-    image->media_http_status=response.status;
-    if (result != 0 || !response.body || response.body_length == 0U) {
-        image->media_error=result?result:-10003;
-        g_media_response_free(api, &response);
-        close_media_http(api, handle);
-        image->media_failures++;
-        return image->media_failures < 3U ? -2 : -1;
-    }
-    if (response.final_url[0]) {
-        str_copy(image->media_url, response.final_url,
-                 sizeof(image->media_url));
-    }
-
-    if (response.status == 200) {
-        if (response.body_length > BROWSER_VIDEO_RESOURCE_MAX) {
-            g_media_response_free(api, &response);
-            close_media_http(api, handle);
-            return media_fail(image,-10001);
-        }
-        if (image->video_data) api->mem_free(image->video_data);
-        image->video_data = (u8*)response.body;
-        image->video_size = response.body_length;
-        image->video_capacity = response.body_capacity;
-        image->media_total_size = response.body_length;
-        image->media_range_state = 2;
-        image->media_failures = 0U;
-        response.body = 0;
-        response.body_owned = 0;
-        g_media_response_free(api, &response);
-        close_media_http(api, handle);
-        return 1;
-    }
-    if (response.status != 206 ||
-        !parse_content_range(response.headers, response.headers_length,
-                             &range_start, &range_end, &range_total) ||
-        range_start != requested_start ||
-        range_end < range_start || range_end > requested_end ||
-        range_end >= range_total ||
-        (image->media_total_size && image->media_total_size != range_total) ||
-        response.body_length != range_end - range_start + 1U ||
-        range_total > BROWSER_VIDEO_RESOURCE_MAX) {
-        image->media_error=range_total>BROWSER_VIDEO_RESOURCE_MAX?-10001:-10003;
-        g_media_response_free(api, &response);
-        close_media_http(api, handle);
-        image->media_failures++;
-        return image->media_error==-10001?-1:(image->media_failures < 3U ? -2 : -1);
-    }
-
-    needed = image->video_size + response.body_length;
-    if(!reserve_media_cache(api,image,needed,range_total)) {
-        g_media_response_free(api, &response);
-        close_media_http(api, handle);
-        return media_fail(image,-10002);
-    }
-    byte_copy(image->video_data + image->video_size, response.body,
-              response.body_length);
-    image->video_size = needed;
-    image->media_total_size = range_total;
-    image->media_range_state = image->video_size >= range_total ? 2 : 1;
-    image->media_failures = 0U;
-    g_media_response_free(api, &response);
-    close_media_http(api, handle);
-
-    g_status[0] = 0;
-    str_append(g_status, sizeof(g_status), "Streaming media: ");
-    append_usize_text(g_status, sizeof(g_status), image->video_size / 1024U);
-    str_append(g_status, sizeof(g_status), "/");
-    append_usize_text(g_status, sizeof(g_status), range_total / 1024U);
-    str_append(g_status, sizeof(g_status), " KiB, buffer ");
-    append_usize_text(g_status, sizeof(g_status), media_buffered_seconds(image));
-    str_append(g_status, sizeof(g_status), " sec");
-    g_status_color = 214U;
-    return image->video_size >= range_total ? 1 : 0;
-}
-
-static void prefetch_media_index(const struct KernelApi* api,struct BrowserImage* image) {
-    struct MediaCache* c=image->media_cache;
-    if(!c || c->ready || image->media_index_probed || c->scan<=c->end ||
-       !image->media_total_size || c->scan>=image->media_total_size)return;
-    image->media_index_probed=1;
-    /* Non-fast-start MP4 stores moov after mdat. Fetch only that metadata in
-       a separate cache; keep the sequential movie prefix and its next offset. */
-    struct BrowserImage* probe=api->mem_alloc(sizeof(*probe));
-    if(!probe)return;
-    *probe=(struct BrowserImage){0};
-    probe->media_cache=media_cache_create(api,g_mp4_stream);
-    if(!probe->media_cache){api->mem_free(probe);return;}
-    str_copy(probe->media_url,image->media_url,sizeof(probe->media_url));
-    probe->media_total_size=image->media_total_size;
-    probe->media_download_all=1;probe->media_range_size=256U*1024U;
-    probe->media_cache->base=probe->media_cache->end=probe->media_cache->scan=c->scan;
-    for(u32 tries=0;tries<32U && !probe->media_cache->ready;tries++) {
-        int rc=download_media_step(api,probe);
-        if(rc<0 || probe->media_range_state==2)break;
-        if(probe->media_cache->scan>probe->media_cache->end &&
-           probe->media_cache->scan<image->media_total_size)
-            media_cache_clear(probe->media_cache,probe->media_cache->scan);
-    }
-    if(probe->media_cache->ready) {
-        void* index=c->index;c->index=probe->media_cache->index;
-        probe->media_cache->index=index;c->ready=1;c->scan=probe->media_cache->scan;
-        refresh_mp4_stream_metadata(image);
-    }
-    media_cache_destroy(probe->media_cache);api->mem_free(probe);
-    /* Unsupported Range or a failed metadata look-ahead is not fatal. The
-       normal sequential download still eventually reaches the same moov. */
-}
-
-static int create_mp4_audio_decoder(const struct KernelApi* api,
-                                    struct BrowserImage* image,
-                                    u32 position_ms) {
-    u8 config[64];
-    usize config_size = 0U;
-    u32 sample;
-    if (!api || !image || !g_mp4_get_audio_info ||
-        !g_mp4_get_audio_config || !g_mp4_get_audio_sample ||
-        !g_aac_decoder_create_raw || !g_aac_decoder_decode ||
-        !g_aac_decoder_destroy ||
-        media_audio_info(image,&image->audio_info) != 0 ||
-        image->audio_info.codec[0] != 'm' ||
-        image->audio_info.codec[1] != 'p' ||
-        image->audio_info.codec[2] != '4' ||
-        image->audio_info.codec[3] != 'a' ||
-        image->audio_info.object_type != SDOS_AAC_LC_OBJECT_TYPE ||
-        image->audio_info.channels == 0U ||
-        image->audio_info.channels > 2U ||
-        media_config(image,1,config,sizeof(config),&config_size) != 0) {
-        return 0;
-    }
-    if (image->audio_decoder) {
-        g_aac_decoder_destroy(image->audio_decoder);
-        image->audio_decoder = 0;
-    }
-    image->audio_decoder = g_aac_decoder_create_raw(api, config, config_size);
-    if (!image->audio_decoder) return 0;
-    sample = 0U;
-    if(position_ms) {
-        u32 low=0U,high=image->media_audio_samples;
-        while(low<high) {
-            struct Mp4AudioSample at;
-            u32 middle=low+(high-low)/2U;
-            if(media_audio_sample(image,middle,&at)!=0 ||
-               playback_scale(at.decode_time,image->audio_info.timescale,1000U)>position_ms)
-                high=middle;
-            else low=middle+1U;
-        }
-        sample=low ? low-1U : 0U;
-    }
-    image->audio_sample = sample;
-    image->audio_frames_submitted = 0U;
-    image->audio_start_ms = position_ms;
-    image->audio_sync_tick = video_clock_ms(api);
-    image->media_buffering = 0;
-    struct Mp4AudioSample start;
-    if(media_audio_sample(image,sample,&start)==0)
-        image->audio_start_ms=playback_scale(start.decode_time,image->audio_info.timescale,1000U);
-    image->video_has_audio = 1;
-    if (api->audio_open &&
-        api->audio_open(image->audio_info.sample_rate,
-                        image->audio_info.channels, 16U) != 0) {
-        g_aac_decoder_destroy(image->audio_decoder);
-        image->audio_decoder = 0;
-        image->video_has_audio = 0;
-        return 0;
-    }
-    return 1;
-}
-
-static int advance_mp4_audio(const struct KernelApi* api,
-                             struct BrowserImage* image) {
-    u32 attempts;
-    if (!api || !image || !image->video_has_audio || !image->audio_decoder ||
-        !g_mp4_get_audio_sample || !g_aac_decoder_decode ||
-        !api->audio_write) return 0;
-    if (api->audio_poll) api->audio_poll();
-    u32 target=api->audio_writable_frames ?
-        image->audio_info.sample_rate*BROWSER_AUDIO_QUEUE_SECONDS : 2048U;
-    if (api->audio_buffered_frames &&
-        api->audio_buffered_frames() >= target) return 1;
-    for (attempts = 0U; attempts < 64U; attempts++) {
-        struct Mp4AudioSample sample;
-        short pcm[2048];
-        usize frames = 0U;
-        u32 rate = 0U;
-        u8 channels = 0U;
-        int result;
-        /* Never decode a packet we cannot submit, or block the network/UI
-           waiting for a small sound-device queue to drain. */
-        if(api->audio_writable_frames) {
-            usize writable=api->audio_writable_frames();
-            if(!writable && api->audio_buffered_frames && !api->audio_buffered_frames()) return -2;
-            if(writable<1024U) break;
-        }
-        if (image->audio_sample >= image->audio_info.sample_count)
-            return image->media_range_state==2 ? 1 : -1;
-        result = media_audio_sample(image,image->audio_sample,&sample);
-        if (result == -4 && image->media_range_state != 2) return -1;
-        if (result != 0) return -2;
-        const u8* sample_data=media_sample_data(image,sample.offset,sample.size);
-        if(!sample_data)return image->media_range_state!=2?-1:-2;
-        result = g_aac_decoder_decode(image->audio_decoder,
-                                      sample_data,
-                                      sample.size, pcm, 1024U, &frames,
-                                      &rate, &channels);
-        if (result <= 0 || !frames || rate != image->audio_info.sample_rate ||
-            channels != image->audio_info.channels) return -2;
-        if (api->audio_write(pcm, frames) != (int)frames) return -2;
-        image->audio_frames_submitted+=frames;
-        image->audio_sample++;
-        if (api->audio_buffered_frames &&
-            api->audio_buffered_frames() >= target) break;
-    }
-    return 1;
-}
-
-static int start_buffered_video(const struct KernelApi* api,
-                               struct BrowserImage* image) {
-    int result;
-    u32 attempts;
-    if(!api || !image || image->video_error || !image->video_playing)return 0;
-    if(image->video_loaded)return 1;
-    refresh_mp4_stream_metadata(image);
-    if(!media_prebuffer_ready(image) && image->media_range_state!=2)return 0;
-    if (media_video_info(image,&image->video_info) != 0) {
-        if (image->media_range_state != 2) {
-            str_copy(g_status, "Buffering MP4 metadata...", sizeof(g_status));
-            g_status_color = 214U;
-            return 0;
-        }
-        str_copy(g_status, "Video is not a supported MP4 stream.", sizeof(g_status));
-        g_status_color = 196U;
-        image->video_error = 1;
-        return 0;
-    }
-    refresh_mp4_stream_metadata(image);
-    configure_media_range(image);
-    if (image->video_info.codec[0] != 'a' ||
-        image->video_info.codec[1] != 'v' ||
-        image->video_info.codec[2] != 'c') {
-        str_copy(g_status, "Video is not an AVC/H.264 MP4 stream.", sizeof(g_status));
-        g_status_color = 196U;
-        image->video_error = 1;
-        return 0;
-    }
-    if (image->video_info.sample_count == 0U) {
-        str_copy(g_status, "MP4 contains no readable video samples.", sizeof(g_status));
-        g_status_color = 196U;
-        image->video_error = 1;
-        return 0;
-    }
-    if (image->video_info.profile != 66U && image->video_info.profile != 77U &&
-        image->video_info.profile != 100U) {
-        str_copy(g_status,"H.264 requires 8-bit Baseline, Main or High profile.",sizeof(g_status));
-        g_status_color = 196U;
-        image->video_error = 1;
-        return 0;
-    }
-    if(g_video_clock_state!=3) {
-        (void)video_clock_ms(api);
-        str_copy(g_status,"Synchronizing playback clock with RTC...",sizeof(g_status));
-        g_status_color=214U;
-        return 0;
-    }
-    image->video_decoder = g_h264_decoder_create(api);
-    if (!image->video_decoder) {
-        str_copy(g_status, "H.264 decoder allocation failed.", sizeof(g_status));
-        g_status_color = 196U;
-        image->video_error = 1;
-        return 0;
-    }
-    image->video_loaded = 1;
-    configure_media_range(image);
-    image->video_clock=(struct PlaybackTimeline){0};
-    for (attempts = 0U; attempts < 16U &&
-         image->video_sample < image->video_info.sample_count; attempts++) {
-        result = decode_next_video_sample(api, image);
-        if (result == 0) {
-            if(!video_frame_to_bitmap(api,image,&image->video_frame)) return 0;
-            image->video_frame_ready=0;
-            (void)create_mp4_audio_decoder(api,image,0U);
-            str_copy(g_status, image->media_range_state == 2 ?
-                     "H.264 video loaded." : "H.264 video streaming.",
-                     sizeof(g_status));
-            g_status_color = 34U;
-            return 1;
-        }
-        if (result == -2 && image->media_range_state != 2) {
-            str_copy(g_status, "Buffering next video frame...", sizeof(g_status));
-            g_status_color = 214U;
-            return 1;
-        }
-        if (result < 0) break;
-    }
-    str_copy(g_status, "H.264 frame decode failed or needs unsupported features.",
-             sizeof(g_status));
-    g_status_color = 196U;
-    image->video_error = 1;
-    image->video_playing = 0;
-    return 0;
-}
-
-static int load_video_resource(const struct KernelApi* api,struct BrowserImage* image) {
-    if(!api || !image || !image->media_url[0])return 0;
-    image->media_download_all=1;
-    configure_media_range(image);
-    if(!image->media_cache) {
-        media_download_status(image);g_media_progress_dirty=2;
-        service_stream_playback(api);
-        if(!open_video_codecs(api) || !g_mp4_stream) {
-            str_copy(g_status,"Updated MP4 streaming library is required.",sizeof(g_status));
-            image->video_error=1;return 0;
-        }
-        image->media_cache=media_cache_create(api,g_mp4_stream);
-        if(!image->media_cache) {
-            media_fail(image,-10002);media_error_status(image);
-            image->video_error=1;return 0;
-        }
-    }
-    if(start_buffered_video(api,image))return 1;
-    if(image->video_error || image->media_range_state==2)return 0;
-    int result=download_media_step(api,image);
-    if(result==-2) {
-        str_copy(g_status,"Video request interrupted; resuming download...",sizeof(g_status));
-        g_status_color=214U;return image->video_loaded;
-    }
-    if(result<0) {
-        media_error_status(image);g_status_color=196U;image->video_error=1;
-        image->video_playing=0;
-        if(image->video_has_audio && api->audio_stop)api->audio_stop();
-        return 0;
-    }
-    if(!image->video_loaded)prefetch_media_index(api,image);
-    configure_media_range(image);
-    if(start_buffered_video(api,image))return 1;
-    if(!image->video_error && g_video_clock_state==3)media_download_status(image);
-    return 0;
-}
-
-static int load_audio_resource(const struct KernelApi* api,
-                               struct BrowserImage* image) {
-    struct Mp3StreamInfo mp3_info;
-    struct AacStreamInfo aac_info;
-    u32 sample_rate = 0U;
-    u32 duration_ms = 0U;
-    u32 frame_count = 0U;
-    u8 channels = 0U;
-    int result;
-    if (!api || !image || !image->media_url[0]) return 0;
-    result = download_media_step(api, image);
-    if (result == -2) {
-        str_copy(g_status, "Audio chunk failed; retrying...", sizeof(g_status));
-        g_status_color = 214U;
-        return 0;
-    }
-    if (result == 0) return 0;
-    if (result < 0) {
-        str_copy(g_status, "Audio request failed.", sizeof(g_status));
-        g_status_color = 196U;
-        image->video_error = 1;
-        return 0;
-    }
-    image->audio_codec = 0;
-    if (open_aac_codec(api) &&
-        g_aac_probe(image->video_data, image->video_size, &aac_info)) {
-        image->audio_codec = 2;
-        sample_rate = aac_info.sample_rate;
-        channels = aac_info.channels;
-        duration_ms = aac_info.duration_ms;
-        frame_count = aac_info.frame_count;
-    } else if (open_audio_codec(api) &&
-               g_mp3_probe(image->video_data, image->video_size, &mp3_info)) {
-        image->audio_codec = 1;
-        sample_rate = mp3_info.sample_rate;
-        channels = mp3_info.channels;
-        duration_ms = mp3_info.duration_ms;
-        frame_count = mp3_info.frame_count;
-    } else {
-        str_copy(g_status, "Audio is not a supported MP3 or AAC-LC stream.",
-                 sizeof(g_status));
-        g_status_color = 196U;
-        image->video_error = 1;
-        return 0;
-    }
-    if (!api->audio_open || !api->audio_write ||
-        api->audio_open(sample_rate, channels, 16U) != 0) {
-        str_copy(g_status, "Audio decoded, but no PCM audio driver is available.",
-                 sizeof(g_status));
-        g_status_color = 196U;
-        image->video_error = 1;
-        return 0;
-    }
-    if (image->audio_codec == 2) {
-        image->video_decoder = g_aac_decoder_create(
-            api, image->video_data, image->video_size);
-    } else {
-        image->video_decoder = g_mp3_decoder_create(
-            api, image->video_data, image->video_size);
-    }
-    if (!image->video_decoder) {
-        str_copy(g_status, "Audio decoder allocation failed.", sizeof(g_status));
-        g_status_color = 196U;
-        image->video_error = 1;
-        return 0;
-    }
-    image->video_info.timescale = 1000U;
-    image->video_info.duration = duration_ms;
-    image->video_info.sample_count = frame_count;
-    image->audio_info.sample_rate = sample_rate;
-    image->audio_info.channels = channels;
-    image->video_loaded = 1;
-    image->video_position = 0U;
-    str_copy(g_status, image->audio_codec == 2 ?
-             "AAC-LC audio loaded." : "MP3 audio loaded.", sizeof(g_status));
-    g_status_color = 34U;
-    return 1;
-}
-
-static void advance_audio_image(const struct KernelApi* api,
-                                struct BrowserImage* image) {
-    u32 attempts;
-    if (!api || !image || !image->video_decoder || !api->audio_write) return;
-    if (api->audio_poll) api->audio_poll();
-    for (attempts = 0U; attempts < 3U; attempts++) {
-        short pcm[2304];
-        usize frames = 0U;
-        u32 rate = 0U;
-        u8 channels = 0U;
-        int result;
-        if (api->audio_buffered_frames &&
-            api->audio_buffered_frames() >= 3072U) return;
-        if (image->audio_codec == 2) {
-            if (!g_aac_decoder_decode) return;
-            result = g_aac_decoder_decode(image->video_decoder, 0, 0U, pcm,
-                                          1152U, &frames, &rate, &channels);
-        } else {
-            if (!g_mp3_decoder_decode) return;
-            result = g_mp3_decoder_decode(image->video_decoder, pcm, 1152U,
-                                          &frames, &rate, &channels);
-        }
-        if (result == 0) {
-            if (image->video_loop) {
-                if (image->audio_codec == 1 && g_mp3_decoder_seek &&
-                    g_mp3_decoder_seek(image->video_decoder, 0U) == 0) {
-                    image->video_position = 0U;
-                    return;
-                }
-                if (image->audio_codec == 2 && g_aac_decoder_destroy &&
-                    g_aac_decoder_create) {
-                    g_aac_decoder_destroy(image->video_decoder);
-                    image->video_decoder = g_aac_decoder_create(
-                        api, image->video_data, image->video_size);
-                    if (image->video_decoder) {
-                        image->video_position = 0U;
-                        return;
-                    }
-                }
-            }
-            image->video_playing = 0;
-            if (api->audio_drain) (void)api->audio_drain();
-            if (api->audio_stop) api->audio_stop();
-            str_copy(g_status, "Audio ended.", sizeof(g_status));
-            g_status_color = 244U;
-            return;
-        }
-        if (result < 0 || !frames || !rate ||
-            api->audio_write(pcm, frames) < 0) {
-            image->video_playing = 0;
-            image->video_error = 1;
-            if (api->audio_stop) api->audio_stop();
-            str_copy(g_status, image->audio_codec == 2 ?
-                     "AAC-LC playback failed." : "MP3 playback failed.",
-                     sizeof(g_status));
-            g_status_color = 196U;
-            return;
-        }
-        image->video_position += (u32)((frames * 1000U) / rate);
-        if (image->video_position > image->video_info.duration) {
-            image->video_position = image->video_info.duration;
-        }
-    }
-}
-
-static void synchronize_video_audio(const struct KernelApi* api,struct BrowserImage* image) {
-    u32 now=video_clock_ms(api);
-    if(!image->video_has_audio || !api->audio_buffered_frames ||
-       (u32)(now-image->audio_sync_tick)<1000U) return;
-    image->audio_sync_tick=now;
-    u32 desired=image->video_clock.milliseconds;
-    u32 queued=api->audio_buffered_frames();
-    u32 heard=playback_audio_position(image->audio_start_ms,image->audio_frames_submitted,
-                                     queued,image->audio_info.sample_rate);
-    u32 drift=heard>desired ? heard-desired : desired-heard;
-    if(drift<=250U || !queued || !image->audio_frames_submitted) return;
-    /* RTC still advances time between checks. Correct the picture's epoch,
-       not the DMA stream: reopening HDA/AAC here discards queued music. */
-    playback_seek(&image->video_clock,heard,now);
-    image->video_sync_ms=heard;
-    image->video_position=playback_scale(heard,1000U,image->video_info.timescale);
-}
-
-static int wait_for_media_buffer(const struct KernelApi* api,struct BrowserImage* image) {
-    if(!image->video_has_audio || !api->audio_buffered_frames) return 0;
-    u32 queued=api->audio_buffered_frames(),now=video_clock_ms(api);
-    if(!queued && image->audio_frames_submitted &&
-       (image->audio_sample<image->audio_info.sample_count || image->media_range_state!=2)) {
-        if(!image->media_buffering) {
-            u32 heard=playback_audio_position(image->audio_start_ms,
-                image->audio_frames_submitted,0U,image->audio_info.sample_rate);
-            playback_seek(&image->video_clock,heard,now);
-            image->video_position=playback_scale(heard,1000U,image->video_info.timescale);
-            image->video_sync_ms=heard;
-            image->media_buffering=1;
-        }
-    }
-    if(!image->media_buffering) return 0;
-    image->video_clock.last_tick=now;
-    image->audio_sync_tick=now;
-    if(image->media_range_state!=2 &&
-       media_buffer_lead_seconds(image)<1U) {
-        str_copy(g_status,"Buffering video and audio...",sizeof(g_status));
-        g_status_color=214U;
-        return 1;
-    }
-    image->media_buffering=0;
-    return 0;
-}
-
-static void refill_video_audio(const struct KernelApi* api,struct BrowserImage* image) {
-    if(!image->video_has_audio) return;
-    int result=advance_mp4_audio(api,image);
-    if(result==-1) {
-        str_copy(g_status,"Buffering AAC audio...",sizeof(g_status));
-        g_status_color=214U;
-    } else if(result<0) {
-        image->video_has_audio=0;
-        if(image->audio_decoder && g_aac_decoder_destroy)
-            g_aac_decoder_destroy(image->audio_decoder);
-        image->audio_decoder=0;
-        if(api->audio_stop) api->audio_stop();
-        str_copy(g_status,"AAC audio stopped; video continues.",sizeof(g_status));
-        g_status_color=196U;
-    }
-}
-
-static void catch_up_video(const struct KernelApi* api,struct BrowserImage* image) {
-    u32 now=image->video_sync_ms;
-    u32 next=video_sample_ms(image,image->video_output_sample);
-    if(next==0xffffffffU || now<=next || now-next<1000U) return;
-    u32 low=image->video_sample,high=image->media_video_samples;
-    while(low<high) {
-        u32 middle=low+(high-low)/2U;
-        if(video_sample_ms(image,middle)>now) high=middle;
-        else low=middle+1U;
-    }
-    if(!low || low<=image->video_catchup_checked ||
-       (image->video_catchup_checked && low-image->video_catchup_checked<25U)) return;
-    image->video_catchup_checked=low;
-    /* Never drop dependent H.264 packets arbitrarily. Rejoin only at a
-       container-marked random-access frame that is already downloaded. */
-    for(u32 at=low-1U;at>image->video_sample;at--) {
-        struct Mp4VideoSample sample;
-        if(media_video_sample(image,at,&sample)!=0 || !media_sample_ready(image,sample.offset,sample.size)) break;
-        if(sample.keyframe) {
-            if(restart_video_decoder(api,image)) {
-                image->video_sample=at;image->video_output_sample=at;
-                image->video_catchup_checked=low;
-            } else image->video_error=1;
-            break;
-        }
-    }
-}
-
-static void advance_video_images(const struct KernelApi* api) {
-    /* EOF/errors clear video_playing; preserve their final repaint, also for
-       advancement from a receive callback rather than the outer UI loop. */
-    for(usize i=0;i<g_image_count;i++)if(g_images[i].video_playing){browser_paint_invalidate(1);break;}
-    (void)video_clock_ms(api);
-    for(usize i=0;i<g_image_count;i++) {
-        struct BrowserImage* image=&g_images[i];
-        if(!image->video || !image->video_playing || !image->video_loaded || image->video_error) continue;
-        if(image->audio) {advance_audio_image(api,image);continue;}
-        if(wait_for_media_buffer(api,image)) continue;
-        update_video_clock(api,image);
-        synchronize_video_audio(api,image);
-        refill_video_audio(api,image);
-        update_video_clock(api,image);
-        /* A low download reserve is not a reason to freeze available frames.
-           The receive service has a time budget; only missing samples wait. */
-        /* Build toward ten seconds, but don't starve video while merely
-           topping up an already substantial sound reserve. */
-        if(!image->media_download_all && image->video_has_audio && api->audio_writable_frames &&
-           api->audio_buffered_frames &&
-           api->audio_buffered_frames()+1024U<image->audio_info.sample_rate*6U &&
-           api->audio_writable_frames()>=1024U &&
-           image->audio_sample<image->media_audio_samples) continue;
-        if(!browser_active_io && !g_media_receiving && image->media_range_state==2 && image->video_clock.milliseconds>=
-           playback_scale(image->video_info.duration,image->video_info.timescale,1000U)) {
-            image->video_position=image->video_info.duration;
-            /* Container video and audio durations can differ. Do not throw
-               away the tail of an already queued AAC track at video EOF. */
-            if(image->video_has_audio && image->audio_decoder &&
-               (image->audio_sample<image->audio_info.sample_count ||
-                (api->audio_buffered_frames && api->audio_buffered_frames()))) continue;
-            if(image->video_has_audio && api->audio_stop) api->audio_stop();
-            struct Mp4VideoSample first;
-            int evicted=image->media_cache && media_video_sample(image,0U,&first)==0 &&
-                !media_sample_ready(image,first.offset,first.size);
-            if(image->video_loop && evicted) {
-                /* Schedule replay through the ordinary loader. This can run
-                   inside an HTTP receive callback: never start nested I/O. */
-                u32 start=first.offset;struct Mp4AudioSample audio;
-                if(media_audio_sample(image,0U,&audio)==0 && audio.offset<start)start=audio.offset;
-                media_cache_clear(image->media_cache,start);
-                image->video_size=start;image->media_range_state=1;
-                if(image->video_decoder)g_h264_decoder_destroy(image->video_decoder);
-                if(image->audio_decoder)g_aac_decoder_destroy(image->audio_decoder);
-                image->video_decoder=image->audio_decoder=0;
-                image->video_loaded=image->video_has_audio=image->media_buffering=0;
-                image->video_sample=image->video_output_sample=0U;
-                image->video_configured=image->video_frame_ready=0;
-                image->audio_sample=image->audio_frames_submitted=0U;
-                playback_seek(&image->video_clock,0U,video_clock_ms(api));
-                image->video_position=0U;
-            } else if(image->video_loop && restart_video_decoder(api,image)) {
-                playback_seek(&image->video_clock,0U,video_clock_ms(api));
-                image->video_position=0U;
-                if(image->video_has_audio) (void)create_mp4_audio_decoder(api,image,0U);
-            } else {
-                image->video_playing=0;
-                str_copy(g_status,"Video ended.",sizeof(g_status));g_status_color=244U;
-            }
-            continue;
-        }
-        catch_up_video(api,image);
-        u32 start=video_clock_ms(api);
-        for(u32 work=0;work<8U && !image->video_error;work++) {
-            /* Present only the latest due frame, not every stale frame in a
-               catch-up batch. Decode delay never shifts the media clock. */
-            u32 next=video_sample_ms(image,image->video_output_sample);
-            if(image->video_frame_ready &&
-               (next>image->video_sync_ms || work==7U ||
-                (u32)(video_clock_ms(api)-start)>=20U)) {
-                if(!video_frame_to_bitmap(api,image,&image->video_frame)) image->video_error=1;
-                image->video_frame_ready=0;
-                break;
-            }
-            if(next>image->video_sync_ms) break;
-            int result;
-            if(image->video_sample>=image->video_info.sample_count) {
-                if(image->media_range_state!=2) break;
-                result=g_h264_decoder_decode(image->video_decoder,0,0,&image->video_frame);
-                if(result==0) {
-                    image->video_frame_ms=next;image->video_output_sample++;
-                    image->video_frame_ready=1;
-                } else if(result>0) break;
-            } else result=decode_next_video_sample(api,image);
-            if(result==-2 && image->media_range_state!=2) break;
-            if(result<0) {image->video_error=1;break;}
-            refill_video_audio(api,image);
-            update_video_clock(api,image);
-        }
-        if(image->video_error) {
-            image->video_playing=0;
-            if(image->video_has_audio && api->audio_stop) api->audio_stop();
-            str_copy(g_status,"H.264 frame decode failed.",sizeof(g_status));
-            if(g_h264_last_error && g_h264_last_error()[0])
-                str_copy(g_status,g_h264_last_error(),sizeof(g_status));
-            g_status_color=196U;
-        }
-    }
-}
-
-static void service_stream_playback(const struct KernelApi* api) {
-    static u32 last_service;
-    static u32 last_progress;
-    static int busy;
-    if(busy || !g_ui_canvas || !g_ui_mouse_x || !g_ui_mouse_y) return;
-    if(api->audio_poll) api->audio_poll();
-    u32 now=video_clock_ms(api);
-    if(g_media_progress_dirty!=2 && (u32)(now-last_service)<33U) return;
-    last_service=now;busy=1;
-    u32 before=0,after=0;
-    for(usize i=0;i<g_image_count;i++) {
-        struct BrowserImage* image=&g_images[i];
-        before+=image->video_output_sample+playback_scale(image->video_position,image->video_info.timescale,10U);
-    }
-    advance_video_images(api);
-    for(usize i=0;i<g_image_count;i++) {
-        struct BrowserImage* image=&g_images[i];
-        after+=image->video_output_sample+playback_scale(image->video_position,image->video_info.timescale,10U);
-    }
-    int mx=*g_ui_mouse_x,my=*g_ui_mouse_y;
-    struct GuiMouseInput input;
-    if(gui_mouse_sample(g_ui_canvas,api,0,&input)==0) {
-        *g_ui_mouse_x=input.screen_x; *g_ui_mouse_y=input.screen_y;
-    }
-    int progress=g_media_progress_dirty &&
-        (g_media_progress_dirty==2 || (u32)(now-last_progress)>=250U);
-    if(before!=after || mx!=*g_ui_mouse_x || my!=*g_ui_mouse_y || progress) {
-        draw_browser(g_ui_canvas,*g_ui_wx,*g_ui_wy,*g_ui_ww,*g_ui_wh,*g_ui_mouse_x,*g_ui_mouse_y);
-        gui_present(g_ui_canvas);
-        if(progress){last_progress=now;g_media_progress_dirty=0;}
-    }
-    /* Leave a receive budget after expensive software decoding/presentation;
-       otherwise every 1 KiB TCP read immediately triggers another frame. */
-    last_service=video_clock_ms(api);
-    busy=0;
-}
+#ifdef SDOS_BROWSER_SVC
+#include "browser_svc_client.h"
+#else
+#include "browser_media.h"
+#endif
 
 static int image_data_is_svg(const char* data, usize size) {
     usize i = 0U;
@@ -5908,242 +4622,6 @@ static int process_next_visible_image(const struct KernelApi* api,
         }
     }
     return 0;
-}
-
-static int hit_video_box(int mouse_x, int mouse_y, int content_x,
-                         int content_y, int content_width) {
-    usize i;
-    for (i = 0U; i < g_image_count; i++) {
-        struct BrowserImage* image = &g_images[i];
-        int available_width;
-        int box_width;
-        int x;
-        int y;
-        if (!image->video) continue;
-        available_width = content_width - image->indent_px;
-        if (available_width < 1) available_width = 1;
-        box_width = image->box_width;
-        if (box_width > available_width) box_width = available_width;
-        x = content_x + image->indent_px;
-        if (image->align == 1) x += (available_width - box_width) / 2;
-        else if (image->align == 2) x += available_width - box_width;
-        y = content_y + (image->line - (int)g_scroll) * 9;
-        if (mouse_x >= x && mouse_x < x + box_width &&
-            mouse_y >= y && mouse_y < y + image->box_height) return (int)i;
-    }
-    return -1;
-}
-
-static int prepare_media_seek(const struct KernelApi* api,struct BrowserImage* image,
-                              u32 first,u32 target) {
-    if(!image->media_cache)return 1;
-    struct Mp4VideoSample v,t;struct Mp4AudioSample a;
-    if(media_video_sample(image,first,&v)!=0 || media_video_sample(image,target,&t)!=0)return 0;
-    u32 start=v.offset,end=t.offset+t.size;
-    u32 ms=playback_scale(t.decode_time,image->video_info.timescale,1000U);
-    if(image->video_has_audio && media_audio_sample(image,media_audio_at_ms(image,ms),&a)==0) {
-        if(a.offset<start)start=a.offset;
-        if(a.offset+a.size>end)end=a.offset+a.size;
-    }
-    struct MediaCache* c=image->media_cache;
-    if(end<start || end-start>c->limit-MEDIA_PAGE_SIZE)return 0;
-    if(media_cache_has(c,start,end-start))return 1;
-    if(image->media_download_all)return 0;
-    int playing=image->video_playing,loaded=image->video_loaded;
-    image->video_playing=0;image->video_loaded=0;
-    media_cache_clear(c,start);image->video_size=start;image->media_range_state=1;
-    str_copy(g_status,"Fetching selected video position...",sizeof(g_status));
-    int rc=0;
-    while(c->end<end) {
-        rc=download_media_step(api,image);
-        if(rc==-2)continue;
-        if(rc<0 || (rc==1 && c->end<end))break;
-    }
-    image->video_playing=playing;image->video_loaded=loaded;
-    refresh_mp4_stream_metadata(image);
-    return rc>=0 && media_cache_has(c,start,end-start);
-}
-
-static void toggle_video(const struct KernelApi* api, int index) {
-    struct BrowserImage* image;
-    if (index < 0 || (usize)index >= g_image_count) return;
-    image = &g_images[index];
-    if (!image->video || image->video_error || !image->media_url[0]) return;
-    if (image->audio) {
-        usize i;
-        for (i = 0U; i < g_image_count; i++) {
-            if (i != (usize)index && g_images[i].audio) {
-                g_images[i].video_playing = 0;
-            }
-        }
-        if (!image->video_loaded) {
-            image->video_playing = 1;
-            (void)load_audio_resource(api, image);
-            return;
-        }
-        image->video_playing = !image->video_playing;
-        if (image->video_playing) {
-            if (api->audio_open) {
-                (void)api->audio_open(image->audio_info.sample_rate,
-                                      image->audio_info.channels, 16U);
-            }
-            str_copy(g_status, "Audio playing.", sizeof(g_status));
-            g_status_color = 34U;
-        } else {
-            if (api->audio_stop) api->audio_stop();
-            str_copy(g_status, "Audio paused.", sizeof(g_status));
-            g_status_color = 244U;
-        }
-        return;
-    }
-    if (!image->video_loaded) {
-        for(usize i=0;i<g_image_count;i++) {
-            struct BrowserImage* other=&g_images[i];
-            if(other!=image && other->video && other->video_playing) {
-                if(other->video_loaded)update_video_clock(api,other);
-                other->video_playing=0;
-                if(other->video_has_audio && api->audio_stop)api->audio_stop();
-            }
-        }
-        image->video_playing = 1;
-        (void)load_video_resource(api, image);
-        return;
-    }
-    if (image->media_range_state==2 && image->video_position>=image->video_info.duration) {
-        if(!prepare_media_seek(api,image,0U,0U))return;
-        if (!restart_video_decoder(api, image)) return;
-        playback_seek(&image->video_clock,0U,video_clock_ms(api));
-        image->video_position=0U;
-    }
-    if(image->video_playing) update_video_clock(api,image);
-    image->video_playing = !image->video_playing;
-    if (image->video_playing) {
-        playback_seek(&image->video_clock,image->video_clock.milliseconds,video_clock_ms(api));
-        /* Pausing discards the DMA queue, so rebuild AAC at the consumed
-           position rather than silently skipping the queued 750 ms. */
-        if(image->video_has_audio)
-            (void)create_mp4_audio_decoder(api,image,image->video_clock.milliseconds);
-        str_copy(g_status, "Video playing.", sizeof(g_status));
-        g_status_color = 34U;
-    } else {
-        if (image->video_has_audio && api->audio_stop) api->audio_stop();
-        str_copy(g_status, "Video paused.", sizeof(g_status));
-        g_status_color = 244U;
-    }
-}
-
-static int video_control_track(const struct BrowserImage* image,
-                               int* out_x, int* out_width) {
-    int time_width;
-    int width;
-    if (!image || !out_x || !out_width) return 0;
-    width = image->video_control_width;
-    time_width = width >= 132 && image->video_loaded ? 92 : 0;
-    *out_x = image->video_control_x + 20;
-    *out_width = width - 28 - time_width;
-    return *out_width > 0;
-}
-
-static void seek_video(const struct KernelApi* api, int index, int mouse_x) {
-    struct BrowserImage* image;
-    struct Mp4VideoSample sample;
-    u32 target;
-    u32 decode_start;
-    int track_x;
-    int track_width;
-    int was_playing;
-    int result;
-
-    if (!api || index < 0 || (usize)index >= g_image_count) return;
-    image = &g_images[index];
-    if (image->audio) {
-        u32 position;
-        if (image->audio_codec != 1) {
-            str_copy(g_status, "Timeline seeking is not available for AAC yet.",
-                     sizeof(g_status));
-            g_status_color = 244U;
-            return;
-        }
-        if (!image->video_loaded || !g_mp3_decoder_seek ||
-            !video_control_track(image, &track_x, &track_width)) return;
-        if (mouse_x < track_x) mouse_x = track_x;
-        if (mouse_x >= track_x + track_width) mouse_x = track_x + track_width - 1;
-        position = (u32)(((u32)(mouse_x - track_x) *
-                         image->video_info.duration) / (u32)track_width);
-        if (g_mp3_decoder_seek(image->video_decoder, position) == 0) {
-            image->video_position = position;
-            str_copy(g_status, "Audio position changed.", sizeof(g_status));
-            g_status_color = 34U;
-        }
-        return;
-    }
-    if (!image->video_loaded || image->video_error ||
-        image->video_info.sample_count == 0U ||
-        !video_control_track(image, &track_x, &track_width)) return;
-    if (mouse_x < track_x) mouse_x = track_x;
-    if (mouse_x >= track_x + track_width) mouse_x = track_x + track_width - 1;
-    target = playback_scale((u32)(mouse_x-track_x),(u32)track_width,image->video_info.sample_count);
-    if (target >= image->video_info.sample_count) {
-        target = image->video_info.sample_count - 1U;
-    }
-
-    decode_start = target;
-    while (decode_start > 0U) {
-        if (media_video_sample(image,decode_start,&sample) != 0) return;
-        if (sample.keyframe) break;
-        decode_start--;
-    }
-
-    was_playing = image->video_playing;
-    if(image->video_has_audio && api->audio_stop) api->audio_stop();
-    if(!prepare_media_seek(api,image,decode_start,target)) {
-        str_copy(g_status,"Could not fetch selected video position.",sizeof(g_status));
-        image->video_playing=0;return;
-    }
-    if (!restart_video_decoder(api, image)) return;
-    image->video_sample = decode_start;
-    image->video_output_sample = decode_start;
-    while (image->video_sample <= target) {
-        result = decode_next_video_sample(api, image);
-        if (result < 0) {
-            image->video_error = 1;
-            image->video_playing = 0;
-            str_copy(g_status, "Video seek failed.", sizeof(g_status));
-            g_status_color = 196U;
-            return;
-        }
-    }
-    if(image->video_frame_ready) {
-        (void)video_frame_to_bitmap(api,image,&image->video_frame);
-        image->video_frame_ready=0;
-    }
-    u32 target_ms=video_sample_ms(image,target);
-    playback_seek(&image->video_clock,target_ms,video_clock_ms(api));
-    image->video_position=playback_scale(target_ms,1000U,image->video_info.timescale);
-    if (image->video_has_audio) {
-        (void)create_mp4_audio_decoder(api,image,target_ms);
-    }
-    image->video_playing = was_playing;
-    str_copy(g_status, "Video position changed.", sizeof(g_status));
-    g_status_color = 34U;
-}
-
-static void handle_video_click(const struct KernelApi* api, int index,
-                               int mouse_x, int mouse_y) {
-    struct BrowserImage* image;
-    int track_x;
-    int track_width;
-    if (index < 0 || (usize)index >= g_image_count) return;
-    image = &g_images[index];
-    if (image->video_loaded &&
-        mouse_y >= image->video_control_y &&
-        mouse_y < image->video_control_y + 15 &&
-        video_control_track(image, &track_x, &track_width) &&
-        mouse_x >= track_x && mouse_x < track_x + track_width) {
-        seek_video(api, index, mouse_x);
-        return;
-    }
-    toggle_video(api, index);
 }
 
 static void advance_animated_images(void) {
@@ -6375,6 +4853,8 @@ static void draw_fields(struct GuiCanvas* canvas, int content_x, int content_y,
         int top=control?control->border_width+control->padding_top:3;
         int bottom=control?control->border_width+control->padding_bottom:3;
         int text_y=y+top+gui_max_int(0,(h-top-bottom-8)/2);
+        /* Padding larger than the bounded control box: centre the text. */
+        if(h-top-bottom<8)text_y=y+gui_max_int(0,(h-8)/2);
         u8 foreground=control?control->foreground:0;
         if (field->submit) {
             usize text_length = sdos_utf8_cells(display_value,display_value+value_len);
@@ -6387,7 +4867,9 @@ static void draw_fields(struct GuiCanvas* canvas, int content_x, int content_y,
             gui_fill_rect(canvas, x + w - 1, y, 1, h, 240);
             }
             text_x=x+left+gui_max_int(0,(w-left-right-(int)text_length*8)/2);
+            if(w-left-right<(int)text_length*8)text_x=x+gui_max_int(0,(w-(int)text_length*8)/2);
             gui_draw_text(canvas, text_x, text_y, foreground, display_value);
+            if(control&&control->bold)gui_draw_text(canvas, text_x+1, text_y, foreground, display_value);
         } else if (field->select) {
             usize col;
             usize maximum = field->width > 4U ? field->width - 4U : 0U;
@@ -7027,7 +5509,11 @@ void app_main(const struct KernelApi* api) {
     g_form_body[0] = 0;
     g_page = g_error_page;
     g_page_capacity = BROWSER_ERROR_PAGE_MAX;
+#ifdef SDOS_BROWSER_SVC
+    browser_svc_start(api);
+#endif
     (void)browser_cookies_load(api);
+    browser_extensions_load(api);
     gui_load_resolution(api, &view_w, &view_h);
     if (gui_enter_graphics_mode(api, view_w, view_h) != 0) {
         api->mem_free(g_css_variables);g_css_variables=0;
@@ -7083,6 +5569,9 @@ void app_main(const struct KernelApi* api) {
     g_address_focus = 1;
     g_active_field = -1;
     set_status("Type a URL and press Enter.");
+#ifdef SDOS_BROWSER_SVC
+    if(!g_svc){set_status(g_svc_error);g_status_color=196U;}
+#endif
     reset_page_layout();
     {
         struct BrowserStyle style;

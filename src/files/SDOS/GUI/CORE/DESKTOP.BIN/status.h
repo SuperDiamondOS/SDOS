@@ -22,8 +22,14 @@ static const char* network_message="Ethernet is selected automatically at boot."
 static void number_text(char* out,u32 value){char reverse[12];int n=0,i=0;do{reverse[n++]='0'+value%10;value/=10;}while(value);while(n)out[i++]=reverse[--n];out[i]=0;}
 static void append(char* out,const char* s,usize n){usize i=0;while(i<n&&out[i])i++;if(i<n)desk_copy(out+i,s,n-i);}
 static void percentage(char* out,u32 value){number_text(out,value);append(out,"%",64);}
-static void ipixel(struct TrayItem* t,int x,int y,u8 color){if(x>=0&&x<16&&y>=0&&y<16)t->pixels[y*16+x]=color;}
-static void irect(struct TrayItem* t,int x,int y,int w,int h,u8 color){for(int yy=y;yy<y+h;yy++)for(int xx=x;xx<x+w;xx++)ipixel(t,xx,yy,color);}
+#include "icons.h"
+/* Last scan entry for the associated BSSID gives the bar count; 4 if unknown. */
+static int wifi_bars(void){
+    for(u32 i=0;i<networks.count&&i<WIFI_VISIBLE_MAX;i++){const struct WifiVisibleNetwork* n=&networks.networks[i];int same=1;
+        for(int b=0;b<6;b++)if(n->bssid[b]!=wifi.bssid[b])same=0;
+        if(same&&n->signal_valid)return n->signal_dbm>=-50?4:n->signal_dbm>=-65?3:n->signal_dbm>=-75?2:1;}
+    return 4;
+}
 static void status_update(const struct KernelApi* a,int read_battery){
     if(a->wifi_control)a->wifi_control(WIFI_CONTROL_STATUS,0,&wifi,sizeof(wifi));
     if(wifi.connected)wifi_enabled=1;
@@ -38,7 +44,8 @@ static void status_update(const struct KernelApi* a,int read_battery){
         if(i==0){
             int wireless=wifi.connected&&net_debug.driver[0]=='B'&&net_debug.driver[1]=='C';
             desk_copy(t.label,wireless?wifi.ssid:net_info.available?"Ethernet":"None",sizeof(t.label));
-            if(wireless){for(int y=3;y<=9;y+=3)for(int x=y/2;x<16-y/2;x++)if(x==y/2||x==15-y/2||y==3)ipixel(&t,x,y,231);irect(&t,7,12,2,2,231);}
+            if(wireless)wifi_icon(&t,wifi_bars());
+            else if(!net_info.available&&wifi_enabled)wifi_icon(&t,-1);
             else{irect(&t,2,2,12,9,231);irect(&t,3,3,10,7,24);irect(&t,7,11,2,3,231);irect(&t,4,14,8,1,231);
                 if(!net_info.available)for(int p=0;p<7;p++){ipixel(&t,5+p,4+p,196);ipixel(&t,11-p,4+p,196);}}
         }else if(i==1){
@@ -49,9 +56,9 @@ static void status_update(const struct KernelApi* a,int read_battery){
             if(!battery.present)desk_copy(t.label,"No battery detected",64);
             else if(battery.percentage==BATTERY_UNKNOWN)desk_copy(t.label,"Battery percentage unavailable",64);
             else percentage(t.label,battery.percentage);
-            irect(&t,1,4,13,8,231);irect(&t,14,6,2,4,231);irect(&t,2,5,11,6,0);
-            if(battery.present&&battery.percentage<=100)irect(&t,3,6,(int)battery.percentage*9/100,4,battery.percentage<=20?196:82);
-            if(battery.present&&(battery.state&2))for(int y=1;y<15;y++)ipixel(&t,y<8?9-y/2:12-y/2,y,226);
+            /* _BST state is BATTERY_UNKNOWN (all bits set) when the method failed. */
+            int charging=battery.present&&battery.state!=BATTERY_UNKNOWN&&(battery.state&2);
+            battery_icon(&t,battery.present?battery.percentage:BATTERY_UNKNOWN,battery.ac_online==1||charging,charging);
         }
         int changed=!builtin[i].id;
         for(usize j=0;j<sizeof(t.label);j++)if(t.label[j]!=builtin[i].label[j])changed=1;
@@ -178,8 +185,8 @@ static void status_popup(struct GuiCanvas* c,int kind,int x,int y,int w,int h){
         int chars=0;while(text[chars])chars++;
         for(int yy=15;yy>=0;yy--)for(int xx=chars*8-1;xx>=0;xx--){u8 p=c->fb[(y+38+yy)*c->screen_w+x+12+xx];
             gui_fill_rect(c,x+12+xx*2,y+38+yy*2,2,2,p);}
-        const char* state=(battery.state&2)?"Charging":(battery.state&1)?"Discharging":"Not charging";
-        gui_draw_text(c,x+12,y+82,231,state);gui_draw_text(c,x+12,y+102,231,battery.ac_online==1?"AC power connected":"On battery / AC unknown");
+        const char* state=battery.state==BATTERY_UNKNOWN?"State unknown":(battery.state&2)?"Charging":(battery.state&1)?"Discharging":"Not charging";
+        gui_draw_text(c,x+12,y+82,231,state);gui_draw_text(c,x+12,y+102,231,battery.ac_online==1?"AC power connected":battery.ac_online==0?"On battery":"AC adapter state unknown");
         desk_copy(text,"Remaining: ",64);char value[16];number_text(value,battery.remaining);append(text,value,64);append(text,battery.power_unit?" mAh":" mWh",64);gui_draw_text(c,x+12,y+128,231,text);
         desk_copy(text,"Voltage: ",64);number_text(value,battery.voltage);append(text,value,64);append(text," mV",64);gui_draw_text(c,x+12,y+148,231,text);
         desk_copy(text,battery.model,34);gui_draw_text(c,x+12,y+174,245,text);

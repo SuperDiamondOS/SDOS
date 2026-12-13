@@ -1,0 +1,196 @@
+"""Compose opt-in source overlays without modifying the checkout's src tree."""
+import filecmp
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+FOLDERS = ('files', 'static_files', 'bootldr', 'kernel/arch_specific', 'runtime', 'build')
+DELETE_FILES = ('delete_list.txt', 'deletion_list.txt')
+
+
+def expansion_names(value):
+    names = []
+    for name in value.split(';'):
+        name = name.strip()
+        if not name:
+            continue
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+-]*', name) or name in ('.', '..'):
+            raise ValueError('Invalid expansion name: ' + name)
+        if name in names:
+            raise ValueError('Duplicate expansion: ' + name)
+        names.append(name)
+    return names
+
+
+def layers(root, names):
+    result = [root / 'src']
+    for name in names:
+        folder = root / 'src_expansions' / name
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError('Missing expansion directory (or symlink): ' + str(folder))
+        for child in folder.iterdir():
+            if child.name in DELETE_FILES or child.name.lower().startswith('readme'):
+                continue
+            if child.name == 'kernel':
+                if any(p.name != 'arch_specific' for p in child.iterdir()):
+                    raise ValueError('Expansions may override kernel/arch_specific, not kernel/core')
+            elif child.name not in FOLDERS:
+                raise ValueError('Unsupported expansion entry: ' + str(child))
+        result.append(folder)
+    return result
+
+
+def source_files(folder):
+    for base, directories, files in os.walk(folder, followlinks=False):
+        directories[:] = sorted(d for d in directories if d not in ('__pycache__', '.git'))
+        for name in directories + sorted(files):
+            path = Path(base) / name
+            if path.is_symlink():
+                raise ValueError('Source overlays do not accept symlinks: ' + str(path))
+            if path.is_file() and path.suffix != '.pyc':
+                yield path.relative_to(folder).as_posix(), path
+
+
+def compose(root, names):
+    root = Path(root).resolve()
+    selected = layers(root, names)
+    if not names:
+        return root
+    for name in ('build', 'dist', 'vendor'):
+        (root / name).mkdir(exist_ok=True)
+    key = hashlib.sha256(';'.join(names).encode()).hexdigest()[:20]
+    view = root / 'build/source_views' / key
+    if not view.resolve().is_relative_to(root / 'build'):
+        raise ValueError('Source-view cache escapes build directory')
+    view.mkdir(parents=True, exist_ok=True)
+    # Relative includes and existing build.conf paths continue to see a complete
+    # project. Only src is copied; large vendor caches and outputs stay shared.
+    for child in root.iterdir():
+        if child.name in ('src', 'src_expansions', '.git', '.codex'):
+            continue
+        link = view / child.name
+        if link.is_symlink():
+            if link.resolve() != child.resolve():
+                raise ValueError('Unexpected source-view link: ' + str(link))
+        elif link.exists():
+            raise ValueError('Unexpected source-view entry: ' + str(link))
+        else:
+            link.symlink_to(child, target_is_directory=child.is_dir())
+    tree = {}
+    for folder in selected:
+        tree.update(source_files(folder))
+    # Lists are additive, rather than overridden by the last expansion.
+    deletions = read_deletions(selected)
+    source = view / 'src'
+    source.mkdir(exist_ok=True)
+    for name, previous in list(source_files(source)):
+        if (name not in tree and name != 'delete_list.txt') or name == 'deletion_list.txt':
+            previous.unlink()
+    for directory in sorted((p for p in source.rglob('*') if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+        if not any(directory.iterdir()):
+            directory.rmdir()
+    for name, incoming in tree.items():
+        if name in DELETE_FILES:
+            continue
+        destination = source / name
+        if not destination.resolve().is_relative_to(source.resolve()):
+            raise ValueError('Overlay escapes source view: ' + name)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if not destination.is_file() or not filecmp.cmp(incoming, destination, shallow=False):
+            shutil.copy2(incoming, destination)
+    (source / 'delete_list.txt').write_text('\n'.join(deletions) + '\n', encoding='utf-8')
+    return view
+
+
+def deletion_path(value):
+    value = value.strip().replace('\\', '/')
+    if value.startswith('//'):
+        raise ValueError('Invalid deletion path: ' + value)
+    value = value.lstrip('/').rstrip('/')
+    parts = value.split('/')
+    if (not value or any(p in ('', '.', '..') or p.endswith((' ', '.')) for p in parts)
+            or any(ord(c) < 32 or c in ':*?"<>|' for c in value)):
+        raise ValueError('Invalid deletion path: ' + value)
+    return value
+
+
+def read_deletions(folders):
+    result = []
+    for folder in folders:
+        for name in DELETE_FILES:
+            path = folder / name
+            if not path.exists():
+                continue
+            for line in path.read_text(encoding='utf-8-sig').splitlines():
+                if line.strip() and not line.lstrip().startswith('#'):
+                    value = deletion_path(line)
+                    if value not in result:
+                        result.append(value)
+    return result
+
+
+def apply_deletions(filesystem, paths):
+    filesystem = Path(filesystem)
+    if filesystem.is_symlink():
+        raise ValueError('Filesystem deletion root cannot be a symlink')
+    filesystem = filesystem.resolve()
+    targets = []
+    # Validate the entire list before removing anything; reject symlink escapes.
+    for name in paths:
+        target = filesystem
+        for part in deletion_path(name).split('/'):
+            matches = [p for p in target.iterdir() if p.name.casefold() == part.casefold()] if target.is_dir() else []
+            if len(matches) > 1:
+                raise ValueError('Ambiguous case-insensitive deletion: ' + name)
+            target = matches[0] if matches else target / part
+        if not target.resolve().is_relative_to(filesystem) or target.resolve() == filesystem:
+            raise ValueError('Deletion escapes filesystem: ' + name)
+        if target.is_symlink() or any(p.is_symlink() for p in target.parents if p != filesystem and p.is_relative_to(filesystem)):
+            raise ValueError('Deletion traverses a symlink: ' + name)
+        targets.append(target)
+    for target in targets:
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.is_file():
+            target.unlink()
+        else:
+            continue
+        print('Removed from filesystem: ' + target.relative_to(filesystem).as_posix(), flush=True)
+
+
+def main():
+    root = Path(__file__).resolve().parents[2]
+    action, *args = sys.argv[1:]
+    if action not in ('build', 'package'):
+        raise ValueError('Expected build or package')
+    names = expansion_names(os.environ.get('EXPANSIONS', ''))
+    if action == 'package':
+        arch = os.environ.get('ARCH', 'i686')
+        suffix = Path(arch)
+        if arch == 'arm32':
+            suffix /= os.environ.get('BOARD', 'virt')
+        state = root / 'dist' / suffix / 'build-selection.json'
+        if state.is_file():
+            installed = json.loads(state.read_text())['expansions']
+            if 'EXPANSIONS' in os.environ and names != installed:
+                raise ValueError('EXPANSIONS differs from the staged build; rebuild before packaging')
+            names = expansion_names(';'.join(installed))
+    view = compose(root, names)
+    env = dict(os.environ, EXPANSIONS=';'.join(names), SDOS_PROJECT_ROOT=str(root),
+               SDOS_SOURCE_ROOT=str(view / 'src'), SDOS_SOURCE_VIEW_ACTIVE='1')
+    command = ([sys.executable, str(view / 'src/build/build.py')] if action == 'build'
+               else ['sh', str(root / 'package.sh')])
+    raise SystemExit(subprocess.call(command + args, cwd=view, env=env))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        print('Source selection failed: ' + str(error), file=sys.stderr)
+        sys.exit(1)

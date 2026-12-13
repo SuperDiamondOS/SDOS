@@ -52,6 +52,17 @@ static int browser_css_size_field(const struct BrowserDomNode* node,usize field_
     }return -1;
 }
 static const struct BrowserStyle* browser_css_field_geometry(const struct BrowserField* field,int cx,int cy,int* x,int* y,int* w,int* h) {
+    if(!js&&css_boxes){
+        /* Without a script host, author-skinned controls (background or
+           border) use their fixed-up CSS box; plain ones keep native chrome. */
+        int index=(int)(field-g_fields);
+        for(unsigned i=0;i<css_box_count;i++){const struct CssBox* box=&css_boxes[i];
+            if(box->inline_kind!=2||box->field!=index||box->w<=0||box->h<=0)continue;
+            if(!box->style.box_background&&!box->style.border_width)return 0;
+            *x=cx+box->x;*y=cy+box->y-(int)g_scroll*9;*w=box->w;*h=box->h;return &box->style;
+        }
+        return 0;
+    }
     if(!js||!field->js_id||field->js_id>js_count)return 0;
     for(unsigned i=0;i<css_box_count;i++)if(css_boxes[i].node->js_id==field->js_id){
         struct JsBox b=js_boxes[field->js_id];*w=b.w;*h=b.h;
@@ -174,6 +185,7 @@ static void css_measure_auto_heights(void) {
 /* Bounded overlay layout; normal-flow text still uses main.c's row renderer. */
 static void browser_css_finish_layout(void) {
     if(!css_scratch)return;
+    browser_css_inline_fixup();
     for(usize line=0;line<g_line_count;line++){css_line_y[line]=0;css_line_owner[line]=-1;}
     for(unsigned i=0;i<css_box_count;i++){
         struct CssBox* b=&css_boxes[i];unsigned id=b->node->js_id;int layer=id?js_boxes[id].layer:0;
@@ -258,6 +270,72 @@ static unsigned css_palette_rgba(u8 index) {
     static const unsigned ega[16]={0x000000,0x0000aa,0x00aa00,0x00aaaa,0xaa0000,0xaa00aa,0xaa5500,0xaaaaaa,0x555555,0x5555ff,0x55ff55,0x55ffff,0xff5555,0xff55ff,0xffff55,0xffffff};
     return 0xff000000U|ega[index];
 }
+/* Normal-flow side-by-side columns are laid out below their row and then
+   moved up into it; the JS geometry of the moved subtree follows. */
+static void css_flow_shift_js_walk(const struct BrowserDomNode* node,int dx,int dy,int depth) {
+    for(;node;node=browser_dom_render_next(node)){
+        unsigned id=node->js_id;
+        if(id&&id<=js_count&&!js_boxes[id].layer){js_boxes[id].x+=dx;js_boxes[id].y+=dy;}
+        if(depth<48)css_flow_shift_js_walk(browser_dom_render_first(node),dx,dy,depth+1);
+    }
+}
+/* JS overlays have their own flex/grid engine (browser_css_finish_layout). */
+static int browser_css_flow_overlay(void) {return js_layout_layer!=0;}
+static void browser_css_flow_shift_js(const struct BrowserDomNode* node,int dx,int dy) {
+    if(!node||!js_boxes||!js_count||(!dx&&!dy))return;
+    unsigned id=node->js_id;
+    if(id&&id<=js_count&&!js_boxes[id].layer){js_boxes[id].x+=dx;js_boxes[id].y+=dy;}
+    css_flow_shift_js_walk(browser_dom_render_first(node),dx,dy,1);
+}
+/* Runs once lines are final (alignment is only known then). Normal-flow
+   inline boxes hug their text run; wrapped runs fall back to coloured text
+   cells; skinned native fields take their field rectangle. Idempotent. */
+static void browser_css_inline_fixup(void) {
+    if(!css_boxes)return;
+    int view=css_view_width>0?css_view_width:(int)g_layout_columns*8;
+    for(unsigned i=0;i<css_box_count;i++){
+        struct CssBox* box=&css_boxes[i];if(!box->inline_kind)continue;
+        unsigned id=box->node->js_id;int scripted=js&&id&&id<=js_count;
+        if(box->node->realm||(scripted&&js_boxes[id].layer))continue;
+        const struct BrowserStyle* s=&box->style;
+        if(box->inline_kind==2){
+            if(scripted||box->field<0||(usize)box->field>=g_field_count)continue;
+            const struct BrowserField* f=&g_fields[box->field];if(f->line<0||f->hidden)continue;
+            int w=(int)f->width*8,h=f->multiline?(int)f->height*9+6:gui_max_int(15,8+s->padding_top+s->padding_bottom+2*s->border_width);
+            h=gui_min_int(h,f->multiline?h:24);
+            box->x=browser_line_x(0,view,(usize)f->line)+(int)f->start*8;
+            box->y=f->multiline?f->line*9-2:f->line*9+4-h/2;box->w=w;box->h=h;
+            continue;
+        }
+        int sl=box->inline_line,sc=box->inline_col,el=box->inline_end_line,ec=box->inline_end_col;
+        if(sl<0||el<sl||el>=(int)g_line_count)continue;
+        if(sc>=(int)g_lines[sl].length&&sl<el){sl++;sc=0;}
+        if(el>sl&&ec==0){el--;ec=(int)g_lines[el].length;}
+        if(sl==el){
+            int scale=gui_max_int(1,g_lines[sl].font_scale);
+            int pt=gui_min_int(4,s->padding_top)+s->border_width,pb=gui_min_int(4,s->padding_bottom)+s->border_width;
+            box->x=browser_line_x(0,view,(usize)sl)+sc*8*scale;box->w=gui_max_int(0,(ec-sc)*8*scale);
+            box->y=sl*9-pt;box->h=box->w?8*scale+1+pt+pb:0;
+        }else{
+            /* Wrapped inline background: paint the cells, not a row-wide box. */
+            struct CssBackground bg;css_parse_background(&bg,s->box_background);
+            unsigned color=bg.count?bg.layers[0].stops[0].color:bg.color;
+            if(color>>24){
+                if((color>>24)<255)color=css_blend(css_palette_rgba(g_page_background),color);
+                u8 cell=css_palette_nearest((int)(color>>16)&255,(int)(color>>8)&255,(int)color&255);
+                for(int line=sl;line<=el;line++){struct BrowserLine* l=&g_lines[line];
+                    int from=line==sl?sc:0,to=line==el?ec:(int)l->length;
+                    for(int col=gui_max_int(0,from);col<to&&col<(int)l->length;col++){l->background[col]=cell;l->transparent[col]=0;}
+                }
+            }
+            box->w=box->h=0;
+        }
+        if(scripted){struct JsBox* b=&js_boxes[id];
+            if(box->w>0){b->x=box->x;b->y=box->y;b->w=box->w;b->h=box->h;}
+            else {box->style.box_background=0;box->style.border_width=0;}
+        }
+    }
+}
 static void css_damage_bounds(struct GuiCanvas* canvas,int x,int y,int* x0,int* y0,int* x1,int* y1) {
     *x0+=x;*y0+=y;*x1+=x;*y1+=y;
     gui_clip_bounds_view(canvas,x0,y0,x1,y1);
@@ -312,7 +390,7 @@ static void css_draw_shadow(struct GuiCanvas* canvas,const struct CssBox* box,st
     int blur=css_number(&p)/1000;if(ci_starts(p,"px"))p+=2;
     int valid;unsigned rgba=css_rgba(&p,&valid);if(!valid||blur)return;
     dx=gui_max_int(-2048,gui_min_int(2048,dx));dy=gui_max_int(-2048,gui_min_int(2048,dy));
-    int radius=css_radius(&box->style,r.w,r.h);u8 color=rgb_palette((rgba>>16)&255,(rgba>>8)&255,rgba&255);
+    int radius=css_radius(&box->style,r.w,r.h);u8 color=css_palette_nearest((rgba>>16)&255,(rgba>>8)&255,rgba&255);
     int x0=gui_max_int(0,r.x+dx),y0=gui_max_int(0,r.y+dy),x1=gui_min_int(w,r.x+dx+r.w),y1=gui_min_int(h,r.y+dy+r.h);
     css_damage_bounds(canvas,x,y,&x0,&y0,&x1,&y1);
     struct CssPaintClip clip;css_clip_bounds(box->parent,&x0,&y0,&x1,&y1,h,&clip);
@@ -336,7 +414,7 @@ static void browser_css_paint_layer(struct GuiCanvas* canvas,int x,int y,int w,i
         int simple=box->style.box_background&&!ci_find(box->style.box_background->text,"gradient(")&&!box->style.border_width&&!css_radius(&box->style,r.w,r.h);
         if(simple){
             const char* p=box->style.box_background->text;int valid;unsigned rgba=css_rgba(&p,&valid);if(!valid)continue;
-            u8 color=rgb_palette((rgba>>16)&255,(rgba>>8)&255,rgba&255);
+            u8 color=css_palette_nearest((rgba>>16)&255,(rgba>>8)&255,rgba&255);
             if((rgba>>24)==255&&!rounded_clip){gui_fill_rect(canvas,x+x0,y+y0,x1-x0,y1-y0,color);continue;}
             for(int py=y0;py<y1;py++)for(int px=x0;px<x1;px++)if(css_clip_cached(&clip,px,py))css_put_pixel(canvas,x+px,y+py,color,rgba>>24);
             continue;

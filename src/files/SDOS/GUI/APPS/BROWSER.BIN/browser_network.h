@@ -67,7 +67,12 @@ static int js_network_start_hop(struct JsPendingRequest* p) {
     /* Old clients, local files, and TLS retain the checked synchronous path.
        Never silently send an HTTPS request over an unencrypted socket. */
     if(!js_async_open||!ci_starts(p->url,"http://")){p->stage=3;return 0;}
-    browser_request_headers(p->url,!p->request.omit_credentials,p->headers,4096);
+    {
+        struct JsFrame* frame=js_frame_by_realm(p->request.realm);
+        browser_request_headers_for(p->url,frame?frame->url:g_url,
+            p->request.image?BROWSER_DEST_IMAGE:BROWSER_DEST_EMPTY,0,p->request.headers,
+            !p->request.omit_credentials,p->headers,sizeof(p->headers)-BROWSER_SCRIPT_HEADERS_MAX);
+    }
     str_append(p->headers,sizeof(p->headers),p->request.headers);
     p->log=browser_net_begin(p->url);
     p->receive=(struct JsReceive){{js_kernel,0,0,0,BROWSER_SCRIPT_RESOURCE_LIMIT},p->log,0};
@@ -138,6 +143,7 @@ static void browser_js_network(void) {
     }
     if(fallback>=0&&!live) {
         struct JsPendingRequest* p=&js_pending[fallback];p->stage=4;
+        js_fetch_destination=p->request.image?BROWSER_DEST_IMAGE:BROWSER_DEST_EMPTY;
         p->error=js_request_method_policy_in(p->request.realm,p->url,p->request.headers,p->request.method,p->request.body,p->request.body_size,
                                    p->request.redirect_error,p->request.omit_credentials,&p->response,1,0);
         p->response.redirects+=(usize)p->hops;
@@ -165,6 +171,7 @@ static void browser_js_network(void) {
        the synchronous path), without recursive event-loop entry. */
     if(fallback>=0&&!live) {
         struct JsPendingRequest* p=&js_pending[fallback];p->stage=4;js_busy=1;
+        js_fetch_destination=p->request.image?BROWSER_DEST_IMAGE:BROWSER_DEST_EMPTY;
         p->error=js_request_method_policy_in(p->request.realm,p->url,p->request.headers,p->request.method,p->request.body,p->request.body_size,
                                    p->request.redirect_error,p->request.omit_credentials,&p->response,1,0);
         js_request_finish(&p->request,&p->response,p->error);p->stage=0;js_busy=0;
