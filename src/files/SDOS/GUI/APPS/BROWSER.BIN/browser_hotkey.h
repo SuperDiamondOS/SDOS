@@ -9,7 +9,8 @@
    the panel and release the page's held keys when opening (js_release_keys).
    Reset on window focus loss, capture loss and navigation, not each poll.
 
-   Ctrl+F12: a fresh F12 down while either/both Ctrl keys are held.
+   Ctrl+F12 or Ctrl+Shift+I: a fresh F12/I down while either/both Ctrl keys
+   (and, for I, Shift) are held.
    Alternative: hold Ctrl, then overlap F and top-row 1 and 2 in any order, OR
    type F -> 1 -> 2 (releasing letters/digits between steps is allowed) within
    strictly less than 2000 ms from F. Ctrl must remain held throughout. Shift
@@ -40,8 +41,13 @@ static inline unsigned browser_hotkey_event(struct BrowserHotkey* s,
                                            unsigned now_ms) {
     if (!s || !e || (e->type != SD_KEY_DOWN && e->type != SD_KEY_UP)) return 0;
     unsigned bit = e->scancode == 9 ? 1U : e->scancode == 30 ? 2U :
-                   e->scancode == 31 ? 4U : e->scancode == 69 ? 8U : 0;
+                   e->scancode == 31 ? 4U : e->scancode == 69 ? 8U :
+                   e->scancode == 12 ? 16U : 0;
     int ctrl = (e->modifiers & 192U) && !(e->modifiers & (768U | 3072U));
+    /* Ctrl+Shift+I (HID 'I' = 12) also toggles. Plain Ctrl+I stays the page's;
+       a fresh I down without Shift is not a shortcut key at all. */
+    if (bit == 16U && e->type == SD_KEY_DOWN && !(e->modifiers & 3U) && !(s->owned & 16U))
+        return 0;
     int modifier = e->scancode >= 224 && e->scancode <= 231;
     unsigned result = bit && (s->owned & bit) ? BROWSER_HOTKEY_CONSUMED : 0;
     int fresh = e->type == SD_KEY_DOWN && !e->repeat && !(s->held & bit);
@@ -66,7 +72,7 @@ static inline unsigned browser_hotkey_event(struct BrowserHotkey* s,
     result = BROWSER_HOTKEY_CONSUMED;
     if (!fresh || s->latched) return result;
     s->chord |= bit & 7U;
-    int toggle = bit == 8U || (s->chord & 7U) == 7U;
+    int toggle = bit == 8U || bit == 16U || (s->chord & 7U) == 7U;
     if (bit == 1U) { s->stage = 1; s->started = now_ms; }
     else if (bit == 2U) s->stage = s->stage == 1 ? 2U : 0U;
     else if (bit == 4U) { if (s->stage == 2) toggle = 1; s->stage = 0; }

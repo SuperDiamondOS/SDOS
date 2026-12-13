@@ -17,16 +17,19 @@
    diagnostic text, NEVER request/response headers or credentials. URL userinfo
    is removed; user-requested query tokens remain visible. No disk writes.
 */
-#define BD_LOG_COUNT 64
-#define BD_NET_COUNT 64
+/* ~2 MiB of heap while the browser runs: 1000 console entries keep the whole
+   of a busy page load (and browser-internal messages) instead of the last 64. */
+#define BD_LOG_COUNT 1000
+#define BD_NET_COUNT 256
 #define BD_TEXT_CAP 512
-#define BD_LOG_TEXT_CAP 4096
+#define BD_LOG_TEXT_CAP 2048
 #define BD_URL_CAP 512
 #define BD_HISTORY_COUNT 16
 #define BD_LINE_H 10
 #define BD_BODY_Y 20
 
-struct BdLog { char level[16], text[BD_LOG_TEXT_CAP]; };
+/* rows caches the wrapped height at rows_cols columns (0 = not measured). */
+struct BdLog { char level[16], text[BD_LOG_TEXT_CAP]; int rows, rows_cols; };
 struct BdRequest {
     u32 id, started, elapsed;
     usize bytes;
@@ -201,27 +204,42 @@ static void bd_log_text(struct BdLog* log, char* out, int cap) {
     bd_copy(out, "[", cap); bd_append(out, cap, log->level);
     bd_append(out, cap, "] "); bd_append(out, cap, log->text);
 }
-static int bd_log_total(void) {
-    char* text = bd_state->log_scratch;
-    int total = 0;
-    for (int i = 0; i < bd_state->log_count; i++) {
-        bd_log_text(bd_log_at(i), text, BD_LOG_TEXT_CAP + 20);
-        total += bd_wrap(0, text, 0, bd_state->cols, 0, 0, 0);
+static int bd_log_rows(struct BdLog* log) {
+    if (!log->rows || log->rows_cols != bd_state->cols) {
+        char* text = bd_state->log_scratch;
+        bd_log_text(log, text, BD_LOG_TEXT_CAP + 20);
+        log->rows = bd_wrap(0, text, 0, bd_state->cols, 0, 0, 0);
+        log->rows_cols = bd_state->cols;
     }
+    return log->rows;
+}
+static int bd_log_total(void) {
+    int total = 0;
+    for (int i = 0; i < bd_state->log_count; i++) total += bd_log_rows(bd_log_at(i));
     return total;
 }
+#if defined(SDOS_DEVTOOLS_E9) && (defined(__i386__) || defined(__x86_64__))
+/* Test builds only (SDOS_BROWSER_DEBUG=1): mirror the console to the emulator
+   debug port, read with QEMU -debugcon file:out.txt. Never on in releases:
+   port 0xE9 is not guaranteed unused on real hardware. */
+static void bd_e9(const char* text) {
+    while (text && *text) __asm__ volatile("outb %0, $0xe9" :: "a"(*text++));
+}
+#else
+static void bd_e9(const char* text) { (void)text; }
+#endif
 static void bd_log(const char* level, const char* text) {
     struct BdState* s = bd_state;
+    bd_e9("["); bd_e9(level ? level : "log"); bd_e9("] "); bd_e9(text); bd_e9("\n");
     if (!s) return;
     if (s->log_count == BD_LOG_COUNT) s->log_head = (s->log_head + 1) % BD_LOG_COUNT;
     else s->log_count++;
     struct BdLog* log = bd_log_at(s->log_count - 1);
     bd_copy(log->level, level ? level : "log", sizeof(log->level));
     bd_copy(log->text, text, sizeof(log->text));
+    log->rows = log->rows_cols = 0;
     if (s->log_scroll) {
-        char* line = s->log_scratch;
-        bd_log_text(log, line, BD_LOG_TEXT_CAP + 20);
-        s->log_scroll += bd_wrap(0, line, 0, s->cols, 0, 0, 0);
+        s->log_scroll += bd_log_rows(log);
         s->log_scroll = bd_min(s->log_scroll, bd_max(0, bd_log_total() - s->rows));
     }
 }
@@ -383,6 +401,11 @@ static int bd_key(const struct KeyboardEvent* event) {
     if (!event || event->type != SD_KEY_DOWN) return 1;
     /* Shortcut modifiers must not leak control text into the editor. */
     if (event->scancode == 41) return bd_char(27);
+    /* Ctrl+L clears the console (HID 'L' = 15). */
+    if ((event->modifiers & 192U) && !(event->modifiers & (768U | 3072U)) && event->scancode == 15) {
+        bd_state->log_head = bd_state->log_count = bd_state->log_scroll = 0;
+        return 1;
+    }
     if (event->modifiers & (192U | 768U | 3072U)) return 1;
     switch (event->scancode) {
         case 40: case 88: return bd_char('\n');
@@ -441,12 +464,14 @@ static void bd_draw(struct GuiCanvas* c, int x, int y, int w, int h) {
         int first = bd_max(0, total - s->rows - s->log_scroll);
         for (int i = 0; i < s->log_count; i++) {
             struct BdLog* log = bd_log_at(i);
-            bd_log_text(log, text, BD_LOG_TEXT_CAP + 20);
-            int n = bd_wrap(0, text, 0, s->cols, 0, 0, 0);
-            if (row + n > first && row < first + s->rows)
+            int n = bd_log_rows(log);
+            if (row + n > first && row < first + s->rows) {
+                bd_log_text(log, text, BD_LOG_TEXT_CAP + 20);
                 bd_wrap(c, text, BD_BODY_Y + bd_max(0, row - first) * BD_LINE_H,
                         s->cols, bd_max(0, first - row), s->rows - bd_max(0, row - first),
-                        log->level[0] == 'e' ? 203 : log->level[0] == 'w' ? 220 : 252);
+                        log->level[0] == 'e' ? 203 : log->level[0] == 'w' ? 220 :
+                        log->level[0] == 'b' ? 117 : 252);
+            }
             row += n;
         }
         bd_arrows(c, BD_BODY_Y, s->rows);
@@ -480,7 +505,7 @@ static void bd_draw(struct GuiCanvas* c, int x, int y, int w, int h) {
             bd_wrap(c, details, s->detail_y, s->cols, s->detail_scroll, s->detail_rows, 252);
         } else if (s->detail_rows) bd_text(c, 4, s->detail_y, w - 20, 250, "No requests recorded.");
         bd_arrows(c, s->detail_y, s->detail_rows);
-        bd_text(c, 4, h - 11, w - 8, 245, "Up/Down: select  Left/Right: details");
+        bd_text(c, 4, h - 11, w - 8, 245, "Up/Down: select  Left/Right: details  Tab: console");
     }
 }
 static int bd_pointer(int x, int y, unsigned buttons, unsigned previous) {

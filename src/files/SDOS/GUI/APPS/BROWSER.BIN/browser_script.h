@@ -9,6 +9,7 @@
 #include "browser_hotkey.h"
 #include "browser_module.h"
 static void browser_debug_log(int,const char*);
+static void browser_status_mirror_skip(void);
 static unsigned browser_net_begin(const char*);
 static void browser_net_update(unsigned,usize);
 static void browser_net_end(unsigned,int,int,usize);
@@ -259,6 +260,7 @@ static int js_host_impl(void* opaque,const char* op,const char* text,const doubl
     struct JsFrame* owner=opaque;int realm=owner?owner->realm:0;
     if(owner&&owner->id&&(owner->disabled||!js_frame_attached(owner)))return -1;
     if(ci_equal(op,"crypto-random"))return browser_random_reply(n,count,out);
+    if(ci_equal(op,"media-matches")){out->kind=1;out->number=css_media_matches(text,text+str_len(text));return 0;}
     if(ci_starts(op,"worker-"))return js_workers_host(owner,op,text,n,count,bytes,size,out);
     if(ci_equal(op,"storage-load")||ci_equal(op,"storage-save")){
         char origin[512];int valid=owner&&!owner->opaque&&resource_http_origin(owner->origin,origin);
@@ -297,7 +299,7 @@ static int js_host_impl(void* opaque,const char* op,const char* text,const doubl
     if(ci_equal(op,"dom-focus")){browser_form_focus(id);if(js_frame_state&&owner)js_frame_state->focus=owner->id;return 0;}
     if(ci_equal(op,"pump")){js_network_poll_io();browser_cursor_service();return 0;}
     if(ci_equal(op,"image-prepare")){int base=100000+(owner?(int)owner->id:0)*100000;return count&&n[0]>=base&&n[0]<base+100000?js_lazy_prepare((int)n[0]):-1;}
-    if(ci_equal(op,"log")){set_status(text);browser_debug_log(count?(int)n[0]:0,text);return 0;}
+    if(ci_equal(op,"log")){set_status(text);browser_status_mirror_skip();browser_debug_log(count?(int)n[0]:0,text);return 0;}
     if(ci_equal(op,"invalidate")){if(browser_canvas_visible())js_paint_pending|=JS_PAINT_FULL;return 0;}
     if(ci_equal(op,"fetch")||ci_equal(op,"image")) {
         int image=ci_equal(op,"image"),method=0,redirect_error=0,omit_credentials=0;
@@ -695,7 +697,26 @@ static void browser_js_draw_overlays(struct GuiCanvas* canvas,int x,int y,int w,
     }
     g_scroll=scroll;g_paint_start=0;g_paint_end=(int)g_normal_lines;
 }
+/* Mirror the status bar into the DevTools console as "browser" entries, so
+   browser-internal messages (load/TLS/HTTP/media errors) are kept in order with
+   page logs. Progress updates that only change numbers log once per run. */
+static char js_status_skeleton[96];
+static unsigned browser_status_skeleton(char skeleton[96]) {
+    unsigned n=0;
+    for(const char* p=g_status;*p&&n+1<96;p++)if(*p<'0'||*p>'9')skeleton[n++]=*p;
+    skeleton[n]=0;return n;
+}
+/* Page console output already reaches DevTools as a page log entry. */
+static void browser_status_mirror_skip(void) {browser_status_skeleton(js_status_skeleton);}
+static void browser_status_mirror(void) {
+    char skeleton[96];unsigned n=browser_status_skeleton(skeleton);
+    unsigned same=0;while(skeleton[same]&&skeleton[same]==js_status_skeleton[same])same++;
+    if(!n||skeleton[same]==js_status_skeleton[same])return;
+    str_copy(js_status_skeleton,skeleton,sizeof(js_status_skeleton));
+    bd_log(g_status_color==196?"error":"browser",g_status);
+}
 static void browser_js_tick(void) {
+    browser_status_mirror();
     u32 now=js_kernel&&js_kernel->uptime_ms?js_kernel->uptime_ms():js_last_frame+16;
     if(browser_css_tick(now))js_paint_pending|=JS_PAINT_CSS;
     if(!js)return;

@@ -2384,159 +2384,36 @@ static void load_document_styles(const struct BrowserDomNode* node,
     }
 }
 
-static int svg_integer(const char* text, int fallback) {
-    int sign = 1;
-    int value = 0;
-    int found = 0;
-    while (text && html_space(*text)) text++;
-    if (text && *text == '-') {
-        sign = -1;
-        text++;
-    }
-    while (text && *text >= '0' && *text <= '9') {
-        value = value * 10 + (*text++ - '0');
-        found = 1;
-        if (value > 100000) break;
-    }
-    return found ? value * sign : fallback;
-}
+#include "browser_svg.h"
 
-static int svg_attr_integer(const struct BrowserDomNode* node,
-                            const char* name, int fallback) {
-    const char* text = browser_dom_attr(node, name);
-    return svg_integer(text, fallback);
-}
-
-static void svg_pixel(struct BrowserBitmap* bitmap, int x, int y, u8 color) {
-    usize index;
-    if (x < 0 || y < 0 || (u32)x >= bitmap->width || (u32)y >= bitmap->height) return;
-    index = (usize)y * bitmap->width + (usize)x;
-    bitmap->pixels[index] = color;
-    bitmap->alpha[index] = 255U;
-}
-
-static int svg_map(int value, int origin, int span, int output_span) {
-    if (span <= 0) return 0;
-    return ((value - origin) * output_span) / span;
-}
-
-static int render_svg_nodes(const struct BrowserDomNode* node,
-                            struct BrowserBitmap* bitmap,
-                            int view_x, int view_y, int view_w, int view_h,
-                            u8 inherited_fill) {
-    const struct BrowserDomNode* child;
-    const char* fill_text;
-    const char* stroke_text;
-    u8 fill = inherited_fill;
-    int rendered = 0;
-    fill_text = browser_dom_attr(node, "fill");
-    if (fill_text && !ci_equal(fill_text, "none")) fill = css_color(fill_text, fill);
-    if (browser_dom_is(node, "rect") && (!fill_text || !ci_equal(fill_text, "none"))) {
-        int x = svg_map(svg_attr_integer(node, "x", 0), view_x, view_w, (int)bitmap->width);
-        int y = svg_map(svg_attr_integer(node, "y", 0), view_y, view_h, (int)bitmap->height);
-        int w = svg_map(svg_attr_integer(node, "width", view_w), 0, view_w, (int)bitmap->width);
-        int h = svg_map(svg_attr_integer(node, "height", view_h), 0, view_h, (int)bitmap->height);
-        int py;
-        for (py = 0; py < h; py++) {
-            int px;
-            for (px = 0; px < w; px++) svg_pixel(bitmap, x + px, y + py, fill);
-        }
-        rendered = 1;
-    } else if (browser_dom_is(node, "circle") && (!fill_text || !ci_equal(fill_text, "none"))) {
-        int cx = svg_map(svg_attr_integer(node, "cx", 0), view_x, view_w, (int)bitmap->width);
-        int cy = svg_map(svg_attr_integer(node, "cy", 0), view_y, view_h, (int)bitmap->height);
-        int rx = svg_map(svg_attr_integer(node, "r", 1), 0, view_w, (int)bitmap->width);
-        int ry = svg_map(svg_attr_integer(node, "r", 1), 0, view_h, (int)bitmap->height);
-        int py;
-        if (rx < 1) rx = 1;
-        if (ry < 1) ry = 1;
-        for (py = -ry; py <= ry; py++) {
-            int px;
-            for (px = -rx; px <= rx; px++) {
-                if ((px * px * 100) / (rx * rx) +
-                    (py * py * 100) / (ry * ry) <= 100) {
-                    svg_pixel(bitmap, cx + px, cy + py, fill);
-                }
-            }
-        }
-        rendered = 1;
-    } else if (browser_dom_is(node, "line")) {
-        int x0 = svg_map(svg_attr_integer(node, "x1", 0), view_x, view_w, (int)bitmap->width);
-        int y0 = svg_map(svg_attr_integer(node, "y1", 0), view_y, view_h, (int)bitmap->height);
-        int x1 = svg_map(svg_attr_integer(node, "x2", view_w), view_x, view_w, (int)bitmap->width);
-        int y1 = svg_map(svg_attr_integer(node, "y2", view_h), view_y, view_h, (int)bitmap->height);
-        int dx = x1 > x0 ? x1 - x0 : x0 - x1;
-        int sx = x0 < x1 ? 1 : -1;
-        int dy_abs = y1 > y0 ? y1 - y0 : y0 - y1;
-        int dy = -dy_abs;
-        int sy = y0 < y1 ? 1 : -1;
-        int error = dx + dy;
-        u8 stroke = fill;
-        stroke_text = browser_dom_attr(node, "stroke");
-        if (stroke_text && !ci_equal(stroke_text, "none")) {
-            stroke = css_color(stroke_text, stroke);
-        }
-        for (;;) {
-            int twice;
-            svg_pixel(bitmap, x0, y0, stroke);
-            if (x0 == x1 && y0 == y1) break;
-            twice = error * 2;
-            if (twice >= dy) { error += dy; x0 += sx; }
-            if (twice <= dx) { error += dx; y0 += sy; }
-        }
-        rendered = 1;
-    }
-    child = node->first_child;
-    while (child) {
-        if (child->type == BROWSER_DOM_ELEMENT) {
-            if (render_svg_nodes(child, bitmap, view_x, view_y,
-                                 view_w, view_h, fill)) rendered = 1;
-        }
-        child = child->next_sibling;
-    }
-    return rendered;
-}
-
+/* Size: CSS width/height, else width/height attributes (px or % of the line),
+   else the viewBox aspect at 150px tall (300x150 without a viewBox). */
 static int render_dom_svg(const struct BrowserDomNode* node,
                           const struct BrowserStyle* style) {
     struct BrowserBitmap bitmap;
     struct BrowserImage* image;
     const struct KernelApi* api = g_document.api;
-    const char* view_box = browser_dom_attr(node, "viewbox");
-    int view_x = 0;
-    int view_y = 0;
-    int view_w;
-    int view_h;
-    int width = svg_attr_integer(node, "width", 160);
-    int height = svg_attr_integer(node, "height", 90);
+    float view_x = 0, view_y = 0, view_w = 0, view_h = 0;
+    int has_view = svg_view_box(node, &view_x, &view_y, &view_w, &view_h);
+    float line = (float)((int)g_layout_columns * 8 - g_layout_indent_px);
+    int width = (int)svg_attr_length(node, "width", -1, line);
+    int height = (int)svg_attr_length(node, "height", -1, 150);
     usize pixels;
     usize i;
     usize rows;
     if (!api || !api->mem_alloc || !api->mem_free || g_image_count >= BROWSER_IMAGE_COUNT) return 0;
-    if (width < 1) width = 160;
-    if (height < 1) height = 90;
-    view_w = width;
-    view_h = height;
     if(style->has_width)width=gui_max_int(0,style->width-(style->border_box?2*style->border_width+style->padding_left+style->padding_right:0));
     if(style->has_height)height=gui_max_int(0,style->height-(style->border_box?2*style->border_width+style->padding_top+style->padding_bottom:0));
-    if(width<1||height<1)return 0;
-    int display_width=width,display_height=height;
-    if (width > 360) { height = gui_max_int(1,(height * 360) / width); width = 360; }
-    if (height > 180) { width = gui_max_int(1,(width * 180) / height); height = 180; }
-    if (view_box) {
-        const char* p = view_box;
-        view_x = svg_integer(p, 0);
-        while (*p && !html_space(*p) && *p != ',') p++;
-        while (*p && (html_space(*p) || *p == ',')) p++;
-        view_y = svg_integer(p, 0);
-        while (*p && !html_space(*p) && *p != ',') p++;
-        while (*p && (html_space(*p) || *p == ',')) p++;
-        view_w = svg_integer(p, width);
-        while (*p && !html_space(*p) && *p != ',') p++;
-        while (*p && (html_space(*p) || *p == ',')) p++;
-        view_h = svg_integer(p, height);
-    }
-    if (view_w <= 0 || view_h <= 0) return 0;
+    if (width < 0 && height < 0) {
+        height = 150;
+        width = has_view ? (int)(150.0f * view_w / view_h) : 300;
+    } else if (width < 0) width = has_view ? (int)((float)height * view_w / view_h) : 300;
+    else if (height < 0) height = has_view ? (int)((float)width * view_h / view_w) : 150;
+    if (width < 1 || height < 1) return 0;
+    if (!has_view) { view_w = (float)width; view_h = (float)height; }
+    int display_width = width, display_height = height;
+    if (width > 360) { height = gui_max_int(1, (height * 360) / width); width = 360; }
+    if (height > 180) { width = gui_max_int(1, (width * 180) / height); height = 180; }
     pixels = (usize)width * (usize)height;
     bitmap.width = (u32)width;
     bitmap.height = (u32)height;
@@ -2550,10 +2427,12 @@ static int render_dom_svg(const struct BrowserDomNode* node,
         bitmap.pixels[i] = 0U;
         bitmap.alpha[i] = 0U;
     }
-    if (!render_svg_nodes(node, &bitmap, view_x, view_y, view_w, view_h, 0U)) {
-        browser_bitmap_destroy(api, &bitmap);
-        return 0;
-    }
+    /* use/url(#id) resolve within the whole tree, across shadow roots. */
+    const struct BrowserDomNode* top = node;
+    while (top->parent || top->tree_host) top = top->parent ? top->parent : top->tree_host;
+    /* Nothing drawn (e.g. a spinner whose strokes CSS animation reveals)
+       still occupies its box, as in other browsers. */
+    (void)svg_rasterize(api, node, top, &bitmap, style, 1, view_x, view_y, view_w, view_h);
     if (current_line()->length > 0U) new_line();
     image = &g_images[g_image_count++];
     image_slot_reset(image);
@@ -2588,42 +2467,27 @@ static const struct BrowserDomNode* find_svg_root(
     return 0;
 }
 
+/* <img src=*.svg>: no page CSS applies; attributes and style attributes do. */
 static int decode_external_svg(const struct KernelApi* api,
                                struct BrowserImage* image,
                                const char* data, usize size) {
     struct BrowserDomDocument document;
     const struct BrowserDomNode* root;
-    const char* view_box;
-    int view_x = 0;
-    int view_y = 0;
-    int view_w;
-    int view_h;
+    float view_x = 0, view_y = 0, view_w, view_h;
     usize pixels;
     usize i;
     if (!api || !image || !data || size == 0U ||
         browser_dom_parse(&document, api, data, size) < 0) return -1;
     root = find_svg_root(document.root);
-    if (!root) {
+    if (!root || image->box_width <= 0 || image->box_height <= 0) {
         browser_dom_destroy(&document);
         return -1;
     }
     image->bitmap.width = (u32)image->box_width;
     image->bitmap.height = (u32)image->box_height;
-    view_w = svg_attr_integer(root, "width", image->box_width);
-    view_h = svg_attr_integer(root, "height", image->box_height);
-    view_box = browser_dom_attr(root, "viewbox");
-    if (view_box) {
-        const char* p = view_box;
-        view_x = svg_integer(p, 0);
-        while (*p && !html_space(*p) && *p != ',') p++;
-        while (*p && (html_space(*p) || *p == ',')) p++;
-        view_y = svg_integer(p, 0);
-        while (*p && !html_space(*p) && *p != ',') p++;
-        while (*p && (html_space(*p) || *p == ',')) p++;
-        view_w = svg_integer(p, view_w);
-        while (*p && !html_space(*p) && *p != ',') p++;
-        while (*p && (html_space(*p) || *p == ',')) p++;
-        view_h = svg_integer(p, view_h);
+    if (!svg_view_box(root, &view_x, &view_y, &view_w, &view_h)) {
+        view_w = svg_attr_length(root, "width", (float)image->box_width, (float)image->box_width);
+        view_h = svg_attr_length(root, "height", (float)image->box_height, (float)image->box_height);
     }
     if (view_w <= 0 || view_h <= 0) {
         browser_dom_destroy(&document);
@@ -2641,8 +2505,7 @@ static int decode_external_svg(const struct KernelApi* api,
         image->bitmap.pixels[i] = 0U;
         image->bitmap.alpha[i] = 0U;
     }
-    if (!render_svg_nodes(root, &image->bitmap, view_x, view_y,
-                          view_w, view_h, 0U)) {
+    if (!svg_rasterize(api, root, document.root, &image->bitmap, 0, 0, view_x, view_y, view_w, view_h)) {
         browser_bitmap_destroy(api, &image->bitmap);
         browser_dom_destroy(&document);
         return -1;
