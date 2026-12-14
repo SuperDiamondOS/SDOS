@@ -22,6 +22,12 @@
 #define SVG_CROSS_LIMIT 1024U
 #define SVG_DEPTH_LIMIT 24
 
+#ifdef SDOS_WEB_DIAGNOSTICS
+static unsigned svg_diag_calls;
+static unsigned long svg_diag_pixels;
+static struct { const struct BrowserDomNode* node; int w, h, css_w, css_h; } svg_diag_sizes[32];
+static unsigned svg_diag_size_count;
+#endif
 struct SvgMatrix { float a, b, c, d, e, f; };
 struct SvgEdge { float x0, y0, x1, y1; int dir; };
 struct SvgPaint {
@@ -705,6 +711,9 @@ static int svg_rasterize(const struct KernelApi* api, const struct BrowserDomNod
                          const struct BrowserStyle* style, int use_css, float view_x, float view_y,
                          float view_w, float view_h) {
     if (!api || !root || !bitmap || !bitmap->width || !bitmap->height || view_w <= 0 || view_h <= 0) return 0;
+#ifdef SDOS_WEB_DIAGNOSTICS
+    svg_diag_calls++; svg_diag_pixels += (unsigned long)bitmap->width * bitmap->height;
+#endif
     struct SvgRaster r = {0};
     r.bitmap = bitmap; r.api = api; r.root = document_root ? document_root : root; r.use_css = use_css;
     r.edges = api->mem_alloc(sizeof(*r.edges) * SVG_EDGE_LIMIT);

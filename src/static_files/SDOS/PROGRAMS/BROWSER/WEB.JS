@@ -278,6 +278,10 @@ class Element extends Node {
 }
 function renderedInnerText(element){
   if(!(element instanceof Element))throw new TypeError('Illegal Element receiver');
+  /* Spec: an element that is not being rendered returns its text content.
+     <head>, <style>, <script>, ... are display:none in every UA stylesheet;
+     widgets copy CSS with styleEl.innerText = headStyle.innerText. */
+  for(let node=element;node&&node.nodeType===1;node=node.parentNode)if(/^(head|style|script|template|noscript|title|meta|link|base|datalist|param|source|track)$/.test(node.localName))return element.textContent;
   if(!element.isConnected||getComputedStyle(element).display==='none')return element.textContent;
   let output='',breaks=0,visited=0;
   const append=text=>{if(!text)return;if(breaks&&output)output=output.replace(/ +$/,'')+'\n'.repeat(breaks);breaks=0;if(!output||output.endsWith('\n')||output.endsWith(' '))text=text.replace(/^ +/,'');output+=text;};
@@ -339,6 +343,15 @@ class HTMLScriptElement extends Element {
   get text(){return this.textContent;}set text(value){this.textContent=value;}
 }
 class HTMLCanvasElement extends Element {}
+/* <style>.sheet is how CSS-in-JS code and widgets (Cloudflare Turnstile)
+   insert rules: style.sheet.insertRule(...). nodeSheet is defined with the
+   CSSOM below; it is only reached after WEB.JS has finished loading. */
+class HTMLStyleElement extends Element {
+  get sheet(){return this.isConnected?nodeSheet(this):null;}
+  get media(){return this.getAttribute('media')||'';}set media(value){this.setAttribute('media',value);}
+  get type(){return this.getAttribute('type')||'';}set type(value){this.setAttribute('type',value);}
+  get disabled(){return this.isConnected?nodeSheet(this).disabled:false;}set disabled(value){if(this.isConnected)nodeSheet(this).disabled=value;}
+}
 class HTMLDivElement extends Element {
   get align(){return this.getAttribute('align')||'';}set align(value){this.setAttribute('align',value);}
 }
@@ -386,7 +399,7 @@ class HTMLTextAreaElement extends HTMLInputElement {}
 class HTMLSelectElement extends HTMLInputElement {}
 for(const name of ['type','crossOrigin','integrity','nonce','referrerPolicy'])Object.defineProperty(HTMLScriptElement.prototype,name,{get(){return this.getAttribute(name)||'';},set(v){this.setAttribute(name,v);}});
 for(const name of ['async','defer','noModule'])Object.defineProperty(HTMLScriptElement.prototype,name,{get(){return this.hasAttribute(name);},set(v){v?this.setAttribute(name,''):this.removeAttribute(name);}});
-function makeElement(tag,id,type=1){if(type===11)return new DocumentFragment(id);if(type!==1){const node=new CharacterData(tag,id,type);if(type===3)Object.setPrototypeOf(node,Text.prototype);return node;}const C=tag==='iframe'&&typeof globalThis.HTMLIFrameElement==='function'?globalThis.HTMLIFrameElement:({div:HTMLDivElement,a:HTMLAnchorElement,script:HTMLScriptElement,canvas:HTMLCanvasElement,form:HTMLFormElement,input:HTMLInputElement,button:HTMLButtonElement,textarea:HTMLTextAreaElement,select:HTMLSelectElement,slot:HTMLSlotElement}[tag]||Element);return new C(tag,id,type);}
+function makeElement(tag,id,type=1){if(type===11)return new DocumentFragment(id);if(type!==1){const node=new CharacterData(tag,id,type);if(type===3)Object.setPrototypeOf(node,Text.prototype);return node;}const C=tag==='iframe'&&typeof globalThis.HTMLIFrameElement==='function'?globalThis.HTMLIFrameElement:({div:HTMLDivElement,style:HTMLStyleElement,a:HTMLAnchorElement,script:HTMLScriptElement,canvas:HTMLCanvasElement,form:HTMLFormElement,input:HTMLInputElement,button:HTMLButtonElement,textarea:HTMLTextAreaElement,select:HTMLSelectElement,slot:HTMLSlotElement}[tag]||Element);return new C(tag,id,type);}
 function formOwner(node){const id=node.getAttribute('form');if(id!==null){const form=document.getElementById(id);return form instanceof HTMLFormElement?form:null;}for(let p=node.parentNode;p;p=p.parentNode)if(p instanceof HTMLFormElement)return p;return null;}
 function controlDisabled(node){return node.disabled||!!node.closest('fieldset[disabled]');}
 function isSubmit(node){return node instanceof HTMLInputElement&&(node.localName==='button'?node.type==='submit':node.localName==='input'&&(node.type==='submit'||node.type==='image'));}
@@ -446,9 +459,84 @@ class StyleSheet {
   get href(){const node=this.ownerNode;return node.localName==='link'?new URL(node.getAttribute('href')||'',document.baseURI).href:null;}
   get title(){return this.ownerNode.getAttribute('title')||'';}
 }
-class CSSStyleSheet extends StyleSheet {
-  get cssRules(){throw domError('NotSupportedError','CSS rule objects are not exposed by the native renderer yet');}
+/* CSSOM rules and constructable stylesheets. The native renderer only reads
+   <style> text, so every sheet is kept as top-level rule texts:
+   - a <style>'s sheet rewrites that element's text on insertRule/deleteRule;
+   - a constructed sheet (new CSSStyleSheet + replaceSync/replace) is shown to
+     each document/shadow root that adopts it through a native-only <style>
+     (not in childNodes) placed inside that root, so selectors stay scoped. */
+const sheetData=new WeakMap(),sheetAdopters=new WeakMap(),adoptedData=new WeakMap();
+function cssRuleTexts(text){
+  text=String(text).replace(/\/\*[\s\S]*?\*\//g,'');const out=[];let depth=0,start=0,quote=null;
+  for(let i=0;i<text.length;i++){const c=text[i];
+    if(quote){if(c==='\\')i++;else if(c===quote)quote=null;continue;}
+    if(c==='"'||c==="'"){quote=c;continue;}
+    if(c==='{')depth++;
+    else if(c==='}'){if(depth>0&&--depth===0){const rule=text.slice(start,i+1).trim();if(rule)out.push(rule);start=i+1;}}
+    else if(c===';'&&depth===0){const rule=text.slice(start,i+1).trim();if(rule.startsWith('@'))out.push(rule);start=i+1;}
+  }
+  return out;
 }
+class CSSRule {
+  constructor(text,sheet){this._text=text;this._sheet=sheet;}
+  get cssText(){return this._text;}get parentStyleSheet(){return this._sheet;}get parentRule(){return null;}
+  get type(){const t=this._text.toLowerCase();return t.startsWith('@media')?4:t.startsWith('@import')?3:t.startsWith('@font-face')?5:/^@(-[a-z]+-)?keyframes/.test(t)?7:t.startsWith('@supports')?12:t.startsWith('@')?0:1;}
+  get selectorText(){return this.type===1?this._text.slice(0,this._text.indexOf('{')).trim():undefined;}
+}
+class CSSStyleSheet extends StyleSheet {
+  constructor(options){super();sheetData.set(this,{rules:[],constructed:true,disabled:Boolean(options?.disabled),media:String(options?.media??'')});}
+  _rules(){const owner=sheetOwners.get(this);if(owner)return owner.localName==='style'?cssRuleTexts(owner.textContent):[];return sheetData.get(this).rules.slice();}
+  _store(rules){
+    const owner=sheetOwners.get(this);
+    if(owner){if(owner.localName!=='style')throw domError('SecurityError','Cannot modify a linked stylesheet');owner.textContent=rules.join('\n');return;}
+    sheetData.get(this).rules=rules;adoptedSheetChanged(this);
+  }
+  get cssRules(){const list=this._rules().map(text=>new CSSRule(text,this));list.item=index=>list[index>>>0]??null;return list;}
+  get rules(){return this.cssRules;}
+  get ownerRule(){return null;}
+  get media(){const data=sheetData.get(this),owner=sheetOwners.get(this);const text=owner?owner.getAttribute('media')||'':data.media;return {mediaText:text,length:text?1:0,item:i=>i===0&&text?text:null,toString:()=>text};}
+  get disabled(){return sheetData.get(this).disabled;}
+  set disabled(value){sheetData.get(this).disabled=Boolean(value);adoptedSheetChanged(this);}
+  insertRule(rule,index=0){
+    rule=String(rule).trim();const rules=this._rules();index=Number(index)>>>0;
+    if(index>rules.length)throw domError('IndexSizeError','Rule index out of range');
+    const parsed=cssRuleTexts(rule);if(parsed.length!==1)throw domError('SyntaxError',"Failed to parse the rule '"+rule+"'");
+    rules.splice(index,0,parsed[0]);this._store(rules);return index;
+  }
+  deleteRule(index){const rules=this._rules();index=Number(index)>>>0;if(index>=rules.length)throw domError('IndexSizeError','Rule index out of range');rules.splice(index,1);this._store(rules);}
+  addRule(selector='undefined',style='undefined',index){const rules=this._rules();this.insertRule(selector+'{'+style+'}',index===undefined?rules.length:index);return -1;}
+  removeRule(index=0){this.deleteRule(index);}
+  replaceSync(text){if(!sheetData.get(this).constructed||sheetOwners.get(this))throw domError('NotAllowedError','Only constructed stylesheets can be replaced');this._store(cssRuleTexts(String(text).replace(/@import[^;]*;/gi,'')));}
+  replace(text){try{this.replaceSync(text);return Promise.resolve(this);}catch(error){return Promise.reject(error);}}
+}
+function renderAdopted(root){
+  const data=adoptedData.get(root);if(!data)return;
+  const text=data.sheets.filter(sheet=>!sheet.disabled).map(sheet=>sheetData.get(sheet).rules.join('\n')).join('\n');
+  if(!data.styleId){
+    if(!text)return;
+    const parent=root.nodeType===9?(document.head||document.documentElement):root;if(!parent||parent.uid===undefined)return;
+    data.styleId=call('dom-create','style',[0]);call('dom-append','',[parent.uid,data.styleId]);
+  }
+  call('dom-text',text,[data.styleId]);
+}
+function adoptedSheetChanged(sheet){for(const root of sheetAdopters.get(sheet)||[])renderAdopted(root);}
+function setAdopted(root,value){
+  if(value==null||typeof value[Symbol.iterator]!=='function')throw new TypeError("Failed to set 'adoptedStyleSheets': The provided value cannot be converted to a sequence.");
+  const list=[...value];
+  for(const sheet of list)if(!(sheet instanceof CSSStyleSheet)||sheetOwners.has(sheet))throw domError('NotAllowedError','Only constructed stylesheets can be adopted');
+  let data=adoptedData.get(root);if(!data){data={sheets:[],styleId:0,view:null};adoptedData.set(root,data);}
+  for(const sheet of data.sheets)sheetAdopters.get(sheet)?.delete(root);
+  data.sheets=list;
+  for(const sheet of list){let roots=sheetAdopters.get(sheet);if(!roots){roots=new Set();sheetAdopters.set(sheet,roots);}roots.add(root);}
+  /* Array view: push/splice/index writes on it re-render like a real
+     ObservableArray. */
+  const backing=list.slice();let pending=false;
+  const resync=()=>{if(pending)return;pending=true;Promise.resolve().then(()=>{pending=false;if(adoptedData.get(root)===data&&data.view===view)setAdopted(root,backing.filter(Boolean));});};
+  const view=new Proxy(backing,{set(target,key,v){target[key]=v;resync();return true;},deleteProperty(target,key){delete target[key];resync();return true;}});
+  data.view=view;
+  renderAdopted(root);
+}
+const adoptedProperty={configurable:true,enumerable:true,get(){const data=adoptedData.get(this);if(!data)setAdopted(this,[]);return adoptedData.get(this).view;},set(value){setAdopted(this,value);}};
 function nodeSheet(node){let sheet=sheetsByNode.get(node);if(!sheet){sheet=new CSSStyleSheet();sheetOwners.set(sheet,node);sheetsByNode.set(node,sheet);}return sheet;}
 function styleSheetNodes(root){return root.querySelectorAll('style,link').filter(n=>n.localName==='style'||(n.getAttribute('rel')||'').toLowerCase().split(/\s+/).includes('stylesheet'));}
 class StyleSheetList {
@@ -466,7 +554,9 @@ Object.defineProperties(Document.prototype,{
   referrer:{get:()=>''},
   cookie:{get(){if(this!==document)throw new TypeError('Illegal document receiver');const value=call('cookie-get');if(value===-1)throw domError('SecurityError','Cookies are unavailable in an opaque document');return String(value??'');},set(value){if(this!==document)throw new TypeError('Illegal document receiver');if(call('cookie-set',String(value))===-1)throw domError('SecurityError','Cookies are unavailable in an opaque document');}}
 });
-Object.assign(globalThis,{StyleSheet,CSSStyleSheet,StyleSheetList});
+Object.defineProperty(ShadowRoot.prototype,'adoptedStyleSheets',adoptedProperty);
+Object.defineProperty(Document.prototype,'adoptedStyleSheets',adoptedProperty);
+Object.assign(globalThis,{StyleSheet,CSSStyleSheet,StyleSheetList,CSSRule});
 let focusedElement=null;
 Object.defineProperty(Document.prototype,'activeElement',{get:()=>retarget(focusedElement,document),set:value=>{focusedElement=value;}});
 document.readyState='loading';document.currentScript=null;
@@ -476,7 +566,7 @@ function focusElement(target){
   if(previous){previous.dispatchEvent(new Event('blur',{composed:true,relatedTarget:target}));previous.dispatchEvent(new Event('focusout',{bubbles:true,composed:true,relatedTarget:target}));}
   if(focusedElement===target){target.dispatchEvent(new Event('focus',{composed:true,relatedTarget:previous}));if(focusedElement===target)target.dispatchEvent(new Event('focusin',{bubbles:true,composed:true,relatedTarget:previous}));}
 }
-Object.assign(globalThis,{document,Document,HTMLDocument,Event,CustomEvent,EventTarget,Node,Text,DocumentFragment,ShadowRoot,NodeIterator,NodeFilter,Attr,NamedNodeMap,Element,HTMLElement:Element,HTMLDivElement,HTMLAnchorElement,HTMLSlotElement,HTMLCanvasElement,HTMLScriptElement,HTMLFormElement,HTMLInputElement,HTMLButtonElement,HTMLTextAreaElement,HTMLSelectElement,FormData,TextEncoder,TextDecoder,URL,URLSearchParams,getComputedStyle});
+Object.assign(globalThis,{document,Document,HTMLDocument,Event,CustomEvent,EventTarget,Node,Text,DocumentFragment,ShadowRoot,NodeIterator,NodeFilter,Attr,NamedNodeMap,Element,HTMLElement:Element,HTMLDivElement,HTMLStyleElement,HTMLAnchorElement,HTMLSlotElement,HTMLCanvasElement,HTMLScriptElement,HTMLFormElement,HTMLInputElement,HTMLButtonElement,HTMLTextAreaElement,HTMLSelectElement,FormData,TextEncoder,TextDecoder,URL,URLSearchParams,getComputedStyle});
 globalThis.console={log:(...a)=>call('log',a.join(' '),[0]),warn:(...a)=>call('log',a.join(' '),[1]),error:(...a)=>call('log',a.join(' '),[2])};
 const globalEval=eval;
 function errorText(error){let message='<unprintable error>',stack='';

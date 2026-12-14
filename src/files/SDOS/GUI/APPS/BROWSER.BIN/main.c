@@ -756,12 +756,22 @@ static void style_declarations(struct BrowserStyle* style,
     }
 }
 
+static void browser_debug_log(int,const char*);
+static int g_css_limit_warned;
 static void store_css_rule(const char* begin, const char* end,
                            const struct BrowserStyle* style) {
     char selector[80];
     trim_copy(selector, sizeof(selector), begin, end);
     if (!selector[0] || selector[0] == '@' || selector[0] == '/') return;
-    if (g_css_count >= BROWSER_CSS_COUNT) return;
+    if (g_css_count >= BROWSER_CSS_COUNT) {
+        /* Later rules (often sizes/states at the end of a sheet) are lost:
+           say so once instead of laying the page out silently wrong. */
+        if (!g_css_limit_warned) {
+            g_css_limit_warned = 1;
+            browser_debug_log(1, "CSS rule limit reached (" BROWSER_CSS_COUNT_TEXT " selectors): later rules are ignored.");
+        }
+        return;
+    }
     int score=css_specificity(selector);usize at=g_css_count;
     while(at&&g_css[at-1].specificity>score){g_css[at]=g_css[at-1];at--;}
     str_copy(g_css[at].selector, selector,sizeof(g_css[at].selector));
@@ -2409,6 +2419,14 @@ static int render_dom_svg(const struct BrowserDomNode* node,
         width = has_view ? (int)(150.0f * view_w / view_h) : 300;
     } else if (width < 0) width = has_view ? (int)((float)height * view_w / view_h) : 300;
     else if (height < 0) height = has_view ? (int)((float)width * view_h / view_w) : 150;
+#ifdef SDOS_WEB_DIAGNOSTICS
+    if (svg_diag_size_count < 32) {
+        svg_diag_sizes[svg_diag_size_count].node = node;
+        svg_diag_sizes[svg_diag_size_count].w = width; svg_diag_sizes[svg_diag_size_count].h = height;
+        svg_diag_sizes[svg_diag_size_count].css_w = style->has_width ? style->width : -1;
+        svg_diag_sizes[svg_diag_size_count++].css_h = style->has_height ? style->height : -1;
+    }
+#endif
     if (width < 1 || height < 1) return 0;
     if (!has_view) { view_w = (float)width; view_h = (float)height; }
     int display_width = width, display_height = height;

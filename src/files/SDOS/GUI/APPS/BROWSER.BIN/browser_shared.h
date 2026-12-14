@@ -19,7 +19,11 @@
 #define BROWSER_LINK_COUNT 24
 #define BROWSER_FIELD_COUNT 32
 #define BROWSER_FORM_COUNT 6
-#define BROWSER_CSS_COUNT 256
+/* Selectors (comma-separated parts count separately) across the page, its
+   frames and shadow roots. Heap-allocated per tab. Widgets such as
+   Cloudflare Turnstile ship several hundred rules in one shadow root. */
+#define BROWSER_CSS_COUNT 2048
+#define BROWSER_CSS_COUNT_TEXT "2048"
 #define BROWSER_FIELD_VALUE_MAX 256
 #define BROWSER_IMAGE_COUNT 32
 #define BROWSER_OPTION_COUNT 128
