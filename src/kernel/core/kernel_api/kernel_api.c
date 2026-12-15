@@ -1826,7 +1826,8 @@ static const struct KernelApi g_kernel_api = {
     volume_symlink,
     volume_readlink,
     net_transport,
-    storage_control
+    storage_control,
+    usb_api_control
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -2666,6 +2667,7 @@ static void process_entry(void) {
     desktop_release(id);
     task_set_data(id,TASK_DATA_CAPTURE,0);
     net_transport_release_owner(id);
+    usb_api_release_owner(id);
     kernel_api_lib_release_owner(id);
     kernel_api_mem_release_owner(p->pid);
     /* Preserve the session/service ownership tree when a launcher exits.
@@ -2783,6 +2785,7 @@ void task_terminate_cleanup(int id) {
     if(g_keyboard_owner==pid)reset_keyboard_parser_state();
     task_set_data(slot+1,TASK_DATA_CAPTURE,0);
     net_transport_release_owner(slot+1);
+    usb_api_release_owner(slot+1);
     kernel_api_lib_release_owner(slot+1);
     kernel_api_mem_release_owner(pid);
     kernel_api_mem_free(process_at(slot)->image);process_at(slot)->image=0;

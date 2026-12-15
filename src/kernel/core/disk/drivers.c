@@ -2,6 +2,8 @@
 #include "kernel_api.h"
 #include "fat32.h"
 #include "../../../files/SDOS/DRIVERS/USB/USBSTACK.LIB/usb_device_host.h"
+#include "../../../files/SDOS/LIBS/KERNEL.LIB/usb_api.h"
+#include "task.h"
 
 /* Drivers are kernel-owned and pinned: an app exiting must not release DMA
    buffers or function pointers still used by mounted filesystems. */
@@ -12,14 +14,91 @@ static usize usb_host_count;
 static int drivers_started;
 
 int disk_usb_host_bind(const struct UsbDeviceHost* host) {
-    if(!host||host->version!=USB_DEVICE_HOST_VERSION||host->size<sizeof(*host)||
+    if(!host||host->version!=USB_DEVICE_HOST_VERSION||host->size<USB_DEVICE_HOST_V1_SIZE||
        !host->open||!host->control||!host->bulk||!host->present||!host->delay_ms)return -1;
     for(usize i=0;i<usb_host_count;i++)if(usb_hosts[i]==host)return 0;
     if(drivers_started||usb_host_count>=DISK_USB_HOST_MAX)return -1;
     usb_hosts[usb_host_count++]=host;
     return 0;
 }
-static void report(void (*print)(const char*),const char* message,const char* path){
+/* KernelApi.usb_control (LIBS/KERNEL.LIB/usb_api.h): raw access to devices
+   on unclaimed root ports through hosts that export the appended calls.
+   Handles are (host+1)<<16 | host handle and belong to the opening task. */
+#define USB_API_OWNED 16U
+static struct {u32 handle;int task;} usb_owned[USB_API_OWNED];
+static const struct UsbDeviceHost* usb_api_host(u32 host) {
+    const struct UsbDeviceHost* h=host<usb_host_count?usb_hosts[host]:0;
+    return h&&h->ports&&h->open_port&&h->bulk_poll&&h->close?h:0;
+}
+static int usb_api_owned(u32 handle) {
+    for(u32 i=0;i<USB_API_OWNED;i++)if(usb_owned[i].handle==handle&&usb_owned[i].task==task_current())return (int)i;
+    return -1;
+}
+static void usb_api_drop(u32 slot) {
+    u32 handle=usb_owned[slot].handle;
+    const struct UsbDeviceHost* h=usb_api_host((handle>>16)-1U);
+    usb_owned[slot].handle=0;usb_owned[slot].task=0;
+    if(!h)return;
+    /* Another task may share the same device handle (same port). */
+    for(u32 i=0;i<USB_API_OWNED;i++)if(usb_owned[i].handle==handle)return;
+    h->close(handle&0xffffU);
+}
+int usb_api_control(u32 operation,void* request,usize size) {
+    if(!request)return -1;
+    if(operation==USB_OP_PORTS) {
+        struct UsbPortsRequest* r=request;
+        if(size<sizeof(*r)||!r->ports)return -1;
+        u32 total=0;
+        for(u32 host=0;host<usb_host_count&&total<r->max;host++) {
+            const struct UsbDeviceHost* h=usb_api_host(host);
+            if(!h)continue;
+            int n=h->ports(r->ports+total,r->max-total);
+            for(int i=0;i<n;i++) {
+                r->ports[total+(u32)i].host=host;
+                if(r->ports[total+(u32)i].handle)r->ports[total+(u32)i].handle|=(host+1U)<<16;
+            }
+            if(n>0)total+=(u32)n;
+        }
+        return (int)total;
+    }
+    if(operation==USB_OP_OPEN) {
+        struct UsbOpenRequest* r=request;
+        const struct UsbDeviceHost* h=size>=sizeof(*r)?usb_api_host(r->host):0;
+        if(!h)return -1;
+        u32 slot=USB_API_OWNED;
+        for(u32 i=0;i<USB_API_OWNED;i++)if(!usb_owned[i].handle){slot=i;break;}
+        if(slot==USB_API_OWNED)return -2;
+        struct UsbDeviceInfo info;
+        int rc=h->open_port(r->port,&info);
+        if(rc!=1||!info.handle||info.handle>0xffffU)return rc<0?rc:-3;
+        info.handle|=(r->host+1U)<<16;
+        r->info=info;
+        if(usb_api_owned(info.handle)<0){usb_owned[slot].handle=info.handle;usb_owned[slot].task=task_current();}
+        return 0;
+    }
+    if(operation==USB_OP_CONTROL) {
+        struct UsbControlRequest* r=request;
+        if(size<sizeof(*r)||usb_api_owned(r->handle)<0||r->length>4096U||(r->length&&!r->data))return -1;
+        const struct UsbDeviceHost* h=usb_api_host((r->handle>>16)-1U);
+        return h?h->control(r->handle&0xffffU,r->type,r->request,r->value,r->index,r->data,r->length):-1;
+    }
+    if(operation==USB_OP_BULK) {
+        struct UsbBulkRequest* r=request;
+        if(size<sizeof(*r)||usb_api_owned(r->handle)<0||!r->data||!r->length||r->length>4096U||r->endpoint>255U)return -1;
+        const struct UsbDeviceHost* h=usb_api_host((r->handle>>16)-1U);
+        return h?h->bulk_poll(r->handle&0xffffU,(u8)r->endpoint,r->data,r->length,r->wait_ms):-1;
+    }
+    if(operation==USB_OP_CLOSE) {
+        struct UsbCloseRequest* r=request;
+        int slot=size>=sizeof(*r)?usb_api_owned(r->handle):-1;
+        if(slot<0)return -1;
+        usb_api_drop((u32)slot);return 0;
+    }
+    return -1;
+}
+void usb_api_release_owner(int task) {
+    for(u32 i=0;i<USB_API_OWNED;i++)if(usb_owned[i].handle&&usb_owned[i].task==task)usb_api_drop(i);
+}static void report(void (*print)(const char*),const char* message,const char* path){
     if(print){print(message);print(path);print("\n");}
 }
 static int valid_name(const char* name,usize capacity){

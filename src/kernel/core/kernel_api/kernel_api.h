@@ -45,6 +45,8 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background);
 int kernel_api_proc_kill(int pid);
 int kernel_api_proc_list(usize index, struct ProcessInfo* out_info);
 int kernel_api_proc_getpid(void);
+int usb_api_control(u32 operation,void* request,usize size);
+void usb_api_release_owner(int task);
 int kernel_api_lib_open(const char* path);
 void* kernel_api_lib_get_export(int handle, const char* name);
 int kernel_api_lib_close(int handle);

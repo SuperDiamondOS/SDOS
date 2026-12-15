@@ -323,6 +323,8 @@ struct KernelApi {
     /* Disk management: storage_api.h (mutations require superadmin).
        File metadata: fs_metadata.h (normal per-path permissions apply). */
     int (*storage_control)(u32 operation,void* request,usize size);
+    /* Raw USB devices on unclaimed root ports: usb_api.h. */
+    int (*usb_control)(u32 operation,void* request,usize size);
 };
 
 typedef void (*user_entry_t)(const struct KernelApi* api);

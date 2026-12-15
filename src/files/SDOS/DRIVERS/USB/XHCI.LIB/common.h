@@ -81,6 +81,8 @@ static void hid_arm(struct XhciHidEndpoint* e) {
 }
 
 static int xhci_hid_event(const struct XhciTrb* event) {
+    /* Polled serial/vendor IN completions are claimed first (vendor_device.h). */
+    if (vendor_event(event)) return 1;
     if (((event->control >> TRB_TYPE_SHIFT) & 63) != TRB_TYPE_TRANSFER_EVENT) return 0;
     unsigned slot = event->control >> 24, dci = (event->control >> 16) & 31;
     for (unsigned i = 0; i < XHCI_HID_ENDPOINTS; i++) {
