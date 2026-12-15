@@ -2,20 +2,43 @@
 #include "heap.h"
 #include <string.h>
 
-/* Total bytes QuickJS (all runtimes: pages, frames, workers, SDNODE) may hold.
-   This used to be a fixed 64 MiB, far below the browser's own per-page budget
-   (web_memory_budget, up to 256 MiB): heavy pages such as Cloudflare Turnstile
-   hit "out of memory in regexp execution" with gigabytes of RAM still free.
-   Each runtime enforces its own JS_SetMemoryLimit; this is only the shared
-   ceiling, sized from the kernel heap on first use. */
+/* QuickJS heap.
+
+   Small objects (<= 2 KiB, the vast majority of JS objects, shapes, atoms and
+   strings) are carved from 64 KiB runs, each run holding one size class.
+   QUICKJS.LIB runs in ring 3, where every kernel heap call is a syscall, and
+   a page like Cloudflare Turnstile allocates millions of objects: one kernel
+   call per object (and, with the old kernel allocator, a scan of every live
+   block per free) froze the browser for seconds at every GC. Up to EMPTY_KEEP
+   bytes of empty runs are kept for the next GC cycle; emptier runs beyond
+   that go back to the kernel, so memory comes back after a heavy page.
+   Larger blocks go to the kernel directly.
+
+   Live bytes and reservations are capped: each runtime enforces
+   its own JS_SetMemoryLimit; this is only the shared ceiling, sized from the
+   kernel heap on first use. */
 #define HEAP_FLOOR (64U*1024U*1024U)
 #define HEAP_CEILING (1536U*1024U*1024U)
-#define CACHE_LIMIT (2U*1024U*1024U)
-#define CLASS_COUNT 10
-struct Block {struct Block* next;struct Block* prev;size_t size;unsigned bucket;};
-static struct Block* blocks;
-static struct Block* cached[CLASS_COUNT];
-static size_t heap_used,cache_used,heap_limit;
+#define RUN_BYTES (64U*1024U)
+#define EMPTY_KEEP (4U*1024U*1024U)
+#define HEAD_MAGIC 0x4A534850U
+#define SMALL_CLASSES 14U
+#define LARGE_BUCKET 0xffffU
+static const unsigned class_size[SMALL_CLASSES]={16,32,48,64,96,128,192,256,384,512,768,1024,1536,2048};
+
+struct Head {void* owner;unsigned magic;unsigned bucket;} __attribute__((aligned(16)));
+struct Run {
+    struct Run* next;struct Run* prev;          /* class list of runs with space */
+    struct Run* all_next;struct Run* all_prev;  /* every run, for cleanup */
+    struct Head* free;                          /* freed slots (link in owner) */
+    unsigned live,capacity,carved,bucket,listed;
+} __attribute__((aligned(16)));
+struct Large {struct Large* next;struct Large* prev;size_t size;} __attribute__((aligned(16)));
+
+static struct Run* partial[SMALL_CLASSES];
+static struct Run* runs;
+static struct Large* larges;
+static size_t reserved,live_bytes,empty_bytes,heap_limit;
 
 static size_t limit(void) {
     if(heap_limit)return heap_limit;
@@ -27,71 +50,146 @@ static size_t limit(void) {
     }
     return heap_limit=value;
 }
-static void flush_cache(void) {
-    for(unsigned i=0;i<CLASS_COUNT;i++)while(cached[i]) {
-        struct Block* b=cached[i];cached[i]=b->next;
-        cache_used-=b->size;node_api->mem_free(b);
+static unsigned class_for(size_t size) {
+    for(unsigned i=0;i<SMALL_CLASSES;i++)if(size<=class_size[i])return i;
+    return LARGE_BUCKET;
+}
+static size_t stride(unsigned bucket){return sizeof(struct Head)+class_size[bucket];}
+static struct Head* slot_at(struct Run* r,unsigned index) {
+    return (struct Head*)((char*)(r+1)+(size_t)index*stride(r->bucket));
+}
+static void partial_add(struct Run* r) {
+    r->prev=0;r->next=partial[r->bucket];
+    if(r->next)r->next->prev=r;
+    partial[r->bucket]=r;r->listed=1;
+}
+static void partial_remove(struct Run* r) {
+    if(r->prev)r->prev->next=r->next;else partial[r->bucket]=r->next;
+    if(r->next)r->next->prev=r->prev;
+    r->next=r->prev=0;r->listed=0;
+}
+static void run_release(struct Run* r) {
+    if(r->listed)partial_remove(r);
+    if(r->all_prev)r->all_prev->all_next=r->all_next;else runs=r->all_next;
+    if(r->all_next)r->all_next->all_prev=r->all_prev;
+    reserved-=RUN_BYTES;node_api->mem_free(r);
+}
+/* Gives kept empty runs back before refusing a reservation. */
+static void release_empty(void) {
+    struct Run* r=runs;
+    while(r){struct Run* next=r->all_next;if(!r->live){empty_bytes-=r->carved?RUN_BYTES:0;run_release(r);}r=next;}
+}
+static int may_reserve(size_t bytes) {
+    if(bytes<=limit()-reserved)return 1;
+    if(empty_bytes||reserved)release_empty();
+    return bytes<=limit()-reserved;
+}
+static struct Run* run_new(unsigned bucket) {
+    if(!may_reserve(RUN_BYTES))return 0;
+    struct Run* r=node_api->mem_alloc(RUN_BYTES);
+    if(!r)return 0;
+    memset(r,0,sizeof(*r));
+    r->bucket=bucket;
+    r->capacity=(unsigned)((RUN_BYTES-sizeof(*r))/stride(bucket));
+    r->all_prev=0;r->all_next=runs;if(runs)runs->all_prev=r;runs=r;
+    reserved+=RUN_BYTES;partial_add(r);return r;
+}
+static void* small_alloc(unsigned bucket) {
+    struct Run* r=partial[bucket];
+    if(!r&&!(r=run_new(bucket)))return 0;
+    struct Head* h;
+    if(!r->live&&r->carved)empty_bytes-=RUN_BYTES;
+    if(r->free){h=r->free;r->free=(struct Head*)h->owner;}
+    else h=slot_at(r,r->carved++);
+    r->live++;
+    if(!r->free&&r->carved==r->capacity)partial_remove(r);
+    h->owner=r;h->magic=HEAD_MAGIC;h->bucket=bucket;
+    return h+1;
+}
+static void small_free(struct Head* h) {
+    struct Run* r=h->owner;
+    h->magic=0;h->owner=r->free;r->free=h;r->live--;
+    if(!r->listed)partial_add(r);
+    if(!r->live) {
+        if(empty_bytes+RUN_BYTES<=EMPTY_KEEP)empty_bytes+=RUN_BYTES;
+        else run_release(r);
     }
 }
-static void link_block(struct Block* b) {
-    b->prev=0;b->next=blocks;if(blocks)blocks->prev=b;blocks=b;
+static void* large_alloc(size_t size) {
+    size_t total=sizeof(struct Large)+sizeof(struct Head)+size;
+    if(size>limit()||!may_reserve(size))return 0;
+    struct Large* l=node_api->mem_alloc(total);
+    if(!l)return 0;
+    l->size=size;l->prev=0;l->next=larges;if(larges)larges->prev=l;larges=l;
+    reserved+=size;
+    struct Head* h=(struct Head*)(l+1);
+    h->owner=l;h->magic=HEAD_MAGIC;h->bucket=LARGE_BUCKET;
+    return h+1;
 }
-static void unlink_block(struct Block* b) {
-    if(b->prev)b->prev->next=b->next;else blocks=b->next;
-    if(b->next)b->next->prev=b->prev;
+static void large_unlink(struct Large* l) {
+    if(l->prev)l->prev->next=l->next;else larges=l->next;
+    if(l->next)l->next->prev=l->prev;
+    reserved-=l->size;
 }
+static struct Head* head_of(void* pointer) {
+    struct Head* h=(struct Head*)pointer-1;
+    return h->magic==HEAD_MAGIC?h:0;
+}
+
 void* node_malloc(size_t size) {
+    if(!node_api)return 0;
     if(!size)size=1;
-    size_t max=limit();
-    if(!node_api||size>max)return 0;
-    unsigned bucket=0;size_t capacity=16;
-    while(capacity<size&&bucket<CLASS_COUNT){capacity*=2;bucket++;}
-    if(bucket==CLASS_COUNT)capacity=size;
-    if(capacity>max-heap_used)return 0;
-    struct Block* b=bucket<CLASS_COUNT?cached[bucket]:0;
-    if(b){cached[bucket]=b->next;cache_used-=b->size;}
-    else {
-        if(capacity>max-heap_used-cache_used)flush_cache();
-        b=node_api->mem_alloc(capacity+sizeof(*b));
-        if(!b&&cache_used){flush_cache();b=node_api->mem_alloc(capacity+sizeof(*b));}
-        if(!b)return 0;
-        b->size=capacity;b->bucket=bucket;
-    }
-    link_block(b);heap_used+=b->size;return b+1;
+    if(size>limit())return 0;
+    unsigned bucket=class_for(size);
+    size_t bytes=bucket==LARGE_BUCKET?size:class_size[bucket];
+    if(bytes>limit()-live_bytes)return 0;
+    void* p=bucket==LARGE_BUCKET?large_alloc(size):small_alloc(bucket);
+    if(p)live_bytes+=bytes;
+    return p;
 }
 void node_free(void* pointer) {
     if(!pointer)return;
-    struct Block* b=(struct Block*)pointer-1;
-    unlink_block(b);heap_used-=b->size;
-    /* Canvas paths and JS temporaries recur each frame. Reuse their blocks
-       instead of linearly searching the kernel heap for every tiny free. */
-    if(b->bucket<CLASS_COUNT&&b->size<=CACHE_LIMIT-cache_used) {
-        b->next=cached[b->bucket];cached[b->bucket]=b;cache_used+=b->size;
-    }else node_api->mem_free(b);
+    struct Head* h=head_of(pointer);
+    if(!h)return;
+    if(h->bucket!=LARGE_BUCKET){live_bytes-=class_size[h->bucket];small_free(h);return;}
+    struct Large* l=h->owner;
+    live_bytes-=l->size;h->magic=0;large_unlink(l);node_api->mem_free(l);
 }
-size_t node_usable_size(void* pointer){return pointer?((struct Block*)pointer-1)->size:0;}
+size_t node_usable_size(void* pointer) {
+    struct Head* h=pointer?head_of(pointer):0;
+    if(!h)return 0;
+    return h->bucket==LARGE_BUCKET?((struct Large*)h->owner)->size:class_size[h->bucket];
+}
 void* node_realloc(void* pointer,size_t size) {
     if(!size){node_free(pointer);return 0;}
+    if(!pointer)return node_malloc(size);
+    struct Head* h=head_of(pointer);
+    if(!h)return 0;
     size_t old=node_usable_size(pointer);
-    if(pointer&&size<=old&&size>old/2)return pointer;
+    if(size<=old&&(size>old/2||h->bucket==0))return pointer;
     /* Large blocks (strings, arrays, the regexp backtrack stack) grow through
-       the kernel's realloc, which extends in place when the next block is free,
-       instead of holding the old and new copies at once. */
-    struct Block* b=pointer?(struct Block*)pointer-1:0;
-    if(b&&b->bucket==CLASS_COUNT&&size>old&&node_api->mem_realloc) {
-        size_t max=limit();
-        if(size>max||size-old>max-heap_used)return 0;
-        unlink_block(b);
-        struct Block* moved=node_api->mem_realloc(b,size+sizeof(*b));
-        if(!moved){link_block(b);return 0;}
-        heap_used+=size-moved->size;moved->size=size;link_block(moved);
-        return moved+1;
+       the kernel's realloc, which extends in place when the next block is
+       free, instead of holding the old and new copies at once. */
+    if(h->bucket==LARGE_BUCKET&&size>old&&node_api->mem_realloc) {
+        struct Large* l=h->owner;
+        size_t grow=size-old;
+        if(size>limit()||grow>limit()-live_bytes||!may_reserve(grow))return 0;
+        large_unlink(l);
+        struct Large* moved=node_api->mem_realloc(l,sizeof(struct Large)+sizeof(struct Head)+size);
+        if(!moved){l->prev=0;l->next=larges;if(larges)larges->prev=l;larges=l;
+            reserved+=l->size;return 0;}
+        moved->size=size;moved->prev=0;moved->next=larges;if(larges)larges->prev=moved;larges=moved;
+        reserved+=size;live_bytes+=grow;
+        struct Head* mh=(struct Head*)(moved+1);mh->owner=moved;
+        return mh+1;
     }
     void* p=node_malloc(size);
-    if(p&&pointer){memcpy(p,pointer,old<size?old:size);node_free(pointer);}
+    if(p){memcpy(p,pointer,old<size?old:size);node_free(pointer);}
     return p;
 }
 void node_heap_cleanup(void) {
-    while(blocks){struct Block* b=blocks;blocks=b->next;node_api->mem_free(b);}
-    flush_cache();heap_used=0;
+    while(larges){struct Large* l=larges;larges=l->next;node_api->mem_free(l);}
+    while(runs){struct Run* r=runs;runs=r->all_next;node_api->mem_free(r);}
+    for(unsigned i=0;i<SMALL_CLASSES;i++)partial[i]=0;
+    reserved=live_bytes=empty_bytes=0;
 }

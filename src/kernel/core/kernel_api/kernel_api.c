@@ -614,17 +614,11 @@ static struct KernelProcess* process_at(int slot) {
     return slot>=0&&slot<PROCESS_CAPACITY?task_data(slot+1,TASK_DATA_PROCESS):0;
 }
 
-struct HeapBlock {
-    u32 magic;
-    usize size;
-    int used;
-    int owner_pid;
-    struct HeapBlock* next;
-} __attribute__((aligned(16)));
-
-static struct HeapBlock* g_heap_first = 0;
 static u32 g_heap_base = KERNEL_HEAP_BASE;
 static u32 g_heap_size = KERNEL_HEAP_SIZE;
+static void memory_copy(void* dst_ptr, const void* src_ptr, usize size);
+#define HEAP_COPY(d, s, n) memory_copy((d), (s), (n))
+#include "heap_core.h"
 
 /* Mirrors paging_set_app_memory: UEFI relocates the i686 app slots. */
 static u32 g_app_memory_base = HIBER_APP_MEMORY_ADDRESS;
@@ -2834,25 +2828,6 @@ int kernel_api_proc_getpid(void) {
 }
 int users_task_for_pid(int pid){int slot=find_process_slot_by_pid(pid);return slot<0?-1:slot+1;}
 
-static usize heap_align(usize size) {
-    if (size > 0xFFFFFFFFU - (HEAP_ALIGNMENT - 1U)) {
-        return 0U;
-    }
-    return (size + HEAP_ALIGNMENT - 1U) & ~(HEAP_ALIGNMENT - 1U);
-}
-
-static void heap_initialize(void) {
-    if (g_heap_first) {
-        return;
-    }
-    g_heap_first = (struct HeapBlock*)(usize)g_heap_base;
-    g_heap_first->magic = HEAP_BLOCK_MAGIC;
-    g_heap_first->size = g_heap_size - sizeof(struct HeapBlock);
-    g_heap_first->used = 0;
-    g_heap_first->owner_pid = -1;
-    g_heap_first->next = 0;
-}
-
 int kernel_api_system_usage(struct SystemUsage* out, usize size) {
     if(!out || size<sizeof(*out))return -1;
     task_reap_resources();
@@ -2888,61 +2863,6 @@ int kernel_api_proc_usage(int pid,struct ProcessUsage* out,usize size) {
     *out=usage;return 0;
 }
 
-static void heap_split_block(struct HeapBlock* block, usize wanted) {
-    struct HeapBlock* remainder;
-    usize remaining;
-    if (!block || block->size < wanted) {
-        return;
-    }
-    remaining = block->size - wanted;
-    if (remaining <= sizeof(struct HeapBlock) + HEAP_ALIGNMENT) {
-        return;
-    }
-    remainder = (struct HeapBlock*)((u8*)(block + 1) + wanted);
-    remainder->magic = HEAP_BLOCK_MAGIC;
-    remainder->size = remaining - sizeof(struct HeapBlock);
-    remainder->used = 0;
-    remainder->owner_pid = -1;
-    remainder->next = block->next;
-    block->size = wanted;
-    block->next = remainder;
-}
-
-static struct HeapBlock* heap_find_pointer(void* pointer) {
-    struct HeapBlock* block;
-    if (!pointer) {
-        return 0;
-    }
-    heap_initialize();
-    for (block = g_heap_first; block; block = block->next) {
-        if (block->magic != HEAP_BLOCK_MAGIC) {
-            return 0;
-        }
-        if ((void*)(block + 1) == pointer) {
-            return block;
-        }
-    }
-    return 0;
-}
-
-static void heap_coalesce(void) {
-    struct HeapBlock* block;
-    heap_initialize();
-    block = g_heap_first;
-    while (block && block->next) {
-        struct HeapBlock* next = block->next;
-        if (block->magic != HEAP_BLOCK_MAGIC || next->magic != HEAP_BLOCK_MAGIC) {
-            return;
-        }
-        if (!block->used && !next->used) {
-            block->size += sizeof(struct HeapBlock) + next->size;
-            block->next = next->next;
-        } else {
-            block = next;
-        }
-    }
-}
-
 usize kernel_api_allocation_size(void* pointer) {
     struct HeapBlock* b=heap_find_pointer(pointer);
     return b&&b->used?b->size:0;
@@ -2954,10 +2874,9 @@ void kernel_api_owned_usage(int pid,struct ProcessUsage* out) {
 }
 void kernel_api_mem_release_owner(int pid) {
     if(pid<=0)return;
-    for(struct HeapBlock* b=g_heap_first;b;b=b->next)if(b->used&&b->owner_pid==pid) {
-        b->used=0;b->owner_pid=-1;
-    }
-    heap_coalesce();
+    heap_initialize();
+    heap_release_owner_core(pid);
+
 }
 void* kernel_api_user_alloc(usize size) {
     void* p=kernel_api_mem_alloc(size);
@@ -2970,74 +2889,15 @@ void* kernel_api_user_realloc(void* pointer,usize size) {
 }
 
 void* kernel_api_mem_alloc(usize size) {
-    struct HeapBlock* block;
-    usize wanted = heap_align(size);
-    if (wanted == 0U) {
-        return 0;
-    }
-    heap_initialize();
-    for (block = g_heap_first; block; block = block->next) {
-        if (block->magic != HEAP_BLOCK_MAGIC) {
-            return 0;
-        }
-        if (!block->used && block->size >= wanted) {
-            heap_split_block(block, wanted);
-            block->used = 1;
-            block->owner_pid = -1;
-            return block + 1;
-        }
-    }
-    return 0;
+    return heap_alloc_core(size);
 }
 
 void kernel_api_mem_free(void* pointer) {
-    struct HeapBlock* block = heap_find_pointer(pointer);
-    if (!block || !block->used) {
-        return;
-    }
-    block->used = 0;
-    block->owner_pid = -1;
-    heap_coalesce();
+    heap_free_core(pointer);
 }
 
 void* kernel_api_mem_realloc(void* pointer, usize size) {
-    struct HeapBlock* block;
-    usize wanted;
-    void* replacement;
-    usize copy_size;
-    if (!pointer) {
-        return kernel_api_mem_alloc(size);
-    }
-    if (size == 0U) {
-        kernel_api_mem_free(pointer);
-        return 0;
-    }
-    block = heap_find_pointer(pointer);
-    wanted = heap_align(size);
-    if (!block || !block->used || wanted == 0U) {
-        return 0;
-    }
-    if (block->size >= wanted) {
-        heap_split_block(block, wanted);
-        return pointer;
-    }
-    if (block->next && !block->next->used &&
-        block->next->magic == HEAP_BLOCK_MAGIC &&
-        block->size + sizeof(struct HeapBlock) + block->next->size >= wanted) {
-        block->size += sizeof(struct HeapBlock) + block->next->size;
-        block->next = block->next->next;
-        heap_split_block(block, wanted);
-        return pointer;
-    }
-    replacement = kernel_api_mem_alloc(size);
-    if (!replacement) {
-        return 0;
-    }
-    heap_find_pointer(replacement)->owner_pid=block->owner_pid;
-    copy_size = block->size < size ? block->size : size;
-    memory_copy(replacement, pointer, copy_size);
-    kernel_api_mem_free(pointer);
-    return replacement;
+    return heap_realloc_core(pointer, size);
 }
 
 
