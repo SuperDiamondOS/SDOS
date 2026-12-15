@@ -223,6 +223,10 @@ static int bd_log_total(void) {
    debug port, read with QEMU -debugcon file:out.txt. Never on in releases:
    port 0xE9 is not guaranteed unused on real hardware. */
 static void bd_e9(const char* text) {
+    /* Port I/O faults at CPL 3 (the browser is a ring 3 app): skip it there. */
+    unsigned short cs;
+    __asm__ volatile("mov %%cs, %0" : "=r"(cs));
+    if (cs & 3) return;
     while (text && *text) __asm__ volatile("outb %0, $0xe9" :: "a"(*text++));
 }
 #else

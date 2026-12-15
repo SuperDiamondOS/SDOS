@@ -242,7 +242,7 @@ class Element extends Node {
     const classes=()=>this.className.split(/\s+/).filter(Boolean);
     this.classList={contains:c=>classes().includes(c),add:(...c)=>{this.className=[...new Set([...classes(),...c])].join(' ');},remove:(...c)=>{this.className=classes().filter(x=>!c.includes(x)).join(' ');},toggle:(c,force)=>{const value=force===undefined?!this.classList.contains(c):!!force;this.classList[value?'add':'remove'](c);return value;}};
   }
-  get id(){return this.attrs.id||'';}set id(v){this.setAttribute('id',v);}get className(){return this.attrs.class||'';}set className(v){this.setAttribute('class',v);}
+  get id(){return this.attrs.id||'';}set id(v){this.setAttribute('id',v);}get lang(){return this.attrs.lang||'';}set lang(v){this.setAttribute('lang',v);}get dir(){const d=String(this.attrs.dir||'').toLowerCase();return d==='ltr'||d==='rtl'||d==='auto'?d:'';}set dir(v){this.setAttribute('dir',v);}get className(){return this.attrs.class||'';}set className(v){this.setAttribute('class',v);}
   getAttribute(k){return this.attrs[this.namespaceURI===HTML_NS?String(k).toLowerCase():String(k)]??null;}hasAttribute(k){return this.getAttribute(k)!==null;}
   setAttribute(k,v){k=attributeName(this,k);v=String(v);if(this.attrs[k]===v)return;call('dom-attr',k+'\n'+v,[this.uid]);this.attrs[k]=v;if(k==='slot'||k==='name'){refreshSlots(this);if(this.parentNode)refreshSlots(this.parentNode);}}
   removeAttribute(k){k=attributeName(this,k);if(!Object.hasOwn(this.attrs,k))return;call('dom-remove-attr',k,[this.uid]);const attr=this._attrNodes.get(k);if(attr){attr._value=this.attrs[k];attr._owner=null;this._attrNodes.delete(k);}delete this.attrs[k];if(k==='slot'||k==='name'){refreshSlots(this);if(this.parentNode)refreshSlots(this.parentNode);}}
@@ -275,6 +275,9 @@ class Element extends Node {
     this.replaceChildren(fragment);
   }
   get outerHTML(){return serialize(this);}set outerHTML(html){const parent=this.parentNode;if(!parent)return;if(parent.nodeType===9)throw domError('NoModificationAllowedError','Cannot replace the document element');const fragment=document.createDocumentFragment();setHTML(fragment,html??'');parent.insertBefore(fragment,this);parent.removeChild(this);}
+  insertAdjacentElement(where,node){const w=String(where).toLowerCase(),parent=this.parentNode;if(w==='beforebegin'){if(!parent)return null;parent.insertBefore(node,this);}else if(w==='afterbegin')this.insertBefore(node,this.firstChild);else if(w==='beforeend')this.appendChild(node);else if(w==='afterend'){if(!parent)return null;parent.insertBefore(node,this.nextSibling);}else throw domError('SyntaxError','Invalid insertAdjacent position: '+where);return node;}
+  insertAdjacentHTML(where,html){const w=String(where).toLowerCase();if((w==='beforebegin'||w==='afterend')&&(!this.parentNode||this.parentNode.nodeType===9))throw domError('NoModificationAllowedError','No parent element');const fragment=document.createDocumentFragment();setHTML(fragment,html??'');this.insertAdjacentElement(w,fragment);}
+  insertAdjacentText(where,text){this.insertAdjacentElement(where,document.createTextNode(String(text)));}
 }
 function renderedInnerText(element){
   if(!(element instanceof Element))throw new TypeError('Illegal Element receiver');
