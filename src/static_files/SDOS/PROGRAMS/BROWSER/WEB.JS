@@ -640,21 +640,15 @@ Object.assign(globalThis,{performance,PerformanceEntry,PerformanceObserver});
 const base64Alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 globalThis.btoa=function(value){
   if(!arguments.length)throw new TypeError('btoa requires an argument');
-  const input=String(value);let out='';
-  for(let i=0;i<input.length;i+=3){
-    const a=input.charCodeAt(i),b=i+1<input.length?input.charCodeAt(i+1):0,c=i+2<input.length?input.charCodeAt(i+2):0;
-    if(a>255||b>255||c>255)throw domError('InvalidCharacterError','btoa input is not a byte string');
-    out+=base64Alphabet[a>>2]+base64Alphabet[((a&3)<<4)|(b>>4)]+(i+1<input.length?base64Alphabet[((b&15)<<2)|(c>>6)]:'=')+(i+2<input.length?base64Alphabet[c&63]:'=');
-  }
+  /* Native (web_engine.c): the JS loop took seconds on large payloads. */
+  const out=native.btoa(String(value));
+  if(out===null)throw domError('InvalidCharacterError','btoa input is not a byte string');
   return out;
 };
 globalThis.atob=function(value){
   if(!arguments.length)throw new TypeError('atob requires an argument');
-  let input=String(value).replace(/[\t\n\f\r ]/g,'');
-  if(input.length%4===0)input=input.replace(/={1,2}$/,'');
-  if(input.length%4===1||/[^A-Za-z0-9+/]/.test(input))throw domError('InvalidCharacterError','Invalid base64 data');
-  let out='',bits=0,buffer=0;
-  for(const c of input){buffer=(buffer<<6)|base64Alphabet.indexOf(c);bits+=6;if(bits>=8){bits-=8;out+=String.fromCharCode((buffer>>bits)&255);buffer&=(1<<bits)-1;}}
+  const out=native.atob(String(value));
+  if(out===null)throw domError('InvalidCharacterError','Invalid base64 data');
   return out;
 };
 globalThis.setTimeout=(fn,delay=0,...args)=>{if(typeof fn!=='function')throw new TypeError('String timers disabled');if(timers.size>=1024)throw new RangeError('Timer limit');const id=nextTimer++;timers.set(id,{fn,args,due:performance.now()+Math.max(0,Number(delay)||0),delay:0});return id;};

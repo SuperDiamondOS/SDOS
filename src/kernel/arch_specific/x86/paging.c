@@ -18,6 +18,10 @@ int paging_get_current_context(void){return native_context;}
 #define PAGE_PRESENT 0x001U
 #define PAGE_RW 0x002U
 #define PAGE_PS 0x080U
+/* Ring 3 apps (core/ring3): user-accessible identity map; the low 4 MiB
+   (kernel image, BSS, boot data) is read-only for CPL 3 except the app slot.
+   CR0.WP is clear so ring 0 still writes those pages. */
+#define PAGE_USER 0x004U
 
 #define ENTRIES_PER_TABLE 1024U
 #define PAGE_SIZE 4096U
@@ -73,6 +77,7 @@ static void activate_initial_page_directory(u32* pd) {
         "mov %%eax, %%cr4\n"
         "mov %0, %%cr3\n"
         "mov %%cr0, %%eax\n"
+        "and $0xFFFEFFFF, %%eax\n"
         "or $0x80000000, %%eax\n"
         "mov %%eax, %%cr0\n"
         "jmp 1f\n"
@@ -86,10 +91,10 @@ static void activate_initial_page_directory(u32* pd) {
 void paging_init(void) {
     u32 i;
     for (i = 0; i < ENTRIES_PER_TABLE; i++) {
-        kernel_low_page_table[i] = (i * PAGE_SIZE) | PAGE_PRESENT | PAGE_RW;
-        kernel_page_directory[i] = (i << 22) | PAGE_PRESENT | PAGE_RW | PAGE_PS;
+        kernel_low_page_table[i] = (i * PAGE_SIZE) | PAGE_PRESENT | (i ? PAGE_USER : PAGE_RW);
+        kernel_page_directory[i] = (i << 22) | PAGE_PRESENT | PAGE_RW | PAGE_PS | PAGE_USER;
     }
-    kernel_page_directory[0] = (u32)(usize)kernel_low_page_table | PAGE_PRESENT | PAGE_RW;
+    kernel_page_directory[0] = (u32)(usize)kernel_low_page_table | PAGE_PRESENT | PAGE_RW | PAGE_USER;
     g_current_context = 0;
     activate_initial_page_directory(kernel_page_directory);
 }
@@ -120,7 +125,7 @@ int paging_prepare_context(int ctx) {
 
         for (i = 0; i < app_page_count; i++) {
             u32 phys = physical + i * PAGE_SIZE;
-            pt[app_first_page + i] = phys | PAGE_PRESENT | PAGE_RW;
+            pt[app_first_page + i] = phys | PAGE_PRESENT | PAGE_RW | PAGE_USER;
         }
 
         for (i = 0; i < guard_below_pages; i++) {
@@ -135,7 +140,7 @@ int paging_prepare_context(int ctx) {
             }
         }
 
-        pd[0] = (u32)(usize)pt | PAGE_PRESENT | PAGE_RW;
+        pd[0] = (u32)(usize)pt | PAGE_PRESENT | PAGE_RW | PAGE_USER;
         context->directory=pd;
         if(task_set_data(ctx,TASK_DATA_PAGING,context)){
             kernel_api_mem_free(allocation);return 0;

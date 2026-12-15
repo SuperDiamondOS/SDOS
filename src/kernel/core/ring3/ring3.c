@@ -1,0 +1,337 @@
+/* CPL 3 applications and libraries on x86 (i686 and x86_64).
+
+   A ring 3 app runs synchronously inside launch_binary_internal: the kernel
+   saves its own context, drops to CPL 3 on a private user stack and resumes
+   when the app returns (exit syscall) or faults. Every KernelApi entry the
+   app receives is a tiny stub that enters the kernel by SYSCALL (x86_64) or
+   int 0x80 (i686); the dispatcher calls the existing preemption gates, so
+   kernel bookkeeping is unchanged. Libraries keep the ring they were built
+   for: ring 3 libraries are plain code in the importer's ring, while ring 0
+   libraries are only visible to ring 3 code when built with
+   SDOS_CAN_RING_3_IMPORT=1, through thunks that run them in ring 0.
+
+   Memory: the identity map is user-accessible, with the kernel image, low
+   memory and page tables read-only for CPL 3 (CR0.WP is clear, so ring 0 may
+   still write them). Privileged instructions and port I/O fault in ring 3,
+   and a fault terminates only the offending app. Separate address spaces
+   per process are not implemented yet. */
+#include "ring3.h"
+#include "task.h"
+#include "kernel_api.h"
+#include "terminal.h"
+typedef unsigned long long r3_u64;
+
+#define R3_STACK_SIZE (512U * 1024U)
+#define R3_EXIT_CALL 0x7fff0001U
+#define R3_THUNK_CALL 0x40000000U
+#define R3_THUNK_COUNT 512U
+#define R3_STUB_BYTES 16U
+#define R3_API_COUNT (sizeof(struct KernelApi) / sizeof(void*))
+
+const struct KernelApi* kernel_api_user_table(void);
+int kernel_api_lib_flags(int handle);
+
+typedef r3_u64 (*r3_call_fn)(usize, usize, usize, usize, usize, usize, usize,
+                          usize, usize, usize, usize, usize, usize, usize);
+struct Ring3Thunk { void* target; int handle, owner; };
+static struct Ring3Thunk g_thunks[R3_THUNK_COUNT];
+static u8* g_stub_code;          /* API stubs, exit stub, then thunks */
+static struct KernelApi* g_syscall_api;
+static usize g_exit_stub;
+static int g_ready, g_failed;
+
+static usize irq_off(void) {
+    usize flags;
+#ifdef SDOS_X86_64
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+#else
+    __asm__ volatile("pushfl; pop %0; cli" : "=r"(flags) :: "memory");
+#endif
+    return flags;
+}
+static void irq_restore(usize flags) {
+#ifdef SDOS_X86_64
+    __asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
+#else
+    __asm__ volatile("push %0; popfl" :: "r"(flags) : "memory", "cc");
+#endif
+}
+
+/* x86_64: mov r10,rcx; mov eax,nr; syscall; ret
+   i686:   mov eax,nr; int 0x80; ret */
+static void emit_call(u8* at, u32 nr) {
+    unsigned i = 0;
+#ifdef SDOS_X86_64
+    at[i++] = 0x49; at[i++] = 0x89; at[i++] = 0xca;
+#endif
+    at[i++] = 0xb8;
+    for (unsigned b = 0; b < 4; b++) at[i++] = (u8)(nr >> (b * 8));
+#ifdef SDOS_X86_64
+    at[i++] = 0x0f; at[i++] = 0x05;
+#else
+    at[i++] = 0xcd; at[i++] = 0x80;
+#endif
+    at[i++] = 0xc3;
+    while (i < R3_STUB_BYTES) at[i++] = 0xcc;
+}
+
+static int ring3_init(void) {
+    if (g_ready) return 1;
+    if (g_failed) return 0;
+    usize slots = R3_API_COUNT + 1U + R3_THUNK_COUNT;
+    g_stub_code = kernel_api_mem_alloc(slots * R3_STUB_BYTES);
+    g_syscall_api = kernel_api_mem_alloc(sizeof(*g_syscall_api));
+    if (!g_stub_code || !g_syscall_api) {
+        kernel_api_mem_free(g_stub_code); kernel_api_mem_free(g_syscall_api);
+        g_stub_code = 0; g_syscall_api = 0; g_failed = 1; return 0;
+    }
+    const void* const* kernel = (const void* const*)kernel_api_user_table();
+    void** user = (void**)g_syscall_api;
+    for (usize i = 0; i < R3_API_COUNT; i++) {
+        emit_call(g_stub_code + i * R3_STUB_BYTES, (u32)i);
+        user[i] = kernel[i] ? g_stub_code + i * R3_STUB_BYTES : 0;
+    }
+    g_exit_stub = (usize)(g_stub_code + R3_API_COUNT * R3_STUB_BYTES);
+    emit_call((u8*)g_exit_stub, R3_EXIT_CALL);
+    usize flags = irq_off();
+    int ok = ring3_arch_init();
+    irq_restore(flags);
+    if (!ok) { g_failed = 1; return 0; }
+    g_ready = 1;
+    return 1;
+}
+
+static u8* thunk_code(unsigned index) {
+    return g_stub_code + (R3_API_COUNT + 1U + index) * R3_STUB_BYTES;
+}
+static void* thunk_for(int handle, void* target) {
+    int owner = task_current(), free_slot = -1;
+    for (unsigned i = 0; i < R3_THUNK_COUNT; i++) {
+        struct Ring3Thunk* t = &g_thunks[i];
+        if (t->target == target && t->handle == handle && t->owner == owner) return thunk_code(i);
+        if (free_slot < 0 && (!t->target || kernel_api_lib_flags(t->handle) < 0 || !task_live(t->owner)))
+            free_slot = (int)i;
+    }
+    if (free_slot < 0) return 0;
+    struct Ring3Thunk* t = &g_thunks[free_slot];
+    t->target = target; t->handle = handle; t->owner = owner;
+    emit_call(thunk_code((unsigned)free_slot), R3_THUNK_CALL | (u32)free_slot);
+    return thunk_code((unsigned)free_slot);
+}
+
+static int ring3_lib_open(const char* path) {
+    task_kernel_enter_named("lib_open");
+    int handle = kernel_api_lib_open_owned(path, task_current());
+    if (handle > 0 && !(kernel_api_lib_flags(handle) & (KLIB_FLAG_RING3 | KLIB_FLAG_RING3_IMPORT))) {
+        /* A ring 0 library that did not opt in is not importable from ring 3. */
+        kernel_api_lib_close(handle);
+        handle = -7;
+    }
+    task_kernel_leave();
+    return handle;
+}
+static void* ring3_lib_get_export(int handle, const char* name) {
+    task_kernel_enter_named("lib_get_export");
+    void* symbol = kernel_api_lib_get_export(handle, name);
+    int flags = kernel_api_lib_flags(handle);
+    if (symbol && (flags < 0 || !(flags & KLIB_FLAG_RING3)))
+        symbol = flags >= 0 && (flags & KLIB_FLAG_RING3_IMPORT) ? thunk_for(handle, symbol) : 0;
+    task_kernel_leave();
+    return symbol;
+}
+
+static r3_u64 call14(const void* fn, const usize* a) {
+    return ((r3_call_fn)fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6],
+                            a[7], a[8], a[9], a[10], a[11], a[12], a[13]);
+}
+
+/* nr comes from the stub; a[] holds the 14 integer argument words. */
+r3_u64 ring3_dispatch(usize nr, const usize* a) {
+    if (nr == R3_EXIT_CALL) {
+        struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+        if (frame) ring3_leave(frame, 0);
+        return 0;
+    }
+    if (nr & R3_THUNK_CALL) {
+        usize index = nr & ~(usize)R3_THUNK_CALL;
+        if (index >= R3_THUNK_COUNT) return 0;
+        struct Ring3Thunk* t = &g_thunks[index];
+        if (!t->target || t->owner != task_current() || kernel_api_lib_flags(t->handle) < 0) return 0;
+        /* The ring 0 library must call the kernel directly: hand it the gated
+           kernel table wherever the app passed its syscall table. */
+        usize translated[14];
+        for (unsigned i = 0; i < 14; i++)
+            translated[i] = a[i] == (usize)g_syscall_api ? (usize)kernel_api_user_table() : a[i];
+        return call14(t->target, translated);
+    }
+    if (nr >= R3_API_COUNT) return 0;
+    if (nr == __builtin_offsetof(struct KernelApi, lib_open) / sizeof(void*))
+        return (r3_u64)(long long)ring3_lib_open((const char*)a[0]);
+    if (nr == __builtin_offsetof(struct KernelApi, lib_get_export) / sizeof(void*))
+        return (r3_u64)(usize)ring3_lib_get_export((int)a[0], (const char*)a[1]);
+    const void* fn = ((const void* const*)kernel_api_user_table())[nr];
+    return fn ? call14(fn, a) : 0;
+}
+
+void ring3_activate(struct Ring3Frame* frame) {
+    task_set_data(task_current(), TASK_DATA_RING3, frame);
+    ring3_arch_set_stack(frame->kstack_top);
+}
+void ring3_task_switched(int task) {
+    struct Ring3Frame* frame = task_data(task, TASK_DATA_RING3);
+    if (frame) ring3_arch_set_stack(frame->kstack_top);
+}
+int ring3_task_active(void) { return task_data(task_current(), TASK_DATA_RING3) != 0; }
+
+int ring3_flat_image(const void* image) {
+    const u8* p = image;
+    return p && p[0] == 0xeb && p[2] == 'S' && p[3] == 'D' && p[4] == 'R' && p[5] == '3';
+}
+
+int ring3_run(user_entry_t entry, void** stack_slot) {
+    if (!entry || !ring3_init()) return -1;
+    u8* stack = kernel_api_mem_alloc(R3_STACK_SIZE);
+    if (!stack) return -2;
+    if (stack_slot) *stack_slot = stack;
+    usize top = ((usize)stack + R3_STACK_SIZE) & ~(usize)15;
+    usize* sp;
+#ifdef SDOS_X86_64
+    sp = (usize*)(top - 8);          /* rsp = 8 mod 16 at function entry */
+    sp[0] = g_exit_stub;
+#else
+    sp = (usize*)(top - 20);         /* esp = 12 mod 16 at function entry */
+    sp[0] = g_exit_stub; sp[1] = (usize)g_syscall_api;
+#endif
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3)};
+    usize rc = ring3_enter((usize)entry, (usize)g_syscall_api, (usize)sp, &frame);
+    usize flags = irq_off();
+    task_set_data(task_current(), TASK_DATA_RING3, frame.prev);
+    if (frame.prev) ring3_arch_set_stack(frame.prev->kstack_top);
+    irq_restore(flags);
+    if (stack_slot) *stack_slot = 0;
+    kernel_api_mem_free(stack);
+    return (int)rc;
+}
+
+#ifdef SDOS_X86_64
+extern void ring3_syscall_entry64(void);
+extern usize ring3_kernel_rsp;
+void x86_64_set_rsp0(usize top);
+static void wrmsr(u32 msr, r3_u64 value) {
+    __asm__ volatile("wrmsr" :: "c"(msr), "a"((u32)value), "d"((u32)(value >> 32)));
+}
+static r3_u64 rdmsr(u32 msr) {
+    u32 lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return ((r3_u64)hi << 32) | lo;
+}
+int ring3_arch_init(void) {
+    wrmsr(0xc0000080U, rdmsr(0xc0000080U) | 1U);                  /* EFER.SCE */
+    wrmsr(0xc0000081U, ((r3_u64)0x38 << 48) | ((r3_u64)0x18 << 32)); /* STAR */
+    wrmsr(0xc0000082U, (usize)ring3_syscall_entry64);              /* LSTAR */
+    wrmsr(0xc0000084U, 0x44700U);                                  /* FMASK: TF IF DF NT AC */
+    return 1;
+}
+void ring3_arch_set_stack(usize top) { ring3_kernel_rsp = top; x86_64_set_rsp0(top); }
+/* regs: nr, rdi, rsi, rdx, r10, r8, r9, rflags, rip, user rsp. */
+r3_u64 ring3_syscall64(const usize* regs) {
+    usize a[14];
+    for (unsigned i = 0; i < 6; i++) a[i] = regs[1 + i];
+    usize sp = regs[9];
+    const usize* stack = sp && sp < 0xffffff00UL ? (const usize*)(sp + 8) : 0;
+    for (unsigned i = 0; i < 8; i++) a[6 + i] = stack ? stack[i] : 0;
+    return ring3_dispatch(regs[0], a);
+}
+#else
+struct Ring3Tss32 {
+    u32 link, esp0, ss0, esp1, ss1, esp2, ss2, cr3, eip, eflags;
+    u32 eax, ecx, edx, ebx, esp, ebp, esi, edi;
+    u32 es, cs, ss, ds, fs, gs, ldt;
+    u16 trap, iomap;
+} __attribute__((packed));
+static struct Ring3Tss32 g_tss32 __attribute__((aligned(64)));
+static unsigned long long g_gdt32[6] __attribute__((aligned(8)));
+usize ring3_old_fault_handlers[32];
+extern void ring3_int80_entry(void);
+extern const usize ring3_fault_stubs[32];
+static void set_gate(u8* gate, usize target, u8 type) {
+    gate[0] = (u8)target; gate[1] = (u8)(target >> 8);
+    gate[2] = 0x08; gate[3] = 0; gate[4] = 0; gate[5] = type;
+    gate[6] = (u8)(target >> 16); gate[7] = (u8)(target >> 24);
+}
+int ring3_arch_init(void) {
+    unsigned long long base = (usize)&g_tss32, limit = sizeof(g_tss32) - 1U;
+    g_gdt32[0] = 0;
+    g_gdt32[1] = 0x00cf9a000000ffffULL;   /* 0x08 kernel code */
+    g_gdt32[2] = 0x00cf92000000ffffULL;   /* 0x10 kernel data */
+    g_gdt32[3] = 0x00cffa000000ffffULL;   /* 0x18 user code */
+    g_gdt32[4] = 0x00cff2000000ffffULL;   /* 0x20 user data */
+    g_gdt32[5] = (limit & 0xffffU) | ((base & 0xffffffU) << 16) | (0x89ULL << 40) |
+                 (((limit >> 16) & 15U) << 48) | (((base >> 24) & 255U) << 56);
+    g_tss32.ss0 = 0x10; g_tss32.iomap = sizeof(g_tss32);
+    struct { u16 limit; u32 base; } __attribute__((packed)) gdtr = {sizeof(g_gdt32) - 1U, (u32)(usize)g_gdt32}, idtr;
+    __asm__ volatile("lgdt %0\n\tljmp $0x08, $1f\n1:\n\t"
+                     "mov $0x10, %%ax\n\tmov %%ax, %%ds\n\tmov %%ax, %%es\n\t"
+                     "mov %%ax, %%fs\n\tmov %%ax, %%gs\n\tmov %%ax, %%ss"
+                     :: "m"(gdtr) : "eax", "memory");
+    __asm__ volatile("ltr %w0" :: "r"(0x28));
+    __asm__ volatile("sidt %0" : "=m"(idtr));
+    if (idtr.limit < 0x80U * 8U + 7U) return 0; /* needs the 256-entry runtime IDT */
+    u8* idt = (u8*)(usize)idtr.base;
+    for (unsigned v = 0; v < 32; v++) {
+        u8* gate = idt + v * 8U;
+        ring3_old_fault_handlers[v] = (usize)gate[0] | ((usize)gate[1] << 8) |
+                                      ((usize)gate[6] << 16) | ((usize)gate[7] << 24);
+        set_gate(gate, ring3_fault_stubs[v], 0x8e);
+    }
+    set_gate(idt + 0x80U * 8U, (usize)ring3_int80_entry, 0xee);
+    return 1;
+}
+void ring3_arch_set_stack(usize top) { g_tss32.esp0 = top; }
+/* regs: gs fs es ds eax ebx ecx edx esi edi ebp eip cs eflags esp ss. */
+r3_u64 ring3_syscall32(const usize* regs) {
+    usize a[14];
+    const usize* stack = (const usize*)(regs[14] + 4U);
+    for (unsigned i = 0; i < 14; i++) a[i] = regs[14] < 0xffffff00U ? stack[i] : 0;
+    return ring3_dispatch(regs[4], a);
+}
+#endif
+
+static void print_hex(usize value) {
+    char text[2 + sizeof(usize) * 2 + 1];
+    static const char digits[] = "0123456789ABCDEF";
+    text[0] = '0'; text[1] = 'x';
+    for (unsigned i = 0; i < sizeof(usize) * 2; i++)
+        text[2 + i] = digits[(value >> ((sizeof(usize) * 2 - 1 - i) * 4)) & 15];
+    text[2 + sizeof(usize) * 2] = 0;
+    terminal_print(text);
+}
+static const char* fault_name(unsigned vector) {
+    switch (vector) {
+    case 0: return "divide error"; case 6: return "invalid opcode";
+    case 13: return "general protection fault"; case 14: return "page fault";
+    case 3: return "breakpoint"; case 16: case 19: return "floating point fault";
+    default: return "CPU exception";
+    }
+}
+void ring3_fault(unsigned vector, usize ip, usize error) {
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+    terminal_print("SDOS: ring 3 app stopped: ");
+    terminal_print(fault_name(vector));
+    terminal_print(" at ");
+    print_hex(ip);
+    if (vector == 14) {
+        usize cr2;
+#ifdef SDOS_X86_64
+        __asm__ volatile("mov %%cr2,%0" : "=r"(cr2));
+#else
+        __asm__ volatile("mov %%cr2,%0" : "=r"(cr2));
+#endif
+        terminal_print(" address ");
+        print_hex(cr2);
+    }
+    (void)error;
+    terminal_print("\n");
+    if (!frame) for (;;) __asm__ volatile("cli; hlt");
+    ring3_leave(frame, (usize)(-(long)(100 + vector)));
+}

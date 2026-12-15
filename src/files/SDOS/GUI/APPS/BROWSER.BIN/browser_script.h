@@ -256,6 +256,71 @@ static int js_canvas_id_allowed(struct JsFrame* owner,int realm,double value,int
 static char* js_cookie_reply;
 #define JS_COOKIE_REPLY_SIZE 40960U
 #include "browser_workers.h"
+/* Script watchdog. Page JavaScript runs on the browser's own thread, so a long
+   script stops painting and input. While a script runs, the runtime calls the
+   "pump" host operation about every 16 ms. After JS_BUSY_NOTICE_MS without
+   the browser getting control back, a banner with a Stop button is painted
+   over the page; after JS_HANG_KILL_MS (or Stop / window close) every script
+   in the tab is stopped and the tab shows a crash page. The browser itself
+   never stays frozen. */
+#define JS_BUSY_NOTICE_MS 3000U
+/* Cloudflare Turnstile legitimately runs single chunks of ~20 s on a laptop
+   CPU under QuickJS; the banner keeps Stop/close usable meanwhile. */
+#define JS_HANG_KILL_MS 60000U
+static u32 js_ui_alive,js_busy_painted;
+static int js_crash_pending;
+static char js_crash_reason[128];
+static void browser_js_alive(void){if(js_kernel&&js_kernel->uptime_ms)js_ui_alive=js_kernel->uptime_ms();js_busy_painted=0;}
+static void browser_js_crash_request(const char* reason){
+    if(!js_crash_pending)str_copy(js_crash_reason,reason,sizeof(js_crash_reason));
+    js_crash_pending=1;
+}
+/* Paints the busy banner; returns 1 when the user asked to stop the page. */
+static int browser_busy_banner(u32 stall){
+    struct GuiCanvas* c=g_ui_canvas;
+    if(!c||!g_ui_wx||!g_ui_wy||!g_ui_ww||!g_ui_wh)return 0;
+    int x=*g_ui_wx+8,y=*g_ui_wy+47+browser_tab_row_height,w=*g_ui_ww-29,h=12;
+    if(w<120)return 0;
+    int stop=0;struct GuiMouseInput mouse;
+    if(!gui_mouse_sample(c,js_kernel,js_io_buttons,&mouse)){
+        int left=(mouse.buttons&MOUSE_BTN_LEFT)!=0,previous=(js_io_buttons&MOUSE_BTN_LEFT)!=0;
+        if(left&&!previous){
+            if(gui_window_hit_close(mouse.view_x,mouse.view_y,*g_ui_wx,*g_ui_wy,*g_ui_ww)){js_exit_requested=1;stop=1;}
+            else if(mouse.view_x>=x+w-52&&mouse.view_x<x+w&&mouse.view_y>=y&&mouse.view_y<y+h)stop=1;
+        }
+        js_io_buttons=mouse.buttons;
+    }
+    char text[96]="Page is busy: a script has run for ";
+    js_append_int(text,sizeof(text),(int)(stall/1000U));
+    str_append(text,sizeof(text)," s (stopped at ");
+    js_append_int(text,sizeof(text),(int)(JS_HANG_KILL_MS/1000U));
+    str_append(text,sizeof(text)," s)");
+    usize fit=(usize)(w-60)/8U;if(str_len(text)>fit)text[fit]=0;
+    gui_clip_rect(c,x,y,w,h);
+    gui_fill_rect(c,x,y,w,h,214);gui_draw_text(c,x+4,y+2,16,text);
+    gui_fill_rect(c,x+w-52,y+1,50,h-2,196);gui_draw_text(c,x+w-43,y+2,231,"Stop");
+    gui_present(c);gui_clip_reset(c);
+    js_paint_pending|=JS_PAINT_FULL;
+    if(stop)browser_js_crash_request(js_exit_requested?"The browser window was closed while a script was running.":
+                                                    "You stopped the page while a script was running.");
+    return stop;
+}
+/* running: wall-clock ms the current JS entry has been executing (from the
+   engine's pump). The stall is the shorter of that and the time since the
+   browser last painted, so idle gaps between entries never count. */
+static int browser_js_watchdog(u32 running){
+    if(js_crash_pending)return 1;
+    if(!js_kernel||!js_kernel->uptime_ms)return 0;
+    u32 now=js_kernel->uptime_ms(),stall=now-js_ui_alive;
+    if(running<stall)stall=running;
+    if(stall>=JS_HANG_KILL_MS){
+        browser_js_crash_request("A script ran for 60 seconds without letting the browser update.");return 1;
+    }
+    if(stall>=JS_BUSY_NOTICE_MS&&(!js_busy_painted||(u32)(now-js_busy_painted)>=250U)){
+        js_busy_painted=now;if(browser_busy_banner(stall))return 1;
+    }
+    return 0;
+}
 static int js_host_impl(void* opaque,const char* op,const char* text,const double* n,usize count,const u8* bytes,usize size,struct WebReply* out) {
     struct JsFrame* owner=opaque;int realm=owner?owner->realm:0;
     if(owner&&owner->id&&(owner->disabled||!js_frame_attached(owner)))return -1;
@@ -297,7 +362,9 @@ static int js_host_impl(void* opaque,const char* op,const char* text,const doubl
         return count==1&&(n[0]==0||n[0]==1)?browser_form_queue(text,(int)n[0],bytes,size):-1;
     }
     if(ci_equal(op,"dom-focus")){browser_form_focus(id);if(js_frame_state&&owner)js_frame_state->focus=owner->id;return 0;}
-    if(ci_equal(op,"pump")){js_network_poll_io();browser_cursor_service();return 0;}
+    if(ci_equal(op,"pump")){js_network_poll_io();browser_cursor_service();
+        /* Reply 1 tells the runtime to stop all script in this tab now. */
+        if(browser_js_watchdog(count?(u32)n[0]:0U)){out->kind=1;out->number=1;}return 0;}
     if(ci_equal(op,"image-prepare")){int base=100000+(owner?(int)owner->id:0)*100000;return count&&n[0]>=base&&n[0]<base+100000?js_lazy_prepare((int)n[0]):-1;}
     if(ci_equal(op,"log")){set_status(text);browser_status_mirror_skip();browser_debug_log(count?(int)n[0]:0,text);return 0;}
     if(ci_equal(op,"invalidate")){if(browser_canvas_visible())js_paint_pending|=JS_PAINT_FULL;return 0;}
@@ -515,9 +582,33 @@ static void browser_js_stop(void) {
     js_count=js_read=js_write=0;js_queued_body_bytes=0;js_dirty=js_styles_dirty=js_busy=js_exit_requested=0;
     for(unsigned i=0;i<256;i++)js_held_keys[i]=0;
 }
+/* Called from the main loop (never inside a script) after the watchdog
+   stopped the page: like a crashed Chrome tab, only this tab is replaced. */
+static void browser_js_crash(const struct KernelApi* api) {
+    char url[sizeof(g_url)];str_copy(url,g_url,sizeof(url));
+    char reason[sizeof(js_crash_reason)];str_copy(reason,js_crash_reason,sizeof(reason));
+    js_crash_pending=0;
+    int closing=js_exit_requested;
+    browser_debug_log(2,"Tab crashed: page script stopped responding and was stopped.");
+    g_page=g_error_page;g_page_capacity=BROWSER_ERROR_PAGE_MAX;g_page[0]=0;
+    str_append(g_page,g_page_capacity,
+        "<html><body style=\"color:#202020;background:#E8EEF4\">"
+        "<h1 style=\"color:#B02020\">This tab crashed</h1>"
+        "<p>A script on this page stopped responding, so the browser stopped the page "
+        "instead of freezing. Your other tabs are not affected.</p><p>Reason: ");
+    page_append_escaped(reason);
+    str_append(g_page,g_page_capacity,"</p><p>Page: ");
+    page_append_escaped(url[0]?url:"(unknown)");
+    str_append(g_page,g_page_capacity,"</p><p>Press Reload to try the page again.</p></body></html>");
+    g_page_length=str_len(g_page);
+    parse_page(api);
+    str_copy(g_url,url,sizeof(g_url));str_copy(g_address,url,sizeof(g_address));g_address_cursor=str_len(g_address);
+    str_copy(g_status,"Tab crashed: a page script stopped responding",sizeof(g_status));g_status_color=196;
+    js_exit_requested=closing;js_paint_pending|=JS_PAINT_FULL;
+}
 static void browser_js_start(const struct KernelApi* api) {
     if(!g_dom_ready||(!js_force_start&&!find_dom_element(g_document.root,"script")&&!find_dom_element(g_document.root,"iframe")))return;
-    js_kernel=api;
+    js_kernel=api;js_crash_pending=0;browser_js_alive();
     js_nodes=api->mem_alloc((BROWSER_DOM_MAX_NODES+1)*sizeof(*js_nodes));
     js_boxes=api->mem_alloc((BROWSER_DOM_MAX_NODES+1)*sizeof(*js_boxes));
     js_requests=api->mem_alloc(BROWSER_SCRIPT_REQUEST_COUNT*sizeof(*js_requests));
@@ -716,6 +807,7 @@ static void browser_status_mirror(void) {
     bd_log(g_status_color==196?"error":"browser",g_status);
 }
 static void browser_js_tick(void) {
+    browser_js_alive();
     browser_status_mirror();
     u32 now=js_kernel&&js_kernel->uptime_ms?js_kernel->uptime_ms():js_last_frame+16;
     if(browser_css_tick(now))js_paint_pending|=JS_PAINT_CSS;
@@ -725,7 +817,14 @@ static void browser_js_tick(void) {
     double n[]={now};if(js->call("__tick","",n,1,0,0)||js->jobs())js_log_error();
     if(js_frame_state)for(unsigned i=1;i<JS_FRAME_LIMIT;i++){struct JsFrame* f=&js_frame_state->frames[i];if(f->loaded&&!f->disabled&&js_call_in(f->realm,"__tick","",n,1,0,0))js_log_error();}
     js_workers_service(now);
+#ifdef SDOS_WEB_DIAGNOSTICS
+    u32 layout_started=js_kernel&&js_kernel->uptime_ms?js_kernel->uptime_ms():0;int layout_dirty=js_dirty;
+#endif
     js_relayout();
+#ifdef SDOS_WEB_DIAGNOSTICS
+    if(layout_dirty&&js_kernel&&js_kernel->uptime_ms){u32 ms=js_kernel->uptime_ms()-layout_started;
+        if(ms>=20)fprintf(stderr,"LAYOUT SLOW ms=%u rules=%u nodes=%u js_ms=%u\n",ms,(unsigned)g_css_count,js_count,layout_started-now);}
+#endif
 }
 static void js_io_service(const struct KernelApi* api) {
     static u32 last_present;

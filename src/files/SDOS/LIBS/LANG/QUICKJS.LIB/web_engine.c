@@ -44,6 +44,11 @@ static char last_error[4096];
 static char first_job_error[4096];
 static const char* operation;
 static u32 started,interrupts,budget_ms,interrupt_limit;
+/* Wall clock at the current entry's start, for the host watchdog. */
+static u32 entry_wall;
+/* Set when the host watchdog stops the page: every later entry fails until
+   the runtime is closed and reopened. */
+static int killed;
 static int executing;
 static int broken;
 static int native_work;
@@ -204,7 +209,11 @@ void web_service_pump(void) {
        pump is a realm-neutral cursor/network service, not script dispatch. */
     struct WebRealm* r=active_realm;
     if(!r)r=find_realm(0);
-    if(r&&!r->closed&&r->host){struct WebReply reply={0};r->host(r->opaque,"pump","",0,0,0,0,&reply);}
+    /* n[0]: wall-clock ms the current entry has run (0 while idle). */
+    double running=executing?(double)(u32)(now-entry_wall):0;
+    if(r&&!r->closed&&r->host){struct WebReply reply={0};r->host(r->opaque,"pump","",&running,1,0,0,&reply);
+        /* Host watchdog: the page stopped responding; stop all its script. */
+        if(reply.kind==1&&reply.number==1)killed=1;}
     if(node_api->yield)node_api->yield();
     u32 after=node_api->uptime_ms();
     if(executing&&!native_work)started+=(u32)(after-now);
@@ -238,18 +247,55 @@ static void abort_web(void) {
 #define WEB_GUARD(failure) ((void)0)
 #define WEB_UNGUARD() ((void)0)
 #endif
+#ifdef SDOS_WEB_DIAGNOSTICS
+/* Sampling profiler: every 16th interrupt records the top JS stack frames. */
+struct DiagSample{char text[200];unsigned count;};
+static struct DiagSample diag_samples[96];static unsigned diag_sample_count,diag_sampling;
+static void diag_sample(void){
+    JSContext* c=active_realm&&active_realm->context?active_realm->context:realms[0].context;
+    if(diag_sampling||!c)return;
+    diag_sampling=1;
+    JSValue v=JS_Eval(c,"new Error().stack",17,"<sample>",JS_EVAL_TYPE_GLOBAL);
+    if(JS_IsException(v)){JSValue e=JS_GetException(c);JS_FreeValue(c,e);}
+    else{const char* s=JS_ToCString(c,v);
+        if(s){char key[200];unsigned n=0,lines=0;const char* p=s;
+            while(*p&&lines<4){const char* e=p;while(*e&&*e!='\n')e++;
+                if(!strstr(p,"<sample>")||strstr(p,"<sample>")>e){while(*p==' ')p++;
+                    if(!strncmp(p,"at ",3))p+=3;
+                    while(p<e&&n+2<sizeof(key))key[n++]=*p++;key[n++]='|';lines++;}
+                p=*e?e+1:e;}
+            key[n]=0;JS_FreeCString(c,s);
+            unsigned i=0;for(;i<diag_sample_count;i++)if(!strcmp(diag_samples[i].text,key))break;
+            if(i==diag_sample_count&&i<96){memcpy(diag_samples[i].text,key,n+1);diag_samples[i].count=0;diag_sample_count++;}
+            if(i<96)diag_samples[i].count++;}}
+    JS_FreeValue(c,v);diag_sampling=0;
+}
+static void diag_report(void){
+    for(unsigned k=0;k<10;k++){unsigned best=0;int at=-1;
+        for(unsigned i=0;i<diag_sample_count;i++)if(diag_samples[i].count>best){best=diag_samples[i].count;at=(int)i;}
+        if(at<0)break;fprintf(stderr,"  SAMPLE %u %s\n",best,diag_samples[at].text);diag_samples[at].count=0;}
+    diag_sample_count=0;
+}
+#endif
 static int interrupted(JSRuntime* rt,void* opaque) {
     (void)rt;(void)opaque;
+#ifdef SDOS_WEB_DIAGNOSTICS
+    if(!(interrupts%16))diag_sample();
+#endif
+    if(killed)return 1;
     u32 elapsed=node_api->uptime_ms?(u32)(node_api->uptime_ms()-started):0;
     if(++interrupts>interrupt_limit || elapsed>budget_ms){
 #ifdef SDOS_WEB_DIAGNOSTICS
         fprintf(stderr,"WEB BUDGET: op=%s realm=%d elapsed=%u/%u interrupts=%u/%u\n",
                 operation?operation:"",active_realm?active_realm->id:0,elapsed,budget_ms,interrupts,interrupt_limit);
 #endif
+        /* Only this callback is interrupted. Whether the whole page must stop
+           is the host's wall-clock decision (pump reply), which also covers
+           pages that keep scheduling over-budget work. */
         return 1;
     }
     web_service_pump();
-    return 0;
+    return killed;
 }
 static int result(JSContext* context,JSValue value) {
     int failed=JS_IsException(value);
@@ -713,6 +759,54 @@ static JSValue frame_alias(JSContext* ctx,JSValueConst self,int argc,JSValueCons
     return JS_UNDEFINED;
 }
 static JSValue frame_initial(JSContext*,JSValueConst,int,JSValueConst*);
+/* Native forgiving-base64 (HTML atob/btoa). The JS versions were
+   character-at-a-time loops and took seconds on large challenge payloads.
+   Both return null for InvalidCharacterError; WEB.JS throws the DOMException.
+   Strings travel as UTF-8, so a byte 0x80-0xFF is one two-byte sequence. */
+static int base64_value(u8 c){
+    if(c>='A'&&c<='Z')return c-'A';if(c>='a'&&c<='z')return c-'a'+26;
+    if(c>='0'&&c<='9')return c-'0'+52;if(c=='+')return 62;if(c=='/')return 63;return -1;
+}
+static JSValue native_atob(JSContext* ctx,JSValueConst self,int argc,JSValueConst* argv){
+    (void)self;if(argc<1)return JS_NULL;
+    size_t length=0;const char* text=JS_ToCStringLen(ctx,&length,argv[0]);if(!text)return JS_EXCEPTION;
+    u8* clean=js_malloc(ctx,length+1);if(!clean){JS_FreeCString(ctx,text);return JS_EXCEPTION;}
+    size_t n=0;int bad=0;
+    for(size_t i=0;i<length;i++){u8 c=(u8)text[i];
+        if(c=='\t'||c=='\n'||c=='\f'||c=='\r'||c==' ')continue;clean[n++]=c;}
+    JS_FreeCString(ctx,text);
+    if(n%4==0&&n&&clean[n-1]=='='){n--;if(clean[n-1]=='=')n--;}
+    if(n%4==1)bad=1;
+    for(size_t i=0;!bad&&i<n;i++)if(base64_value(clean[i])<0)bad=1;
+    if(bad){js_free(ctx,clean);return JS_NULL;}
+    size_t bytes=n*3/4;u8* out=js_malloc(ctx,bytes*2+1);if(!out){js_free(ctx,clean);return JS_EXCEPTION;}
+    size_t o=0;u32 buffer=0;int bits=0;
+    for(size_t i=0;i<n;i++){buffer=(buffer<<6)|(u32)base64_value(clean[i]);bits+=6;
+        if(bits>=8){bits-=8;u8 b=(u8)(buffer>>bits);buffer&=(1U<<bits)-1U;
+            if(b<0x80)out[o++]=b;else{out[o++]=(u8)(0xC0|(b>>6));out[o++]=(u8)(0x80|(b&63));}}}
+    js_free(ctx,clean);
+    JSValue s=JS_NewStringLen(ctx,(const char*)out,o);js_free(ctx,out);return s;
+}
+static JSValue native_btoa(JSContext* ctx,JSValueConst self,int argc,JSValueConst* argv){
+    (void)self;if(argc<1)return JS_NULL;
+    static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t length=0;const char* text=JS_ToCStringLen(ctx,&length,argv[0]);if(!text)return JS_EXCEPTION;
+    u8* in=js_malloc(ctx,length+1);if(!in){JS_FreeCString(ctx,text);return JS_EXCEPTION;}
+    size_t n=0;int bad=0;
+    for(size_t i=0;i<length&&!bad;i++){u8 c=(u8)text[i];
+        if(c<0x80)in[n++]=c;
+        else if((c==0xC2||c==0xC3)&&i+1<length&&((u8)text[i+1]&0xC0)==0x80){in[n++]=(u8)(((c&3)<<6)|((u8)text[i+1]&63));i++;}
+        else bad=1;}
+    JS_FreeCString(ctx,text);
+    if(bad){js_free(ctx,in);return JS_NULL;}
+    char* out=js_malloc(ctx,(n+2)/3*4+1);if(!out){js_free(ctx,in);return JS_EXCEPTION;}
+    size_t o=0;
+    for(size_t i=0;i<n;i+=3){u32 a=in[i],b=i+1<n?in[i+1]:0,c=i+2<n?in[i+2]:0;
+        out[o++]=alphabet[a>>2];out[o++]=alphabet[((a&3)<<4)|(b>>4)];
+        out[o++]=i+1<n?alphabet[((b&15)<<2)|(c>>6)]:'=';out[o++]=i+2<n?alphabet[c&63]:'=';}
+    js_free(ctx,in);
+    JSValue s=JS_NewStringLen(ctx,out,o);js_free(ctx,out);return s;
+}
 static int bind_method(JSContext* ctx,JSValueConst binding,const char* name,JSCFunction* fn) {
     JSValue method=JS_NewCFunction(ctx,fn,name,1);
     return JS_IsException(method)?-1:JS_DefinePropertyValueStr(ctx,binding,name,method,0);
@@ -743,6 +837,8 @@ static int bind_context(struct WebRealm* r) {
         if(rc>=0&&!r->worker_runtime)rc=bind_method(ctx,binding,"frameInitial",frame_initial);
         if(rc>=0)rc=bind_method(ctx,binding,"bindEventEntry",bind_event_entry);
         if(rc>=0)rc=bind_method(ctx,binding,"takeEventTrust",take_event_trust);
+        if(rc>=0)rc=bind_method(ctx,binding,"atob",native_atob);
+        if(rc>=0)rc=bind_method(ctx,binding,"btoa",native_btoa);
     }
     if(rc>=0)rc=JS_SetPropertyStr(ctx,g,"__native",binding);
     else JS_FreeValue(ctx,binding);
@@ -863,12 +959,12 @@ static void close_web(void) {
     memset(realms,0,sizeof(realms));memset(worker_realms,0,sizeof(worker_realms));active_realm=0;bridge_values=0;
     web_canvas_close();
     memset(canvas_owners,0,sizeof(canvas_owners));realm_canvases=0;
-    node_heap_cleanup();release_script_stack();node_api=0;executing=broken=native_work=servicing=0;
+    node_heap_cleanup();release_script_stack();node_api=0;executing=broken=native_work=servicing=killed=0;
     WEB_UNGUARD();
 }
 static int open_web(const struct KernelApi* api,web_host_call call,void* opaque) {
     if(node_api||busy()||!api||!call)return -1;
-    node_api=api;last_error[0]=0;broken=native_work=servicing=0;operation="open";last_pump=0;execution_epoch=0;interrupt_limit=20000;
+    node_api=api;last_error[0]=0;broken=native_work=servicing=killed=0;operation="open";last_pump=0;execution_epoch=0;interrupt_limit=200000;
     WEB_GUARD(-1);
     runtime=JS_NewRuntime();if(!runtime){WEB_UNGUARD();close_web();return -1;}
     if(bridge_init()){WEB_UNGUARD();close_web();return -1;}
@@ -883,14 +979,23 @@ static int open_web(const struct KernelApi* api,web_host_call call,void* opaque)
 }
 static int begin(struct WebRealm* r,u32 budget) {
     if(!runtime||broken)return entry_error("JavaScript runtime is not open");
+    if(killed)return entry_error("JavaScript stopped: the page stopped responding");
     if(busy())return entry_error("JavaScript reentry is not allowed");
     /* Each independent host entry can arrive at a different native depth.
        Never refresh this guard during a JS/native callback or rejected reentry. */
     JS_UpdateStackTop(r&&r->worker_runtime?r->worker_runtime:runtime);
     event_trust_realm=0;event_trust_kind=-1;event_trust_available=0;
-    active_realm=r;execution_epoch++;executing=1;interrupts=0;interrupt_limit=r&&r->worker_runtime?1000:20000;bridge_depth=bridge_operations=0;budget_ms=budget;started=node_api->uptime_ms?node_api->uptime_ms():0;return 0;
+    /* Page scripts: the wall-clock budget and the host watchdog govern; the
+       instruction cap is only a fallback for hosts without a clock. */
+    active_realm=r;execution_epoch++;executing=1;interrupts=0;interrupt_limit=r&&r->worker_runtime?1000:200000;bridge_depth=bridge_operations=0;budget_ms=budget;started=node_api->uptime_ms?node_api->uptime_ms():0;entry_wall=started;return 0;
 }
-static void end(void){active_realm=0;executing=0;event_trust_realm=0;event_trust_kind=-1;event_trust_available=0;}
+static void end(void){
+#ifdef SDOS_WEB_DIAGNOSTICS
+    if(node_api&&node_api->uptime_ms){u32 ms=(u32)(node_api->uptime_ms()-started);
+        if(ms>=50)fprintf(stderr,"WEB SLOW op=%s realm=%d ms=%u interrupts=%u\n",operation?operation:"",active_realm?active_realm->id:0,ms,interrupts);
+        if(ms>=1000)diag_report();else diag_sample_count=0;}
+#endif
+    active_realm=0;executing=0;event_trust_realm=0;event_trust_kind=-1;event_trust_available=0;}
 static int frame_open(web_host_call call,void* opaque) {
     if(!call)return entry_error("Iframe host callback is required");
     if(begin(0,10000))return -1;
@@ -936,7 +1041,7 @@ static int frame_eval_impl(int id,const char* source,usize length,const char* na
     /* Initial script parsing/setup is slower than a frame, especially in TCG. */
     if(!r)return entry_error("Unknown or closed iframe realm");
     if(!source||length>(r->worker_runtime?256U*1024U:4U*1024U*1024U))return entry_error("Invalid JavaScript source buffer or size");
-    if(begin(r,r->worker_runtime?100:30000))return -1;
+    if(begin(r,r->worker_runtime?100:60000))return -1;
     JSContext* context=r->context;
     operation=name?name:"script";
     WEB_GUARD(-1);
@@ -950,7 +1055,7 @@ static int frame_call_impl(int id,const char* name,const char* text,const double
     /* Downloaded scripts can execute from a message/promise callback rather
        than the initial evaluator. Keep the same finite window budget there;
        interrupt polling still services the UI and limits instructions. */
-    if(begin(r,r->worker_runtime?100:30000))return -1;
+    if(begin(r,r->worker_runtime?100:60000))return -1;
     JSContext* context=r->context;
     operation=name;
     WEB_GUARD(-1);
@@ -980,7 +1085,7 @@ done:
 static int evaluate(const char* source,usize length,const char* name){return frame_eval(0,source,length,name);}
 static int call_web(const char* name,const char* text,const double* numbers,usize count,const u8* bytes,usize size){return frame_call(0,name,text,numbers,count,bytes,size);}
 static int jobs_impl(void) {
-    if(begin(0,30000))return -1;
+    if(begin(0,60000))return -1;
     operation="Promise jobs";
     WEB_GUARD(-1);
     int rc=0;JSContext* ctx;

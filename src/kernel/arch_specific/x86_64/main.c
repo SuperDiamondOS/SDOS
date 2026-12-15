@@ -2,6 +2,7 @@
 #include "kernel_api.h"
 #include "kernel_ext_api.h"
 #include "terminal.h"
+#include "ring3.h"
 void print64(const char* s){terminal_print(s);}
 void put64(char c){terminal_put_char(c);}
 void hex64(u64 n){static const char h[]="0123456789ABCDEF";print64("0x");for(int i=15;i>=0;i--)put64(h[(n>>(i*4))&15]);}
@@ -19,7 +20,11 @@ static void interrupts_init(void) {
     struct {u16 size;u64 base;} __attribute__((packed)) descriptor={sizeof(idt)-1,(usize)idt};
     __asm__ volatile("lidt %0"::"m"(descriptor));out8(0x70,0);
 }
+/* Kernel stack for interrupts arriving from CPL 3 (core/ring3). */
+void x86_64_set_rsp0(usize top){tss.rsp[0]=top;}
 void panic64(const u64* f) {
+    /* A CPL 3 fault stops only that app, never the kernel. */
+    if((f[18]&3)==3)ring3_fault((unsigned)f[15],(usize)f[17],(usize)f[16]);
     __asm__ volatile("cli");terminal_set_color(0x1f);terminal_clear();print64("SDOS_CPU_EXCEPTION x86_64\n\n");
     static const char* names[]={"R15","R14","R13","R12","R11","R10","R9","R8","RBP","RDI","RSI","RDX","RCX","RBX","RAX","Vector","Error","RIP","CS","RFLAGS","RSP","SS"};
     for(unsigned i=15;i<22;i++){print64(names[i]);print64(": ");hex64(f[i]);print64("\n");}

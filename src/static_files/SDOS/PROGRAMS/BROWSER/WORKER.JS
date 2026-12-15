@@ -136,8 +136,9 @@ globalThis.__workerInit=function(metadata){
   if(typeof globalThis.__installStreams!=='function')throw new Error('Worker streams support is unavailable');
   globalThis.__installStreams({TextEncoder,TextDecoder});delete globalThis.__installStreams;
   const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  globalThis.btoa=value=>{const s=string(value);let out='';for(let i=0;i<s.length;i+=3){const a=s.charCodeAt(i),b=i+1<s.length?s.charCodeAt(i+1):0,c=i+2<s.length?s.charCodeAt(i+2):0;if(a>255||b>255||c>255)throw error('InvalidCharacterError','Expected byte string');out+=alphabet[a>>2]+alphabet[((a&3)<<4)|(b>>4)]+(i+1<s.length?alphabet[((b&15)<<2)|(c>>6)]:'=')+(i+2<s.length?alphabet[c&63]:'=');}return out;};
-  globalThis.atob=value=>{let s=string(value).replace(/[\t\n\f\r ]/g,'');if(s.length%4===0)s=s.replace(/==?$/,'');if(s.length%4===1||/[^A-Za-z0-9+/]/.test(s))throw error('InvalidCharacterError','Invalid base64');let out='',bits=0,count=0;for(const c of s){bits=(bits<<6)|alphabet.indexOf(c);count+=6;if(count>=8){count-=8;out+=String.fromCharCode((bits>>count)&255);}}return out;};
+  /* Native base64 (web_engine.c); null means InvalidCharacterError. */
+  globalThis.btoa=value=>{const out=native.btoa(string(value));if(out===null)throw error('InvalidCharacterError','Expected byte string');return out;};
+  globalThis.atob=value=>{const out=native.atob(string(value));if(out===null)throw error('InvalidCharacterError','Invalid base64');return out;};
   if(typeof globalThis.__installCrypto!=='function')throw new Error('Worker crypto support is unavailable');
   globalThis.__installCrypto(call);delete globalThis.__installCrypto;
   const onMessage=(_,n,bytes)=>{const authority=native.takeEventTrust('__workerMessage')===true?token:undefined;if(!alive())return;const e=new MessageEvent('message',{data:native.unpackMessage(bytes)});dispatch(globalThis,e,authority);};

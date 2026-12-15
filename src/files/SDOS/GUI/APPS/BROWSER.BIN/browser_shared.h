@@ -24,6 +24,9 @@
    Cloudflare Turnstile ship several hundred rules in one shadow root. */
 #define BROWSER_CSS_COUNT 2048
 #define BROWSER_CSS_COUNT_TEXT "2048"
+/* One selector (comma part). Hashed class names (Cloudflare uses 24-hex
+   names) make compound selectors long; truncation silently broke them. */
+#define BROWSER_CSS_SELECTOR_MAX 160
 #define BROWSER_FIELD_VALUE_MAX 256
 #define BROWSER_IMAGE_COUNT 32
 #define BROWSER_OPTION_COUNT 128

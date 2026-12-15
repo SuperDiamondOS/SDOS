@@ -270,6 +270,14 @@ void* kernel_api_lib_get_export(int handle,const char* name) {
     return 0;
 }
 
+/* Ring metadata (core/ring3/ring3.h) from the first export entry; -1 for a
+   stale handle. Every entry carries the same flags (src/build/build.py). */
+int kernel_api_lib_flags(int handle) {
+    struct Library* lib=lookup(handle);
+    if(!lib || !validate_exports(lib->base,lib->size))return -1;
+    return read16(lib->base+10);
+}
+
 int kernel_api_lib_close(int handle) {
     struct Library* lib=lookup(handle);
     if(!lib)return -1;

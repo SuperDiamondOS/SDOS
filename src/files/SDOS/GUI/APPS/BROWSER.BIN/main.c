@@ -153,7 +153,7 @@ struct BrowserOption {
 };
 
 struct BrowserCssRule {
-    char selector[80];
+    char selector[BROWSER_CSS_SELECTOR_MAX];
     struct BrowserStyle style;
     int specificity;
     const struct BrowserDomNode* scope;
@@ -760,9 +760,11 @@ static void browser_debug_log(int,const char*);
 static int g_css_limit_warned;
 static void store_css_rule(const char* begin, const char* end,
                            const struct BrowserStyle* style) {
-    char selector[80];
+    char selector[BROWSER_CSS_SELECTOR_MAX];
     trim_copy(selector, sizeof(selector), begin, end);
     if (!selector[0] || selector[0] == '@' || selector[0] == '/') return;
+    /* A cut-off selector could match the wrong elements: drop it instead. */
+    if (str_len(selector) + 1U >= sizeof(selector)) return;
     if (g_css_count >= BROWSER_CSS_COUNT) {
         /* Later rules (often sizes/states at the end of a sheet) are lost:
            say so once instead of laying the page out silently wrong. */
@@ -1776,6 +1778,15 @@ static void dom_attr_text(const struct BrowserDomNode* node, const char* name,
     decode_entities(out, cap, raw, str_len(raw));
 }
 
+static int css_opacity_zero(const struct BrowserStyle* style) {
+    const char* v = css_property(style, CP_OPACITY);
+    if (!v) return 0;
+    while (*v == ' ') v++;
+    if (*v == '.') return 0;
+    while (*v == '0' || *v == '.') v++;
+    return !*v || *v == '%' || *v == ' ' || *v == ';' || *v == '!';
+}
+
 static void render_dom_input(const struct BrowserDomNode* node, int form,
                              const struct BrowserStyle* style) {
     char type[24];
@@ -1800,6 +1811,9 @@ static void render_dom_input(const struct BrowserDomNode* node, int form,
         /* Display-only control state (not yet submitted or toggled). */
         struct BrowserStyle box = *style;
         int checked = browser_dom_attr(node, "checked") != 0;
+        /* Custom checkboxes (Cloudflare Turnstile, most CSS frameworks) hide
+           the real input with opacity:0 and draw their own box. */
+        if (css_opacity_zero(style)) return;
         box.underline = 0;
         if (ci_equal(type, "radio")) put_text(checked ? "(*)" : "( )", &box);
         else put_text(checked ? "[x]" : "[ ]", &box);
@@ -3312,13 +3326,22 @@ static void render_dom_node_body(const struct BrowserDomNode* node,
     g_layout_indent_px = previous_indent;
 }
 
+static int css_flex_or_grid(const struct BrowserStyle* style) {
+    const char* d=css_property(style,CP_DISPLAY);
+    return d&&(ci_equal(d,"flex")||ci_equal(d,"inline-flex")||ci_equal(d,"grid")||ci_equal(d,"inline-grid"));
+}
 static int css_container_node(const struct BrowserDomNode* node,const struct BrowserStyle* style) {
     return browser_dom_is(node,"html")||browser_dom_is(node,"body")||
         browser_dom_is(node,"div")||browser_dom_is(node,"section")||
         browser_dom_is(node,"main")||browser_dom_is(node,"article")||
         browser_dom_is(node,"header")||browser_dom_is(node,"footer")||
         browser_dom_is(node,"aside")||browser_dom_is(node,"nav")||
-        (browser_dom_is(node,"span")&&style->block);
+        (browser_dom_is(node,"span")&&style->block)||
+        /* A label/form/link laid out as flex or grid (e.g. Cloudflare's
+           checkbox label) needs a real box: it is the containing block of
+           its absolutely positioned input and the grid/flex parent. */
+        ((browser_dom_is(node,"label")||browser_dom_is(node,"form")||browser_dom_is(node,"a"))&&
+         css_flex_or_grid(style));
 }
 static int css_cursor_y(void) {return ((int)g_line_count-1)*9+css_y_adjust;}
 static void css_advance_to(int y) {
@@ -5695,6 +5718,7 @@ void app_main(const struct KernelApi* api) {
         browser_js_keyboard(!g_address_focus&&g_active_field<0);
         if(js_exit_requested)running=0;
         browser_js_tick();
+        if(js_crash_pending){browser_js_crash(api);if(js_exit_requested)running=0;}
         if(browser_form_navigate())continue;
         browser_io_paint();
         advance_animated_images();

@@ -35,9 +35,11 @@ _start:
     mov edi,0x800000
     mov ecx,0x9000/4
     rep stosd
-    mov dword [0x800000],0x801003
+    ; U/S is set on every level so ring 3 apps (core/ring3) can reach the heap
+    ; and framebuffers; leaf entries make kernel memory read-only for CPL 3.
+    mov dword [0x800000],0x801007
     mov edi,0x801000
-    mov eax,0x802003
+    mov eax,0x802007
     mov ecx,4
 .pdpt:
     mov [edi],eax
@@ -45,18 +47,22 @@ _start:
     add edi,8
     loop .pdpt
     mov edi,0x802000
-    mov eax,0x83
+    mov eax,0x87
     mov ecx,2048
 .pd:
     mov [edi],eax
     add eax,0x200000
     add edi,8
     loop .pd
-    mov dword [0x802000],0x806003
+    mov dword [0x802000],0x806007
+    ; Kernel image (2-4 MiB) and these page tables (8-10 MiB): user read-only.
+    mov dword [0x802008],0x200085
+    mov dword [0x802020],0x800085
     ; Shared BIOS/VBE handoff data lives in the low page; keep it readable.
+    ; Page 0 stays supervisor-only so a ring 3 null dereference faults.
     mov dword [0x806000],3
     mov edi,0x806008
-    mov eax,0x1003
+    mov eax,0x1005
     mov ecx,511
 .pt:
     mov [edi],eax
@@ -77,8 +83,9 @@ _start:
     or eax,1<<8
     wrmsr
     mov eax,cr0
-    and eax,~12
-    or eax,0x80010003
+    ; CR0.WP stays clear: ring 0 writes the pages that are read-only for CPL 3.
+    and eax,~0x1000c
+    or eax,0x80000003
     mov cr0,eax
     jmp 0x18:long_entry
 no_long_mode:
@@ -99,6 +106,8 @@ gdt:
     dq 0x00af9a000000ffff,0x00cf92000000ffff
 global tss_descriptor
 tss_descriptor: dq 0,0
+    ; 0x38 user code32 (SYSRET base), 0x40 user data, 0x48 user code64.
+    dq 0x00cffa000000ffff,0x00cff2000000ffff,0x00affa000000ffff
 gdt_ptr: dw gdt_ptr-gdt-1
     dq gdt
 [BITS 64]

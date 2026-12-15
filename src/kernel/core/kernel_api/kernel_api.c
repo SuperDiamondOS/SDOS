@@ -10,6 +10,7 @@
 #include "terminal.h"
 #include "boot_video.h"
 #include "task.h"
+#include "ring3.h"
 #include "users.h"
 #include "volume.h"
 #include "desktop.h"
@@ -606,6 +607,7 @@ struct KernelProcess {
     char args[PROC_ARGS_MAX];
     void* stack;
     void* image;
+    void* user_stack; /* ring 3 app stack while it runs */
 };
 
 static struct KernelProcess* process_at(int slot) {
@@ -2602,11 +2604,18 @@ static int launch_binary_internal(const char* path, const char* args, int reload
 #ifdef SDOS_X86_64
     entry=(user_entry_t)image.entry;
     if(target_slot>=0)process_at(target_slot)->image=image.allocation;
+    int ring3=(image.flags&SDOS_ELF_RING_MASK)==SDOS_ELF_RING_MAGIC&&(image.flags&SDOS_ELF_RING3);
 #else
     entry = (user_entry_t)load_address;
+    int ring3=ring3_flat_image(load_address);
 #endif
     task_app_enter();
-    entry(&g_user_api);
+    if(ring3) {
+        /* SDOS_RING=3 apps run at CPL 3 and reach the kernel by syscall. */
+        void* local_stack=0;
+        int rc=ring3_run(entry,target_slot>=0?&process_at(target_slot)->user_stack:&local_stack);
+        if(rc==-1||rc==-2){terminal_print("Cannot start ring 3 app: ");terminal_print(path);terminal_print("\n");}
+    } else entry(&g_user_api);
     task_app_leave();
 #ifdef SDOS_X86_64
     free64(image.allocation);
@@ -2651,6 +2660,7 @@ void task_select(int id) {
     struct KernelProcess* p=id?process_at(id-1):0;
     g_current_pid=p?p->pid:0;
     paging_switch_context(id);
+    ring3_task_switched(id);
 }
 
 static void process_entry(void) {
@@ -2782,6 +2792,9 @@ void task_terminate_cleanup(int id) {
     kernel_api_lib_release_owner(slot+1);
     kernel_api_mem_release_owner(pid);
     kernel_api_mem_free(process_at(slot)->image);process_at(slot)->image=0;
+    /* A ring 3 app killed while it ran: its frames lived on the dead stack. */
+    task_set_data(slot+1,TASK_DATA_RING3,0);
+    kernel_api_mem_free(process_at(slot)->user_stack);process_at(slot)->user_stack=0;
     /* The active kernel stack is reclaimed when this slot is reused. */
     if(id!=task_current()) {kernel_api_mem_free(process_at(slot)->stack);process_at(slot)->stack=0;}
 }
@@ -3234,4 +3247,8 @@ char kernel_api_read_char_nonblock(void) {
 
 const struct KernelApi* kernel_api_get_table(void) {
     return &g_kernel_api;
+}
+/* The gated table apps receive; core/ring3 dispatches syscalls through it. */
+const struct KernelApi* kernel_api_user_table(void) {
+    return &g_user_api;
 }

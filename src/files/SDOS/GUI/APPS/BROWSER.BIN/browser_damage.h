@@ -93,4 +93,5 @@ static void browser_io_paint(void) {
         draw_browser(c,wx,wy,ww,wh,mx,my);gui_present(c);
     }
     gui_clip_reset(c);browser_paint_record(c,wx,wy,ww,wh,mx,my);
+    browser_js_alive();
 }

@@ -22,7 +22,63 @@ SDOS_OUTPUT_FORMAT SDOS_OUTPUT_ALIASES SDOS_CFLAGS SDOS_NASM_FLAGS SDOS_LDFLAGS
 SDOS_VENDOR SDOS_EXTRA_INPUTS SDOS_NO_SIMD SDOS_MAX_SIZE SDOS_USB_HOST_PROGIF
 SDOS_USB_HOST_NAME SDOS_ARM_EXPORTS SDOS_ARM_DISABLED SDOS_HEADER
 SDOS_EXCLUDE_SOURCES SDOS_OPTIMIZE SDOS_BOARDS SDOS_CXXFLAGS
-SDOS_POSTLINK SDOS_POSTLINK_INPUTS SDOS_GENERATOR'''.split()
+SDOS_POSTLINK SDOS_POSTLINK_INPUTS SDOS_GENERATOR SDOS_RING SDOS_CAN_RING_3_IMPORT'''.split()
+
+# Privilege metadata (x86). Libraries carry it in every KLIB export entry's
+# flags word; x86_64 ELF apps in e_flags; i686 flat apps use a tagged entry.
+KLIB_RING3 = 0x0001            # library code runs at the caller's ring 3
+KLIB_RING3_IMPORT = 0x0002     # ring-0 library ring 3 code may import (via syscall)
+ELF_RING_MAGIC = 0x53440000    # 'SD' in the high half of e_flags
+ELF_RING3 = 0x0001
+
+def ring_settings(cfg, unit):
+    ring = (cfg.get('SDOS_RING') or '0').strip()
+    if ring not in ('0', '3'):
+        raise ValueError(f'{unit}: SDOS_RING must be 0 or 3')
+    importable = (cfg.get('SDOS_CAN_RING_3_IMPORT') or '0').strip() == '1'
+    if importable and ring == '3':
+        importable = False  # ring 3 libraries are always importable from ring 3
+    if importable and unit.suffix != '.LIB':
+        raise ValueError(f'{unit}: SDOS_CAN_RING_3_IMPORT only applies to libraries')
+    return ring == '3', importable
+
+def klib_table_offset(data):
+    """File offset of the KLIB export table: 0 for flat images, else the
+    allocated ELF section that starts at virtual address 0."""
+    if data[:4] == b'KLIB':
+        return 0
+    if data[:4] != b'\x7fELF':
+        return None
+    import struct
+    if data[4] == 2:
+        shoff, = struct.unpack_from('<Q', data, 0x28)
+        shentsize, shnum = struct.unpack_from('<HH', data, 0x3a)
+        fields = lambda o: struct.unpack_from('<IIQQQQ', data, o)  # name,type,flags,addr,offset,size
+    else:
+        shoff, = struct.unpack_from('<I', data, 0x20)
+        shentsize, shnum = struct.unpack_from('<HH', data, 0x2e)
+        fields = lambda o: struct.unpack_from('<IIIIII', data, o)
+    for i in range(shnum):
+        _, kind, flags, addr, offset, size = fields(shoff + i * shentsize)
+        if (flags & 2) and kind != 8 and addr == 0 and size >= 8 and data[offset:offset + 4] == b'KLIB':
+            return offset
+    return None
+
+def stamp_ring(data, unit, ring3, importable):
+    data = bytearray(data)
+    if unit.suffix == '.LIB':
+        table = klib_table_offset(data)
+        if table is None:
+            raise ValueError(f'{unit}: no KLIB export table to carry ring flags')
+        count = int.from_bytes(data[table + 6:table + 8], 'little')
+        bits = (KLIB_RING3 if ring3 else 0) | (KLIB_RING3_IMPORT if importable else 0)
+        for i in range(count):
+            at = table + 8 + i * 32 + 2
+            data[at:at + 2] = bits.to_bytes(2, 'little')
+    elif data[:4] == b'\x7fELF' and data[4] == 2:
+        flags = ELF_RING_MAGIC | (ELF_RING3 if ring3 else 0)
+        data[0x30:0x34] = flags.to_bytes(4, 'little')
+    return bytes(data)
 
 # Quoted and angle-bracket C includes, and NASM/GAS include or incbin with an
 # optional label. Every compile is keyed on the files it can actually reach.
@@ -466,7 +522,11 @@ class Builder:
             sources.append(Path('src/runtime/arm32/memory.c'))
             sources.append(Path('src/runtime/arm32/context.S'))
         elif mode == 'app':
-            sources.insert(0, Path(self.target['app_entry']))
+            entry = Path(self.target['app_entry'])
+            # i686 flat apps have no header: a tagged entry stub marks ring 3.
+            if self.arch == 'i686' and ring_settings(cfg, unit)[0]:
+                entry = Path('src/runtime/bin_entry_ring3.asm')
+            sources.insert(0, entry)
         first = cfg.get('SDOS_FIRST_OBJECT')
         # Both x86 ELF and flat loaders expect the export table before code.
         # ARM generates its own table; SDOS_HEADER replaces a native wrapper.
@@ -514,6 +574,13 @@ class Builder:
                     ['python3', str(hook), str(elf), str(processed)], 'Post-linking ' + relative)
             if fmt == 'elf': self.copy(elf, output)
             else: self.binary(elf, output)
+            ring3, importable = ring_settings(cfg, unit)
+            if (ring3 or importable) and self.target['family'] == 'x86':
+                data = output.read_bytes()
+                stamped = stamp_ring(data, unit, ring3, importable)
+                if stamped != data:
+                    output.write_bytes(stamped)
+                    self.digests.pop(output, None)
         limit = int(cfg.get('SDOS_MAX_SIZE') or '0')
         if limit and output.stat().st_size > limit:
             raise RuntimeError(f'{relative}: {output.stat().st_size} bytes exceeds {limit}')

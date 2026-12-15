@@ -11,6 +11,7 @@ enum CssProperty {
     CP_ROW_GAP,CP_COL_GAP,CP_RATIO,CP_TRANSFORM,CP_COLOR,CP_FONT,
     CP_GRID_COLUMNS,CP_GRID_ROW,CP_JUSTIFY_ITEMS,CP_OVERFLOW_X,CP_OVERFLOW_Y,
     CP_FONT_SIZE,CP_WHITE_SPACE,CP_LIST_STYLE,CP_FLEX_WRAP,
+    CP_GRID_COLUMN,CP_GRID_AREA,CP_OPACITY,
     /* SVG paint (browser_svg.h). */
     CP_FILL,CP_STROKE,CP_STROKE_WIDTH,CP_STROKE_DASHARRAY,CP_COUNT
 };
@@ -189,6 +190,7 @@ static void css_extra_declaration(struct BrowserStyle* s,const char* property,co
         "display","flex-direction","flex-grow","flex-shrink","flex-basis","justify-content","align-items","row-gap","column-gap","aspect-ratio","transform","color","font",
         "grid-template-columns","grid-row","justify-items","overflow-x","overflow-y",
         "font-size","white-space","list-style-type","flex-wrap",
+        "grid-column","grid-area","opacity",
         "fill","stroke","stroke-width","stroke-dasharray"};
     for(int i=0;i<CP_COUNT;i++)if(ci_equal(property,names[i])){css_extra_set(s,i,value);return;}
     if(ci_equal(property,"padding"))css_extra_quad(s,CP_PAD_T,value);

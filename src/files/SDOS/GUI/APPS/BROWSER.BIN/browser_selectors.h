@@ -37,6 +37,10 @@ static int selector_compound(const struct BrowserDomNode* node,const char* s) {
             char name[64];trim_copy(name,sizeof(name),start,s);
             if(ci_equal(name,"root")) {if(!node->parent||node->parent->type!=BROWSER_DOM_DOCUMENT)return 0;}
             else if(ci_equal(name,"first-child")) {if(previous_element(node))return 0;}
+            /* WEB.JS reflects these control states to attributes. */
+            else if(ci_equal(name,"checked")) {if(!browser_dom_attr(node,"checked")&&!browser_dom_attr(node,"selected"))return 0;}
+            else if(ci_equal(name,"disabled")) {if(!browser_dom_attr(node,"disabled"))return 0;}
+            else if(ci_equal(name,"enabled")) {if(browser_dom_attr(node,"disabled"))return 0;}
             else if(ci_equal(name,"last-child")) {for(const struct BrowserDomNode* c=node->next_sibling;c;c=c->next_sibling)if(c->type==BROWSER_DOM_ELEMENT)return 0;}
             else if(ci_equal(name,"not")&&*s=='(') {
                 start=++s;while(*s&&*s!=')')s++;
@@ -49,7 +53,7 @@ static int selector_compound(const struct BrowserDomNode* node,const char* s) {
 }
 static int selector_matches(const struct BrowserDomNode* node,const char* selector) {
     if(!node||node->type!=BROWSER_DOM_ELEMENT||!selector||!*selector)return 0;
-    char text[80];trim_copy(text,sizeof(text),selector,selector+str_len(selector));
+    char text[BROWSER_CSS_SELECTOR_MAX];trim_copy(text,sizeof(text),selector,selector+str_len(selector));
     int split=-1,depth=0;char quote=0;
     for(int i=0;text[i];i++) {
         char c=text[i];
