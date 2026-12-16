@@ -203,6 +203,9 @@ struct GuiSurface { u8* back; u8* front; int width,height; };
 #define SDOS_TEXTDISP_INFO_DEFINED
 struct TextDisplayInfo {char name[32];int available,active;};
 #endif
+/* Entry point of a thread started with KernelApi.thread_create. */
+typedef void (*sdos_thread_entry_t)(void* arg);
+
 struct KernelApi {
     void (*print)(const char* s);
     void (*clear)(void);
@@ -325,6 +328,14 @@ struct KernelApi {
     int (*storage_control)(u32 operation,void* request,usize size);
     /* Raw USB devices on unclaimed root ports: usb_api.h. */
     int (*usb_control)(u32 operation,void* request,usize size);
+    /* Threads: entry(arg) runs as a separate task in this process (same memory,
+       same ring, its own stack; 0 = 128 KiB). Returns a thread id, or -1.
+       A process' threads are stopped when it exits or is killed. A thread may
+       not use window/console APIs; its sockets close when it returns. */
+    int (*thread_create)(sdos_thread_entry_t entry,void* arg,usize stack_size);
+    /* 0 once the thread has returned, 1 if still running after timeout_ms
+       (0 polls, 0xffffffff waits forever), -1 for an unknown id. */
+    int (*thread_join)(int thread_id,u32 timeout_ms);
 };
 
 typedef void (*user_entry_t)(const struct KernelApi* api);

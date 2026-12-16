@@ -24,7 +24,7 @@ static void interrupts_init(void) {
 void x86_64_set_rsp0(usize top){tss.rsp[0]=top;}
 void panic64(const u64* f) {
     /* A CPL 3 fault stops only that app, never the kernel. */
-    if((f[18]&3)==3)ring3_fault((unsigned)f[15],(usize)f[17],(usize)f[16]);
+    if((f[18]&3)==3)ring3_fault((unsigned)f[15],(usize)f[17],(usize)f[16],(usize)f[20],(const usize*)f);
     __asm__ volatile("cli");terminal_set_color(0x1f);terminal_clear();print64("SDOS_CPU_EXCEPTION x86_64\n\n");
     static const char* names[]={"R15","R14","R13","R12","R11","R10","R9","R8","RBP","RDI","RSI","RDX","RCX","RBX","RAX","Vector","Error","RIP","CS","RFLAGS","RSP","SS"};
     for(unsigned i=15;i<22;i++){print64(names[i]);print64(": ");hex64(f[i]);print64("\n");}

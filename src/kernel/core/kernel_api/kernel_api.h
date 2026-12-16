@@ -46,6 +46,12 @@ int kernel_api_proc_kill(int pid);
 int kernel_api_proc_list(usize index, struct ProcessInfo* out_info);
 int kernel_api_proc_getpid(void);
 int usb_api_control(u32 operation,void* request,usize size);
+int kernel_api_thread_create(void (*entry)(void*),void* arg,usize stack_size);
+int kernel_api_thread_join(int thread_id,u32 timeout_ms);
+/* The task owning a thread's process resources (the task itself otherwise). */
+int kernel_api_process_task(int task);
+/* Path and load base of the loaded library containing address, or 0. */
+const char* kernel_api_lib_containing(usize address,usize* base);
 void usb_api_release_owner(int task);
 int kernel_api_lib_open(const char* path);
 void* kernel_api_lib_get_export(int handle, const char* name);

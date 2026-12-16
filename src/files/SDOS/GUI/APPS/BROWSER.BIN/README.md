@@ -101,6 +101,39 @@ as logs. Network records omit headers/bodies and strip URL username/password
 userinfo; URL query tokens remain visible. Console output may contain whatever
 the page prints, so inspect it before sharing screenshots.
 
+## Network thread
+
+On x86 (i686 and x86_64) page `fetch()`/XHR traffic runs on a separate kernel
+thread (`browser_net_thread.h`, `KernelApi.thread_create`), so a slow server,
+a TLS handshake or a large download never blocks the event loop, painting or
+input; `await fetch(...)` simply resolves when the worker finishes. The event
+loop still builds the request (headers, cookies, Origin, Content-Type; the
+same-origin rules below still apply) and handles redirects and retries; the worker opens its own
+`HTTP/CLIENT.LIB` and performs one request at a time from a 16-entry queue,
+exiting after 250 ms idle. If no thread can be created the browser falls back
+to the previous in-loop asynchronous client.
+
+## Web Serial
+
+`navigator.serial` implements the Web Serial API on top of SDOS USB serial
+(`/SDOS/LIBS/USB/SERIAL.LIB`: FTDI, CP210x, CH340, PL2303, CDC-ACM):
+
+```js
+const port = await navigator.serial.requestPort({filters: [{usbVendorId: 0x0403}]});
+await port.open({baudRate: 115200});
+const writer = port.writable.getWriter();
+await writer.write(new TextEncoder().encode("hello\r\n"));
+const reader = port.readable.getReader();
+const {value} = await reader.read();      // Uint8Array
+```
+
+`requestPort` shows a native chooser over the page (mouse, or Up/Down + Enter,
+Esc cancels). A granted port stays available to `getPorts()` for that page
+until it is reloaded or `port.forget()` is called. Supported: `open` (8N1,
+`baudRate`), `close`, `getInfo`, `setSignals`/`getSignals` (best effort),
+`readable` (getReader, pipeTo, async iteration), `writable` (getWriter), the
+`disconnect` event. WebUSB is not implemented.
+
 ## Script fetch limits
 
 `fetch()` supports GET, POST and PUT. Request bodies can be strings (including JSON

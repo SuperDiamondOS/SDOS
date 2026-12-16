@@ -321,9 +321,11 @@ static int browser_js_watchdog(u32 running){
     }
     return 0;
 }
+#include "browser_serial.h"
 static int js_host_impl(void* opaque,const char* op,const char* text,const double* n,usize count,const u8* bytes,usize size,struct WebReply* out) {
     struct JsFrame* owner=opaque;int realm=owner?owner->realm:0;
     if(owner&&owner->id&&(owner->disabled||!js_frame_attached(owner)))return -1;
+    if(ci_starts(op,"serial-"))return js_serial_host(owner,op,n,count,bytes,size,out);
     if(ci_equal(op,"crypto-random"))return browser_random_reply(n,count,out);
     if(ci_equal(op,"media-matches")){out->kind=1;out->number=css_media_matches(text,text+str_len(text));return 0;}
     if(ci_starts(op,"worker-"))return js_workers_host(owner,op,text,n,count,bytes,size,out);
@@ -560,6 +562,7 @@ static void browser_js_stop(void) {
     js_host_depth=0;
     js_release_keys();browser_hotkey_reset(&js_hotkeys);
     js_network_cancel();
+    js_serial_reset();
     js_lazy_clear();
     if(js){js->close();js=0;}
     js_frames_free();

@@ -742,7 +742,120 @@ globalThis.__attribute=(text,n)=>{const node=nodes.get(n[0]),at=text.indexOf('\n
 class MediaQueryList{constructor(media){this.media=media;this.onchange=null;}get matches(){return Boolean(call('media-matches',this.media.replace(/^\s*@media\s*/i,'')));}addListener(){}removeListener(){}addEventListener(){}removeEventListener(){}dispatchEvent(){return false;}}
 globalThis.MediaQueryList=MediaQueryList;
 globalThis.matchMedia=function matchMedia(query){if(arguments.length<1)throw new TypeError("Failed to execute 'matchMedia' on 'Window': 1 argument required, but only 0 present.");return new MediaQueryList(String(query));};
-globalThis.__init=(url,n)=>{globalThis.location=new URL(url);document.URL=url;document.baseURI=url;globalThis.innerWidth=n[0];globalThis.innerHeight=n[1];globalThis.devicePixelRatio=1;globalThis.navigator={userAgent:'SDOS Browser QuickJS',platform:'SDOS',language:'en-US',languages:['en-US'],hardwareConcurrency:1};};
+/* Web Serial (navigator.serial) over SDOS USB serial adapters. requestPort()
+   shows the browser's native port chooser; a page only sees ports the user
+   granted. Reads poll the adapter from the event loop (never blocking it);
+   streams are a minimal reader/writer subset of WHATWG Streams. 8N1 only. */
+const serialKnown=new Map();
+const serialLost=()=>domError('NetworkError','The device has been lost.');
+class SerialPortReader{
+  constructor(port){this._port=port;this._released=false;this._cancelled=false;}
+  read(){
+    if(this._released)return Promise.reject(new TypeError('This reader has been released'));
+    const port=this._port;
+    return new Promise((resolve,reject)=>{const poll=()=>{
+      if(this._released||this._cancelled||!port._handle){resolve({value:undefined,done:true});return;}
+      let data;try{data=call('serial-read','',[port._handle,4096]);}catch(e){reject(e);return;}
+      if(typeof data==='number'){port._lost();reject(serialLost());return;}
+      if(data.byteLength){resolve({value:new Uint8Array(data),done:false});return;}
+      setTimeout(poll,8);};poll();});
+  }
+  cancel(){this._cancelled=true;return Promise.resolve();}
+  releaseLock(){this._released=true;if(this._port.readable&&this._port.readable._reader===this)this._port.readable._reader=null;}
+  get closed(){return Promise.resolve();}
+}
+class SerialReadable{
+  constructor(port){this._port=port;this._reader=null;}
+  get locked(){return !!this._reader;}
+  getReader(){if(this._reader)throw new TypeError('ReadableStream is locked');return this._reader=new SerialPortReader(this._port);}
+  cancel(){if(this._reader)this._reader._cancelled=true;return Promise.resolve();}
+  async pipeTo(destination){const reader=this.getReader(),writer=destination.getWriter();
+    try{for(;;){const {value,done}=await reader.read();if(done)break;await writer.write(value);}}
+    finally{reader.releaseLock();writer.releaseLock();}}
+  async *[Symbol.asyncIterator](){const reader=this.getReader();
+    try{for(;;){const {value,done}=await reader.read();if(done)return;yield value;}}finally{reader.releaseLock();}}
+}
+class SerialPortWriter{
+  constructor(port){this._port=port;this._released=false;this.ready=Promise.resolve();this.closed=Promise.resolve();this.desiredSize=1;}
+  write(chunk){
+    if(this._released)return Promise.reject(new TypeError('This writer has been released'));
+    const port=this._port;if(!port._handle)return Promise.reject(domError('InvalidStateError','The port is closed.'));
+    let view;
+    if(chunk instanceof ArrayBuffer)view=new Uint8Array(chunk);
+    else if(ArrayBuffer.isView(chunk))view=new Uint8Array(chunk.buffer,chunk.byteOffset,chunk.byteLength);
+    else return Promise.reject(new TypeError('Serial writes take an ArrayBuffer or a typed array'));
+    let written;try{written=call('serial-write','',[port._handle],view.slice().buffer);}catch(e){return Promise.reject(e);}
+    if(written<0){port._lost();return Promise.reject(serialLost());}
+    return Promise.resolve();
+  }
+  close(){this.releaseLock();return Promise.resolve();}
+  abort(){return this.close();}
+  releaseLock(){this._released=true;if(this._port.writable&&this._port.writable._writer===this)this._port.writable._writer=null;}
+}
+class SerialWritable{
+  constructor(port){this._port=port;this._writer=null;}
+  get locked(){return !!this._writer;}
+  getWriter(){if(this._writer)throw new TypeError('WritableStream is locked');return this._writer=new SerialPortWriter(this._port);}
+  close(){return Promise.resolve();}
+  abort(){return Promise.resolve();}
+}
+class SerialPort extends EventTarget{
+  constructor(token,vendor,product){super();this._token=token;this._vendor=vendor;this._product=product;this._handle=0;
+    this.readable=null;this.writable=null;this.connected=true;this.onconnect=null;this.ondisconnect=null;}
+  getInfo(){return {usbVendorId:this._vendor,usbProductId:this._product};}
+  async open(options={}){
+    if(this._handle)throw domError('InvalidStateError','The port is already open.');
+    const baud=Number(options?.baudRate);
+    if(!Number.isInteger(baud)||baud<=0)throw new TypeError('open() requires a positive integer baudRate');
+    if((options.dataBits??8)!==8||(options.stopBits??1)!==1||(options.parity??'none')!=='none'||(options.flowControl??'none')!=='none')
+      throw new TypeError('NotSupportedError: SDOS serial ports use 8 data bits, no parity, 1 stop bit and no flow control');
+    const handle=call('serial-open','',[this._token,baud]);
+    if(!(handle>0))throw domError('NetworkError','Failed to open the serial port.');
+    this._handle=handle;this.readable=new SerialReadable(this);this.writable=new SerialWritable(this);
+  }
+  async close(){
+    if(!this._handle)throw domError('InvalidStateError','The port is already closed.');
+    if(this.readable?._reader)this.readable._reader._cancelled=true;
+    call('serial-close','',[this._handle]);this._handle=0;this.readable=null;this.writable=null;
+  }
+  async setSignals(){if(!this._handle)throw domError('InvalidStateError','The port is closed.');}
+  async getSignals(){if(!this._handle)throw domError('InvalidStateError','The port is closed.');
+    return {dataCarrierDetect:true,clearToSend:true,ringIndicator:false,dataSetReady:true};}
+  async forget(){if(this._handle)await this.close();serialKnown.delete(this._token);}
+  _lost(){
+    if(this._handle){try{call('serial-close','',[this._handle]);}catch(e){}this._handle=0;}
+    this.readable=null;this.writable=null;if(!this.connected)return;this.connected=false;
+    const event=new Event('disconnect',{bubbles:true});
+    if(typeof this.ondisconnect==='function')this.ondisconnect.call(this,event);
+    this.dispatchEvent(event);
+    if(globalThis.navigator?.serial){if(typeof navigator.serial.ondisconnect==='function')navigator.serial.ondisconnect.call(navigator.serial,event);navigator.serial.dispatchEvent(event);}
+  }
+}
+const serialPort=(token,vendor,product)=>{let port=serialKnown.get(token);
+  if(!port){port=new SerialPort(token,vendor,product);serialKnown.set(token,port);}return port;};
+class Serial extends EventTarget{
+  constructor(){super();this.onconnect=null;this.ondisconnect=null;}
+  async getPorts(){const ports=[];
+    for(const line of String(call('serial-ports')).split('\n')){if(!line)continue;
+      const [token,vendor,product]=line.split(',').map(Number);ports.push(serialPort(token,vendor,product));}
+    return ports;}
+  async requestPort(options={}){
+    const numbers=[];
+    for(const filter of options?.filters||[]){
+      if(filter.usbVendorId===undefined&&filter.usbProductId!==undefined)throw new TypeError('A filter with usbProductId also needs usbVendorId');
+      numbers.push(filter.usbVendorId??-1,filter.usbProductId??-1);
+    }
+    const token=call('serial-request','',numbers);
+    if(token===-2)throw domError('NotFoundError','No USB serial adapter is connected.');
+    if(!(token>0))throw domError('NotFoundError','No port selected by the user.');
+    const port=(await this.getPorts()).find(p=>p._token===token);
+    if(!port)throw domError('NotFoundError','The selected port was disconnected.');
+    return port;
+  }
+}
+for(const [name,value] of Object.entries({Serial,SerialPort}))Object.defineProperty(globalThis,name,{value,writable:true,configurable:true});
+let serialApi=null;
+const serialNavigator=()=>{if(serialApi===null){try{serialApi=call('serial-available')===1?new Serial():undefined;}catch(e){serialApi=undefined;}}return serialApi;};globalThis.__init=(url,n)=>{globalThis.location=new URL(url);document.URL=url;document.baseURI=url;globalThis.innerWidth=n[0];globalThis.innerHeight=n[1];globalThis.devicePixelRatio=1;globalThis.navigator={userAgent:'SDOS Browser QuickJS',platform:'SDOS',language:'en-US',languages:['en-US'],hardwareConcurrency:1};const serial=serialNavigator();if(serial)navigator.serial=serial;};
 globalThis.__resize=(_,n)=>{if(innerWidth===n[0]&&innerHeight===n[1])return;globalThis.innerWidth=n[0];globalThis.innerHeight=n[1];dispatchTrusted(globalThis,new Event('resize',{cancelable:false}),'__resize');};
 globalThis.__currentScript=(_,n)=>{document.currentScript=nodes.get(n[0])||null;};
 globalThis.__fieldValue=(text,n)=>{const field=nodes.get(n[0]);if(field){field.attrs.value=text;dispatchTrusted(field,new Event('input',{bubbles:true}),'__fieldValue');}};

@@ -249,6 +249,13 @@ int kernel_api_lib_open_owned(const char* path,int owner) {
 }
 
 int kernel_api_lib_open(const char* path) {return kernel_api_lib_open_owned(path,0);}
+const char* kernel_api_lib_containing(usize address,usize* base) {
+    for(u32 i=0;i<LIB_COUNT;i++) {
+        struct Library* lib=&libraries[i];
+        if(lib->references&&address>=(usize)lib->base&&address-(usize)lib->base<lib->size){if(base)*base=(usize)lib->base;return lib->path;}
+    }
+    return 0;
+}
 void kernel_api_lib_release_owner(int owner) {
     if(owner<=0)return;
     for(u32 i=0;i<LIB_COUNT;i++) if(libraries[i].references && libraries[i].owner==owner) {

@@ -1,6 +1,7 @@
 #include "platform64.h"
 #include "fat32.h"
 #include "kernel_api.h"
+#include "terminal.h"
 #include <elf.h>
 #include <string.h>
 #define LIMIT (4UL*1024*1024)
@@ -16,11 +17,120 @@ static int exports_valid(const struct Image64* image) {
     }
     return 1;
 }
+/* Relocatable objects (ET_REL) are apps compiled on SDOS itself: TCC -r or
+   NASM -f elf64 output. Sections are laid out in file order, COMMON symbols
+   after them, then a small GOT for GOTPCREL relocations. The entry point is
+   the global _start symbol. They always run at ring 3. */
+static const char* rel_name(const u8* file,usize length,const Elf64_Shdr* strings,u32 offset) {
+    if(!strings || offset>=strings->sh_size || !fits(strings->sh_offset,strings->sh_size,length))return "?";
+    return (const char*)file+strings->sh_offset+offset;
+}
+static int load_rel64(const u8* file,usize length,struct Image64* out) {
+    const Elf64_Ehdr* h=(const Elf64_Ehdr*)file;
+    const Elf64_Shdr* sections=(const Elf64_Shdr*)(file+h->e_shoff);
+    const Elf64_Shdr* symtab=0;
+    for(unsigned i=0;i<h->e_shnum;i++)if(sections[i].sh_type==SHT_SYMTAB){symtab=&sections[i];break;}
+    if(!symtab || symtab->sh_entsize!=sizeof(Elf64_Sym) || !fits(symtab->sh_offset,symtab->sh_size,length) ||
+       symtab->sh_link>=h->e_shnum)return -3;
+    const Elf64_Sym* symbols=(const Elf64_Sym*)(file+symtab->sh_offset);
+    usize symbol_count=symtab->sh_size/sizeof(Elf64_Sym);
+    const Elf64_Shdr* names=&sections[symtab->sh_link];
+    u64* place=alloc64((h->e_shnum+symbol_count)*sizeof(u64));
+    if(!place)return -2;
+    u64* common=place+h->e_shnum;
+    usize size=0,alignment=16,got_slots=0;
+    for(unsigned i=0;i<h->e_shnum;i++) {
+        const Elf64_Shdr* s=&sections[i];place[i]=0;
+        if(!(s->sh_flags&SHF_ALLOC) || !s->sh_size)continue;
+        usize a=s->sh_addralign?s->sh_addralign:1;
+        if((a&(a-1)) || a>65536 || (s->sh_flags&SHF_TLS) || (s->sh_type!=SHT_NOBITS && !fits(s->sh_offset,s->sh_size,length)))goto invalid;
+        size=(size+a-1)&~(a-1);place[i]=size;size+=s->sh_size;if(a>alignment)alignment=a;
+        if(size>LIMIT)goto invalid;
+    }
+    for(usize i=0;i<symbol_count;i++) {
+        common[i]=0;
+        if(symbols[i].st_shndx!=SHN_COMMON)continue;
+        usize a=symbols[i].st_value?symbols[i].st_value:8;if(a&(a-1) || a>4096)goto invalid;
+        size=(size+a-1)&~(a-1);common[i]=size;size+=symbols[i].st_size;
+    }
+    for(unsigned i=0;i<h->e_shnum;i++) {
+        const Elf64_Shdr* r=&sections[i];
+        if(r->sh_type!=SHT_RELA || r->sh_info>=h->e_shnum || !(sections[r->sh_info].sh_flags&SHF_ALLOC))continue;
+        if(r->sh_entsize!=sizeof(Elf64_Rela) || !fits(r->sh_offset,r->sh_size,length))goto invalid;
+        const Elf64_Rela* e=(const Elf64_Rela*)(file+r->sh_offset);
+        for(usize j=0;j<r->sh_size/sizeof(*e);j++){unsigned t=ELF64_R_TYPE(e[j].r_info);if(t==R_X86_64_GOTPCREL||t==R_X86_64_GOTPCRELX||t==R_X86_64_REX_GOTPCRELX)got_slots++;}
+    }
+    size=(size+7)&~7UL;usize got=size;size+=got_slots*8;
+    if(!size || size>LIMIT)goto invalid;
+    out->allocation=alloc64(size+alignment-1);if(!out->allocation)goto invalid;
+    out->base=(u8*)(((usize)out->allocation+alignment-1)&~(alignment-1));out->size=size;
+    memset(out->base,0,size);
+    for(unsigned i=0;i<h->e_shnum;i++) {
+        const Elf64_Shdr* s=&sections[i];
+        if((s->sh_flags&SHF_ALLOC) && s->sh_type!=SHT_NOBITS && s->sh_size)memcpy(out->base+place[i],file+s->sh_offset,s->sh_size);
+    }
+    usize used_slots=0;
+    for(unsigned i=0;i<h->e_shnum;i++) {
+        const Elf64_Shdr* r=&sections[i];
+        if(r->sh_type!=SHT_RELA || r->sh_info>=h->e_shnum)continue;
+        const Elf64_Shdr* target=&sections[r->sh_info];
+        if(!(target->sh_flags&SHF_ALLOC))continue;
+        if(r->sh_link!=(unsigned)(symtab-sections))goto invalid;
+        const Elf64_Rela* e=(const Elf64_Rela*)(file+r->sh_offset);
+        for(usize j=0;j<r->sh_size/sizeof(*e);j++) {
+            unsigned type=ELF64_R_TYPE(e[j].r_info);usize index=ELF64_R_SYM(e[j].r_info);
+            if(type==R_X86_64_NONE)continue;
+            if(index>=symbol_count || e[j].r_offset+8>target->sh_size+(type==R_X86_64_64||type==R_X86_64_PC64?0:4))goto invalid;
+            const Elf64_Sym* sym=&symbols[index];u64 S;
+            if(sym->st_shndx==SHN_UNDEF) {
+                if(ELF64_ST_BIND(sym->st_info)!=STB_WEAK && index) {
+                    terminal_print("SDOS: undefined symbol ");terminal_print(rel_name(file,length,names,sym->st_name));terminal_print("\n");
+                    goto invalid_loaded;
+                }
+                S=0;
+            } else if(sym->st_shndx==SHN_ABS)S=sym->st_value;
+            else if(sym->st_shndx==SHN_COMMON)S=(usize)out->base+common[index];
+            else if(sym->st_shndx<h->e_shnum)S=(usize)out->base+place[sym->st_shndx]+sym->st_value;
+            else goto invalid_loaded;
+            u8* at=out->base+place[r->sh_info]+e[j].r_offset;u64 P=(usize)at;long A=e[j].r_addend;
+            if(type==R_X86_64_64)*(u64*)at=S+A;
+            else if(type==R_X86_64_PC64)*(u64*)at=S+A-P;
+            else if(type==R_X86_64_PC32 || type==R_X86_64_PLT32) {
+                long v=(long)(S+A-P);if(v<-2147483648L || v>2147483647L)goto invalid_loaded;*(u32*)at=(u32)v;
+            } else if(type==R_X86_64_32 || type==R_X86_64_32S) {
+                u64 v=S+A;if(type==R_X86_64_32?v>0xffffffffUL:((long)v<-2147483648L || (long)v>2147483647L))goto invalid_loaded;*(u32*)at=(u32)v;
+            } else if(type==R_X86_64_GOTPCREL || type==R_X86_64_GOTPCRELX || type==R_X86_64_REX_GOTPCRELX) {
+                u64* slot=(u64*)(out->base+got+used_slots++*8);*slot=S;
+                long v=(long)((usize)slot+A-P);if(v<-2147483648L || v>2147483647L)goto invalid_loaded;*(u32*)at=(u32)v;
+            } else {
+                terminal_print("SDOS: unsupported relocation in object app\n");goto invalid_loaded;
+            }
+        }
+    }
+    for(usize i=1;i<symbol_count;i++) {
+        const Elf64_Sym* sym=&symbols[i];const char* n=rel_name(file,length,names,sym->st_name);
+        if(ELF64_ST_BIND(sym->st_info)==STB_GLOBAL && sym->st_shndx && sym->st_shndx<h->e_shnum &&
+           n[0]=='_' && n[1]=='s' && n[2]=='t' && n[3]=='a' && n[4]=='r' && n[5]=='t' && !n[6]) {
+            out->entry=out->base+place[sym->st_shndx]+sym->st_value;break;
+        }
+    }
+    if(!out->entry){terminal_print("SDOS: object app has no _start\n");goto invalid_loaded;}
+    out->flags=0x53440001U; /* SDOS_ELF_RING_MAGIC | SDOS_ELF_RING3 */
+    free64(place);return 0;
+invalid_loaded:
+    free64(out->allocation);memset(out,0,sizeof(*out));
+invalid:
+    free64(place);return -3;
+}
 int image_from_memory64(const void* data,usize length,struct Image64* out,int library) {
     memset(out,0,sizeof(*out));
     if(!data || length<sizeof(Elf64_Ehdr) || length>LIMIT)return -1;
     const u8* file=data;
     const Elf64_Ehdr* h=(const Elf64_Ehdr*)file;
+    if(!library && !memcmp(h->e_ident,ELFMAG,4) && h->e_ident[EI_CLASS]==ELFCLASS64 && h->e_machine==EM_X86_64 &&
+       h->e_type==ET_REL && h->e_shentsize==sizeof(Elf64_Shdr) && h->e_shnum && h->e_shnum<=1024 &&
+       fits(h->e_shoff,(u64)h->e_shnum*sizeof(Elf64_Shdr),length))
+        return load_rel64(file,length,out);
     if(memcmp(h->e_ident,ELFMAG,4) || h->e_ident[EI_CLASS]!=ELFCLASS64 || h->e_ident[EI_DATA]!=ELFDATA2LSB ||
        h->e_machine!=EM_X86_64 || h->e_type!=ET_EXEC || h->e_shentsize!=sizeof(Elf64_Shdr) ||
        !h->e_shnum || h->e_shnum>1024 || !fits(h->e_shoff,(u64)h->e_shnum*sizeof(Elf64_Shdr),length))goto invalid;
@@ -131,5 +241,12 @@ void kernel_api_lib_release_owner(int owner) {
     }
 }
 int kernel_api_lib_open(const char* path){return lib_open64(path);}
+const char* kernel_api_lib_containing(usize address,usize* base) {
+    for(unsigned i=0;i<64;i++) {
+        usize start=(usize)libs[i].image.base;
+        if(libs[i].refs&&start&&address>=start&&address-start<libs[i].image.size){if(base)*base=start;return libs[i].path;}
+    }
+    return 0;
+}
 void* kernel_api_lib_get_export(int handle,const char* name){return lib_export64(handle,name);}
 int kernel_api_lib_close(int handle){return lib_close64(handle);}

@@ -105,7 +105,7 @@ static u8* thunk_code(unsigned index) {
     return g_stub_code + (R3_API_COUNT + 1U + index) * R3_STUB_BYTES;
 }
 static void* thunk_for(int handle, void* target) {
-    int owner = task_current(), free_slot = -1;
+    int owner = kernel_api_process_task(task_current()), free_slot = -1;
     for (unsigned i = 0; i < R3_THUNK_COUNT; i++) {
         struct Ring3Thunk* t = &g_thunks[i];
         if (t->target == target && t->handle == handle && t->owner == owner) return thunk_code(i);
@@ -121,7 +121,8 @@ static void* thunk_for(int handle, void* target) {
 
 static int ring3_lib_open(const char* path) {
     task_kernel_enter_named("lib_open");
-    int handle = kernel_api_lib_open_owned(path, task_current());
+    /* Threads share their process' library instances and thunks. */
+    int handle = kernel_api_lib_open_owned(path, kernel_api_process_task(task_current()));
     if (handle > 0 && !(kernel_api_lib_flags(handle) & (KLIB_FLAG_RING3 | KLIB_FLAG_RING3_IMPORT))) {
         /* A ring 0 library that did not opt in is not importable from ring 3. */
         kernel_api_lib_close(handle);
@@ -156,7 +157,7 @@ r3_u64 ring3_dispatch(usize nr, const usize* a) {
         usize index = nr & ~(usize)R3_THUNK_CALL;
         if (index >= R3_THUNK_COUNT) return 0;
         struct Ring3Thunk* t = &g_thunks[index];
-        if (!t->target || t->owner != task_current() || kernel_api_lib_flags(t->handle) < 0) return 0;
+        if (!t->target || t->owner != kernel_api_process_task(task_current()) || kernel_api_lib_flags(t->handle) < 0) return 0;
         /* The ring 0 library must call the kernel directly: hand it the gated
            kernel table wherever the app passed its syscall table. */
         usize translated[14];
@@ -188,22 +189,28 @@ int ring3_flat_image(const void* image) {
     return p && p[0] == 0xeb && p[2] == 'S' && p[3] == 'D' && p[4] == 'R' && p[5] == '3';
 }
 
-int ring3_run(user_entry_t entry, void** stack_slot) {
+int ring3_run(user_entry_t entry, void** stack_slot, struct Ring3Fault* fault) {
+    return ring3_run_arg((const void*)entry, 0, 0, stack_slot, fault);
+}
+int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_slot, struct Ring3Fault* fault) {
     if (!entry || !ring3_init()) return -1;
-    u8* stack = kernel_api_mem_alloc(R3_STACK_SIZE);
+    if (!stack_size) stack_size = R3_STACK_SIZE;
+    if (!arg) arg = (usize)g_syscall_api;
+    u8* stack = kernel_api_mem_alloc(stack_size);
     if (!stack) return -2;
     if (stack_slot) *stack_slot = stack;
-    usize top = ((usize)stack + R3_STACK_SIZE) & ~(usize)15;
+    usize top = ((usize)stack + stack_size) & ~(usize)15;
     usize* sp;
 #ifdef SDOS_X86_64
     sp = (usize*)(top - 8);          /* rsp = 8 mod 16 at function entry */
     sp[0] = g_exit_stub;
 #else
     sp = (usize*)(top - 20);         /* esp = 12 mod 16 at function entry */
-    sp[0] = g_exit_stub; sp[1] = (usize)g_syscall_api;
+    sp[0] = g_exit_stub; sp[1] = arg;
 #endif
-    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3)};
-    usize rc = ring3_enter((usize)entry, (usize)g_syscall_api, (usize)sp, &frame);
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault};
+    if (fault) fault->vector = 0xffffffffU;
+    usize rc = ring3_enter((usize)entry, arg, (usize)sp, &frame);
     usize flags = irq_off();
     task_set_data(task_current(), TASK_DATA_RING3, frame.prev);
     if (frame.prev) ring3_arch_set_stack(frame.prev->kstack_top);
@@ -314,24 +321,43 @@ static const char* fault_name(unsigned vector) {
     default: return "CPU exception";
     }
 }
-void ring3_fault(unsigned vector, usize ip, usize error) {
-    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
-    terminal_print("SDOS: ring 3 app stopped: ");
-    terminal_print(fault_name(vector));
-    terminal_print(" at ");
-    print_hex(ip);
-    if (vector == 14) {
-        usize cr2;
 #ifdef SDOS_X86_64
-        __asm__ volatile("mov %%cr2,%0" : "=r"(cr2));
+static const char* const g_fault_regs[] = {"R15","R14","R13","R12","R11","R10","R9","R8",
+                                           "RBP","RDI","RSI","RDX","RCX","RBX","RAX"};
+#define FAULT_REG_COUNT 15U
 #else
-        __asm__ volatile("mov %%cr2,%0" : "=r"(cr2));
+static const char* const g_fault_regs[] = {"EDI","ESI","EBP","ESP","EBX","EDX","ECX","EAX"};
+#define FAULT_REG_COUNT 8U
 #endif
-        terminal_print(" address ");
-        print_hex(cr2);
+const char* ring3_fault_name(unsigned vector) { return fault_name(vector); }
+void ring3_fault(unsigned vector, usize ip, usize error, usize sp, const usize* regs) {
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+    usize cr2 = 0;
+    if (vector == 14) __asm__ volatile("mov %%cr2,%0" : "=r"(cr2));
+    if (!frame) {
+        terminal_print("SDOS: ring 3 fault without a frame: ");
+        terminal_print(fault_name(vector));
+        terminal_print(" at ");
+        print_hex(ip);
+        terminal_print("\n");
+        for (;;) __asm__ volatile("cli; hlt");
     }
-    (void)error;
-    terminal_print("\n");
-    if (!frame) for (;;) __asm__ volatile("cli; hlt");
+    struct Ring3Fault* f = frame->fault;
+    if (f) {
+        f->vector = vector; f->ip = ip; f->error = error; f->address = cr2; f->sp = sp;
+        f->reg_names = g_fault_regs; f->reg_count = regs ? FAULT_REG_COUNT : 0;
+        for (unsigned i = 0; i < f->reg_count; i++) f->regs[i] = regs[i];
+#ifndef SDOS_X86_64
+        if (regs) f->regs[3] = sp;  /* pushad saved the kernel ESP */
+#endif
+        /* Copy only words that lie inside this run's own user stack. */
+        f->stack_count = 0;
+        usize at = sp & ~(usize)(sizeof(usize) - 1U);
+        while (f->stack_count < RING3_FAULT_STACK && at >= frame->stack_low &&
+               at + sizeof(usize) <= frame->stack_high) {
+            f->stack[f->stack_count++] = *(const usize*)at;
+            at += sizeof(usize);
+        }
+    }
     ring3_leave(frame, (usize)(-(long)(100 + vector)));
 }

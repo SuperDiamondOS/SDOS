@@ -1,0 +1,9 @@
+{
+  "license_directory": "licenses",
+  "folder": "tinycc",
+  "repo": "https://repo.or.cz/tinycc.git",
+  "version": "0.9.28rc (mob 6b8bc7fc03fc49d4bbf85bf675b17a3eba4ff634)",
+  "source": "https://repo.or.cz/tinycc.git",
+  "license": "LGPL-2.1-or-later",
+  "integration": "ONE_SOURCE x86_64 compiler built for SDOS as /SDOS/PROGRAMS/SDCUTILS/TCC.BIN. tcc.h: __SDOS__ disables TCC_IS_NATIVE (-run). tests/, win32/ and examples/ were removed from the vendored tree. The libc it calls is TCC.BIN/sdos_libc.c."
+}

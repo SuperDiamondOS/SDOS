@@ -31,6 +31,49 @@ KLIB_RING3_IMPORT = 0x0002     # ring-0 library ring 3 code may import (via sysc
 ELF_RING_MAGIC = 0x53440000    # 'SD' in the high half of e_flags
 ELF_RING3 = 0x0001
 
+# SYMBOLS="/SDOS/KERNEXT.BIN:ON;/PROGRAMS/*:ON;/PROGRAMS/BIG:NONE" builds the
+# matching units with DWARF and installs /SDOS/SYMBOLS/<path>.SDSYM for each
+# (src/build/sdsym.py). SOURCE_INCLUDE="/SDOS/*:H;/PROGRAMS/*:ALL" installs
+# unit sources under /SDOS/SOURCE/<path>/: ALL every source file, H headers
+# only, NONE nothing (default /SDOS/*:H). Patterns are image paths; "*" also
+# matches "/", a plain path matches itself and everything below it, and a
+# leading /SDOS may be omitted. The last matching rule wins.
+SOURCE_SUFFIXES = {'.c', '.h', '.cpp', '.hpp', '.cc', '.cxx', '.asm', '.s', '.inc', '.ld', '.conf', '.py', '.js'}
+
+def path_rules(value, modes, name):
+    rules = []
+    for item in (value or '').split(';'):
+        item = item.strip()
+        if not item:
+            continue
+        if ':' not in item:
+            raise ValueError(f'{name}: "{item}" needs PATH:MODE ({"|".join(sorted(modes))})')
+        pattern, mode = item.rsplit(':', 1)
+        mode = mode.strip().upper()
+        if mode not in modes:
+            raise ValueError(f'{name}: unknown mode "{mode}" in "{item}" ({"|".join(sorted(modes))})')
+        pattern = '/' + pattern.strip().strip('/')
+        rules.append((pattern, mode))
+    return rules
+
+def rule_mode(rules, image, fallback):
+    import fnmatch
+    candidates = [image] + ([image[5:]] if image.startswith('/SDOS/') else [])
+    mode = fallback
+    for pattern, value in rules:
+        wild = any(c in pattern for c in '*?[')
+        for candidate in candidates:
+            if (fnmatch.fnmatchcase(candidate, pattern) if wild else
+                    candidate == pattern or candidate.startswith(pattern.rstrip('/') + '/')):
+                mode = value
+                break
+    return mode
+
+def image_subpath(image):
+    """/SDOS/PROGRAMS/X.BIN -> PROGRAMS/X.BIN (the /SDOS prefix is implied)."""
+    relative = image.lstrip('/')
+    return relative[5:] if relative.startswith('SDOS/') else relative
+
 def ring_settings(cfg, unit):
     ring = (cfg.get('SDOS_RING') or '0').strip()
     if ring not in ('0', '3'):
@@ -138,6 +181,8 @@ class Builder:
         self.license_inputs = set()
         self.kernel_license_inputs = set()
         self.use_licenses = licenses_enabled()
+        self.symbol_rules = path_rules(os.environ.get('SYMBOLS'), {'ON', 'NONE'}, 'SYMBOLS')
+        self.source_rules = path_rules(os.environ.get('SOURCE_INCLUDE', '/SDOS/*:H'), {'ALL', 'H', 'NONE'}, 'SOURCE_INCLUDE')
         for unit in sorted(Path('src/files').rglob('*')):
             if in_licenses(unit) or not unit.is_dir() or unit.suffix not in ('.BIN', '.LIB'):
                 continue
@@ -367,8 +412,34 @@ class Builder:
             sources += self.schema['x86_kernel']
         return ['src/kernel/' + p for p in sources + self.target['kernel_sources']]
 
+    def symbols_enabled(self, image):
+        return rule_mode(self.symbol_rules, image, 'NONE') == 'ON'
+
+    def install_symbols(self, elf, image):
+        name = 'SDOS/SYMBOLS/' + image_subpath(image) + '.SDSYM'
+        output = self.cache / name
+        script = Path('src/build/sdsym.py')
+        self.cached_command(output, [elf, script], ['python3', str(script), str(elf), str(output), image, self.arch],
+                            f'Symbols [{self.arch}] {image}')
+        self.installed[name] = output
+
+    def install_sources(self, image, root):
+        mode = rule_mode(self.source_rules, image, 'NONE')
+        if mode == 'NONE':
+            return
+        prefix = 'SDOS/SOURCE/' + image_subpath(image) + '/'
+        for path in sorted(Path(root).rglob('*')):
+            if not path.is_file() or in_licenses(path) or path.name.endswith(('.sha256', '.new')):
+                continue
+            suffix = path.suffix.lower()
+            if (suffix not in ('.h', '.hpp')) if mode == 'H' else (suffix not in SOURCE_SUFFIXES):
+                continue
+            self.installed[prefix + path.relative_to(root).as_posix()] = path
+
     def kernel(self):
         objects = []
+        kernel_image = '/SDOS/KERNEL.ELF' if self.board == 'rpi1b+' else '/SDOS/KERNEXT.BIN'
+        kernel_symbols = self.symbols_enabled(kernel_image)
         for source in ['src/kernel/' + p for p in self.target['kernel_entry']] + self.kernel_sources():
             path = Path(source)
             cfg = configuration(path.parent / 'build.conf', self.env)
@@ -376,6 +447,7 @@ class Builder:
                 cfg = configuration(Path('src/kernel/core') / path.stem / 'build.conf', self.env)
             flags = self.flags + (OPT if self.arch == 'i686' and cfg.get('SDOS_OPTIMIZE') == '1' else [])
             flags += words(cfg.get('SDOS_CFLAGS'))
+            if kernel_symbols: flags = [*flags, '-g']
             obj = self.out / 'kernel' / (path.relative_to('src/kernel').as_posix() + '.o')
             objects.append(self.compile(path, obj, flags))
         # The encrypted data-volume layer uses a small, audited primitive subset,
@@ -391,6 +463,9 @@ class Builder:
                         ['--gc-sections'] if self.target['family'] == 'x86' else [])
         with (self.out / 'symbols.txt').open('w') as stream:
             subprocess.run([self.nm, str(elf)], stdout=stream, env=self.env, check=True)
+        if kernel_symbols:
+            self.install_symbols(elf, kernel_image)
+        self.install_sources(kernel_image, Path('src/kernel'))
         if self.target['kernel_format'] == 'elf':
             if self.board == 'rpi1b+':
                 self.installed['SDOS/KERNEL.ELF'] = elf
@@ -504,7 +579,9 @@ class Builder:
         work = self.out / 'units' / relative
         output = self.cache / relative
         print(f'Package [{self.arch}] {relative}', flush=True)
-        flags = self.flags + words(cfg.get('SDOS_CFLAGS'))
+        image = '/' + relative
+        symbols = self.symbols_enabled(image)
+        flags = self.flags + words(cfg.get('SDOS_CFLAGS')) + (['-g'] if symbols else [])
         if self.arch == 'i686':
             if mode == 'library': flags += OPT
             if cfg.get('SDOS_NO_SIMD') == '1': flags += NO_SIMD
@@ -551,6 +628,7 @@ class Builder:
             self.cached_command(output, sources, ['nasm', '-f', 'bin', *asm_flags, str(sources[0]), '-o', str(output)], 'Assembling ' + relative)
         else:
             extra_inputs = [Path('src') / p for p in words(cfg.get('SDOS_EXTRA_INPUTS'))]
+            if symbols and self.arch != 'arm32': asm_flags = [*asm_flags, '-g', '-F', 'dwarf']
             objects = [self.compile(s, work / f'{i}-{s.stem}.o', flags + (words(cfg.get('SDOS_CXXFLAGS')) if s.suffix in ('.cpp', '.cc', '.cxx') else []), asm_flags, dependencies=extra_inputs) for i, s in enumerate(sources)]
             for core in words(cfg.get('SDOS_EXTRA_CORE')):
                 coreflags = list(self.flags)
@@ -576,6 +654,12 @@ class Builder:
                 # Preserve the raw link cache; publish only a successful hook's output.
                 elf = self.cached_command(processed, inputs,
                     ['python3', str(hook), str(elf), str(processed)], 'Post-linking ' + relative)
+            if symbols:
+                self.install_symbols(elf, image)
+                if fmt == 'elf':
+                    # The image keeps loadable sections and relocations only.
+                    elf = self.cached_command(work / 'stripped.elf', [elf],
+                        [self.objcopy, '--strip-debug', str(elf), str(work / 'stripped.elf')], 'Stripping ' + relative)
             if fmt == 'elf': self.copy(elf, output)
             else: self.binary(elf, output)
             ring3, importable = ring_settings(cfg, unit)
@@ -589,6 +673,7 @@ class Builder:
         if limit and output.stat().st_size > limit:
             raise RuntimeError(f'{relative}: {output.stat().st_size} bytes exceeds {limit}')
         self.installed[relative] = output
+        self.install_sources(image, unit)
         for alias in words(cfg.get('SDOS_OUTPUT_ALIASES')):
             self.copy(output, self.cache / alias); self.installed[alias] = self.cache / alias
         self.generate_unit_files(unit, cfg)

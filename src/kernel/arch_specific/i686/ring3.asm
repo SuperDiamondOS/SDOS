@@ -161,14 +161,20 @@ R3FAULT 29, 0
 R3FAULT 30, 1
 R3FAULT 31, 0
 
-; [esp]=vector, [esp+4]=error, [esp+8]=eip
+; [esp]=vector, [esp+4]=error, [esp+8]=eip, [esp+12]=cs, [esp+16]=eflags,
+; [esp+20]=user esp, [esp+24]=ss (always a CPL 3 frame here)
 r3fault_common:
+    pushad                      ; user registers for the crash report
     mov ax, 0x10
     mov ds, ax
     mov es, ax
-    mov eax, [esp]
-    mov ecx, [esp + 4]
-    mov edx, [esp + 8]
+    mov esi, esp                ; regs: edi esi ebp esp ebx edx ecx eax
+    mov eax, [esp + 32]
+    mov ecx, [esp + 36]
+    mov edx, [esp + 40]
+    mov ebx, [esp + 52]
+    push esi                    ; regs
+    push ebx                    ; user esp
     push ecx                    ; error
     push edx                    ; eip
     push eax                    ; vector

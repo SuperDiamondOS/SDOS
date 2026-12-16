@@ -608,6 +608,14 @@ struct KernelProcess {
     void* stack;
     void* image;
     void* user_stack; /* ring 3 app stack while it runs */
+    /* Threads (kernel_api_thread_create): owner task, its pid and context. */
+    int thread_owner, owner_pid, thread_ring3;
+    void (*thread_entry)(void*);
+    void* thread_arg;
+    usize thread_stack;
+    /* Loaded app image, for crash reports (the owner's, for threads). */
+    usize image_base, image_size;
+    int image_relocatable;
 };
 
 static struct KernelProcess* process_at(int slot) {
@@ -1583,6 +1591,9 @@ static void reset_keyboard_parser_state(void) {
 }
 
 static int launch_binary_internal(const char* path, const char* args, int reload_terminal_after_return, int pid_for_run);
+static void threads_stop(int owner,int first_pid);
+int kernel_api_proc_spawn(const char* path, const char* args, int background);
+#include "crash_report.h"
 static void run_one_background_process(void);
 
 static u8 bin_to_bcd(u8 v) {
@@ -1827,7 +1838,9 @@ static const struct KernelApi g_kernel_api = {
     volume_readlink,
     net_transport,
     storage_control,
-    usb_api_control
+    usb_api_control,
+    kernel_api_thread_create,
+    kernel_api_thread_join
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -2604,14 +2617,28 @@ static int launch_binary_internal(const char* path, const char* args, int reload
     entry = (user_entry_t)load_address;
     int ring3=ring3_flat_image(load_address);
 #endif
+    int first_thread=g_next_pid;
+#ifdef SDOS_X86_64
+    usize image_base=(usize)image.base,image_size=image.size;int relocatable=1;
+#else
+    usize image_base=(usize)load_address,image_size=loaded_size?loaded_size:USER_APP_MAX_SIZE;int relocatable=0;
+#endif
+    if(target_slot>=0) {
+        process_at(target_slot)->image_base=image_base;process_at(target_slot)->image_size=image_size;
+        process_at(target_slot)->image_relocatable=relocatable;
+    }
     task_app_enter();
     if(ring3) {
         /* SDOS_RING=3 apps run at CPL 3 and reach the kernel by syscall. */
         void* local_stack=0;
-        int rc=ring3_run(entry,target_slot>=0?&process_at(target_slot)->user_stack:&local_stack);
+        struct Ring3Fault fault;
+        int rc=ring3_run(entry,target_slot>=0?&process_at(target_slot)->user_stack:&local_stack,&fault);
         if(rc==-1||rc==-2){terminal_print("Cannot start ring 3 app: ");terminal_print(path);terminal_print("\n");}
+        if(rc<=-100&&fault.vector!=0xffffffffU)crash_report(path,pid_for_run>0?pid_for_run:g_current_pid,0,&fault,image_base,image_size,relocatable);
     } else entry(&g_user_api);
     task_app_leave();
+    /* Threads this run created must not outlive its image and memory. */
+    threads_stop(task_current(),first_thread);
 #ifdef SDOS_X86_64
     free64(image.allocation);
     if(target_slot>=0)process_at(target_slot)->image=0;
@@ -2653,8 +2680,10 @@ static void run_one_background_process(void) {
 
 void task_select(int id) {
     struct KernelProcess* p=id?process_at(id-1):0;
-    g_current_pid=p?p->pid:0;
-    paging_switch_context(id);
+    /* A thread runs as its owner: same pid (memory ownership) and memory. */
+    int thread=p&&p->used&&p->thread_owner;
+    g_current_pid=p?(thread?p->owner_pid:p->pid):0;
+    paging_switch_context(thread?p->page_context:id);
     ring3_task_switched(id);
 }
 
@@ -2698,6 +2727,92 @@ int kernel_api_console_attach(int pid) {
     return slot<0?-1:desktop_console_attach(slot+1);
 }
 
+/* Application threads: one process slot each (own pid as thread id, own
+   kernel stack and task), parented to the owner so kill/termination take
+   them along. g_current_pid and the page context are the owner's. */
+static void thread_task(void) {
+    int id=task_current();
+    struct KernelProcess* p=process_at(id-1);
+    p->state=PROC_STATE_RUNNING;
+    task_app_enter();
+    if(p->thread_ring3) {
+        struct Ring3Fault fault;
+        int rc=ring3_run_arg((const void*)p->thread_entry,(usize)p->thread_arg,p->thread_stack,&p->user_stack,&fault);
+        if(rc<=-100&&fault.vector!=0xffffffffU)
+            crash_report(p->path,p->pid,1,&fault,p->image_base,p->image_size,p->image_relocatable);
+    }
+    else p->thread_entry(p->thread_arg);
+    task_app_leave();
+    task_set_data(id,TASK_DATA_CAPTURE,0);
+    net_transport_release_owner(id);
+    usb_api_release_owner(id);
+    kernel_api_lib_release_owner(id);
+    desktop_release(id);
+    p->exit_code=0;p->state=PROC_STATE_EXITED;p->used=0;
+    task_finish();
+}
+int kernel_api_thread_create(void (*entry)(void*),void* arg,usize stack_size) {
+    int owner=task_current();
+    if(!entry||task_termination_requested(owner)||g_next_pid<=0)return -1;
+    if(!stack_size)stack_size=128U*1024U;
+    if(stack_size<16384U||stack_size>8U*1024U*1024U)return -1;
+    int ring3=ring3_task_active();
+    int slot=alloc_process_slot();
+    if(slot<0)return -1;
+    struct KernelProcess* p=process_at(slot);
+    /* Ring 3 code runs on its own user stack; ring 0 code on the task stack. */
+    usize kernel_stack=ring3?64U*1024U:stack_size;
+    void* stack=kernel_api_mem_alloc(kernel_stack);
+    if(!stack){p->used=0;return -1;}
+    kernel_api_mem_free(p->stack);
+    p->stack=stack;p->image=0;p->user_stack=0;
+    p->pid=g_next_pid;p->parent_pid=g_current_pid;p->owner_pid=g_current_pid;
+    p->thread_owner=owner;p->thread_ring3=ring3;p->thread_entry=entry;p->thread_arg=arg;
+    p->thread_stack=stack_size;p->page_context=paging_get_current_context();
+    p->state=PROC_STATE_READY;p->exit_code=0;p->is_background=1;
+    struct KernelProcess* parent=owner?process_at(owner-1):0;
+    string_copy(p->path,parent&&parent->used?parent->path:"kernel",sizeof(p->path));
+    p->image_base=parent?parent->image_base:0;p->image_size=parent?parent->image_size:0;
+    p->image_relocatable=parent?parent->image_relocatable:0;
+    string_copy(p->args,"[thread]",sizeof(p->args));
+    task_set_data(slot+1,TASK_DATA_CAPTURE,capture_at(owner));
+    if(task_create(slot+1,p->stack,kernel_stack,thread_task)) {
+        task_set_data(slot+1,TASK_DATA_CAPTURE,0);
+        kernel_api_mem_free(p->stack);p->stack=0;p->thread_owner=0;p->used=0;return -1;
+    }
+    g_next_pid=g_next_pid==0x7fffffff?0:g_next_pid+1;
+    return p->pid;
+}
+int kernel_api_process_task(int task) {
+    struct KernelProcess* p=task>0?process_at(task-1):0;
+    return p&&p->used&&p->thread_owner?p->thread_owner:task;
+}
+int kernel_api_thread_join(int thread_id,u32 timeout_ms) {
+    u32 start=uptime_ms();
+    for(;;) {
+        int slot=find_process_slot_by_pid(thread_id);
+        if(slot<0)return 0;
+        struct KernelProcess* p=process_at(slot);
+        /* Only the owning process may wait for (and so observe) its threads. */
+        if(!p->thread_owner||p->owner_pid!=g_current_pid)return -1;
+        if(timeout_ms!=0xffffffffU&&(u32)(uptime_ms()-start)>=timeout_ms)return 1;
+        if(task_termination_requested(task_current()))return 1;
+        kernel_api_yield();
+    }
+}
+static void threads_stop(int owner,int first_pid) {
+    for(;;) {
+        int live=0;
+        for(int i=0;i<PROCESS_CAPACITY;i++) {
+            struct KernelProcess* p=process_at(i);
+            if(!p||!p->used||!p->thread_owner||p->thread_owner!=owner||p->pid<first_pid)continue;
+            live++;task_request_terminate(i+1);
+        }
+        if(!live)return;
+        kernel_api_yield();
+    }
+}
+
 int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     if(task_termination_requested(task_current())||!path||!*path||g_next_pid<=0)return -1;
     /* A truncated path could name, and launch, a different file. */
@@ -2711,7 +2826,7 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     if(!stack){p->used=0;return -1;}
     if(desktop_inherit(slot+1,task_current())){desktop_release(slot+1);kernel_api_mem_free(stack);p->used=0;return -1;}
     kernel_api_mem_free(p->stack);
-    p->stack=stack;p->image=0;
+    p->stack=stack;p->image=0;p->thread_owner=0;
     p->pid=g_next_pid;
     int detached=strings_equal(path,"/SDOS/GUI/CORE/WM.BIN");
     p->parent_pid=detached?0:g_current_pid;

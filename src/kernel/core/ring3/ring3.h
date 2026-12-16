@@ -12,18 +12,35 @@
 #define SDOS_ELF_RING_MASK     0xffff0000U
 #define SDOS_ELF_RING3         0x0001U
 
+/* CPU fault that stopped a ring 3 run: filled in before the run unwinds, so
+   the launcher can print a crash report (kernel_api.c). */
+#define RING3_FAULT_REGS 16U
+#define RING3_FAULT_STACK 48U
+struct Ring3Fault {
+    unsigned vector, reg_count, stack_count;
+    usize ip, error, address, sp;
+    const char* const* reg_names;
+    usize regs[RING3_FAULT_REGS];
+    usize stack[RING3_FAULT_STACK];  /* words from the faulting user stack */
+};
+
 /* One synchronous excursion into CPL 3, nested per task (an app may run_bin
    another). saved_sp/kstack_top are written by the arch entry code. */
 struct Ring3Frame {
     usize saved_sp;      /* kernel context to resume on exit or fault */
     usize kstack_top;    /* TSS stack for interrupts/syscalls from CPL 3 */
     struct Ring3Frame* prev;
+    usize stack_low, stack_high;     /* this run's user stack */
+    struct Ring3Fault* fault;        /* optional report destination */
 };
 
 /* Runs entry(api) at CPL 3 on a private user stack. Returns 0 when the app
    returns, or a negative value when a CPU fault terminated it. *stack_slot
    holds the user stack while it runs, so process teardown can free it. */
-int ring3_run(user_entry_t entry, void** stack_slot);
+int ring3_run(user_entry_t entry, void** stack_slot, struct Ring3Fault* fault);
+/* Same, but entry(arg) on a stack_size user stack (0: defaults; arg 0 passes
+   the syscall table). Used for application threads. */
+int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_slot, struct Ring3Fault* fault);
 /* i686 flat images carry the tag in their first bytes. */
 int ring3_flat_image(const void* image);
 /* Context-switch hook: publish the next task's kernel stack for CPL 3. */
@@ -37,6 +54,9 @@ void ring3_leave(struct Ring3Frame* frame, usize code) __attribute__((noreturn))
 void ring3_activate(struct Ring3Frame* frame);
 int ring3_arch_init(void);
 void ring3_arch_set_stack(usize top);
-/* Called by fault handlers for a CPL 3 fault; does not return. */
-void ring3_fault(unsigned vector, usize ip, usize error) __attribute__((noreturn));
+/* Called by fault handlers for a CPL 3 fault; does not return. regs holds
+   the general registers (x86_64: R15..RAX as pushed; i686: pushad order). */
+void ring3_fault(unsigned vector, usize ip, usize error, usize sp, const usize* regs) __attribute__((noreturn));
+/* "page fault", "general protection fault", ... */
+const char* ring3_fault_name(unsigned vector);
 #endif

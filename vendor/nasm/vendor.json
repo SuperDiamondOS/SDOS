@@ -1,0 +1,10 @@
+{
+  "license_directory": "licenses",
+  "folder": "nasm",
+  "repo": "https://github.com/netwide-assembler/nasm.git",
+  "version": "2.16.03",
+  "source": "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz",
+  "archive_sha256": "1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148",
+  "license": "BSD-2-Clause",
+  "integration": "Release tarball's C sources and pre-generated tables only (asm, nasmlib, common, output, x86, stdlib, macros, include, config/unconfig.h, autoconf/attribute.h); no configure/perl run. config/config.h is the hand-written build/sdos/config.h. Built as /SDOS/PROGRAMS/SDCUTILS/NASM.BIN with the libc in TCC.BIN/sdos_libc.c."
+}

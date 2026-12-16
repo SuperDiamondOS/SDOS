@@ -32,8 +32,59 @@
 <tr><td><code>HTOP</code>, <code>TASKCLI</code></td><td>Process lists and usage (built on <code>proc_list</code>, <code>proc_usage</code>, <code>system_usage</code>); <code>GUI/APPS/TASKMGR.BIN</code> is the desktop version.</td></tr>
 <tr><td><code>/SDOS/TERM/TEST/PREEMPT.BIN</code></td><td>Self-test: two non-yielding workers must both progress and keep SIMD/register state across context switches. Prints <code>PREEMPT PASS</code> or <code>PREEMPT FAIL</code>.</td></tr>
 <tr><td><code>/SDOS/GUI/TEST/WINTEST.BIN</code>, <code>TRAYTEST.BIN</code></td><td>Desktop stress/sample clients.</td></tr>
+<tr><td><code>SYMLOOK &lt;program|file.SDSYM&gt; &lt;addr&gt; [addr...]</code></td><td>Resolves crash addresses with a <code>.SDSYM</code> symbol file: function + offset, source file:line:column, inline call chain, nearest ELF symbol, and the parameters/locals visible at that address with their locations (register, frame offset, address). <code>SYMLOOK /SDOS/TERM/TEST/CRASHME.BIN 0xe</code> reads <code>/SDOS/SYMBOLS/TERM/TEST/CRASHME.BIN.SDSYM</code>.</td></tr>
+<tr><td><code>CRASHME [null|div|ud|stack|thread]</code></td><td><code>/SDOS/TERM/TEST/CRASHME.BIN</code>: a ring 3 app that faults on purpose, for trying crash reports and SYMLOOK.</td></tr>
 </table>
-<p>Kernel symbols for the last build are in
+
+<h2 id="crash">Crash reports</h2>
+<p>When a CPU fault stops a ring 3 app or thread (page fault, general
+protection, divide error, invalid opcode, ...), only that app stops and the
+kernel prints a report to the app's own output (its terminal, desktop console
+or capture, like <code>api-&gt;print</code>):</p>
+<pre>*** /SDOS/TERM/TEST/CRASHME.BIN (pid 9) crashed: page fault ***
+  ip 0x435900e  address 0x8 (write, not present)
+  in /SDOS/TERM/TEST/CRASHME.BIN+0xe
+  image loaded at 0x4359000
+  sp 0x445df30
+  R15=0x0  R14=0x0  ...                      (all general registers)
+  return candidates:
+    /SDOS/TERM/TEST/CRASHME.BIN+0x4b          (stack words pointing into code)
+  stack:
+    0x435904b 0x42d8120 ...                   (raw top of the user stack)
+  symbols: /SDOS/SYMBOLS/TERM/TEST/CRASHME.BIN.SDSYM
+  resolve: SYMLOOK /SDOS/SYMBOLS/TERM/TEST/CRASHME.BIN.SDSYM 0xe</pre>
+<p>Addresses are printed as <em>image offsets</em> (<code>path+0x..</code>) for
+x86_64 images (loaded anywhere) and as absolute addresses for i686 apps (fixed
+at 0x140000); a fault inside a library names the library and its offset. A
+GUI app that has no terminal also gets a popup window
+(<code>/SDOS/GUI/APPS/CRASH.BIN</code>) showing the same raw report. Ring 0
+apps still stop the machine with the kernel exception screen, so prefer
+<code>SDOS_RING=3</code> while developing.</p>
+
+<h2 id="symbols">Symbols and sources on the image (SYMBOLS, SOURCE_INCLUDE)</h2>
+<p>Two build variables control debug data. Both take <code>;</code>-separated
+<code>PATH:MODE</code> rules; paths are image paths (the <code>/SDOS</code>
+prefix is optional), <code>*</code>/<code>?</code> wildcards match like
+shell globs, a plain directory matches everything below it, and the last
+matching rule wins.</p>
+<pre>export SYMBOLS="/SDOS/KERNEXT.BIN:ON;/PROGRAMS/*:ON;/PROGRAMS/VERYBIGSYMBOLS:NONE"
+export SOURCE_INCLUDE="/SDOS/*:ALL;/PROGRAMS/*:H"
+ARCH=x86_64 ./build.sh</pre>
+<table>
+<tr><th>Variable</th><th>Modes</th><th>Effect</th></tr>
+<tr><td><code>SYMBOLS</code> (default: none)</td><td><code>ON</code>, <code>NONE</code></td><td>Matching units (and the kernel, <code>/SDOS/KERNEXT.BIN</code>) are compiled with <code>-g</code> (NASM: <code>-g -F dwarf</code>) and get <code>/SDOS/SYMBOLS/&lt;path&gt;.SDSYM</code>, e.g. <code>/SDOS/SYMBOLS/PROGRAMS/SDPYTHON/BIN/PYTHON.BIN.SDSYM</code>. The image itself keeps only loadable sections (debug info is stripped), so running code is unchanged.</td></tr>
+<tr><td><code>SOURCE_INCLUDE</code> (default: <code>/SDOS/*:H</code>)</td><td><code>ALL</code>, <code>H</code>, <code>NONE</code></td><td>Copies each matching unit's sources to <code>/SDOS/SOURCE/&lt;path&gt;/</code>: <code>ALL</code> = C/C++/assembly sources and headers, <code>H</code> = headers only, <code>NONE</code> = nothing. The kernel's sources go to <code>/SDOS/SOURCE/KERNEXT.BIN/</code>.</td></tr>
+</table>
+<p><code>.SDSYM</code> is a line-oriented text format (generator:
+<code>src/build/sdsym.py</code>, which documents every record) so it is as easy
+to read on SDOS as on a host: <code>[files]</code>, <code>[types]</code>
+(structs with member offsets, enums, arrays, typedefs), <code>[symbols]</code>
+(the ELF symbol table), <code>[functions]</code> (address ranges, parameters,
+locals with DWARF locations and per-address location lists, lexical blocks,
+inlined calls), <code>[globals]</code> and <code>[lines]</code> (every line
+table row: address, file, line, column). Addresses are image offsets when the
+header says <code>relocatable 1</code>.</p>
+<p>Without SYMBOLS, kernel symbols for the last build are still in
 <code>build/obj/&lt;arch&gt;/symbols.txt</code> (output of <code>nm</code> on the
 kernel ELF), useful when a fault handler prints an address. Printing with
 <code>api-&gt;print</code> remains the primary debugging technique; for
