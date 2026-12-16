@@ -1,6 +1,7 @@
 #include "user_api.h"
 #include "python.h"
 #include "console.h"
+#include "serial.h"
 static unsigned length(const char* s) { unsigned n = 0; while (s && s[n]) n++; return n; }
 static int equal(const char* a, const char* b) {
     unsigned i = 0; while (a[i] && a[i] == b[i]) i++; return a[i] == b[i];
@@ -128,9 +129,45 @@ static int tcp_service(void* context, int op, const char* host, unsigned port, v
     }
     return -1;
 }
+/* USB serial through SERIAL.LIB, bound on first use. */
+static struct SdosSerial g_serial;
+static int g_serial_state;   /* 0 not tried, 1 bound, -1 unavailable */
+static int serial_ready(const struct KernelApi* api) {
+    if (!g_serial_state) g_serial_state = sdos_serial_bind(api, &g_serial) ? -1 : 1;
+    return g_serial_state > 0;
+}
+static int serial_service(void* context, int op, int handle, unsigned a, unsigned b, void* data, unsigned size) {
+    const struct KernelApi* api = ((struct Console*)context)->api;
+    if (!serial_ready(api)) return SERIAL_ERROR_UNSUPPORTED;
+    if (op == PY_SERIAL_LIST) {
+        struct SerialPortInfo info[32]; struct PySerialPort* out = data;
+        int n = g_serial.list(info, size < 32 ? (int)size : 32);
+        for (int i = 0; i < n; i++) {
+            out[i].host = info[i].host; out[i].port = info[i].port;
+            out[i].vendor = info[i].vendor; out[i].product = info[i].product;
+            out[i].speed = info[i].speed; out[i].serial = info[i].chip != SERIAL_CHIP_NONE;
+            unsigned j = 0;
+            for (; j + 1 < sizeof(out[i].chip) && info[i].name[j]; j++) out[i].chip[j] = info[i].name[j];
+            out[i].chip[j] = 0;
+        }
+        return n;
+    }
+    if (op == PY_SERIAL_OPEN) return g_serial.open(a, b, size);
+    if (op == PY_SERIAL_WRITE) return g_serial.write(handle, data, size);
+    if (op == PY_SERIAL_READ) return g_serial.read(handle, data, size, a);
+    if (op == PY_SERIAL_BAUD) return g_serial.set_baud(handle, a);
+    if (op == PY_SERIAL_CLOSE) return g_serial.close(handle);
+    return SERIAL_ERROR_ARGUMENT;
+}
+static const char* serial_error_text(void* context, int error) {
+    const struct KernelApi* api = ((struct Console*)context)->api;
+    if (!serial_ready(api)) return "USB serial is unavailable (cannot load /SDOS/LIBS/USB/SERIAL.LIB)";
+    return g_serial.error_text(error);
+}
 static const struct PyServices os_services = {
     read_module, list_directory, os_service, clock_seconds, service_poll,
-    library_open, library_export, library_close, tcp_service, &py_sdos_gui
+    library_open, library_export, library_close, tcp_service, &py_sdos_gui,
+    serial_service, serial_error_text
 };
 static void help(const struct KernelApi* api) {
     api->print("SDPython 0.5 - classes, Tk-style GUI and pygame subset\n");

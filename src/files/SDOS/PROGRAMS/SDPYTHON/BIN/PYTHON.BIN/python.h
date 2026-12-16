@@ -19,6 +19,20 @@ struct PyServices {
     /* connect/send/recv/close/resolve. out is bytes received or sent. */
     int (*tcp)(void*, int, const char*, unsigned, void*, unsigned, unsigned*, unsigned);
     const struct PyGuiHost* gui;
+    /* USB serial ports (SDOS SERIAL.LIB); optional. op values: PY_SERIAL_*.
+       Returns a count, handle or byte count >= 0, or a negative error code
+       that serial_error() turns into text. */
+    int (*serial)(void*, int op, int handle, unsigned a, unsigned b, void* data, unsigned size);
+    const char* (*serial_error)(void*, int error);
+};
+
+/* serial(): LIST data=PySerialPort[size] -> count. OPEN a=host b=port size=baud
+   -> handle. WRITE data,size -> bytes. READ data,size, a=timeout ms -> bytes.
+   BAUD a=baud. CLOSE. */
+enum { PY_SERIAL_LIST, PY_SERIAL_OPEN, PY_SERIAL_WRITE, PY_SERIAL_READ, PY_SERIAL_BAUD, PY_SERIAL_CLOSE };
+struct PySerialPort {
+    unsigned host, port, vendor, product, speed, serial;   /* serial: nonzero if a serial adapter */
+    char chip[24];                                         /* "FTDI", "CP210x", "CDC-ACM", ... */
 };
 
 struct PyHost {

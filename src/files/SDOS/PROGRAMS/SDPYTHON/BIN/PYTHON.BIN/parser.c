@@ -2,6 +2,18 @@
 
 typedef struct Parser { Runtime* r; Token* t; int depth, loops, functions; } Parser;
 static Node* expression(Parser* p, int minimum);
+/* Extends a module name node over ".name" parts written without spaces
+   ("serial.tools.list_ports"), so the importer sees one dotted name. */
+static void dotted_name(Parser* p, Node* name) {
+    /* Operator tokens carry no text, so adjacency is checked by position. */
+    while (name && !p->r->failed && p->t->kind == '.' && p->t->next && p->t->next->kind == T_NAME &&
+           p->t->line == name->line && p->t->column == name->column + (int)name->length &&
+           p->t->next->line == p->t->line && p->t->next->column == p->t->column + 1 &&
+           p->t->next->text == name->text + name->length + 1) {
+        name->length = (unsigned)(p->t->next->text + p->t->next->length - name->text);
+        p->t = p->t->next->next;
+    }
+}
 static Node* statement(Parser* p);
 
 static void error(Parser* p, const char* message) {
@@ -275,11 +287,12 @@ static Node* statement(Parser* p) {
         if (accept(p, T_IMPORT) || accept(p, T_FROM)) {
             int from = t->kind == T_FROM;
             n = node(p, from ? N_FROM : N_IMPORT, from ? p->t : t);
-            if (from) { expect(p, T_NAME, "expected module name"); expect(p, T_IMPORT, "expected import"); }
+            if (from) { expect(p, T_NAME, "expected module name"); dotted_name(p, n); expect(p, T_IMPORT, "expected import"); }
             Node** tail = n ? &n->a : 0;
             while (!p->r->failed) {
                 Node* name = node(p, N_NAME, p->t); if (!name) break;
                 expect(p, T_NAME, "expected import name");
+                if (!from) dotted_name(p, name);
                 if (accept(p, T_AS)) { name->b = node(p, N_NAME, p->t); expect(p, T_NAME, "expected alias"); }
                 *tail = name; tail = &name->next;
                 if (!accept(p, ',')) break;

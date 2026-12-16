@@ -5,9 +5,11 @@
 
 enum { B_PRINT = 1, B_LEN, B_RANGE, B_STR, B_INT, B_BOOL, B_ABS, B_INPUT, B_APPEND, B_FLOAT,
     B_DICT, B_TUPLE, B_BYTES, B_LIST, B_GET, B_KEYS, B_VALUES, B_ITEMS, B_POP,
+    B_ENCODE, B_DECODE, B_FIND,
     B_SYS_EXIT = 100, B_GETCWD, B_CHDIR, B_LISTDIR, B_MKDIR, B_RMDIR, B_REMOVE,
     B_RENAME, B_ISDIR, B_ISFILE, B_GETPID, B_TIME, B_SLEEP, B_UNAVAILABLE,
     B_CONNECT, B_SEND, B_RECV, B_CLOSE, B_RESOLVE,
+    B_SER_LIST = 130, B_SER_OPEN, B_SER_WRITE, B_SER_READ, B_SER_BAUD, B_SER_CLOSE,
     B_ISINSTANCE = 150, B_ISSUBCLASS, B_GETATTR, B_SETATTR, B_HASATTR, B_SUPER, B_CALLABLE, B_REPR, B_TYPE };
 enum { FLOW_NORMAL, FLOW_RETURN, FLOW_BREAK, FLOW_CONTINUE };
 static Value eval(Runtime*, Env*, Node*);
@@ -462,6 +464,13 @@ static int iterable_length(Runtime* r, Value a) {
 }
 static Value builtin(Runtime* r, Value f, Value* args, unsigned count) {
     if (f.number >= B_SYS_EXIT) return module_builtin(r, f.number, args, count);
+    if (f.number == B_ENCODE || f.number == B_DECODE) {
+        /* Optional encoding/errors arguments are accepted and ignored. */
+        if (!argc_check(r, count, 0, 2)) return none;
+        Value v = string(r, f.object->text, f.object->length);
+        if (!r->failed && f.number == B_ENCODE) v.type = V_BYTES;
+        return v;
+    }
     if (f.number == B_DICT || f.number == B_TUPLE || f.number == B_LIST || f.number == B_BYTES) {
         if (!argc_check(r, count, 0, 1)) return none;
         int type = f.number == B_DICT ? V_DICT : f.number == B_TUPLE ? V_TUPLE : f.number == B_BYTES ? V_BYTES : V_LIST;
@@ -609,6 +618,13 @@ static Value builtin(Runtime* r, Value f, Value* args, unsigned count) {
         return checked(r, a.number < 0 ? -(long long)a.number : a.number);
     }
     if (f.number == B_APPEND) { append(r, f.object, a); return none; }
+    if (f.number == B_FIND) {
+        if (!text_value(a)) { fail(r, "TypeError", "find() argument must be str or bytes"); return none; }
+        unsigned n = a.object->length, size = f.object->length;
+        for (unsigned i = 0; n <= size && i <= size - n; i++)
+            if (py_equal_text(f.object->text + i, n, a.object->text, n)) return integer((int)i);
+        return integer(-1);
+    }
     fail(r, "TypeError", "unknown built-in function"); return none;
 }
 
@@ -816,6 +832,12 @@ static Value eval_inner(Runtime* r, Env* e, Node* n) {
         if (a.type == V_LIST && py_equal_text(n->text, n->length, "append", 6)) {
             Value v = {V_BUILTIN, B_APPEND, a.object, 0}; return v;
         }
+        /* str.encode / bytes.decode copy bytes unchanged (SDOS text is 8-bit). */
+        if ((a.type == V_STRING && py_equal_text(n->text, n->length, "encode", 6)) ||
+            (a.type == V_BYTES && py_equal_text(n->text, n->length, "decode", 6)))
+            return (Value){V_BUILTIN, a.type == V_STRING ? B_ENCODE : B_DECODE, a.object, 0};
+        if (text_value(a) && py_equal_text(n->text, n->length, "find", 4))
+            return (Value){V_BUILTIN, B_FIND, a.object, 0};
         fail(r, "AttributeError", "object attribute not supported"); return none;
     }
     fail(r, "RuntimeError", "invalid expression"); return none;
@@ -941,11 +963,31 @@ static void execute(Runtime* r, Env* e, Node* first) {
                 if (n->kind == N_IMPORT) v = import_module(r, a->text, a->length);
                 else {
                     Binding* b = find(module.object->closure, a->text, a->length);
+                    if ((!b || b->value.type == V_UNBOUND) && n->length + a->length < 127) {
+                        /* "from package import submodule" imports package.submodule. */
+                        char dotted[128]; unsigned at = 0;
+                        for (unsigned i = 0; i < n->length; i++) dotted[at++] = n->text[i];
+                        dotted[at++] = '.';
+                        for (unsigned i = 0; i < a->length; i++) dotted[at++] = a->text[i];
+                        Value full = string(r, dotted, at); if (r->failed) break;
+                        Value sub = import_module(r, full.object->text, at);
+                        if (r->failed) {
+                            if (!py_equal_text(r->error_type, py_length(r->error_type), "ModuleNotFoundError", 19)) break;
+                            r->failed = 0;
+                        } else { v = sub; goto bind; }
+                    }
                     if (!b || b->value.type == V_UNBOUND) { fail(r, "ImportError", "module does not export requested name"); break; }
                     v = b->value;
                 }
+            bind:;
                 Node* name = a->b ? a->b : a;
-                if (!r->failed) set(r, e, name->text, name->length, v);
+                unsigned bind_length = name->length;
+                if (n->kind == N_IMPORT && !a->b) {
+                    /* "import a.b.c" binds the top package "a". */
+                    for (unsigned i = 0; i < a->length; i++) if (a->text[i] == '.') { bind_length = i; break; }
+                    if (bind_length != a->length && !r->failed) v = import_module(r, a->text, bind_length);
+                }
+                if (!r->failed) set(r, e, name->text, bind_length, v);
             }
         } else if (n->kind == N_TRY) execute_try(r, e, n);
         else if (n->kind == N_RAISE) {

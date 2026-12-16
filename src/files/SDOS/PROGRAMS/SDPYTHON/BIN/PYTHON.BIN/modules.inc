@@ -97,11 +97,100 @@ static void init_modules(Runtime* r, Env* global) {
     module_function(r, socket, "gethostbyname", B_RESOLVE);
     module_value(r, socket, "available", boolean(services(r) && services(r)->tcp));
     module_value(r, socket, "max_connections", integer(1));
+    Value ser = module_new(r, "_sdserial", 0);
+    module_function(r, ser, "list_ports", B_SER_LIST); module_function(r, ser, "open", B_SER_OPEN);
+    module_function(r, ser, "write", B_SER_WRITE); module_function(r, ser, "read", B_SER_READ);
+    module_function(r, ser, "set_baudrate", B_SER_BAUD); module_function(r, ser, "close", B_SER_CLOSE);
+    module_value(r, ser, "available", boolean(services(r) && services(r)->serial));
     init_tk(r);
     init_pygame(r);
 }
+/* _sdserial: thin binding of SDOS SERIAL.LIB. serial/__init__.py builds the
+   pyserial-compatible Serial class on top of it. */
+static Value serial_tuple(Runtime* r, Value* items, unsigned count) {
+    Value t = object(r, V_LIST);
+    for (unsigned i = 0; i < count && !r->failed; i++) append(r, t.object, items[i]);
+    t.type = V_TUPLE; return t;
+}
+static int serial_handle(Runtime* r, Value v) {
+    if (integral(v)) for (int i = 0; i < r->serial_count; i++) if (r->serial_handles[i] == v.number) return v.number;
+    fail(r, "OSError", "serial port is not open"); return 0;
+}
+static Value serial_builtin(Runtime* r, int id, Value* args, unsigned count) {
+    const struct PyServices* s = services(r); void* ctx = r->host->context;
+    if (!s || !s->serial) { fail(r, "OSError", "USB serial is unavailable on this host"); return none; }
+    int rc = 0;
+    if (id == B_SER_LIST) {
+        if (!argc_check(r, count, 0, 0)) return none;
+        struct PySerialPort ports[32];
+        int n = s->serial(ctx, PY_SERIAL_LIST, 0, 0, 0, ports, 32);
+        Value list = object(r, V_LIST);
+        for (int i = 0; i < n && !r->failed; i++) {
+            char device[24]; unsigned at = 0; unsigned parts[2] = {ports[i].host, ports[i].port};
+            for (int p = 0; p < 2; p++) {
+                char digits[12]; int d = 0; unsigned v = parts[p];
+                do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v);
+                while (d) device[at++] = digits[--d];
+                if (!p) device[at++] = ':';
+            }
+            Value item[7] = {string(r, device, at), integer((int)ports[i].host), integer((int)ports[i].port),
+                integer((int)ports[i].vendor), integer((int)ports[i].product),
+                string(r, ports[i].chip, py_length(ports[i].chip)), boolean(ports[i].serial)};
+            append(r, list.object, serial_tuple(r, item, 7));
+        }
+        return list;
+    }
+    if (id == B_SER_OPEN) {
+        if (!argc_check(r, count, 3, 3)) return none;
+        if (!integral(args[0]) || !integral(args[1]) || !integral(args[2]) || args[0].number < 0 || args[1].number < 1 || args[2].number < 1) {
+            fail(r, "ValueError", "open(host, port, baudrate) needs positive integers"); return none;
+        }
+        if (r->serial_count == 8) { fail(r, "OSError", "too many open serial ports"); return none; }
+        rc = s->serial(ctx, PY_SERIAL_OPEN, 0, (unsigned)args[0].number, (unsigned)args[1].number, 0, (unsigned)args[2].number);
+        if (rc > 0) { r->serial_handles[r->serial_count++] = rc; return integer(rc); }
+    } else if (id == B_SER_CLOSE) {
+        if (!argc_check(r, count, 1, 1)) return none;
+        int h = serial_handle(r, args[0]); if (r->failed) return none;
+        for (int i = 0; i < r->serial_count; i++) if (r->serial_handles[i] == h) r->serial_handles[i] = r->serial_handles[--r->serial_count];
+        s->serial(ctx, PY_SERIAL_CLOSE, h, 0, 0, 0, 0); return none;
+    } else if (id == B_SER_BAUD) {
+        if (!argc_check(r, count, 2, 2)) return none;
+        int h = serial_handle(r, args[0]); if (r->failed) return none;
+        if (!integral(args[1]) || args[1].number < 1) { fail(r, "ValueError", "invalid baud rate"); return none; }
+        rc = s->serial(ctx, PY_SERIAL_BAUD, h, (unsigned)args[1].number, 0, 0, 0);
+        if (rc >= 0) return none;
+    } else if (id == B_SER_WRITE) {
+        if (!argc_check(r, count, 2, 2)) return none;
+        int h = serial_handle(r, args[0]); if (r->failed) return none;
+        if (!text_value(args[1])) { fail(r, "TypeError", "write requires bytes"); return none; }
+        rc = s->serial(ctx, PY_SERIAL_WRITE, h, 0, 0, args[1].object->text, args[1].object->length);
+        if (rc >= 0) return integer(rc);
+    } else if (id == B_SER_READ) {
+        /* read(handle, size, timeout_ms): waits in short steps so Escape
+           still stops the script. Returns what arrived, possibly empty bytes. */
+        if (!argc_check(r, count, 3, 3)) return none;
+        int h = serial_handle(r, args[0]); if (r->failed) return none;
+        if (!integral(args[1]) || args[1].number < 0 || args[1].number > 65536 || !integral(args[2]) || args[2].number < 0) {
+            fail(r, "ValueError", "read(handle, size 0..65536, timeout_ms >= 0)"); return none;
+        }
+        Value v = string(r, 0, (unsigned)args[1].number); if (r->failed) return none;
+        v.type = V_BYTES;
+        unsigned want = (unsigned)args[1].number, got = 0, left = (unsigned)args[2].number;
+        for (;;) {
+            unsigned step = left > 50 ? 50 : left;
+            rc = want > got ? s->serial(ctx, PY_SERIAL_READ, h, step, 0, v.object->text + got, want - got) : 0;
+            if (rc < 0) break;
+            got += (unsigned)rc; left -= step;
+            if (got == want || !left || !py_tick(r)) { v.object->length = got; return r->failed ? none : v; }
+        }
+    }
+    if (rc < 0) fail(r, "OSError", s->serial_error ? s->serial_error(ctx, rc) : "serial operation failed");
+    else fail(r, "OSError", "serial operation failed");
+    return none;
+}
 static Value module_builtin(Runtime* r, int id, Value* args, unsigned count) {
     const struct PyServices* s = services(r); void* ctx = r->host->context;
+    if (id >= B_SER_LIST && id <= B_SER_CLOSE) return serial_builtin(r, id, args, count);
     if (id == B_UNAVAILABLE) { fail(r, "NotImplementedError", "SDPython has no thread/coroutine scheduler yet"); return none; }
     if (id == B_SYS_EXIT) {
         if (!argc_check(r, count, 0, 1)) return none;
@@ -204,6 +293,48 @@ static Value module_builtin(Runtime* r, int id, Value* args, unsigned count) {
     if (rc) fail(r, "OSError", "filesystem operation failed");
     return none;
 }
+static Value load_source_module(Runtime* r, Value key, const char* path, unsigned length) {
+    const struct PyServices* s = services(r);
+    if (length > PY_SOURCE_MAX) { fail(r, "ImportError", "module exceeds 64 KiB"); return none; }
+    char* source = py_alloc(r, length + 1); if (r->failed) return none;
+    unsigned actual = 0;
+    if (s->read_file(r->host->context, path, source, length, &actual) || actual != length) { fail(r, "ImportError", "module read failed"); return none; }
+    const char* previous_filename = r->filename;
+    const char* saved_source = r->source; unsigned saved_length = r->source_length;
+    Value file = string(r, path, py_length(path)); if (r->failed) return none;
+    r->filename = file.object->text; r->source = source; r->source_length = length;
+    Token* tokens = py_lex(r); Node* program = r->failed ? 0 : py_parse(r, tokens);
+    Value module = r->failed ? none : module_new(r, key.object->text, 0);
+    module_value(r, module, "__file__", file);
+    if (!r->failed) execute(r, module.object->closure, program);
+    r->source = saved_source; r->source_length = saved_length; r->filename = previous_filename;
+    if (r->failed) { int failed = r->failed; r->failed = 0; dict_remove(r, r->modules, key); r->failed = failed; }
+    return module;
+}
+static Value load_native_module(Runtime* r, Value key, const char* path, int handle, int* rejected) {
+    const struct PyServices* s = services(r);
+    const struct SdpyModule* (*entry)(void) = (const struct SdpyModule* (*)(void))s->lib_export(r->host->context, handle, "sdpython_module");
+    const struct SdpyModule* descriptor = entry ? entry() : 0;
+    if (!descriptor || descriptor->magic != SDPY_NATIVE_MAGIC || descriptor->abi != 1 || descriptor->size != sizeof(*descriptor) || descriptor->count > 64 || (descriptor->count && !descriptor->exports)) {
+        s->lib_close(r->host->context, handle); fail(r, "ImportError", "LIB is not an SDPython ABI-1 module"); *rejected = 1; return none;
+    }
+    if (r->handle_count == 32) { s->lib_close(r->host->context, handle); fail(r, "ImportError", "too many native modules"); *rejected = 1; return none; }
+    r->handles[r->handle_count++] = handle;
+    Value module = module_new(r, key.object->text, 0);
+    for (unsigned j = 0; j < descriptor->count && !r->failed; j++) {
+        const struct SdpyExport* ex = &descriptor->exports[j];
+        if (!ex->name || py_length(ex->name) > 127 || !ex->call) { fail(r, "ImportError", "invalid native export"); break; }
+        Value fn = object(r, V_NATIVE); if (r->failed) break;
+        fn.object->native = ex;
+        module_value(r, module, ex->name, fn);
+    }
+    module_value(r, module, "__file__", string(r, path, py_length(path)));
+    if (r->failed) { r->failed = 0; dict_remove(r, r->modules, key); r->failed = 1; }
+    return module;
+}
+/* "a.b.c" imports a, then a.b, then a.b.c, each found as NAME.PY,
+   NAME/__init__.PY, NAME.LIB or (namespace package) a plain directory, with
+   the dots meaning directories. Each child becomes an attribute of its parent. */
 static Value import_module(Runtime* r, const char* name, unsigned size) {
     if (!size || size > 127) { fail(r, "ImportError", "invalid module name"); return none; }
     Value key = string(r, name, size); if (r->failed) return none;
@@ -212,6 +343,15 @@ static Value import_module(Runtime* r, const char* name, unsigned size) {
         Value v = r->modules.object->items[cached];
         if (v.type != V_MODULE) { fail(r, "ImportError", "sys.modules entry is not a module"); return none; }
         return v;
+    }
+    unsigned dot = size;
+    for (unsigned i = 0; i < size; i++) if (name[i] == '.') dot = i;
+    Value parent = none;
+    if (dot < size) {
+        if (!dot || dot + 1 == size) { fail(r, "ImportError", "invalid module name"); return none; }
+        parent = import_module(r, name, dot); if (r->failed) return none;
+        cached = dict_index(r, r->modules.object, key);
+        if (cached >= 0) return r->modules.object->items[cached];
     }
     const struct PyServices* s = services(r);
     if (!s || !s->read_file) { fail(r, "ModuleNotFoundError", "module loader is unavailable"); return none; }
@@ -222,60 +362,43 @@ static Value import_module(Runtime* r, const char* name, unsigned size) {
         if (path_binding) r->path = path_binding->value;
     }
     if (r->path.type != V_LIST) { fail(r, "ImportError", "sys.path must be a list"); return none; }
-    const char* previous_filename = r->filename;
-    for (unsigned i = 0; i < r->path.object->length && !r->failed; i++) {
+    Value module = none; int found = 0;
+    for (unsigned i = 0; i < r->path.object->length && !r->failed && !found; i++) {
         const char* directory; if (!c_text(r, r->path.object->items[i], &directory)) break;
         char candidate[512], path[512]; unsigned at = 0;
         while (directory[at] && at < sizeof(candidate) - 1) { candidate[at] = directory[at]; at++; }
-        if (at + size + 6 >= sizeof(candidate)) { fail(r, "ImportError", "module path too long"); break; }
+        if (at + size + 16 >= sizeof(candidate)) { fail(r, "ImportError", "module path too long"); break; }
         if (!at || candidate[at - 1] != '/') candidate[at++] = '/';
-        for (unsigned j = 0; j < size; j++) candidate[at++] = name[j];
-        candidate[at] = '.'; candidate[at+1] = 'P'; candidate[at+2] = 'Y'; candidate[at+3] = 0;
-        if (!path_resolve(r, candidate, path)) break;
-        unsigned length = 0; int rc = s->read_file(r->host->context, path, 0, 0, &length);
-        if (!rc) {
-            if (length > PY_SOURCE_MAX) { fail(r, "ImportError", "module exceeds 64 KiB"); break; }
-            char* source = py_alloc(r, length + 1); if (r->failed) break;
-            unsigned actual = 0;
-            if (s->read_file(r->host->context, path, source, length, &actual) || actual != length) { fail(r, "ImportError", "module read failed"); break; }
-            const char* saved_source = r->source; unsigned saved_length = r->source_length;
-            Value file = string(r, path, py_length(path)); if (r->failed) break;
-            r->filename = file.object->text; r->source = source; r->source_length = length;
-            Token* tokens = py_lex(r); Node* program = r->failed ? 0 : py_parse(r, tokens);
-            Value module = r->failed ? none : module_new(r, key.object->text, 0);
-            module_value(r, module, "__file__", file);
-            if (!r->failed) execute(r, module.object->closure, program);
-            r->source = saved_source; r->source_length = saved_length; r->filename = previous_filename;
-            if (r->failed) { int failed = r->failed; r->failed = 0; dict_remove(r, r->modules, key); r->failed = failed; }
-            return module;
+        for (unsigned j = 0; j < size; j++) candidate[at++] = name[j] == '.' ? '/' : name[j];
+        static const char* const suffix[] = {".PY", "/__init__.PY", ".LIB", ""};
+        for (unsigned k = 0; k < 4 && !found && !r->failed; k++) {
+            unsigned n = 0; do { candidate[at + n] = suffix[k][n]; } while (suffix[k][n++]);
+            if (!path_resolve(r, candidate, path)) break;
+            if (k < 2) {
+                unsigned length = 0;
+                if (s->read_file(r->host->context, path, 0, 0, &length)) continue;
+                module = load_source_module(r, key, path, length); found = 1;
+            } else if (k == 2) {
+                if (!s->lib_open || !s->lib_export || !s->lib_close) continue;
+                int handle = s->lib_open(r->host->context, path); if (handle <= 0) continue;
+                int rejected = 0; module = load_native_module(r, key, path, handle, &rejected); found = 1;
+            } else if (dot < size || (s->os_call && s->os_call(r->host->context, 5, path, 0) > 0)) {
+                /* A directory without __init__.PY is a namespace package. */
+                if (!s->os_call || s->os_call(r->host->context, 5, path, 0) <= 0) continue;
+                module = module_new(r, key.object->text, 0);
+                module_value(r, module, "__path__", string(r, path, py_length(path)));
+                found = 1;
+            }
         }
-        candidate[at+1] = 'L'; candidate[at+2] = 'I'; candidate[at+3] = 'B'; candidate[at+4] = 0;
-        if (!path_resolve(r, candidate, path)) break;
-        if (!s->lib_open || !s->lib_export || !s->lib_close) continue;
-        int handle = s->lib_open(r->host->context, path); if (handle <= 0) continue;
-        const struct SdpyModule* (*entry)(void) = (const struct SdpyModule* (*)(void))s->lib_export(r->host->context, handle, "sdpython_module");
-        const struct SdpyModule* descriptor = entry ? entry() : 0;
-        if (!descriptor || descriptor->magic != SDPY_NATIVE_MAGIC || descriptor->abi != 1 || descriptor->size != sizeof(*descriptor) || descriptor->count > 64 || (descriptor->count && !descriptor->exports)) {
-            s->lib_close(r->host->context, handle); fail(r, "ImportError", "LIB is not an SDPython ABI-1 module"); break;
-        }
-        if (r->handle_count == 32) { s->lib_close(r->host->context, handle); fail(r, "ImportError", "too many native modules"); break; }
-        r->handles[r->handle_count++] = handle;
-        Value module = module_new(r, key.object->text, 0);
-        for (unsigned j = 0; j < descriptor->count && !r->failed; j++) {
-            const struct SdpyExport* ex = &descriptor->exports[j];
-            if (!ex->name || py_length(ex->name) > 127 || !ex->call) { fail(r, "ImportError", "invalid native export"); break; }
-            Value fn = object(r, V_NATIVE); if (r->failed) break;
-            fn.object->native = ex;
-            module_value(r, module, ex->name, fn);
-        }
-        module_value(r, module, "__file__", string(r, path, py_length(path)));
-        if (r->failed) { r->failed = 0; dict_remove(r, r->modules, key); r->failed = 1; }
-        return module;
     }
-    if (!r->failed) fail(r, "ModuleNotFoundError", "module not found beside script or in SDPython MODULES");
-    return none;
-}
-static Value native_call(Runtime* r, Value function, Value* args, unsigned count) {
+    if (!found) {
+        if (!r->failed) fail(r, "ModuleNotFoundError", "module not found beside script or in SDPython MODULES");
+        return none;
+    }
+    if (!r->failed && parent.type == V_MODULE)
+        set(r, parent.object->closure, name + dot + 1, size - dot - 1, module);
+    return module;
+}static Value native_call(Runtime* r, Value function, Value* args, unsigned count) {
     struct SdpyValue values[PY_ARGS_MAX] = {{0}}, result = {0}; const char* error = 0;
     for (unsigned i = 0; i < count; i++) {
         Value a = args[i];
@@ -303,6 +426,7 @@ void py_cleanup(Runtime* r) {
     py_tk_close(r);
     py_pg_cleanup(r);
     const struct PyServices* s = services(r); if (!s) return;
+    if (s->serial) while (r->serial_count) s->serial(r->host->context, PY_SERIAL_CLOSE, r->serial_handles[--r->serial_count], 0, 0, 0, 0);
     if (r->socket_open && s->tcp) { unsigned n = 0; s->tcp(r->host->context, 3, 0, 0, 0, 0, &n, 0); }
     if (s->lib_close) while (r->handle_count) s->lib_close(r->host->context, r->handles[--r->handle_count]);
 }

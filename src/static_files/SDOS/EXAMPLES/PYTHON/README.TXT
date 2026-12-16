@@ -22,6 +22,7 @@ Language:
   Assignment, += -= *= /= //= %=; list/dict item and module attribute assignment.
   Indexing, negative indexes, sequence slicing [start:stop:step].
   Lists/tuples/strings/bytes concatenate and repeat. list.append works.
+  str.encode() and bytes.decode() copy 8-bit text; str/bytes.find(sub).
   dict.get/pop/keys/values/items; keys/values/items return LIST SNAPSHOTS,
   not CPython dynamic view objects. Immutable tuple keys work.
   if/elif/else, while, for over sequences/ranges/dict keys, break/continue/pass.
@@ -30,11 +31,14 @@ Language:
   try/except/else/finally, exception aliases/tuples, raise, bare raise, assert.
   Builtin exception hierarchy only; no custom exception classes or tracebacks.
   import name, import name as alias, from name import value as alias.
-  Multiple simple names work; no packages, dotted/relative imports or import *.
+  Packages: import a.b.c (binds a), import a.b as m, from a.b import c, where
+  c may be a submodule. a/b.PY, a/b/__init__.PY, a/b.LIB or a plain directory.
+  No relative imports or import *.
   Comments, LF/CRLF, multiline bracket expressions, space indentation.
   Compound bodies begin on the next line. One statement per line.
   Classes, instance/class attributes, bound methods, __init__, single inheritance,
   super(), selected special methods and Tk-style GUI: see TKINTER.TXT.
+  __getattr__(self, name) runs for missing non-dunder attributes.
   Strings/bytes: quotes, backslash, \n, \r, \t, \xHH. Bytes index to integers.
 
 Builtins:
@@ -79,6 +83,16 @@ Builtin module APIs:
   socket.py wraps these functions with Python default/keyword arguments.
   _thread: get_ident(), available=False. start_new_thread and allocate_lock raise
     NotImplementedError. threading.py is a capability wrapper, NOT real threads.
+  _sdserial: USB serial adapters through /SDOS/LIBS/USB/SERIAL.LIB:
+    list_ports() -> [("0:5", host, port, vid, pid, chip, is_serial)],
+    open(host, port, baud) -> handle, write(handle, bytes), read(handle, size,
+    timeout_ms) -> bytes, set_baudrate(handle, baud), close(handle).
+  serial (MODULES/serial): pyserial-compatible subset, see USBSER.PY.
+    serial.Serial(port, baudrate, timeout=...) with read, read_until, readline,
+    readlines, read_all, write, in_waiting, reset_input_buffer, close, is_open.
+    serial.tools.list_ports.comports() -> device, description, hwid, vid, pid.
+    Ports are "host:port" as USBMNGR lists them, or USB0/COM1. 8N1 only.
+    SerialException is OSError (no custom exception classes).
   asyncio: available=False; run/create_task/sleep raise NotImplementedError.
     There is no coroutine scheduler or async/await support yet.
 
@@ -86,7 +100,7 @@ Remaining roadmap:
   Unpacking, *args/**kwargs, remaining object-model features, iterators and GC.
   Also missing: sets, bytearray/memoryview, slice assignment, comprehensions,
   lambda, yield, decorators, with, global/nonlocal, del, match, walrus, annotations,
-  file objects, packages and most of the standard library.
+  file objects and most of the standard library.
   No Unicode character semantics, f-strings or triple-quoted/raw strings.
 
 Limits:

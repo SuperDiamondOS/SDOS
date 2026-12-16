@@ -86,6 +86,7 @@ typedef struct Runtime {
     const char *filename, *error_filename;
     char cwd[512];
     int handles[32], handle_count, socket_open;
+    int serial_handles[8], serial_count;
     int exit_code, exit_message;
     struct TkState* tk;
     struct PgState* pg;

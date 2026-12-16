@@ -11,7 +11,7 @@ _start:
 %endif
 db 'KLIB'
 dw 2, 1
-dw 1, 0
+dw 1, 1    ; export 1, flags KLIB_RING3: runs in the importer's ring (PYTHON.BIN is ring 3)
 dd module_entry-$$
 db 'sdpython_module', 0
 times 24-16 db 0

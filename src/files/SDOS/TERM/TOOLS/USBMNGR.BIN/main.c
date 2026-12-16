@@ -1,11 +1,12 @@
 /* USBMNGR: list USB root ports and talk to a USB serial adapter.
 
      USBMNGR                          list ports and what is plugged in
-     USBMNGR CONNECT <port> [baud]    serial terminal (default 115200 baud)
+     USBMNGR CONNECT <port> [baud] [CRLF|CR|LF|RAW]
+                                      serial terminal (default 115200 baud)
 
    <port> is written as shown by the list ("0:3"), or just "3" for host 0.
-   In the terminal, typed keys are sent (Enter sends CR) and received bytes
-   are printed. Ctrl+Q quits. */
+   In the terminal, a typed line is sent when Enter is pressed, followed by
+   CRLF (or CR / LF); RAW sends every key as typed. Ctrl+Q quits. */
 #include "user_api.h"
 #include "usb_api.h"
 #include "serial.h"
@@ -106,34 +107,62 @@ static int list_ports(struct SdosSerial* serial, int have_serial) {
     return 0;
 }
 
-static void terminal(struct SdosSerial* serial, u32 host, u32 port, u32 baud) {
+/* Line endings sent after a line: EOL_RAW sends every key as typed. */
+enum { EOL_CRLF, EOL_CR, EOL_LF, EOL_RAW };
+static const char* const eol_text[] = {"\r\n", "\r", "\n", ""};
+static const char* const eol_name[] = {"CRLF", "CR", "LF", "RAW"};
+
+static void show_received(const char* data, int n) {
+    for (int i = 0; i < n; i++) {
+        char b = data[i];
+        if (b == '\r') continue;
+        if (b == '\n' || b == '\t' || (b >= 32 && b < 127)) k->put_char(b);
+    }
+}
+
+static void terminal(struct SdosSerial* serial, u32 host, u32 port, u32 baud, int eol) {
     int h = serial->open(host, port, baud);
     if (h <= 0) {
         k->print("USBMNGR: cannot connect: "); k->print(serial->error_text(h)); k->put_char('\n');
         return;
     }
     k->print("Connected to "); print_u(host); k->put_char(':'); print_u(port);
-    k->print(" at "); print_u(baud); k->print(" baud (8N1). Ctrl+Q quits.\n");
-    char buffer[256];
+    k->print(" at "); print_u(baud); k->print(" baud (8N1). ");
+    if (eol == EOL_RAW) k->print("Raw mode: keys are sent as typed.");
+    else { k->print("Type a line, Enter sends it + "); k->print(eol_name[eol]); k->put_char('.'); }
+    k->print(" Ctrl+Q quits.\n");
+    char buffer[256], line[256];
+    int length = 0, at_line_start = 1;
     for (;;) {
         char c = k->read_char_nonblock ? k->read_char_nonblock() : 0;
         if (c == 17) break;                       /* Ctrl+Q */
-        if (c) {
+        if (c && eol == EOL_RAW) {
             char out = c == '\n' ? '\r' : c;
             if (serial->write(h, &out, 1) < 0) { k->print("\nUSBMNGR: device gone\n"); break; }
+        } else if (c == '\n' || c == '\r') {
+            k->put_char('\n');
+            const char* end = eol_text[eol]; int end_length = text_len(end);
+            for (int i = 0; i < end_length; i++) line[length + i] = end[i];
+            if (serial->write(h, line, length + end_length) < 0) { k->print("USBMNGR: device gone\n"); break; }
+            length = 0; at_line_start = 1;
+        } else if (c == '\b' || c == 127) {
+            if (length) { length--; k->print("\b \b"); }
+        } else if (c >= 32 && c < 127 && length < (int)sizeof(line) - 3) {
+            if (at_line_start) { k->print("> "); at_line_start = 0; }
+            line[length++] = c; k->put_char(c);
         }
         int got = serial->read(h, buffer, sizeof(buffer), 10);
         if (got < 0) { k->print("\nUSBMNGR: "); k->print(serial->error_text(got)); k->put_char('\n'); break; }
-        for (int i = 0; i < got; i++) {
-            char b = buffer[i];
-            if (b == '\r') continue;
-            if (b == '\n' || b == '\t' || b == '\b' || (b >= 32 && b < 127)) k->put_char(b);
-        }
+        if (got > 0 && eol != EOL_RAW && !at_line_start) {
+            /* Show device output above the line being typed, then redraw it. */
+            k->put_char('\n'); show_received(buffer, got);
+            if (buffer[got - 1] != '\n') k->put_char('\n');
+            k->print("> "); for (int i = 0; i < length; i++) k->put_char(line[i]);
+        } else show_received(buffer, got);
     }
     serial->close(h);
     k->print("\nDisconnected.\n");
 }
-
 void app_main(const struct KernelApi* api) {
     k = api;
     if (!api->usb_control) { api->print("USBMNGR: this SDOS kernel has no USB device API\n"); return; }
@@ -144,20 +173,34 @@ void app_main(const struct KernelApi* api) {
     const char* rest = word(args, command, sizeof(command));
     if (!command[0] || equal_word(command, "LIST")) { list_ports(&serial, have_serial); return; }
     if (!equal_word(command, "CONNECT")) {
-        api->print("usage: USBMNGR [LIST]\n       USBMNGR CONNECT <port> [baud]\n");
+        api->print("usage: USBMNGR [LIST]\n       USBMNGR CONNECT <port> [baud] [CRLF|CR|LF|RAW]\n");
         return;
     }
+    char mode[16];
     rest = word(rest, target, sizeof(target));
-    word(rest, rate, sizeof(rate));
+    rest = word(rest, rate, sizeof(rate));
+    word(rest, mode, sizeof(mode));
+    /* "CONNECT 0:5 RAW" without a baud rate is accepted too. */
+    if (rate[0] && (rate[0] < '0' || rate[0] > '9')) {
+        for (int i = 0; i < (int)sizeof(mode); i++) mode[i] = rate[i];
+        rate[0] = 0;
+    }
+    int eol = EOL_CRLF;
+    if (mode[0]) {
+        eol = -1;
+        for (int i = 0; i < 4; i++) if (equal_word(mode, eol_name[i])) eol = i;
+    }
     u32 host = 0, port = 0, baud = 115200;
     int colon = -1;
     for (int i = 0; target[i]; i++) if (target[i] == ':') colon = i;
     if (colon >= 0) { target[colon] = 0; if (!parse_u(target, &host) || !parse_u(target + colon + 1, &port)) port = 0; }
     else if (!parse_u(target, &port)) port = 0;
-    if (!port || (rate[0] && (!parse_u(rate, &baud) || !baud))) {
-        api->print("usage: USBMNGR CONNECT <port> [baud]   e.g. USBMNGR CONNECT 0:3 9600\n");
+    if (!port || eol < 0 || (rate[0] && (!parse_u(rate, &baud) || !baud))) {
+        api->print("usage: USBMNGR CONNECT <port> [baud] [CRLF|CR|LF|RAW]\n"
+                   "  e.g. USBMNGR CONNECT 0:3 9600 LF\n"
+                   "  Enter sends the typed line + CRLF (default); RAW sends each key.\n");
         return;
     }
     if (!have_serial) { api->print("USBMNGR: cannot load /SDOS/LIBS/USB/SERIAL.LIB\n"); return; }
-    terminal(&serial, host, port, baud);
+    terminal(&serial, host, port, baud, eol);
 }

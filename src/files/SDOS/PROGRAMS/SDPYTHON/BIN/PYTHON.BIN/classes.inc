@@ -33,6 +33,17 @@ static Value class_attr(Runtime* r, Value value, const char* name, unsigned leng
             return method_bind(r, b->value, value.type == V_SUPER ? value.object->items[0] : value);
         return b->value;
     }
+    /* __getattr__ runs only for names found nowhere else (computed attributes
+       such as pyserial's in_waiting). */
+    int dunder = length > 4 && name[0] == '_' && name[1] == '_' && name[length - 1] == '_' && name[length - 2] == '_';
+    if (value.type == V_INSTANCE && !dunder) {
+        b = class_find(klass, "__getattr__", 11);
+        if (b && b->value.type == V_FUNCTION) {
+            Value key = string(r, name, length);
+            if (r->failed) return none;
+            return special(r, value, "__getattr__", &key, 1);
+        }
+    }
     if (required) fail(r, "AttributeError", "object attribute not found");
     return (Value){V_UNBOUND, 0, 0, 0};
 }
