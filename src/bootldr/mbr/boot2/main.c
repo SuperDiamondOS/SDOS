@@ -8,12 +8,12 @@
 #include "terminal.h"
 #include "types.h"
 #include "usb_hid_host.h"
-const struct UsbHidHost* usb_hid_host(void);
-#ifndef SDOS_BOOT_X64
-const struct UsbDeviceHost* usb_device_host(void);
-const struct DiskRecoveryOps* host_disk_recovery(void);
+#ifdef SDOS_BOOT_X64
+/* x86_64 BOOT2 reads the boot disk with its own USB/ATA drivers; the 64-bit
+   kernel then starts its native modules and never calls back into BOOT2. */
+#define BOOT2_NATIVE_DISKS 1
 #endif
-
+#ifdef BOOT2_NATIVE_DISKS
 int boot2_ehci_probe(void);
 int boot2_ehci_init(void);
 int boot2_ehci_read_sector(u32 lba, void* out_sector);
@@ -24,6 +24,12 @@ int boot2_uhci_init(void);
 int boot2_uhci_read_sector(u32 lba, void* out_sector);
 int boot2_uhci_write_sector(u32 lba, const void* in_sector);
 const char* boot2_uhci_error_stage(void);
+#else
+/* i686 BOOT2 reads files through BIOS INT 13h (real-mode thunk in entry.asm)
+   and only prepares the kernel: the kernel starts every disk and USB driver
+   itself from the modules loaded here, so nothing in BOOT2 stays in use. */
+u32 bios_int13(u32 ax, u32 dap);
+#endif
 
 #define KEXT_LOAD_ADDRESS ((void*)0x00200000U)
 /* Both kernels end before the first retained USB module at 0x280000. */
@@ -84,7 +90,9 @@ static struct IdtPtr g_stage1_idt_ptr;
 static u16 g_vga_pos = 0;
 static u8 g_boot_diag_sector[DISK_SECTOR_SIZE];
 static u32 g_boot_disk_id = DISK_ID_INVALID;
+#ifdef BOOT2_NATIVE_DISKS
 static u8 g_boot_usb_controller;
+#endif
 
 struct Stage1FaultFrame {
     u32 vector;
@@ -458,6 +466,7 @@ static void print_storage_diagnostics(void) {
     usize i;
     usize count = disk_get_count();
 
+#ifdef BOOT2_NATIVE_DISKS
     terminal_print("xHCI: ");
     terminal_print(usb_host_get_error_stage_impl());
     terminal_print("\n");
@@ -520,11 +529,13 @@ static void print_storage_diagnostics(void) {
     append_hex_u32(line, sizeof(line), usb_host_get_debug_impl(14U));
     terminal_print(line);
     terminal_print("\n");
+#endif
     line[0] = 0;
     append_text(line, sizeof(line), "Registered disks: ");
     append_hex_u32(line, sizeof(line), (u32)count);
     terminal_print(line);
     terminal_print("\n");
+#ifdef BOOT2_NATIVE_DISKS
     if (count == 0U) {
         u32 port;
         u32 shown = 0U;
@@ -543,6 +554,7 @@ static void print_storage_diagnostics(void) {
             shown++;
         }
     }
+#endif
     for (i = 0U; i < count && i < 4U; i++) {
         u32 disk_id = disk_get_id(i);
         int read_ok;
@@ -624,6 +636,67 @@ static u16 read_u16le(const u8* p) {
     return (u16)p[0] | ((u16)p[1] << 8);
 }
 
+#ifndef BOOT2_NATIVE_DISKS
+struct BiosDap {
+    u8 size, zero;
+    u16 count, offset, segment;
+    u32 lba_low, lba_high;
+} __attribute__((packed));
+#define BIOS_DAP_ADDRESS 0x00001F00U
+#define BIOS_BOUNCE_ADDRESS 0x00002000U   /* 0x2000-0x5FFF; RM stack below 0x7000 */
+#define BIOS_BOUNCE_SECTORS 32U
+
+static void bios_copy(void* dst, const void* src, usize size) {
+    u8* d = (u8*)dst; const u8* s = (const u8*)src;
+    while (size--) *d++ = *s++;
+}
+
+static int bios_transfer(u32 lba, u32 count, void* data, int write) {
+    volatile struct BiosDap* dap = (volatile struct BiosDap*)(usize)BIOS_DAP_ADDRESS;
+    u8* bounce = (u8*)(usize)BIOS_BOUNCE_ADDRESS;
+    u8* bytes = (u8*)data;
+    while (count) {
+        u32 n = count > BIOS_BOUNCE_SECTORS ? BIOS_BOUNCE_SECTORS : count;
+        int done = 0;
+        if (write) bios_copy(bounce, bytes, n * DISK_SECTOR_SIZE);
+        for (int attempt = 0; attempt < 3 && !done; attempt++) {
+            dap->size = 16U; dap->zero = 0U; dap->count = (u16)n;
+            dap->offset = (u16)(BIOS_BOUNCE_ADDRESS & 0xFU);
+            dap->segment = (u16)(BIOS_BOUNCE_ADDRESS >> 4);
+            dap->lba_low = lba; dap->lba_high = 0U;
+            u32 result = bios_int13(write ? 0x4300U : 0x4200U, BIOS_DAP_ADDRESS);
+            if (!(result & 0x10000U)) done = 1;
+            else (void)bios_int13(0x0000U, BIOS_DAP_ADDRESS);   /* AH=0: reset */
+        }
+        if (!done) return 0;
+        if (!write) bios_copy(bytes, bounce, n * DISK_SECTOR_SIZE);
+        bytes += n * DISK_SECTOR_SIZE; lba += n; count -= n;
+    }
+    return 1;
+}
+static int bios_disk_read(void* context, u32 lba, void* out) {
+    (void)context; return bios_transfer(lba, 1U, out, 0);
+}
+static int bios_disk_write(void* context, u32 lba, const void* in) {
+    (void)context; return bios_transfer(lba, 1U, (void*)in, 1);
+}
+static int bios_disk_read_many(void* context, u32 lba, u32 count, void* out) {
+    (void)context; return bios_transfer(lba, count, out, 0);
+}
+static int bios_disk_write_many(void* context, u32 lba, u32 count, const void* in) {
+    (void)context; return bios_transfer(lba, count, (void*)in, 1);
+}
+static void register_bios_boot_disk(void) {
+    u32 id = disk_register("BIOS-DISK", bios_disk_read, bios_disk_write, 0);
+    if (id == DISK_ID_INVALID) bootstrap_bsod("BOOT2 could not register the BIOS boot disk.");
+    (void)disk_set_bulk(id, bios_disk_read_many, bios_disk_write_many);
+    u8 drive = *(const volatile u8*)(usize)0x500U;
+    char hex[6] = {'0', 'x', "0123456789ABCDEF"[drive >> 4], "0123456789ABCDEF"[drive & 15U], '\n', 0};
+    terminal_print("Boot storage: BIOS INT 13h drive ");
+    terminal_print(hex);
+}
+#endif
+
 static int load_boot_module(const char* path,
                             void* address,
                             usize max_size,
@@ -704,6 +777,7 @@ static void load_boot_modules(void) {
     }
 }
 
+#ifdef BOOT2_NATIVE_DISKS
 static int native_usb_disk_read(void* context, u32 lba, void* out_sector) {
     (void)context;
     if (g_boot_usb_controller == 1U) {
@@ -812,6 +886,7 @@ static int try_native_usb_boot_storage(void) {
     terminal_print("Native USB boot storage unavailable; trying ATA.\n");
     return 0;
 }
+#endif
 
 void stage1_fault_handler(const struct Stage1FaultFrame* frame) {
     static int in_fault = 0;
@@ -907,8 +982,12 @@ void kmain(void) {
 
     disk_reset();
     apply_stage1_boot_disk_hint();
+#ifdef BOOT2_NATIVE_DISKS
     (void)try_native_usb_boot_storage();
     (void)ata_disk_register_all();
+#else
+    register_bios_boot_disk();
+#endif
     terminal_print("Mounting boot FAT32 filesystem...\n");
     if (!fat32_init()) {
         bootstrap_bsod("BOOT2 could not mount a FAT32 boot filesystem.");
@@ -917,6 +996,7 @@ void kmain(void) {
         bootstrap_bsod("BOOT2 mounted FAT32 but lost its root mount.");
     }
     g_boot_disk_id = boot_mount.disk_id;
+#ifdef BOOT2_NATIVE_DISKS
     struct DiskBinding binding;
     if(disk_get_binding(g_boot_disk_id,&binding)) {
         g_kext_api.boot_disk_bus=binding.bus;
@@ -926,25 +1006,26 @@ void kmain(void) {
     g_kext_api.disk_write_sector = selected_boot_disk_write;
     g_kext_api.disk_read_sectors = selected_boot_disk_read_many;
     g_kext_api.disk_write_sectors = selected_boot_disk_write_many;
-    g_kext_api.usb_hid_host = usb_hid_host;
-    g_kext_api.boot_disk_flags |= KERNEL_BOOT_USB_HID;
-#ifndef SDOS_BOOT_X64
-    g_kext_api.usb_device_host = usb_device_host;
-    g_kext_api.boot_disk_flags |= KERNEL_BOOT_USB_DEVICE_HOST;
-    if(g_boot_usb_controller==1U&&g_kext_api.boot_disk_bus==DISK_BUS_USB&&
-       g_kext_api.boot_disk_location==0U) {
-        g_kext_api.host_disk_recovery=host_disk_recovery;
-        g_kext_api.boot_disk_flags|=KERNEL_BOOT_DISK_RECOVERY;
+    {
+        const struct UsbHidHost* usb_hid_host(void);
+        g_kext_api.usb_hid_host = usb_hid_host;
+        g_kext_api.boot_disk_flags |= KERNEL_BOOT_USB_HID;
     }
-#endif
     if (boot_mount.disk_name[0] == 'U' &&
         boot_mount.disk_name[1] == 'S' &&
         boot_mount.disk_name[2] == 'B') {
         g_kext_api.boot_disk_flags |= KERNEL_BOOT_DISK_USB;
     }
+#else
+    /* The BIOS disk cannot be used from the kernel: pass no boot disk, so the
+       kernel registers ATA and its own USB stack and mounts the volume whose
+       MBR signature matches the one at 0x7C00. */
+#endif
+#ifdef BOOT2_NATIVE_DISKS
     terminal_print("Passing mounted boot disk to kernel extension: ");
     terminal_print(boot_mount.disk_name);
     terminal_print("\n");
+#endif
 
     load_boot_modules();
 

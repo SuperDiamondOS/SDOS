@@ -46,6 +46,10 @@ struct CallbackDisk {
 
 static struct CallbackDisk g_boot_disk;
 static struct CallbackDisk g_usb_stack_disk;
+#ifndef SDOS_X86_64
+static int (*g_usb_stack_flush)(void);
+static int usb_stack_flush(u32 location) {(void)location;return g_usb_stack_flush?g_usb_stack_flush():0;}
+#endif
 static int g_boot_disk_registered;
 static int g_boot_disk_is_usb;
 static int g_usb_stack_registered;
@@ -666,6 +670,22 @@ static void initialize_passed_usb_stack(const struct KernelExtApi* api) {
                           boot_module_export(stack_module, "usb_read_sector");
         usb_write_sector = (int (*)(u32, const void*))
                            boot_module_export(stack_module, "usb_write_sector");
+        /* When xHCI found the disk, talk to it directly, as the 64-bit kernel
+           does: multi-sector transfers, flush barriers and reconnect recovery.
+           The USB stack's generic entry points move one sector at a time. */
+        const struct KernelBootModule* xhci=find_boot_module(api,"/SDOS/DRIVERS/USB/XHCI.LIB");
+        int (*xhci_status)(void)=(int (*)(void))boot_module_export(xhci,"host_get_status");
+        const struct DiskRecoveryOps* (*recovery)(void)=0;
+        g_usb_stack_disk.read_many=0;g_usb_stack_disk.write_many=0;g_usb_stack_flush=0;
+        if(xhci_status&&xhci_status()==2 /* USB_HOST_STATUS_MASS_STORAGE */) {
+            int (*r)(u32,void*)=(int (*)(u32,void*))boot_module_export(xhci,"host_read_sector");
+            int (*w)(u32,const void*)=(int (*)(u32,const void*))boot_module_export(xhci,"host_write_sector");
+            if(r&&w){usb_read_sector=r;usb_write_sector=w;}
+            g_usb_stack_disk.read_many=(int (*)(u32,u32,void*))boot_module_export(xhci,"host_read_sectors");
+            g_usb_stack_disk.write_many=(int (*)(u32,u32,const void*))boot_module_export(xhci,"host_write_sectors");
+            g_usb_stack_flush=(int (*)(void))boot_module_export(xhci,"host_flush");
+            recovery=(const struct DiskRecoveryOps* (*)(void))boot_module_export(xhci,"host_disk_recovery");
+        }
         if (usb_read_sector && usb_write_sector) {
             g_usb_stack_disk.read_sector = usb_read_sector;
             g_usb_stack_disk.write_sector = usb_write_sector;
@@ -676,6 +696,11 @@ static void initialize_passed_usb_stack(const struct KernelExtApi* api) {
                 return;
             }
             disk_set_identity(disk_id,DISK_BUS_USB,0);
+            if(g_usb_stack_disk.read_many&&g_usb_stack_disk.write_many)
+                (void)disk_set_bulk(disk_id,callback_disk_read_many,callback_disk_write_many);
+            if(g_usb_stack_flush)(void)disk_set_flush(disk_id,usb_stack_flush);
+            if(!recovery||!disk_set_recovery(disk_id,recovery()))
+                api->print("USB stack: reconnect unsupported; removal remains blocked.\n");
             g_usb_stack_registered = 1;
             fat32_reset();
             if (!fat32_init()) {
@@ -1020,9 +1045,11 @@ static int prepare_x86(void* context) {
             api->print("Disk 0: inherited BOOT2 boot storage.\n");
         }
     }
+    /* Before any mount: the USB stack below remounts FAT32 once its disk is up,
+       and must already prefer the volume this machine booted from. */
+    apply_boot_disk_hint_from_mbr();
     (void)ata_disk_register_all();
     initialize_passed_usb_stack(api);
-    apply_boot_disk_hint_from_mbr();
 
     return 0;
 }

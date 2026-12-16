@@ -81,8 +81,8 @@ static int list_ports(struct SdosSerial* serial, int have_serial) {
     int n = k->usb_control(USB_OP_PORTS, &request, sizeof(request));
     int serial_count = have_serial ? serial->list(serial_ports, 64) : 0;
     if (n <= 0) {
-        k->print("No USB root ports found. USB device access needs the native xHCI driver\n"
-                 "(x86_64 SDOS on a machine with a USB 3 / xHCI controller).\n");
+        k->print("No USB root ports found. USB device access needs an xHCI (USB 3)\n"
+                 "controller driven by /SDOS/DRIVERS/USB/XHCI.LIB.\n");
         return 0;
     }
     k->print("PORT   SPEED  STATUS          DEVICE     CLASS           SERIAL\n");

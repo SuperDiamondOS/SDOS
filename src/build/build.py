@@ -441,13 +441,17 @@ class Builder:
         flags += ['-DDISK_BATCH_SECTORS=16']
         flags += words('-fno-strict-aliasing -fno-tree-vectorize -fno-delete-null-pointer-checks -fno-unwind-tables -fno-asynchronous-unwind-tables -mno-sse -mno-sse2 -mno-mmx')
         objects = [entry, idt, self.compile(boot / 'main.c', out / 'main.o', flags + (['-DSDOS_BOOT_X64'] if self.arch == 'x86_64' else []))]
-        for component in ['terminal', 'disk', 'ata_disk', 'fat32']:
+        # i686 BOOT2 reads files through BIOS INT 13h and only prepares the
+        # kernel, which starts its own ATA/USB drivers from the loaded modules.
+        # x86_64 BOOT2 still reads the boot disk with built-in USB/ATA drivers.
+        native = self.arch == 'x86_64'
+        for component in ['terminal', 'disk', 'ata_disk', 'fat32'] if native else ['terminal', 'disk', 'fat32']:
             extra = OPT if component == 'fat32' and self.arch == 'i686' else []
             objects.append(self.compile(self.core_path(component), out / (component + '.o'), flags + extra))
-        for host in ['XHCI', 'EHCI', 'UHCI']:
+        for host in ['XHCI', 'EHCI', 'UHCI'] if native else []:
             lower = host.lower(); rename = []
-            # Long mode loads a native HID provider; i686 retains this provider.
-            hid_flags = (['-DSDOS_BOOT_NO_HID'] if self.arch == 'x86_64' else ['-DSDOS_BOOT_USB_RETAINED']) if host == 'XHCI' else []
+            # Long mode loads a native HID provider after boot.
+            hid_flags = ['-DSDOS_BOOT_NO_HID'] if host == 'XHCI' else []
             if host != 'XHCI':
                 rename = [f'-D{old}=boot2_{lower}_{new}' for old, new in [('memcpy','memcpy'),('memset','memset'),('usb_host_probe_impl','probe'),('usb_host_init_impl','init'),('usb_host_read_sector_impl','read_sector'),('usb_host_write_sector_impl','write_sector'),('usb_host_get_status_impl','status'),('usb_host_get_name_impl','name'),('usb_host_get_error_stage_impl','error_stage')]]
             objects.append(self.compile(f'src/files/SDOS/DRIVERS/USB/{host}.LIB/{lower}.c', out / (lower + '.o'), flags + OPT + rename + hid_flags))

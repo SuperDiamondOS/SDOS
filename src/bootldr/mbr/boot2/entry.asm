@@ -98,11 +98,107 @@ a20_enabled:
     test ax,ax
     ret
 align 8
+; 0x08/0x10: flat 32-bit code/data. 0x18/0x20: 16-bit code (base = BOOT2's
+; load address, so offsets are label-$$) and data, used to drop back to real
+; mode for BIOS disk calls.
 boot_gdt:
     dq 0,0x00cf9a000000ffff,0x00cf92000000ffff
+    dq 0x00009a010000ffff,0x000092000000ffff
 boot_gdt_ptr:
-    dw 23
+    dw 39
     dd boot_gdt
+
+; ---------------------------------------------------------------------------
+; u32 bios_int13(u32 ax, u32 dap)
+; Runs INT 13h in real mode on the BIOS boot drive (DL saved at 0:0500 by the
+; MBR) with AX=ax, DS:SI=0:dap. dap and its buffer must be below 64 KiB.
+; Returns the BIOS AX in bits 0-15 and the carry flag in bit 16. Interrupts
+; stay disabled in protected mode; BOOT2 never reprograms the PIC, so the
+; BIOS sees the hardware exactly as it left it.
+; ---------------------------------------------------------------------------
+[BITS 32]
+global bios_int13
+bios_int13:
+    push ebp
+    push ebx
+    push esi
+    push edi
+    mov eax,[esp+20]
+    mov [rm_ax],eax
+    mov eax,[esp+24]
+    mov [rm_si],eax
+    mov [pm_esp],esp
+    sidt [pm_idt]
+    cli
+    jmp 0x18:(rm_enter-$$)
+
+[BITS 16]
+rm_enter:
+    mov ax,0x20
+    mov ds,ax
+    mov es,ax
+    mov fs,ax
+    mov gs,ax
+    mov ss,ax
+    mov eax,cr0
+    and eax,0xfffffffe
+    mov cr0,eax
+    jmp 0x1000:(rm_body-$$)
+rm_body:
+    xor ax,ax
+    mov ds,ax
+    mov es,ax
+    mov fs,ax
+    mov gs,ax
+    mov ss,ax
+    mov sp,0x7000
+    lidt [cs:rm_ivt-$$]
+    mov eax,[cs:rm_ax-$$]
+    mov esi,[cs:rm_si-$$]
+    mov dl,[0x0500]
+    sti
+    int 0x13
+    cli
+    setc bl
+    mov [cs:rm_ax-$$],ax
+    mov [cs:rm_cf-$$],bl
+    lgdt [cs:boot_gdt_ptr-$$]
+    mov eax,cr0
+    or eax,1
+    mov cr0,eax
+    jmp dword 0x08:pm_return
+
+[BITS 32]
+pm_return:
+    mov ax,0x10
+    mov ds,ax
+    mov es,ax
+    mov fs,ax
+    mov gs,ax
+    mov ss,ax
+    mov esp,[pm_esp]
+    lidt [pm_idt]
+    movzx eax,word [rm_ax]
+    movzx ebx,byte [rm_cf]
+    shl ebx,16
+    or eax,ebx
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+
+align 4
+rm_ax: dd 0
+rm_si: dd 0
+pm_esp: dd 0
+rm_cf: db 0
+align 2
+pm_idt: dw 0
+        dd 0
+rm_ivt: dw 0x3ff
+        dd 0
+[BITS 16]
 
 [BITS 32]
 protected_entry:
