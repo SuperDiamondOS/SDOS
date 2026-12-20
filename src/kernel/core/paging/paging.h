@@ -12,6 +12,8 @@ int paging_get_current_context(void);
    into 4 KiB pages the first time. 0 on success, -1 where unsupported. Used
    for stack guard pages so an overflow faults instead of overwriting the
    heap. Weak on other targets. */
+/* x86_64: makes [start, end) (2 MiB aligned) supervisor-only. 0 on success. */
+int paging_kernel_only(unsigned long start, unsigned long end);
 int paging_guard_page(unsigned long address, int guard);
 
 #endif

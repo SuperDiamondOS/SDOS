@@ -10,11 +10,14 @@
    libraries are only visible to ring 3 code when built with
    SDOS_CAN_RING_3_IMPORT=1, through thunks that run them in ring 0.
 
-   Memory: the identity map is user-accessible, with the kernel image, low
-   memory and page tables read-only for CPL 3 (CR0.WP is clear, so ring 0 may
-   still write them). Privileged instructions and port I/O fault in ring 3,
-   and a fault terminates only the offending app. Separate address spaces
-   per process are not implemented yet. */
+   Memory: the identity map is shared. The kernel image, low memory and page
+   tables are read-only for CPL 3 (CR0.WP is clear, so ring 0 may still
+   write them), and on x86_64 the kernel heap is supervisor-only: CPL 3 code
+   only reaches the user heap (kernel_api.c heaps_init), which holds its
+   image, stacks, allocations, window surfaces and the syscall stubs.
+   Privileged instructions and port I/O fault in ring 3, and a fault
+   terminates only the offending app. Ring 3 apps can still overwrite each
+   other's memory: separate address spaces per process are not implemented. */
 #include "ring3.h"
 #include "task.h"
 #include "kernel_api.h"
@@ -24,6 +27,7 @@ typedef unsigned long long r3_u64;
 __attribute__((weak)) int paging_guard_page(unsigned long address, int guard);
 
 #define R3_STACK_SIZE (512U * 1024U)
+#define R3_ARGS_BYTES 1024U   /* top of the user stack: get_command_line copy */
 #define R3_EXIT_CALL 0x7fff0001U
 #define R3_THUNK_CALL 0x40000000U
 #define R3_THUNK_COUNT 512U
@@ -82,8 +86,8 @@ static int ring3_init(void) {
     if (g_ready) return 1;
     if (g_failed) return 0;
     usize slots = R3_API_COUNT + 1U + R3_THUNK_COUNT;
-    g_stub_code = kernel_api_mem_alloc(slots * R3_STUB_BYTES);
-    g_syscall_api = kernel_api_mem_alloc(sizeof(*g_syscall_api));
+    g_stub_code = kernel_api_user_mem_alloc(slots * R3_STUB_BYTES);
+    g_syscall_api = kernel_api_user_mem_alloc(sizeof(*g_syscall_api));
     if (!g_stub_code || !g_syscall_api) {
         kernel_api_mem_free(g_stub_code); kernel_api_mem_free(g_syscall_api);
         g_stub_code = 0; g_syscall_api = 0; g_failed = 1; return 0;
@@ -179,6 +183,18 @@ r3_u64 ring3_dispatch(usize nr, const usize* a) {
         return (r3_u64)(long long)ring3_lib_open((const char*)a[0]);
     if (nr == __builtin_offsetof(struct KernelApi, lib_get_export) / sizeof(void*))
         return (r3_u64)(usize)ring3_lib_get_export((int)a[0], (const char*)a[1]);
+    if (nr == __builtin_offsetof(struct KernelApi, get_command_line) / sizeof(void*)) {
+        /* The kernel keeps the command line in kernel-only memory: hand out a
+           copy at the top of this run's user stack. */
+        const char* line = ((const char* (*)(void))((const void* const*)kernel_api_user_table())[nr])();
+        struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+        if (!frame || !frame->args_area) return (r3_u64)(usize)line;
+        char* copy = (char*)frame->args_area;
+        usize n = 0;
+        while (line && line[n] && n + 1U < R3_ARGS_BYTES) { copy[n] = line[n]; n++; }
+        copy[n] = 0;
+        return (r3_u64)(usize)copy;
+    }
     const void* fn = ((const void* const*)kernel_api_user_table())[nr];
     return fn ? call14(fn, a) : 0;
 }
@@ -208,14 +224,16 @@ int ring3_flat_image_bsod(const void* image) {
 static usize guard_address(void* allocation) {
     return ((usize)allocation + GUARD_BYTES - 1U) & ~(usize)(GUARD_BYTES - 1U);
 }
-void* guarded_stack_alloc(usize size, void** usable) {
-    u8* allocation = kernel_api_mem_alloc(size + 2U * GUARD_BYTES);
+static void* guarded_alloc(usize size, void** usable, int user) {
+    usize bytes = size + 2U * GUARD_BYTES;
+    u8* allocation = user ? kernel_api_user_mem_alloc(bytes) : kernel_api_mem_alloc(bytes);
     if (!allocation) return 0;
     usize guard = guard_address(allocation);
     if (paging_guard_page) (void)paging_guard_page((unsigned long)guard, 1);
     *usable = (void*)(guard + GUARD_BYTES);
     return allocation;
 }
+void* guarded_stack_alloc(usize size, void** usable) { return guarded_alloc(size, usable, 0); }
 void guarded_stack_free(void* allocation) {
     if (!allocation) return;
     if (paging_guard_page) (void)paging_guard_page((unsigned long)guard_address(allocation), 0);
@@ -230,11 +248,12 @@ int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_s
     if (!stack_size) stack_size = R3_STACK_SIZE;
     if (!arg) arg = (usize)g_syscall_api;
     void* usable = 0;
-    void* allocation = guarded_stack_alloc(stack_size, &usable);
+    void* allocation = guarded_alloc(stack_size + R3_ARGS_BYTES, &usable, 1);
     if (!allocation) return -2;
     u8* stack = usable;
     if (stack_slot) *stack_slot = allocation;
-    usize top = ((usize)stack + stack_size) & ~(usize)15;
+    usize args_area = (usize)stack + stack_size;
+    usize top = args_area & ~(usize)15;
     usize* sp;
 #ifdef SDOS_X86_64
     sp = (usize*)(top - 8);          /* rsp = 8 mod 16 at function entry */
@@ -243,7 +262,7 @@ int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_s
     sp = (usize*)(top - 20);         /* esp = 12 mod 16 at function entry */
     sp[0] = g_exit_stub; sp[1] = arg;
 #endif
-    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault, 0, 0};
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault, 0, 0, args_area};
     if (fault) fault->vector = 0xffffffffU;
     usize rc = ring3_enter((usize)entry, arg, (usize)sp, &frame);
     usize flags = irq_off();
@@ -263,7 +282,7 @@ int ring0_run(const void* entry, usize arg, usize code_low, usize code_high, int
        fault vectors that check CPL). */
     (void)ring3_init();
     if (bsod) { ((void (*)(usize))entry)(arg); return 0; }
-    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING0), 0, 0, fault, code_low, code_high};
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING0), 0, 0, fault, code_low, code_high, 0};
     task_set_data(task_current(), TASK_DATA_RING0, &frame);
     usize rc = ring0_enter((usize)entry, arg, &frame);
     task_set_data(task_current(), TASK_DATA_RING0, frame.prev);

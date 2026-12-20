@@ -141,6 +141,14 @@ noinline static int recurse(int depth) {
     return recurse(depth + 1) + pad[0];
 }
 noinline static void do_stack(void) { (void)recurse(0); }
+/* Kernel memory protection: the kernel heap lies below the user heap, so
+   reading downwards from a mem_alloc block in 2 MiB steps reaches it. Only
+   reads, so nothing is damaged when it is not protected. */
+noinline static void do_kmem(void) {
+    volatile unsigned char* block = g_api->mem_alloc ? g_api->mem_alloc(64) : 0;
+    if (!block) return;
+    for (usize a = (usize)block; a >= 0x400000UL; a -= 0x200000UL) (void)*(volatile unsigned char*)a;
+}
 
 #define SOFT(n) noinline static void soft_##n(void) { __asm__ volatile("int $" #n); }
 SOFT(0) SOFT(1) SOFT(2) SOFT(3) SOFT(4) SOFT(5) SOFT(6) SOFT(7) SOFT(8) SOFT(9) SOFT(10) SOFT(11)
@@ -159,6 +167,7 @@ __attribute__((unused)) static int error_code_vector(int v) { return v == 8 || (
 #define R3    2   /* ring 3 only */
 #define SOFTV 4   /* int N (software); see soft_reason() */
 #define NONE  8   /* not available here */
+#define KMEM  16  /* needs x86_64 kernel memory protection */
 struct Mode { const char* name; int vector; const char* title; const char* what; int needs; crash_fn run; };
 
 #ifdef SDOS_X86_64
@@ -202,6 +211,7 @@ static const struct Mode g_modes[] = {
     {"vc", 29, "VMM comm. (int 29)", "int $29 (AMD SEV-ES)", SOFTV, 0},
     {"sx", 30, "security exc. (int 30)", "int $30 (AMD SVM)", SOFTV, 0},
     {"r31", 31, "reserved (int 31)", "int $31", SOFTV, 0},
+    {"kmem", 14, "read kernel memory", "read downwards from a mem_alloc block into the kernel heap", R3 | KMEM, do_kmem},
     {"stack", 14, "stack overflow", "endless recursion until the stack guard page", ANY, do_stack},
     {"thread", 14, "fault in a thread", "page fault in a second thread; the main thread keeps running", ANY, 0},
 };
@@ -212,6 +222,7 @@ static const char* unavailable(const struct Mode* m) {
     if ((m->needs & R0) && CRASH_RING == 3) return "ring 0 only (try CRASHAPPKERNEL / CRASHBSOD)";
     if ((m->needs & R3) && CRASH_RING == 0) {
         if (same(m->name, "null")) return "page 0 is mapped for ring 0, so no fault (use pf)";
+        if (same(m->name, "kmem")) return "ring 0 code may read all memory (try CRASHAPP)";
         return "the CPU only checks alignment at CPL 3 (try CRASHAPP)";
     }
     if (m->needs & SOFTV) {
@@ -223,6 +234,7 @@ static const char* unavailable(const struct Mode* m) {
     }
 #ifndef SDOS_X86_64
     if (same(m->name, "stack")) return "i686 has no stack guard pages yet: it would overwrite kernel memory";
+    if (m->needs & KMEM) return "i686 does not protect kernel memory from ring 3 yet";
 #endif
     return 0;
 }

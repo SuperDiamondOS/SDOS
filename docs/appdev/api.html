@@ -95,7 +95,7 @@ elsewhere.</p>
 <h2 id="memory">Memory</h2>
 <table>
 <tr><th>Member</th><th>Signature</th><th>Description</th></tr>
-<tr><td><code>mem_alloc</code></td><td class="sig"><code>void* (usize size)</code></td><td>First-fit allocation from the shared kernel heap, 16-byte aligned; NULL on failure or size 0. Tagged with the caller's PID and freed automatically at process exit.</td></tr>
+<tr><td><code>mem_alloc</code></td><td class="sig"><code>void* (usize size)</code></td><td>First-fit allocation from the user heap (shared by all apps; the kernel heap is separate and, on x86_64, out of reach of ring 3 code), 16-byte aligned; NULL on failure or size 0. Tagged with the caller's PID and freed automatically at process exit.</td></tr>
 <tr><td><code>mem_realloc</code></td><td class="sig"><code>void* (void* p, usize size)</code></td><td><code>p==NULL</code> allocates; <code>size==0</code> frees and returns NULL; otherwise grows in place if possible or copies. Returns NULL on failure (old block untouched).</td></tr>
 <tr><td><code>mem_free</code></td><td class="sig"><code>void (void* p)</code></td><td>Free a block; unknown pointers are ignored.</td></tr>
 </table>

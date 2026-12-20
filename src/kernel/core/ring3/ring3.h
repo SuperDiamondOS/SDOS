@@ -37,6 +37,7 @@ struct Ring3Frame {
     usize stack_low, stack_high;     /* this run's user stack */
     struct Ring3Fault* fault;        /* optional report destination */
     usize code_low, code_high;       /* ring 0 runs: the app image */
+    usize args_area;                 /* ring 3: get_command_line copy (user memory) */
 };
 
 /* Runs entry(api) at CPL 3 on a private user stack. Returns 0 when the app

@@ -53,6 +53,29 @@ done:
     __asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
     return result;
 }
+
+/* Clears U/S for [start, end) (2 MiB aligned): CPL 3 can no longer read or
+   write it, ring 0 is unaffected. Used for the kernel heap. */
+#define PTE_USER 4ULL
+int paging_kernel_only(unsigned long start, unsigned long end) {
+    if (((start | end) & 0x1fffffUL) || end <= start) return -1;
+    unsigned long first = start >> 21, last = end >> 21;
+    if (first < 8UL || last > PD64_ENTRIES) return -1;
+    volatile unsigned long long* pd = (volatile unsigned long long*)PD64_BASE;
+    unsigned long long flags;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+    for (unsigned long i = first; i < last; i++) {
+        unsigned long long entry = pd[i];
+        if (!(entry & PTE_PRESENT)) continue;
+        if (entry & PTE_SIZE) { pd[i] = entry & ~PTE_USER; continue; }
+        volatile unsigned long long* pt = (volatile unsigned long long*)(unsigned long)(entry & 0x000ffffffffff000ULL);
+        for (unsigned long j = 0; j < 512UL; j++) pt[j] &= ~PTE_USER;
+    }
+    unsigned long cr3;
+    __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
+    __asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
+    return 0;
+}
 #else
 
 #define PAGE_PRESENT 0x001U

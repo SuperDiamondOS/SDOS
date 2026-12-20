@@ -359,7 +359,7 @@ int desktop_surface(struct GuiSurface* out) {
     if(id==shell&&w->front&&(w->width!=width||w->height!=height)) {
         /* The shell explicitly reacquires its surface after layout changes.
            Other clients keep their existing buffers throughout resizing. */
-        usize count=(usize)width*height;u8* next=kernel_api_mem_alloc(count*2);
+        usize count=(usize)width*height;u8* next=kernel_api_user_mem_alloc(count*2);
         if(next) {
             for(usize i=0;i<count*2;i++)next[i]=17;
             u8* old=w->front;w->front=next;w->back=next+count;
@@ -371,7 +371,7 @@ int desktop_surface(struct GuiSurface* out) {
         const struct KernelApi* api=kernel_api_get_table();
         int surface_w,surface_h;desktop_dimensions(&surface_w,&surface_h);
         usize count=(usize)surface_w*surface_h;
-        u8* pixels=kernel_api_mem_alloc(count*2);
+        u8* pixels=kernel_api_user_mem_alloc(count*2);   /* apps draw into it */
         if(!pixels){if(fresh)desktop_release(id);return -1;}
         w->width=surface_w;w->height=surface_h;w->front=pixels;
         w->pid=api&&api->proc_getpid?api->proc_getpid():0;

@@ -87,11 +87,15 @@ once per iteration.</li>
 <b>128 KiB</b> stack per process on i686/x86_64
 (<code>kernel_api_proc_spawn</code>) and <b>256 KiB</b> on ARM
 (<code>STACK_BYTES</code> in <code>arch_specific/arm32/process.c</code>).
-There is no guard page: put large buffers in <code>static</code> storage or
+On x86_64 a guard page below each stack turns an overflow into a crash
+report; i686 has none. Put large buffers in <code>static</code> storage or
 <code>mem_alloc</code> them.</li>
-<li><b>One shared heap.</b> <code>mem_alloc</code> is a first-fit allocator
-over a single kernel heap (16-byte aligned). Allocations made through the API
-are tagged with your PID and released automatically when the process exits or
+<li><b>Kernel heap and user heap.</b> <code>mem_alloc</code> is a first-fit
+allocator (16-byte aligned) over the <em>user heap</em>, which also holds app
+and library images, stacks and window surfaces. The kernel keeps its own data
+in a separate kernel heap that ring 3 code cannot read or write (x86_64), so
+a stray pointer in a ring 3 app crashes only that app. Allocations made
+through the API are tagged with your PID and released automatically when the process exits or
 is killed, together with its open library instances, sockets and desktop
 window.</li>
 <li><b>Per-task library instances.</b> <code>lib_open</code> loads a separate

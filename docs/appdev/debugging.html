@@ -72,6 +72,14 @@ exception screen, build it with <code>SDOS_I_LOVE_BSODS=1</code>.</p>
 kernel stacks of processes and threads have a not-present page below them,
 so a stack overflow is a page fault (and a crash report) instead of silently
 overwriting whatever heap block lies below. i686 has no guard pages yet.</p>
+<p><strong>Kernel memory protection (x86_64):</strong> the heap is split in
+two. The kernel heap (drivers, file systems, tasks, the USB and disk state) is
+supervisor-only; the user heap holds what apps use (their images, stacks,
+<code>mem_alloc</code> blocks, window surfaces). A ring 3 app that writes
+through a wild pointer into kernel memory gets a page fault and a crash
+report instead of corrupting the kernel. Ring 3 apps can still overwrite each
+other's memory (there is one shared address space), and ring 0 apps can
+still write anywhere.</p>
 
 <h2 id="symbols">Symbols and sources on the image (SYMBOLS, SOURCE_INCLUDE)</h2>
 <p>Two build variables control debug data. Both take <code>;</code>-separated
@@ -217,8 +225,10 @@ mode waits for you.</li>
 
 <h3>Memory and addresses</h3>
 <ul>
-<li>There is no memory protection; a bad pointer can corrupt the kernel.</li>
-<li>Heap pointers are valid in every process (PREEMPT.BIN passes a heap address
+<li>On x86_64, ring 3 apps cannot touch kernel memory: a bad pointer into it
+is a page fault in the app. Ring 0 apps and all i686 apps can still corrupt
+the kernel with a bad pointer.</li>
+<li><code>mem_alloc</code> pointers are valid in every process (PREEMPT.BIN passes a heap address
 to its workers as a command-line argument), but on i686 each process's app
 image at <code>0x140000</code> is private, so never pass a pointer to your
 <code>static</code> data to another process. <code>term_exec_capture</code>

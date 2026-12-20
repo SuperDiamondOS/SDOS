@@ -631,19 +631,55 @@ static void memory_copy(void* dst_ptr, const void* src_ptr, usize size);
 #define HEAP_COPY(d, s, n) memory_copy((d), (s), (n))
 #include "heap_core.h"
 
+/* Two heaps share the chosen region. The kernel heap (low part) is
+   supervisor-only on x86_64, so a ring 3 app cannot overwrite driver, file
+   system or task memory through a stray pointer. The user heap above it
+   holds everything CPL 3 code touches: app and library images, user stacks,
+   app allocations (KernelApi.mem_alloc), window surfaces, syscall stubs.
+   Kernel allocations fall back to the user heap when theirs is full. */
+static struct Heap g_kheap, g_uheap;
+static int g_heaps_ready;
+__attribute__((weak)) int paging_kernel_only(unsigned long start, unsigned long end);
+#define HEAP_SPLIT_ALIGN 0x200000UL
+#define HEAP_MIB (1024UL * 1024UL)
+static void heaps_init(void) {
+    if (g_heaps_ready) return;
+    g_heaps_ready = 1;
+    usize base = g_heap_base, end = (usize)g_heap_base + g_heap_size;
+    usize kernel = g_heap_size / 4U;
+    if (kernel < 16U * HEAP_MIB) kernel = 16U * HEAP_MIB;
+    if (kernel > 512U * HEAP_MIB) kernel = 512U * HEAP_MIB;
+    /* Protection works on 2 MiB pages: the kernel heap starts and ends on
+       2 MiB boundaries (the < 2 MiB in front of it stays unused). */
+    usize kbase = (base + HEAP_SPLIT_ALIGN - 1U) & ~(HEAP_SPLIT_ALIGN - 1U);
+    usize split = (kbase + kernel + HEAP_SPLIT_ALIGN - 1U) & ~(HEAP_SPLIT_ALIGN - 1U);
+    if (split + 16U * HEAP_MIB > end || !paging_kernel_only ||
+        paging_kernel_only((unsigned long)kbase, (unsigned long)split)) {
+        g_kheap.base = base; g_kheap.size = end - base;   /* one shared heap */
+        return;
+    }
+    g_kheap.base = kbase; g_kheap.size = split - kbase;
+    g_uheap.base = split; g_uheap.size = end - split;
+}
+static struct Heap* heap_of(const void* pointer) {
+    heaps_init();
+    return heap_contains(&g_uheap, pointer) ? &g_uheap : &g_kheap;
+}
+
 /* Mirrors paging_set_app_memory: UEFI relocates the i686 app slots. */
 static u32 g_app_memory_base = HIBER_APP_MEMORY_ADDRESS;
 
 void kernel_api_configure_heap(const struct KernelExtApi* boot) {
     if (boot && boot->app_memory_base) g_app_memory_base = boot->app_memory_base;
-    if (!g_heap_first) heap_choose_region(boot, &g_heap_base, &g_heap_size);
+    if (!g_heaps_ready) heap_choose_region(boot, &g_heap_base, &g_heap_size);
 }
 
 /* Boot MEMTEST must not overwrite relocated libraries, DMA buffers or heap
    metadata. Unallocated tail memory can still be tested before the reboot. */
 void kernel_api_heap_live_range(u32* base, u32* end) {
     *base=g_heap_base; *end=g_heap_base;
-    for(struct HeapBlock* b=g_heap_first;b;b=b->next) {
+    struct Heap* heaps[2]={&g_kheap,&g_uheap};
+    for(int h=0;h<2;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next) {
         u32 limit=(u32)(usize)b+sizeof(*b)+(b->used?b->size:0U);
         if(limit>*end)*end=limit;
     }
@@ -3008,9 +3044,10 @@ int kernel_api_system_usage(struct SystemUsage* out, usize size) {
     if(!out || size<sizeof(*out))return -1;
     task_reap_resources();
     struct SystemUsage usage={0};
-    heap_initialize();
-    usage.heap_total=g_heap_size;
-    for(struct HeapBlock* b=g_heap_first;b;b=b->next) {
+    heaps_init();heap_initialize(&g_kheap);heap_initialize(&g_uheap);
+    usage.heap_total=g_kheap.size+g_uheap.size;
+    struct Heap* heaps[2]={&g_kheap,&g_uheap};
+    for(int h=0;h<2;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next) {
         if(b->magic!=HEAP_BLOCK_MAGIC)return -1;
         usage.heap_metadata+=sizeof(*b);
         if(b->used){usage.heap_used+=b->size;usage.allocations++;}
@@ -3040,23 +3077,29 @@ int kernel_api_proc_usage(int pid,struct ProcessUsage* out,usize size) {
 }
 
 usize kernel_api_allocation_size(void* pointer) {
-    struct HeapBlock* b=heap_find_pointer(pointer);
+    struct HeapBlock* b=heap_find_pointer(heap_of(pointer),pointer);
     return b&&b->used?b->size:0;
 }
 void kernel_api_owned_usage(int pid,struct ProcessUsage* out) {
-    for(struct HeapBlock* b=g_heap_first;b;b=b->next)if(b->used&&b->owner_pid==pid) {
+    struct Heap* heaps[2]={&g_kheap,&g_uheap};
+    for(int h=0;h<2;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next)if(b->used&&b->owner_pid==pid) {
         out->heap_owned_bytes+=b->size;out->heap_allocations++;
     }
 }
 void kernel_api_mem_release_owner(int pid) {
     if(pid<=0)return;
-    heap_initialize();
-    heap_release_owner_core(pid);
-
+    heaps_init();
+    heap_release_owner_core(&g_kheap,pid);
+    heap_release_owner_core(&g_uheap,pid);
+}
+/* Memory CPL 3 code may use (see heaps_init). */
+void* kernel_api_user_mem_alloc(usize size) {
+    heaps_init();
+    return g_uheap.size?heap_alloc_core(&g_uheap,size):heap_alloc_core(&g_kheap,size);
 }
 void* kernel_api_user_alloc(usize size) {
-    void* p=kernel_api_mem_alloc(size);
-    struct HeapBlock* b=heap_find_pointer(p);
+    void* p=kernel_api_user_mem_alloc(size);
+    struct HeapBlock* b=heap_find_pointer(heap_of(p),p);
     if(b&&task_in_user_api())b->owner_pid=g_current_pid;
     return p;
 }
@@ -3065,17 +3108,30 @@ void* kernel_api_user_realloc(void* pointer,usize size) {
 }
 
 void* kernel_api_mem_alloc(usize size) {
-    return heap_alloc_core(size);
+    heaps_init();
+    void* p=heap_alloc_core(&g_kheap,size);
+    return p||!g_uheap.size?p:heap_alloc_core(&g_uheap,size);
 }
 
 void kernel_api_mem_free(void* pointer) {
-    heap_free_core(pointer);
+    if(pointer)heap_free_core(heap_of(pointer),pointer);
 }
 
 void* kernel_api_mem_realloc(void* pointer, usize size) {
-    return heap_realloc_core(pointer, size);
+    if(!pointer)return kernel_api_mem_alloc(size);
+    struct Heap* h=heap_of(pointer);
+    void* r=heap_realloc_core(h,pointer,size);
+    if(!r&&size&&h==&g_kheap&&g_uheap.size) {
+        /* Kernel heap full: move the block to the user heap. */
+        struct HeapBlock* b=heap_find_pointer(h,pointer);
+        if(b&&b->used&&(r=heap_alloc_core(&g_uheap,size))!=0) {
+            ((struct HeapBlock*)r-1)->owner_pid=b->owner_pid;
+            memory_copy(r,pointer,b->size<size?b->size:size);
+            heap_free_core(h,pointer);
+        }
+    }
+    return r;
 }
-
 
 int kernel_api_rtc_get_time(struct RtcDateTime* out_time) {
     return rtc_snapshot(out_time,cmos_read);

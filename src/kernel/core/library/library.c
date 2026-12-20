@@ -178,7 +178,7 @@ int kernel_api_load_app_image(const char* path,void** allocation,user_entry_t* e
        read32(file)!=0x464c457f || !elf_size(file,length,&size)) {
         kernel_api_mem_free(file);return -3;
     }
-    u8* memory=kernel_api_mem_alloc(size+LIB_ALIGNMENT-1);
+    u8* memory=kernel_api_user_mem_alloc(size+LIB_ALIGNMENT-1);
     if(!memory){kernel_api_mem_free(file);return -2;}
     u8* base=(u8*)(((usize)memory+LIB_ALIGNMENT-1)&~(LIB_ALIGNMENT-1));
     u32 pc=read32(file+24),offset=read32(file+32);int executable=0;
@@ -230,7 +230,7 @@ int kernel_api_lib_open_owned(const char* path,int owner) {
 #endif
     image_size=length;
     if(elf && !elf_size(staged,length,&image_size)){kernel_api_mem_free(staged);return -5;}
-    u8* allocation=kernel_api_mem_alloc(image_size+LIB_ALIGNMENT-1);
+    u8* allocation=kernel_api_user_mem_alloc(image_size+LIB_ALIGNMENT-1);
     if(!allocation){kernel_api_mem_free(staged);return -4;}
     u8* base=(u8*)(((usize)allocation+LIB_ALIGNMENT-1)&~(LIB_ALIGNMENT-1));
     int valid;
