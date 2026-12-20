@@ -48,8 +48,21 @@ void* sdc_zalloc(sdc_size size);
 int sdc_grow(void** array, int* capacity, int need, sdc_size elem);
 
 /* ---- assembler (src/sdc_asm.c) ----------------------------------------- */
-/* Assembles NASM-style Intel syntax into an SDOS ELF64 object in *out.
-   Diagnostics are appended to *errors. Returns the number of errors. */
+enum { SDC_FMT_SDOS, SDC_FMT_ELF64, SDC_FMT_ELF32, SDC_FMT_BIN };
+struct SdcAsmOptions {
+    int format;                    /* SDC_FMT_* */
+    int bits;                      /* 0: 64 for sdos/elf64, 32 for elf32, 16 for bin */
+    int att;                       /* 1: AT&T (GNU as) syntax instead of NASM-style Intel */
+    const char* const* defines;    /* "NAME" or "NAME=VALUE" */
+    int ndefines;
+    const char* const* includes;   /* %include search prefixes (like nasm -I) */
+    int nincludes;
+};
+/* Assembles source into *out (format per options). Diagnostics are appended
+   to *errors. Returns the number of errors. */
+int sdc_assemble_ex(const char* source, sdc_size size, const char* name, const struct SdcAsmOptions* options,
+                    struct SdcBuf* out, struct SdcBuf* errors);
+/* NASM-style Intel syntax to an SDOS app object (sdos format, 64-bit). */
 int sdc_assemble(const char* source, sdc_size size, const char* name, struct SdcBuf* out, struct SdcBuf* errors);
 
 /* ---- C compiler (src/sdc_cc.c) ----------------------------------------- */
