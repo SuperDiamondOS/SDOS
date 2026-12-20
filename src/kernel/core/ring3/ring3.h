@@ -11,6 +11,10 @@
 #define SDOS_ELF_RING_MAGIC    0x53440000U
 #define SDOS_ELF_RING_MASK     0xffff0000U
 #define SDOS_ELF_RING3         0x0001U
+/* SDOS_I_LOVE_BSODS=1 (ring 0 apps): a CPU fault halts the machine with the
+   kernel exception screen instead of stopping only the app. i686 flat apps
+   carry the tag 'SDB0' at byte 2 (src/runtime/bin_entry_bsod.asm). */
+#define SDOS_ELF_BSOD          0x0004U
 
 /* CPU fault that stopped a ring 3 run: filled in before the run unwinds, so
    the launcher can print a crash report (kernel_api.c). */
@@ -32,6 +36,7 @@ struct Ring3Frame {
     struct Ring3Frame* prev;
     usize stack_low, stack_high;     /* this run's user stack */
     struct Ring3Fault* fault;        /* optional report destination */
+    usize code_low, code_high;       /* ring 0 runs: the app image */
 };
 
 /* Runs entry(api) at CPL 3 on a private user stack. Returns 0 when the app
@@ -41,8 +46,25 @@ int ring3_run(user_entry_t entry, void** stack_slot, struct Ring3Fault* fault);
 /* Same, but entry(arg) on a stack_size user stack (0: defaults; arg 0 passes
    the syscall table). Used for application threads. */
 int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_slot, struct Ring3Fault* fault);
+/* Stack with a not-present guard page under it (x86_64; plain elsewhere).
+   Returns the allocation to free with guarded_stack_free; *usable is the
+   stack base, with size usable bytes above it. */
+void* guarded_stack_alloc(usize size, void** usable);
+void guarded_stack_free(void* allocation);
 /* i686 flat images carry the tag in their first bytes. */
 int ring3_flat_image(const void* image);
+int ring3_flat_image_bsod(const void* image);
+
+/* Ring 0 apps: runs entry(arg) in ring 0 but remembers the kernel context,
+   so a CPU fault whose instruction lies in [code_low, code_high) (the app's
+   own code) stops only this run instead of halting the machine. Returns 0
+   when entry returns, or -(100 + vector) after a fault (fault is filled in
+   like for ring 3). bsod: no guard at all (SDOS_I_LOVE_BSODS=1). */
+int ring0_run(const void* entry, usize arg, usize code_low, usize code_high, int bsod, struct Ring3Fault* fault);
+/* Fault handlers call this for a CPL 0 fault before the exception screen;
+   returns only when the fault is not recoverable. */
+void ring0_fault_check(unsigned vector, usize ip, usize error, usize sp, const usize* regs);
+usize ring0_enter(usize entry, usize arg, struct Ring3Frame* frame);
 /* Context-switch hook: publish the next task's kernel stack for CPL 3. */
 void ring3_task_switched(int task);
 /* Nonzero while the current task's innermost frame is in ring 3 code. */

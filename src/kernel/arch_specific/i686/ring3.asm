@@ -5,6 +5,8 @@
 section .text
 global ring3_enter
 global ring3_leave
+global ring0_enter
+extern ring0_fault_check
 global ring3_int80_entry
 global ring3_fault_stubs
 extern ring3_activate
@@ -70,6 +72,27 @@ ring3_leave:
     pop ebp
     ret
 
+; usize ring0_enter(usize entry, usize arg, struct Ring3Frame* frame)
+ring0_enter:
+    push ebp
+    push ebx
+    push esi
+    push edi
+    pushfd
+    mov ecx, [esp + 32]         ; frame
+    mov [ecx], esp              ; frame->saved_sp
+    mov eax, [esp + 24]         ; entry
+    push dword [esp + 28]       ; arg
+    call eax
+    add esp, 4
+    popfd
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    xor eax, eax
+    ret
+
 ; int 0x80 (DPL 3 interrupt gate): eax=number, arguments on the user stack.
 ring3_int80_entry:
     push ebp
@@ -109,8 +132,10 @@ ring3_int80_entry:
     pop ebp
     iretd
 
-; Faults from CPL 3 stop only the app; kernel faults keep the original
-; (BOOT2) handlers, so their reports are unchanged.
+; Faults from CPL 3 stop only the app. CPL 0 faults first ask
+; ring0_fault_check (a guarded ring 0 app faulting in its own code is stopped
+; there); otherwise the original (BOOT2) handlers run, so kernel fault
+; reports are unchanged.
 %macro R3FAULT 2
 r3fault_%1:
 %if %2
@@ -119,6 +144,26 @@ r3fault_%1:
     test byte [esp + 4], 3
 %endif
     jnz %%user
+%if %2 == 0
+    push dword 0
+%endif
+    push dword %1
+    pushad                      ; edi esi ebp esp ebx edx ecx eax
+    mov ebp, esp
+    lea eax, [ebp + 52]         ; esp before the fault (vector, error, eip, cs, eflags)
+    push ebp                    ; regs
+    push eax                    ; sp
+    push dword [ebp + 36]       ; error
+    push dword [ebp + 40]       ; eip
+    push dword %1               ; vector
+    call ring0_fault_check      ; returns only when not recoverable
+    add esp, 20
+    popad
+%if %2 == 0
+    add esp, 8
+%else
+    add esp, 4
+%endif
     jmp [ring3_old_fault_handlers + %1 * 4]
 %%user:
 %if %2 == 0

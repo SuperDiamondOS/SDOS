@@ -44,12 +44,14 @@ static int crash_where(struct CrashText* t,usize address,const char* path,usize 
     return 0;
 }
 static void crash_report(const char* path,int pid,int thread,const struct Ring3Fault* f,
-                         usize base,usize size,int relocatable) {
+                         usize base,usize size,int relocatable,int ring) {
     struct CrashText t={kernel_api_mem_alloc(CRASH_REPORT_SIZE),0,CRASH_REPORT_SIZE};
     if(!t.data){terminal_print("SDOS: app crashed (no memory for a report)\n");return;}
     t.data[0]=0;
     crash_put(&t,"\n*** ");crash_put(&t,path);crash_put(&t,thread?" (thread ":" (pid ");crash_dec(&t,pid);
     crash_put(&t,") crashed: ");crash_put(&t,ring3_fault_name(f->vector));crash_put(&t," ***\n");
+    crash_put(&t,ring?"  ring 3 app: only this ":"  ring 0 app: only this ");
+    crash_put(&t,thread?"thread was stopped\n":"app was stopped\n");
     crash_put(&t,"  ip ");crash_hex(&t,f->ip);
     if(f->vector==14) {
         crash_put(&t,"  address ");crash_hex(&t,f->address);
@@ -94,7 +96,8 @@ static void crash_report(const char* path,int pid,int thread,const struct Ring3F
     }
     crash_put(&t,"\n");
     kernel_api_print_impl(t.data);
-    /* A GUI app has no terminal to show this in: open a popup with it. */
+    /* A GUI app has no terminal to show this in: open a popup with it.
+       (Threads print into their process' console, so they count too.) */
     if(desktop_active()&&!capture_at(task_current())&&!desktop_write(0)) {
         if(t.used>=PROC_ARGS_MAX)t.data[PROC_ARGS_MAX-1]=0;
         (void)kernel_api_proc_spawn(CRASH_APP_PATH,t.data,1);

@@ -101,11 +101,17 @@ elsewhere.</p>
 </table>
 
 <h2 id="fs">Files and filesystems</h2>
-<p>Paths are absolute; a leading <code>~</code> is expanded by the kernel to
-the current user's home. Every call is subject to the permission checks
-described in <a href="storage.html">Files &amp; storage</a>.</p>
+<p>A path is absolute (<code>/home/me/A.TXT</code>), home-relative
+(<code>~/A.TXT</code>) or relative to the process' current folder
+(<code>A.TXT</code>, <code>SUB/B.TXT</code>, <code>../C</code>); the kernel
+resolves <code>~</code>, relative paths, <code>.</code> and <code>..</code>
+for every file API, <code>run_bin</code> and <code>proc_spawn</code>. Every
+call is subject to the permission checks described in
+<a href="storage.html">Files &amp; storage</a>.</p>
 <table>
 <tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>cwd_get</code></td><td class="sig"><code>int (char* out, usize size)</code></td><td>x86: the current folder (absolute, at most <code>SDOS_CWD_MAX</code> = 256 bytes). 0, or -1 when <code>size</code> is too small. A process starts in its parent's folder (a new login: its home); threads share their process' folder. Defaults to the home folder.</td></tr>
+<tr><td><code>cwd_set</code></td><td class="sig"><code>int (const char* path)</code></td><td>Change the current folder (absolute, <code>~</code> or relative). 0, -1 for a bad path, -2 if it is not a folder. Affects this process (and its threads and later children) only. The terminal's <code>CD</code> uses it.</td></tr>
 <tr><td><code>fs_read_file</code></td><td class="sig"><code>int (const char* path, void* data, usize max, usize* out_size)</code></td><td>Read up to <code>max</code> bytes of a whole file; 0 on success, -1 on failure. <code>/dev/zero</code> and <code>/dev/urandom</code> (xorshift, <i>not</i> cryptographic) are special-cased.</td></tr>
 <tr><td><code>fs_read_area</code></td><td class="sig"><code>int (const char* path, usize offset, void* data, usize length, usize* out_read)</code></td><td>Read a byte range (use for large files).</td></tr>
 <tr><td><code>fs_get_file_size</code></td><td class="sig"><code>int (const char* path, usize* out)</code></td><td>File size; 0 on success.</td></tr>

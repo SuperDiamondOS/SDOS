@@ -22,7 +22,7 @@ SDOS_OUTPUT_FORMAT SDOS_OUTPUT_ALIASES SDOS_CFLAGS SDOS_NASM_FLAGS SDOS_LDFLAGS
 SDOS_VENDOR SDOS_EXTRA_INPUTS SDOS_NO_SIMD SDOS_MAX_SIZE SDOS_USB_HOST_PROGIF
 SDOS_USB_HOST_NAME SDOS_ARM_EXPORTS SDOS_ARM_DISABLED SDOS_HEADER
 SDOS_EXCLUDE_SOURCES SDOS_OPTIMIZE SDOS_BOARDS SDOS_CXXFLAGS
-SDOS_POSTLINK SDOS_POSTLINK_INPUTS SDOS_GENERATOR SDOS_RING SDOS_CAN_RING_3_IMPORT'''.split()
+SDOS_POSTLINK SDOS_POSTLINK_INPUTS SDOS_GENERATOR SDOS_RING SDOS_CAN_RING_3_IMPORT SDOS_I_LOVE_BSODS'''.split()
 
 # Privilege metadata (x86). Libraries carry it in every KLIB export entry's
 # flags word; x86_64 ELF apps in e_flags; i686 flat apps use a tagged entry.
@@ -30,6 +30,7 @@ KLIB_RING3 = 0x0001            # library code runs at the caller's ring 3
 KLIB_RING3_IMPORT = 0x0002     # ring-0 library ring 3 code may import (via syscall)
 ELF_RING_MAGIC = 0x53440000    # 'SD' in the high half of e_flags
 ELF_RING3 = 0x0001
+ELF_BSOD = 0x0004              # SDOS_I_LOVE_BSODS=1: faults halt the machine
 
 # SYMBOLS="/SDOS/KERNEXT.BIN:ON;/PROGRAMS/*:ON;/PROGRAMS/BIG:NONE" builds the
 # matching units with DWARF and installs /SDOS/SYMBOLS/<path>.SDSYM for each
@@ -85,6 +86,18 @@ def ring_settings(cfg, unit):
         raise ValueError(f'{unit}: SDOS_CAN_RING_3_IMPORT only applies to libraries')
     return ring == '3', importable
 
+def love_bsods(cfg, unit):
+    """SDOS_I_LOVE_BSODS=1: a ring 0 app whose CPU faults halt the machine
+    (the kernel exception screen) instead of stopping only the app."""
+    value = (cfg.get('SDOS_I_LOVE_BSODS') or '0').strip()
+    if value not in ('0', '1'):
+        raise ValueError(f'{unit}: SDOS_I_LOVE_BSODS must be 0 or 1')
+    if value == '1' and ring_settings(cfg, unit)[0]:
+        raise ValueError(f'{unit}: SDOS_I_LOVE_BSODS needs SDOS_RING=0 (ring 3 faults never halt the machine)')
+    if value == '1' and unit.suffix == '.LIB':
+        raise ValueError(f'{unit}: SDOS_I_LOVE_BSODS only applies to apps')
+    return value == '1'
+
 def klib_table_offset(data):
     """File offset of the KLIB export table: 0 for flat images, else the
     allocated ELF section that starts at virtual address 0."""
@@ -107,7 +120,7 @@ def klib_table_offset(data):
             return offset
     return None
 
-def stamp_ring(data, unit, ring3, importable):
+def stamp_ring(data, unit, ring3, importable, bsod=False):
     data = bytearray(data)
     if unit.suffix == '.LIB':
         table = klib_table_offset(data)
@@ -119,7 +132,7 @@ def stamp_ring(data, unit, ring3, importable):
             at = table + 8 + i * 32 + 2
             data[at:at + 2] = bits.to_bytes(2, 'little')
     elif data[:4] == b'\x7fELF' and data[4] == 2:
-        flags = ELF_RING_MAGIC | (ELF_RING3 if ring3 else 0)
+        flags = ELF_RING_MAGIC | (ELF_RING3 if ring3 else 0) | (ELF_BSOD if bsod else 0)
         data[0x30:0x34] = flags.to_bytes(4, 'little')
     return bytes(data)
 
@@ -607,6 +620,8 @@ class Builder:
             # i686 flat apps have no header: a tagged entry stub marks ring 3.
             if self.arch == 'i686' and ring_settings(cfg, unit)[0]:
                 entry = Path('src/runtime/bin_entry_ring3.asm')
+            elif self.arch == 'i686' and love_bsods(cfg, unit):
+                entry = Path('src/runtime/bin_entry_bsod.asm')
             sources.insert(0, entry)
         first = cfg.get('SDOS_FIRST_OBJECT')
         # Both x86 ELF and flat loaders expect the export table before code.
@@ -663,9 +678,10 @@ class Builder:
             if fmt == 'elf': self.copy(elf, output)
             else: self.binary(elf, output)
             ring3, importable = ring_settings(cfg, unit)
-            if (ring3 or importable) and self.target['family'] == 'x86':
+            bsod = love_bsods(cfg, unit)
+            if (ring3 or importable or bsod) and self.target['family'] == 'x86':
                 data = output.read_bytes()
-                stamped = stamp_ring(data, unit, ring3, importable)
+                stamped = stamp_ring(data, unit, ring3, importable, bsod)
                 if stamped != data:
                     output.write_bytes(stamped)
                     self.digests.pop(output, None)

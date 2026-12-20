@@ -32,8 +32,8 @@
 <tr><td><code>HTOP</code>, <code>TASKCLI</code></td><td>Process lists and usage (built on <code>proc_list</code>, <code>proc_usage</code>, <code>system_usage</code>); <code>GUI/APPS/TASKMGR.BIN</code> is the desktop version.</td></tr>
 <tr><td><code>/SDOS/TERM/TEST/PREEMPT.BIN</code></td><td>Self-test: two non-yielding workers must both progress and keep SIMD/register state across context switches. Prints <code>PREEMPT PASS</code> or <code>PREEMPT FAIL</code>.</td></tr>
 <tr><td><code>/SDOS/GUI/TEST/WINTEST.BIN</code>, <code>TRAYTEST.BIN</code></td><td>Desktop stress/sample clients.</td></tr>
-<tr><td><code>SYMLOOK &lt;program|file.SDSYM&gt; &lt;addr&gt; [addr...]</code></td><td>Resolves crash addresses with a <code>.SDSYM</code> symbol file: function + offset, source file:line:column, inline call chain, nearest ELF symbol, and the parameters/locals visible at that address with their locations (register, frame offset, address). <code>SYMLOOK /SDOS/TERM/TEST/CRASHME.BIN 0xe</code> reads <code>/SDOS/SYMBOLS/TERM/TEST/CRASHME.BIN.SDSYM</code>.</td></tr>
-<tr><td><code>CRASHME [null|div|ud|stack|thread]</code></td><td><code>/SDOS/TERM/TEST/CRASHME.BIN</code>: a ring 3 app that faults on purpose, for trying crash reports and SYMLOOK.</td></tr>
+<tr><td><code>SYMLOOK &lt;program|file.SDSYM&gt; &lt;addr&gt; [addr...]</code></td><td>Resolves crash addresses with a <code>.SDSYM</code> symbol file: function + offset, source file:line:column, inline call chain, nearest ELF symbol, and the parameters/locals visible at that address with their locations (register, frame offset, address). <code>SYMLOOK /SDOS/TERM/TEST/CRASHAPP.BIN 0xe</code> reads <code>/SDOS/SYMBOLS/TERM/TEST/CRASHAPP.BIN.SDSYM</code>.</td></tr>
+<tr><td><code>CRASHAPP</code>, <code>CRASHAPPKERNEL</code>, <code>CRASHBSOD</code> <code>[mode]</code></td><td>Crash on purpose (<code>/SDOS/TERM/TEST/CRASHAPP.BIN</code>, <code>CRASHKRN.BIN</code>, <code>CRASHBSD.BIN</code>; x86): the same modes as a ring 3 app, a ring 0 app, and a ring 0 app built with <code>SDOS_I_LOVE_BSODS=1</code>. Without a mode they list all modes: one per CPU exception vector 0-31 (<code>de db nmi bp of br ud nm df cso ts np ss gp pf mf ac mc xm ve cp hv vc sx</code> and reserved vectors), plus <code>null</code>, <code>stack</code> (overflow onto the guard page) and <code>thread</code>; <code>int N</code> executes <code>int N</code> for any vector. Each mode says when it is not available (some need ring 0 or ring 3, some only exist on one architecture). Vectors the CPU cannot raise on purpose (NMI, machine check, #VE, #CP, ...) are entered with <code>int N</code>.</td></tr>
 </table>
 
 <h2 id="crash">Crash reports</h2>
@@ -41,25 +41,37 @@
 protection, divide error, invalid opcode, ...), only that app stops and the
 kernel prints a report to the app's own output (its terminal, desktop console
 or capture, like <code>api-&gt;print</code>):</p>
-<pre>*** /SDOS/TERM/TEST/CRASHME.BIN (pid 9) crashed: page fault ***
+<pre>*** /SDOS/TERM/TEST/CRASHAPP.BIN (pid 9) crashed: page fault (#PF) ***
+  ring 3 app: only this app was stopped
   ip 0x435900e  address 0x8 (write, not present)
-  in /SDOS/TERM/TEST/CRASHME.BIN+0xe
+  in /SDOS/TERM/TEST/CRASHAPP.BIN+0xe
   image loaded at 0x4359000
   sp 0x445df30
   R15=0x0  R14=0x0  ...                      (all general registers)
   return candidates:
-    /SDOS/TERM/TEST/CRASHME.BIN+0x4b          (stack words pointing into code)
+    /SDOS/TERM/TEST/CRASHAPP.BIN+0x4b          (stack words pointing into code)
   stack:
     0x435904b 0x42d8120 ...                   (raw top of the user stack)
-  symbols: /SDOS/SYMBOLS/TERM/TEST/CRASHME.BIN.SDSYM
-  resolve: SYMLOOK /SDOS/SYMBOLS/TERM/TEST/CRASHME.BIN.SDSYM 0xe</pre>
+  symbols: /SDOS/SYMBOLS/TERM/TEST/CRASHAPP.BIN.SDSYM
+  resolve: SYMLOOK /SDOS/SYMBOLS/TERM/TEST/CRASHAPP.BIN.SDSYM 0xe</pre>
 <p>Addresses are printed as <em>image offsets</em> (<code>path+0x..</code>) for
 x86_64 images (loaded anywhere) and as absolute addresses for i686 apps (fixed
 at 0x140000); a fault inside a library names the library and its offset. A
 GUI app that has no terminal also gets a popup window
-(<code>/SDOS/GUI/APPS/CRASH.BIN</code>) showing the same raw report. Ring 0
-apps still stop the machine with the kernel exception screen, so prefer
-<code>SDOS_RING=3</code> while developing.</p>
+(<code>/SDOS/GUI/APPS/CRASH.BIN</code>) showing the same raw report; threads
+print into their process' terminal like the process itself.</p>
+<p><strong>Ring 0 apps</strong> get the same treatment when the faulting
+instruction lies in the app's own image: the kernel unwinds to where it
+called the app and prints the report (marked <code>ring 0 app</code>). A
+fault inside kernel code the app called (a bad pointer passed to an API, for
+example) still halts the machine, since that code may hold locks. Ring 0 code
+can still overwrite any memory, so prefer <code>SDOS_RING=3</code>. To get the
+old behaviour, where any fault in the app halts the machine with the kernel
+exception screen, build it with <code>SDOS_I_LOVE_BSODS=1</code>.</p>
+<p><strong>Stack guard pages (x86_64):</strong> ring 3 user stacks and the
+kernel stacks of processes and threads have a not-present page below them,
+so a stack overflow is a page fault (and a crash report) instead of silently
+overwriting whatever heap block lies below. i686 has no guard pages yet.</p>
 
 <h2 id="symbols">Symbols and sources on the image (SYMBOLS, SOURCE_INCLUDE)</h2>
 <p>Two build variables control debug data. Both take <code>;</code>-separated

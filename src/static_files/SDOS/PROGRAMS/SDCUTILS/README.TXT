@@ -7,17 +7,17 @@ NASM  the Netwide Assembler 2.16.03          /SDOS/PROGRAMS/SDCUTILS/NASM.BIN
 Both are ring 3 apps; the terminal finds them as TCC and NASM. They are not on
 i686 images: the i686 app slot (256 KiB) is smaller than either program.
 
-Paths: SDOS has no working directory. "~/X" and relative paths ("X") are the
-home folder (/home/<user>), which you can write; the system volume (/) needs
-root.
+Paths: relative names ("X.C", "SUB/X.C") start in the current folder (the
+terminal's CD, shown in the prompt; it starts in your home, /home/<user>).
+"~/X" is always the home folder. The system volume (/) needs root.
 
 
 Building C programs with TCC
 ----------------------------
-  TCC /SDOS/PROGRAMS/SDCUTILS/TCC/EXAMPLES/HELLO.C      -> ~/HELLO.BIN
-  ~/HELLO.BIN one two
-  TCC -o ~/APP.BIN main.c util.c                         several files
-  TCC -c util.c -o ~/UTIL.O                              object only
+  TCC /SDOS/PROGRAMS/SDCUTILS/TCC/EXAMPLES/HELLO.C      -> HELLO.BIN in the current folder
+  HELLO one two                                          run it (from the current folder)
+  TCC -o ~/APP.BIN main.c util.c                         choose the output file
+  TCC -c util.c -o UTIL.O                                object only
   TCC -E file.c                                          preprocess
   TCC -h                                                 all options
 
@@ -42,9 +42,14 @@ Headers live in TCC/include (TinyCC's) and TCC/include/sdos (SDOS's).
 
 Assembling with NASM
 --------------------
-  NASM -f elf64 /SDOS/PROGRAMS/SDCUTILS/NASM/EXAMPLES/HELLO.ASM -o ~/HELLOASM.BIN
-  ~/HELLOASM.BIN
-  NASM -f bin boot.asm -o ~/BOOT.IMG                     flat binaries too
+  NASM /SDOS/PROGRAMS/SDCUTILS/NASM/EXAMPLES/HELLO.ASM  -> HELLO.BIN in the current folder
+  HELLO
+  NASM A.ASM -o ~/A.BIN                                  choose the output file
+  NASM -f bin BOOT.ASM                                   flat binary BOOT.IMG
+
+The output format defaults to elf64 (an SDOS app; stock NASM defaults to
+bin). Without -o the output goes to the current folder: NAME.BIN (elf64),
+NAME.IMG (bin) or NAME.O (other formats).
 
 An assembly program defines "global _start"; it is called with
 struct KernelApi* in rdi, and returning from _start ends the program.

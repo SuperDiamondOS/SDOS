@@ -16,6 +16,7 @@ void desktop_present(const u8* pixels,int stride);
 void desktop_pump(void);
 void desktop_release(int task);
 int desktop_inherit(int child,int parent);
+int desktop_share_console(int child,int parent);
 int desktop_key(void);
 int desktop_mouse(struct MouseState* out);
 int desktop_write(char c);

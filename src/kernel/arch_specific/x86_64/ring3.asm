@@ -5,6 +5,7 @@
 section .text
 global ring3_enter
 global ring3_leave
+global ring0_enter
 global ring3_syscall_entry64
 global ring3_kernel_rsp
 extern ring3_activate
@@ -70,6 +71,31 @@ ring3_leave:
     pop r12
     pop rbx
     pop rbp
+    ret
+
+; usize ring0_enter(usize entry, usize arg, struct Ring3Frame* frame): calls
+; entry(arg) in ring 0 with the same saved layout as ring3_enter, so a fault
+; in the app can unwind here through ring3_leave (returns 0 normally).
+ring0_enter:
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    pushfq
+    mov [rdx], rsp              ; frame->saved_sp (rsp is 16-byte aligned here)
+    mov rax, rdi
+    mov rdi, rsi
+    call rax
+    popfq
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    xor eax, eax
     ret
 
 ; SYSCALL: rax=number, rdi rsi rdx r10 r8 r9 = arguments, rcx=user rip,

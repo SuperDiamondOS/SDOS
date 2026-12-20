@@ -176,6 +176,7 @@ invalidation only; they are not compiled). Use when you
 <code>#include</code> a <code>.c</code> from another package.</td></tr>
 <tr><td><code>SDOS_EXCLUDE_SOURCES</code></td><td>Package-relative source paths
 not to compile (e.g. host test files).</td></tr>
+<tr><td><code>SDOS_I_LOVE_BSODS</code></td><td><code>1</code> (ring 0 apps only, x86): a CPU fault in the app halts the machine with the kernel exception screen, as before ring 0 crash recovery existed. Default <code>0</code>: a fault in the app's own code stops only the app and prints a crash report. x86_64 stamps bit <code>0x0004</code> into the ELF <code>e_flags</code>; i686 flat apps get the <code>SDB0</code> entry tag (<code>src/runtime/bin_entry_bsod.asm</code>).</td></tr>
 <tr><td><code>SDOS_MAX_SIZE</code></td><td>Build fails if the output file is
 larger than this many bytes.</td></tr>
 <tr><td><code>SDOS_OUTPUT_ALIASES</code></td><td>Extra installed copies,

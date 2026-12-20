@@ -18,6 +18,7 @@ typedef unsigned int usize;
 #define FS_DISK_NAME_MAX 24
 #define FS_NAME_MAX 256
 #define FS_IO_MAX 65536
+#define SDOS_CWD_MAX 256
 #define GPU_NAME_MAX 24
 #define GPU_DRIVER_PATH_MAX 96
 #define PROC_PATH_MAX 96
@@ -336,6 +337,13 @@ struct KernelApi {
     /* 0 once the thread has returned, 1 if still running after timeout_ms
        (0 polls, 0xffffffff waits forever), -1 for an unknown id. */
     int (*thread_join)(int thread_id,u32 timeout_ms);
+    /* Current directory of this process (threads share it, children inherit
+       it). Relative paths ("X.TXT", "../A") passed to any file API, run_bin
+       or proc_spawn are resolved against it; "~" is the home folder. A new
+       login starts in its home. cwd_get: 0, or -1 if size is too small.
+       cwd_set: 0, -1 bad path, -2 not a directory. */
+    int (*cwd_get)(char* out,usize size);
+    int (*cwd_set)(const char* path);
 };
 
 typedef void (*user_entry_t)(const struct KernelApi* api);

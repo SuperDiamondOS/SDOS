@@ -19,7 +19,9 @@
 #include "task.h"
 #include "kernel_api.h"
 #include "terminal.h"
+#include "paging.h"
 typedef unsigned long long r3_u64;
+__attribute__((weak)) int paging_guard_page(unsigned long address, int guard);
 
 #define R3_STACK_SIZE (512U * 1024U)
 #define R3_EXIT_CALL 0x7fff0001U
@@ -38,6 +40,7 @@ static struct Ring3Thunk g_thunks[R3_THUNK_COUNT];
 static u8* g_stub_code;          /* API stubs, exit stub, then thunks */
 static struct KernelApi* g_syscall_api;
 static usize g_exit_stub;
+static void fault_reset_cpu_state(unsigned vector);
 static int g_ready, g_failed;
 
 static usize irq_off(void) {
@@ -95,6 +98,12 @@ static int ring3_init(void) {
     emit_call((u8*)g_exit_stub, R3_EXIT_CALL);
     usize flags = irq_off();
     int ok = ring3_arch_init();
+    /* CR0.NE: x87 errors raise #MF (not the legacy FERR# IRQ). CR0.AM: ring 3
+       code that sets EFLAGS.AC gets #AC on misaligned access. CR4.OSXMMEXCPT
+       (with OSFXSR): unmasked SSE errors raise #XM, not #UD. */
+    usize cr;
+    __asm__ volatile("mov %%cr0,%0" : "=r"(cr)); cr |= 0x20U | 0x40000U; __asm__ volatile("mov %0,%%cr0" :: "r"(cr));
+    __asm__ volatile("mov %%cr4,%0" : "=r"(cr)); if (cr & 0x200U) { cr |= 0x400U; __asm__ volatile("mov %0,%%cr4" :: "r"(cr)); }
     irq_restore(flags);
     if (!ok) { g_failed = 1; return 0; }
     g_ready = 1;
@@ -188,6 +197,30 @@ int ring3_flat_image(const void* image) {
     const u8* p = image;
     return p && p[0] == 0xeb && p[2] == 'S' && p[3] == 'D' && p[4] == 'R' && p[5] == '3';
 }
+int ring3_flat_image_bsod(const void* image) {
+    const u8* p = image;
+    return p && p[0] == 0xeb && p[2] == 'S' && p[3] == 'D' && p[4] == 'B' && p[5] == '0';
+}
+
+/* Stacks with a guard page below them (x86_64): an overflow page-faults
+   instead of silently overwriting the heap block underneath. */
+#define GUARD_BYTES 4096U
+static usize guard_address(void* allocation) {
+    return ((usize)allocation + GUARD_BYTES - 1U) & ~(usize)(GUARD_BYTES - 1U);
+}
+void* guarded_stack_alloc(usize size, void** usable) {
+    u8* allocation = kernel_api_mem_alloc(size + 2U * GUARD_BYTES);
+    if (!allocation) return 0;
+    usize guard = guard_address(allocation);
+    if (paging_guard_page) (void)paging_guard_page((unsigned long)guard, 1);
+    *usable = (void*)(guard + GUARD_BYTES);
+    return allocation;
+}
+void guarded_stack_free(void* allocation) {
+    if (!allocation) return;
+    if (paging_guard_page) (void)paging_guard_page((unsigned long)guard_address(allocation), 0);
+    kernel_api_mem_free(allocation);
+}
 
 int ring3_run(user_entry_t entry, void** stack_slot, struct Ring3Fault* fault) {
     return ring3_run_arg((const void*)entry, 0, 0, stack_slot, fault);
@@ -196,9 +229,11 @@ int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_s
     if (!entry || !ring3_init()) return -1;
     if (!stack_size) stack_size = R3_STACK_SIZE;
     if (!arg) arg = (usize)g_syscall_api;
-    u8* stack = kernel_api_mem_alloc(stack_size);
-    if (!stack) return -2;
-    if (stack_slot) *stack_slot = stack;
+    void* usable = 0;
+    void* allocation = guarded_stack_alloc(stack_size, &usable);
+    if (!allocation) return -2;
+    u8* stack = usable;
+    if (stack_slot) *stack_slot = allocation;
     usize top = ((usize)stack + stack_size) & ~(usize)15;
     usize* sp;
 #ifdef SDOS_X86_64
@@ -208,7 +243,7 @@ int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_s
     sp = (usize*)(top - 20);         /* esp = 12 mod 16 at function entry */
     sp[0] = g_exit_stub; sp[1] = arg;
 #endif
-    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault};
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault, 0, 0};
     if (fault) fault->vector = 0xffffffffU;
     usize rc = ring3_enter((usize)entry, arg, (usize)sp, &frame);
     usize flags = irq_off();
@@ -216,7 +251,22 @@ int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_s
     if (frame.prev) ring3_arch_set_stack(frame.prev->kstack_top);
     irq_restore(flags);
     if (stack_slot) *stack_slot = 0;
-    kernel_api_mem_free(stack);
+    guarded_stack_free(allocation);
+    return (int)rc;
+}
+
+/* ---- guarded ring 0 runs ------------------------------------------------ */
+int ring0_run(const void* entry, usize arg, usize code_low, usize code_high, int bsod, struct Ring3Fault* fault) {
+    if (!entry) return -1;
+    if (fault) fault->vector = 0xffffffffU;
+    /* Same CPU setup as ring 3 runs (CR0.NE, test descriptors, the i686
+       fault vectors that check CPL). */
+    (void)ring3_init();
+    if (bsod) { ((void (*)(usize))entry)(arg); return 0; }
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING0), 0, 0, fault, code_low, code_high};
+    task_set_data(task_current(), TASK_DATA_RING0, &frame);
+    usize rc = ring0_enter((usize)entry, arg, &frame);
+    task_set_data(task_current(), TASK_DATA_RING0, frame.prev);
     return (int)rc;
 }
 
@@ -257,7 +307,7 @@ struct Ring3Tss32 {
     u16 trap, iomap;
 } __attribute__((packed));
 static struct Ring3Tss32 g_tss32 __attribute__((aligned(64)));
-static unsigned long long g_gdt32[6] __attribute__((aligned(8)));
+static unsigned long long g_gdt32[8] __attribute__((aligned(8)));
 usize ring3_old_fault_handlers[32];
 extern void ring3_int80_entry(void);
 extern const usize ring3_fault_stubs[32];
@@ -275,6 +325,10 @@ int ring3_arch_init(void) {
     g_gdt32[4] = 0x00cff2000000ffffULL;   /* 0x20 user data */
     g_gdt32[5] = (limit & 0xffffU) | ((base & 0xffffffU) << 16) | (0x89ULL << 40) |
                  (((limit >> 16) & 15U) << 48) | (((base >> 24) & 255U) << 56);
+    /* 0x30 / 0x38: NOT-present data segments (DPL 3 / DPL 0). Loading them
+       raises #NP / #SS, for the crash-test apps; nothing else uses them. */
+    g_gdt32[6] = 0x00cf72000000ffffULL;
+    g_gdt32[7] = 0x00cf12000000ffffULL;
     g_tss32.ss0 = 0x10; g_tss32.iomap = sizeof(g_tss32);
     struct { u16 limit; u32 base; } __attribute__((packed)) gdtr = {sizeof(g_gdt32) - 1U, (u32)(usize)g_gdt32}, idtr;
     __asm__ volatile("lgdt %0\n\tljmp $0x08, $1f\n1:\n\t"
@@ -289,7 +343,7 @@ int ring3_arch_init(void) {
         u8* gate = idt + v * 8U;
         ring3_old_fault_handlers[v] = (usize)gate[0] | ((usize)gate[1] << 8) |
                                       ((usize)gate[6] << 16) | ((usize)gate[7] << 24);
-        set_gate(gate, ring3_fault_stubs[v], 0x8e);
+        set_gate(gate, ring3_fault_stubs[v], v == 3 || v == 4 ? 0xee : 0x8e);  /* int3/into from ring 3 */
     }
     set_gate(idt + 0x80U * 8U, (usize)ring3_int80_entry, 0xee);
     return 1;
@@ -314,12 +368,17 @@ static void print_hex(usize value) {
     terminal_print(text);
 }
 static const char* fault_name(unsigned vector) {
-    switch (vector) {
-    case 0: return "divide error"; case 6: return "invalid opcode";
-    case 13: return "general protection fault"; case 14: return "page fault";
-    case 3: return "breakpoint"; case 16: case 19: return "floating point fault";
-    default: return "CPU exception";
-    }
+    static const char* const names[32] = {
+        "divide error (#DE)", "debug exception (#DB)", "non-maskable interrupt (NMI)", "breakpoint (#BP)",
+        "overflow (#OF)", "bound range exceeded (#BR)", "invalid opcode (#UD)", "device not available (#NM)",
+        "double fault (#DF)", "coprocessor segment overrun", "invalid TSS (#TS)", "segment not present (#NP)",
+        "stack-segment fault (#SS)", "general protection fault (#GP)", "page fault (#PF)", "reserved exception 15",
+        "x87 floating-point exception (#MF)", "alignment check (#AC)", "machine check (#MC)",
+        "SIMD floating-point exception (#XM)", "virtualization exception (#VE)", "control protection exception (#CP)",
+        "reserved exception 22", "reserved exception 23", "reserved exception 24", "reserved exception 25",
+        "reserved exception 26", "reserved exception 27", "hypervisor injection exception (#HV)",
+        "VMM communication exception (#VC)", "security exception (#SX)", "reserved exception 31"};
+    return vector < 32U ? names[vector] : "CPU exception";
 }
 #ifdef SDOS_X86_64
 static const char* const g_fault_regs[] = {"R15","R14","R13","R12","R11","R10","R9","R8",
@@ -359,5 +418,52 @@ void ring3_fault(unsigned vector, usize ip, usize error, usize sp, const usize* 
             at += sizeof(usize);
         }
     }
+    fault_reset_cpu_state(vector);
+    ring3_leave(frame, (usize)(-(long)(100 + vector)));
+}
+
+/* Leave no CPU state behind that would fault again in kernel code. */
+static void fault_reset_cpu_state(unsigned vector) {
+    if (vector == 7U) __asm__ volatile("clts");
+    if (vector == 16U || vector == 19U) {
+        static const unsigned mxcsr_default = 0x1f80U;
+        usize cr4;
+        __asm__ volatile("fnclex\n\tfninit");
+        __asm__ volatile("mov %%cr4,%0" : "=r"(cr4));
+        if (cr4 & 0x200U) __asm__ volatile("ldmxcsr %0" :: "m"(mxcsr_default));
+    }
+}
+static void fill_fault(struct Ring3Fault* f, unsigned vector, usize ip, usize error, usize sp, const usize* regs,
+                       usize stack_low, usize stack_high) {
+    usize cr2 = 0;
+    if (vector == 14) __asm__ volatile("mov %%cr2,%0" : "=r"(cr2));
+    f->vector = vector; f->ip = ip; f->error = error; f->address = cr2; f->sp = sp;
+    f->reg_names = g_fault_regs; f->reg_count = regs ? FAULT_REG_COUNT : 0;
+    for (unsigned i = 0; i < f->reg_count; i++) f->regs[i] = regs[i];
+#ifndef SDOS_X86_64
+    if (regs) f->regs[3] = sp;
+#endif
+    f->stack_count = 0;
+    usize at = sp & ~(usize)(sizeof(usize) - 1U);
+    while (f->stack_count < RING3_FAULT_STACK && at >= stack_low && at + sizeof(usize) <= stack_high) {
+        f->stack[f->stack_count++] = *(const usize*)at;
+        at += sizeof(usize);
+    }
+}
+void ring0_fault_check(unsigned vector, usize ip, usize error, usize sp, const usize* regs) {
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING0);
+    if (!frame) return;
+    /* Only faults in the app's own code: kernel code it called may hold
+       locks or half-updated state, so those still stop the machine. */
+    if (ip < frame->code_low || ip >= frame->code_high) return;
+    /* A stack overflow faults on the guard page under sp: skip that page. */
+    usize low = sp;
+    if (vector == 14U) {
+        usize cr2;
+        __asm__ volatile("mov %%cr2,%0" : "=r"(cr2));
+        if ((cr2 & ~(usize)4095U) == (sp & ~(usize)4095U)) low = (sp + 4095U) & ~(usize)4095U;
+    }
+    if (frame->fault) fill_fault(frame->fault, vector, ip, error, sp, regs, low, frame->saved_sp);
+    fault_reset_cpu_state(vector);
     ring3_leave(frame, (usize)(-(long)(100 + vector)));
 }

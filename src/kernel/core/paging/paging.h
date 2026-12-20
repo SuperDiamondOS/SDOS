@@ -7,5 +7,11 @@ int paging_prepare_context(int context_id);
 void paging_release_context(int context_id);
 void paging_switch_context(int context_id);
 int paging_get_current_context(void);
+/* x86_64: make the 4 KiB page at address (page aligned, identity-mapped heap)
+   not present (guard=1) or present again (guard=0). Splits a 2 MiB mapping
+   into 4 KiB pages the first time. 0 on success, -1 where unsupported. Used
+   for stack guard pages so an overflow faults instead of overwriting the
+   heap. Weak on other targets. */
+int paging_guard_page(unsigned long address, int guard);
 
 #endif

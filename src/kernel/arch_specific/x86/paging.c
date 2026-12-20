@@ -13,6 +13,46 @@ int paging_prepare_context(int context){return !task_reserve(context);}
 void paging_release_context(int context){(void)context;}
 void paging_switch_context(int context){native_context=context>=0&&context<task_capacity()?context:0;}
 int paging_get_current_context(void){return native_context;}
+
+/* start.asm: PML4 0x800000, PDPT 0x801000, four contiguous page directories
+   at 0x802000 (2048 entries, 2 MiB each, 0-4 GiB). */
+#define PD64_BASE 0x802000UL
+#define PD64_ENTRIES 2048UL
+#define PTE_PRESENT 1ULL
+#define PTE_SIZE 0x80ULL
+int paging_guard_page(unsigned long address, int guard) {
+    if (address & 4095UL) return -1;
+    unsigned long index = address >> 21;
+    if (index >= PD64_ENTRIES || index < 8UL) return -1;   /* never the kernel/table area */
+    volatile unsigned long long* pd = (volatile unsigned long long*)PD64_BASE;
+    unsigned long long flags;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+    unsigned long long entry = pd[index];
+    int result = 0;
+    if (!(entry & PTE_PRESENT)) result = -1;
+    else if (entry & PTE_SIZE) {
+        if (!guard) goto done;   /* never split: nothing to restore */
+        /* Split once into a 4 KiB table (kept for good). */
+        unsigned char* raw = kernel_api_mem_alloc(8192U);
+        if (!raw) { result = -1; goto done; }
+        unsigned long long* pt = (unsigned long long*)(((unsigned long)raw + 4095UL) & ~4095UL);
+        unsigned long long base = entry & 0x000fffffffe00000ULL, leaf = entry & 0x1fULL;  /* P RW US PWT PCD */
+        for (unsigned long i = 0; i < 512UL; i++) pt[i] = (base + i * 4096ULL) | leaf;
+        pd[index] = (unsigned long long)(unsigned long)pt | 7ULL;
+        unsigned long cr3;
+        __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
+        entry = pd[index];
+    }
+    {
+        volatile unsigned long long* pt = (volatile unsigned long long*)(unsigned long)(entry & 0x000ffffffffff000ULL);
+        unsigned long slot = (address >> 12) & 511UL;
+        if (guard) pt[slot] &= ~PTE_PRESENT; else pt[slot] |= PTE_PRESENT;
+        __asm__ volatile("invlpg (%0)" :: "r"(address) : "memory");
+    }
+done:
+    __asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
+    return result;
+}
 #else
 
 #define PAGE_PRESENT 0x001U

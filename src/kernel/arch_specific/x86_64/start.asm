@@ -108,6 +108,9 @@ global tss_descriptor
 tss_descriptor: dq 0,0
     ; 0x38 user code32 (SYSRET base), 0x40 user data, 0x48 user code64.
     dq 0x00cffa000000ffff,0x00cff2000000ffff,0x00affa000000ffff
+    ; 0x50: a NOT-present DPL 3 data segment. Loading it raises #NP, for the
+    ; crash-test apps (TERM/TEST/CRASHAPP.BIN); nothing else uses it.
+    dq 0x00cf72000000ffff
 gdt_ptr: dw gdt_ptr-gdt-1
     dq gdt
 [BITS 64]

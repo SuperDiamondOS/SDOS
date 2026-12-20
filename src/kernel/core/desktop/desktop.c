@@ -554,6 +554,15 @@ int desktop_inherit(int child,int parent) {
     if(console)console->reader=child;
     return 0;
 }
+/* A thread prints into its process' console but never takes its keyboard. */
+int desktop_share_console(int child,int parent) {
+    if(child<=0||child>=task_capacity()||parent<0||parent>=task_capacity()||child==parent)return -1;
+    struct Window* p=window_find(parent);
+    if(!p||!p->console)return 0;
+    struct Window* w=window_get(child);if(!w)return -1;
+    w->console=p->console;w->parent=parent;
+    return 0;
+}
 void desktop_release(int id) {
     for(int i=0;i<DESK_TRAY_MAX;i++)if(tray[i].item.id&&tray[i].owner==id){
         if(tray[i].popup)kernel_api_mem_free(tray[i].popup);

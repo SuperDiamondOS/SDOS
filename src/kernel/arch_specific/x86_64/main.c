@@ -11,12 +11,16 @@ struct Tss {u32 reserved;u64 rsp[3];u64 reserved2;u64 ist[7];u64 reserved3;u16 r
 static struct Gate idt[256];static struct Tss tss;
 static u8 fault_stack[16384] __attribute__((aligned(16)));
 extern void* isr64_table[32];extern u64 tss_descriptor[2];
+/* faults.asm: rsp after the CPU pushed a frame without an error code. */
+extern u64 isr64_no_error_rsp;
 static void interrupts_init(void) {
     tss.ist[0]=(usize)fault_stack+sizeof(fault_stack);tss.rsp[0]=0x90000;tss.iomap=sizeof(tss);
     u64 base=(usize)&tss,limit=sizeof(tss)-1;
     tss_descriptor[0]=(limit&65535)|((base&0xffffff)<<16)|(0x89UL<<40)|((limit>>16&15)<<48)|((base>>24&255)<<56);
     tss_descriptor[1]=base>>32;u16 selector=0x28;__asm__ volatile("ltr %0"::"r"(selector));
-    for(unsigned i=0;i<256;i++){u64 p=(usize)isr64_table[i<32?i:31];idt[i]=(struct Gate){p&65535,0x18,1,0x8e,(p>>16)&65535,p>>32,0};}
+    isr64_no_error_rsp=(usize)fault_stack+sizeof(fault_stack)-40U;
+    /* int3 and into may be used from ring 3 (DPL 3 gates, like other OSes). */
+    for(unsigned i=0;i<256;i++){u64 p=(usize)isr64_table[i<32?i:31];idt[i]=(struct Gate){p&65535,0x18,1,(u8)(i==3||i==4?0xee:0x8e),(p>>16)&65535,p>>32,0};}
     struct {u16 size;u64 base;} __attribute__((packed)) descriptor={sizeof(idt)-1,(usize)idt};
     __asm__ volatile("lidt %0"::"m"(descriptor));out8(0x70,0);
 }
@@ -25,6 +29,9 @@ void x86_64_set_rsp0(usize top){tss.rsp[0]=top;}
 void panic64(const u64* f) {
     /* A CPL 3 fault stops only that app, never the kernel. */
     if((f[18]&3)==3)ring3_fault((unsigned)f[15],(usize)f[17],(usize)f[16],(usize)f[20],(const usize*)f);
+    /* A ring 0 app faulting in its own code: stop only that app (unless it
+       was built with SDOS_I_LOVE_BSODS=1). Returns if not recoverable. */
+    ring0_fault_check((unsigned)f[15],(usize)f[17],(usize)f[16],(usize)f[20],(const usize*)f);
     __asm__ volatile("cli");terminal_set_color(0x1f);terminal_clear();print64("SDOS_CPU_EXCEPTION x86_64\n\n");
     static const char* names[]={"R15","R14","R13","R12","R11","R10","R9","R8","RBP","RDI","RSI","RDX","RCX","RBX","RAX","Vector","Error","RIP","CS","RFLAGS","RSP","SS"};
     for(unsigned i=15;i<22;i++){print64(names[i]);print64(": ");hex64(f[i]);print64("\n");}

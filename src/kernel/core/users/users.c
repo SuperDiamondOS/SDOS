@@ -57,10 +57,15 @@ static void info(int i,struct UserInfo* out){
 static int prefix(const char* path,const char* name){
     while(*name){char c=*path++,d=*name++;if(c>='A'&&c<='Z')c+=32;if(d>='A'&&d<='Z')d+=32;if(c!=d)return 0;}return !*path||*path=='/';
 }
+__attribute__((weak)) int kernel_api_cwd_get(char* out,usize size);
 int users_normalize_path(const char* path,char* out,usize cap){
     if(!path||!out||cap<2)return -1;
     char expanded[1024];usize n=0;
-    if(*path=='~'){
+    if(*path!='/'&&*path!='~'&&kernel_api_cwd_get){
+        /* Relative: from the calling process' current directory. */
+        if(kernel_api_cwd_get(expanded,sizeof(expanded)))return -1;
+        n=length(expanded);if(n>1){if(n+1>=sizeof(expanded))return -1;expanded[n++]='/';}
+    }else if(*path=='~'){
         int i=uid_index(task_uid(task_current()));if(!ready||i<0||(path[1]&&path[1]!='/'))return -1;
         copy(expanded,db.users[i].home);n=length(expanded);path++;
     }

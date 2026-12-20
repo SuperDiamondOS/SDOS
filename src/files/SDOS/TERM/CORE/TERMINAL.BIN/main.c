@@ -1,7 +1,7 @@
 #include "user_api.h"
 
 #define COMMAND_CAP 1024U
-#define PROGRAM_CAP 128U
+#define PROGRAM_CAP 256U
 
 static int is_space(char c) {
     return c == ' ' || c == '\t';
@@ -166,10 +166,59 @@ static int path_exists(const struct KernelApi* api, const char* path) {
     return !api->fs_is_file || api->fs_is_file(path) != 0;
 }
 
+static int current_folder(const struct KernelApi* api, char* out, usize capacity) {
+    if (api->cwd_get && api->cwd_get(out, capacity) == 0) return 1;
+    string_copy(out, "/", capacity);
+    return 1;
+}
+
+static void change_folder(const struct KernelApi* api, const char* target) {
+    if (!api->cwd_set) { api->print("CD: this kernel has no current folder.\n"); return; }
+    if (!*target) target = "~";
+    int rc = api->cwd_set(target);
+    if (rc == -2) { api->print("CD: not a folder: "); api->print(target); api->print("\n"); }
+    else if (rc != 0) { api->print("CD: no such folder: "); api->print(target); api->print("\n"); }
+}
+
+static void print_number(const struct KernelApi* api, u32 value, int width) {
+    char text[12];
+    int n = 0;
+    do { text[n++] = (char)('0' + value % 10U); value /= 10U; } while (value && n < 11);
+    for (int pad = n; pad < width; pad++) api->put_char(' ');
+    while (n) api->put_char(text[--n]);
+}
+
+static void list_folder(const struct KernelApi* api, const char* target) {
+    char folder[PROGRAM_CAP];
+    struct FsDirEntry entry;
+    usize index = 0, files = 0, folders = 0;
+    if (!*target) { current_folder(api, folder, sizeof(folder)); target = folder; }
+    if (!api->fs_list_dir || (api->fs_is_dir && !api->fs_is_dir(target))) {
+        api->print("DIR: no such folder: "); api->print(target); api->print("\n");
+        return;
+    }
+    while (api->fs_list_dir(target, index, &entry)) {
+        int dots = entry.name[0] == '.' && (!entry.name[1] || (entry.name[1] == '.' && !entry.name[2]));
+        if (entry.is_directory) { api->print("  <DIR>    "); if (!dots) folders++; }
+        else { print_number(api, entry.size, 9); api->print("  "); files++; }
+        api->print(entry.name);
+        api->print(entry.is_directory ? "/\n" : "\n");
+        index++;
+    }
+    print_number(api, (u32)files, 0); api->print(" file(s), ");
+    print_number(api, (u32)folders, 0); api->print(" folder(s)\n");
+}
+
 static const char* binary_alias(const char* program) {
     /* FAT32 lookup is still 8.3-only, so KERNELDBG maps to KERNDBG.BIN. */
     if (strings_equal_ci(program, "KERNELDBG")) {
         return "KERNDBG";
+    }
+    if (strings_equal_ci(program, "CRASHAPPKERNEL")) {
+        return "CRASHKRN";
+    }
+    if (strings_equal_ci(program, "CRASHBSOD")) {
+        return "CRASHBSD";
     }
     return program;
 }
@@ -208,14 +257,27 @@ static int resolve_launch_path(const struct KernelApi* api, const char* program,
         append_bin_if_missing(output, capacity);
         return path_exists(api, output);
     }
-    for (i = 0; i < sizeof(search_roots) / sizeof(search_roots[0]); i++) {
-        join_path(output, capacity, search_roots[i], resolved_program);
-        append_bin_if_missing(output, capacity);
-        if (path_exists(api, output)) {
-            return 1;
+    /* A path ("./X", "SUB/X.BIN", "../X") is relative to the current folder. */
+    int explicit_path = program[0] == '.';
+    for (i = 0; program[i]; i++) if (program[i] == '/') explicit_path = 1;
+    if (!explicit_path) {
+        for (i = 0; i < sizeof(search_roots) / sizeof(search_roots[0]); i++) {
+            join_path(output, capacity, search_roots[i], resolved_program);
+            append_bin_if_missing(output, capacity);
+            if (path_exists(api, output)) {
+                return 1;
+            }
         }
     }
-    return 0;
+    /* Then the current folder: the kernel resolves relative paths. */
+    if (!current_folder(api, output, capacity)) return 0;
+    usize length = 0;
+    while (output[length]) length++;
+    if (length > 1 && length + 1U < capacity) output[length++] = '/';
+    output[length] = 0;
+    string_copy(output + length, program, capacity - length);
+    append_bin_if_missing(output, capacity);
+    return path_exists(api, output) && api->fs_is_dir && !api->fs_is_dir(output);
 }
 
 static int run_program_line(const struct KernelApi* api, const char* line) {
@@ -240,9 +302,13 @@ static void show_help(const struct KernelApi* api) {
     api->print("Terminal built-ins:\n");
     api->print("  HELP              show this message\n");
     api->print("  ABOUT             show terminal information\n");
-    api->print("  RUN app [args]    start an application process\n\n");
+    api->print("  RUN app [args]    start an application process\n");
+    api->print("  CD [folder]       change the current folder (no folder: home)\n");
+    api->print("  PWD               print the current folder\n");
+    api->print("  DIR / LS [folder] list a folder (default: the current one)\n\n");
     api->print("All other commands are loaded as real .BIN files.\n");
-    api->print("Search path starts at /SDOS/TERM/TOOLS/.\n");
+    api->print("Search path starts at /SDOS/TERM/TOOLS/, then the current folder.\n");
+    api->print("Relative file names (X.TXT, ../A, SUB/B) start from the current folder.\n");
     api->print("Examples:\n");
     api->print("  DD if=/dev/zero of=/TEST.BIN bs=512 count=4\n");
     api->print("  KERNELDBG\n");
@@ -253,7 +319,7 @@ static void show_help(const struct KernelApi* api) {
 
 static void show_about(const struct KernelApi* api) {
     api->print("SDOS terminal\n");
-    api->print("Only HELP, ABOUT, and RUN are built into the terminal.\n");
+    api->print("Only HELP, ABOUT, RUN, CD, PWD and DIR/LS are built into the terminal.\n");
     api->print("Every other command is resolved and executed from FAT32.\n");
 }
 
@@ -299,6 +365,25 @@ static void execute_command(const struct KernelApi* api, const char* command) {
         handle_run(api, command);
         return;
     }
+    if (starts_with_ci(command, "CD")) {
+        change_folder(api, skip_spaces(command + 2));
+        return;
+    }
+    if (strings_equal_ci(command, "CD..")) {
+        change_folder(api, "..");
+        return;
+    }
+    if (strings_equal_ci(command, "PWD")) {
+        char folder[PROGRAM_CAP];
+        current_folder(api, folder, sizeof(folder));
+        api->print(folder);
+        api->print("\n");
+        return;
+    }
+    if (starts_with_ci(command, "DIR") || starts_with_ci(command, "LS")) {
+        list_folder(api, skip_spaces(command + (to_upper(command[0]) == 'D' ? 3 : 2)));
+        return;
+    }
     if (run_program_line(api, command) != 0) {
         api->print("Unknown command or application failed. Type HELP.\n");
     }
@@ -331,7 +416,13 @@ void app_main(const struct KernelApi* api) {
     api->print("Type HELP for commands.\n\n");
     while (1) {
         const char* command;
-        api->print(recovery?"RECOVERY> ":"> ");
+        if (recovery) api->print("RECOVERY> ");
+        else if (api->cwd_get) {
+            char folder[PROGRAM_CAP];
+            current_folder(api, folder, sizeof(folder));
+            api->print(folder);
+            api->print("> ");
+        } else api->print("> ");
         read_line(api, line, sizeof(line));
         command = skip_spaces(line);
         if(strings_equal_ci(command,"EXIT"))return;

@@ -349,11 +349,13 @@ static void out_write(const char* s, size_t n) {
     }
 }
 void sdos_absolute_path(const char* in, char* out, size_t size) {
-    /* Home-relative paths first, then fold "." and ".." components. */
+    /* "~" is home, other relative paths start in the current folder (older
+       kernels without cwd_get: home); then fold "." and ".." components. */
     char joined[FS_NAME_MAX * 2]; size_t n = 0;
     if (in[0] != '/') {
         char home[FS_NAME_MAX];
-        if (sdos_expand_home_for(sdos_api, "~", home, sizeof(home))) { home[0] = '/'; home[1] = 0; }
+        int folder_ok = in[0] != '~' && sdos_api->cwd_get && sdos_api->cwd_get(home, sizeof(home)) == 0;
+        if (!folder_ok && sdos_expand_home_for(sdos_api, "~", home, sizeof(home))) { home[0] = '/'; home[1] = 0; }
         for (size_t i = 0; home[i] && n + 2 < sizeof(joined); i++) joined[n++] = home[i];
         joined[n++] = '/';
         if (in[0] == '~') { in++; if (*in == '/') in++; }

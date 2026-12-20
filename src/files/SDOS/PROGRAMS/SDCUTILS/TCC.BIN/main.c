@@ -1,8 +1,8 @@
 /* TCC: TinyCC on SDOS (x86_64). See README.TXT in /SDOS/PROGRAMS/SDCUTILS/TCC.
 
-   TCC ~/HELLO.C               build ~/HELLO.BIN, run it with ~/HELLO.BIN
+   TCC HELLO.C                 build HELLO.BIN in the current folder (CD)
    TCC -o ~/X.BIN a.c b.c      build an app from several files
-   (relative paths and ~ are the home folder /home/<user>; / needs root)
+   (relative paths start in the current folder, ~ is /home/<user>; / needs root)
    TCC -c a.c -o /A.O          object file only
    TCC -E a.c                  preprocess to the terminal
    TCC -v / -h                 version / full TinyCC help
@@ -62,7 +62,7 @@ static int sdos_driver(int argc, char** argv) {
         args[n++] = "-nostdlib";
         args[n++] = "-r";
         if (!has_output && first_source) {
-            /* .../HELLO.C -> /home/<user>/HELLO.BIN (the home folder is writable) */
+            /* .../HELLO.C -> <current folder>/HELLO.BIN */
             char name[FS_NAME_MAX]; unsigned long len = 0;
             const char* base = first_source;
             for (const char* p = first_source; *p; p++) if (*p == '/' || *p == '\\') base = p + 1;
@@ -97,7 +97,8 @@ void app_main(const struct KernelApi* api) {
     while (*args == ' ') args++;
     if (!*args) {
         api->print("TinyCC for SDOS (x86_64).\n"
-                   "  TCC ~/HELLO.C             build ~/HELLO.BIN, then run ~/HELLO.BIN\n"
+                   "  TCC HELLO.C               build HELLO.BIN in the current folder, run it with HELLO\n"
+                   "  TCC A.C -o ~/APP.BIN      choose the output file\n"
                    "  TCC -o ~/X.BIN a.c b.c    build from several files\n"
                    "  TCC -c a.c                object file;  TCC -E a.c  preprocess\n"
                    "  TCC -h                    all TinyCC options\n"

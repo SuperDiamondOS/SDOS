@@ -615,7 +615,10 @@ struct KernelProcess {
     usize thread_stack;
     /* Loaded app image, for crash reports (the owner's, for threads). */
     usize image_base, image_size;
-    int image_relocatable;
+    int image_relocatable, image_ring3, image_bsod;
+    /* Current directory (KernelApi.cwd_set); empty means the user's home.
+       Children inherit it; threads use their owner's. */
+    char cwd[SDOS_CWD_MAX];
 };
 
 static struct KernelProcess* process_at(int slot) {
@@ -1357,7 +1360,7 @@ void task_reap_resources(void) {
         struct KernelProcess* p=process_at(id-1);
         if(!p||p->used||id==task_current()||task_live(id))continue;
         void* stack=p->stack;p->stack=0;
-        kernel_api_mem_free(stack);
+        guarded_stack_free(stack);
         paging_release_context(id);
     }
 }
@@ -1840,7 +1843,9 @@ static const struct KernelApi g_kernel_api = {
     storage_control,
     usb_api_control,
     kernel_api_thread_create,
-    kernel_api_thread_join
+    kernel_api_thread_join,
+    kernel_api_cwd_get,
+    kernel_api_cwd_set
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -2612,10 +2617,13 @@ static int launch_binary_internal(const char* path, const char* args, int reload
 #ifdef SDOS_X86_64
     entry=(user_entry_t)image.entry;
     if(target_slot>=0)process_at(target_slot)->image=image.allocation;
-    int ring3=(image.flags&SDOS_ELF_RING_MASK)==SDOS_ELF_RING_MAGIC&&(image.flags&SDOS_ELF_RING3);
+    int tagged=(image.flags&SDOS_ELF_RING_MASK)==SDOS_ELF_RING_MAGIC;
+    int ring3=tagged&&(image.flags&SDOS_ELF_RING3);
+    int bsod=tagged&&!ring3&&(image.flags&SDOS_ELF_BSOD);
 #else
     entry = (user_entry_t)load_address;
     int ring3=ring3_flat_image(load_address);
+    int bsod=ring3_flat_image_bsod(load_address);
 #endif
     int first_thread=g_next_pid;
 #ifdef SDOS_X86_64
@@ -2626,6 +2634,7 @@ static int launch_binary_internal(const char* path, const char* args, int reload
     if(target_slot>=0) {
         process_at(target_slot)->image_base=image_base;process_at(target_slot)->image_size=image_size;
         process_at(target_slot)->image_relocatable=relocatable;
+        process_at(target_slot)->image_ring3=ring3;process_at(target_slot)->image_bsod=bsod;
     }
     task_app_enter();
     if(ring3) {
@@ -2634,8 +2643,14 @@ static int launch_binary_internal(const char* path, const char* args, int reload
         struct Ring3Fault fault;
         int rc=ring3_run(entry,target_slot>=0?&process_at(target_slot)->user_stack:&local_stack,&fault);
         if(rc==-1||rc==-2){terminal_print("Cannot start ring 3 app: ");terminal_print(path);terminal_print("\n");}
-        if(rc<=-100&&fault.vector!=0xffffffffU)crash_report(path,pid_for_run>0?pid_for_run:g_current_pid,0,&fault,image_base,image_size,relocatable);
-    } else entry(&g_user_api);
+        if(rc<=-100&&fault.vector!=0xffffffffU)crash_report(path,pid_for_run>0?pid_for_run:g_current_pid,0,&fault,image_base,image_size,relocatable,3);
+    } else {
+        /* Ring 0 apps: a fault in the app's own code stops only the app
+           (SDOS_I_LOVE_BSODS=1 keeps the old halt-the-machine behaviour). */
+        struct Ring3Fault fault;
+        int rc=ring0_run((const void*)entry,(usize)&g_user_api,image_base,image_base+image_size,bsod,&fault);
+        if(rc<=-100&&fault.vector!=0xffffffffU)crash_report(path,pid_for_run>0?pid_for_run:g_current_pid,0,&fault,image_base,image_size,relocatable,0);
+    }
     task_app_leave();
     /* Threads this run created must not outlive its image and memory. */
     threads_stop(task_current(),first_thread);
@@ -2739,9 +2754,13 @@ static void thread_task(void) {
         struct Ring3Fault fault;
         int rc=ring3_run_arg((const void*)p->thread_entry,(usize)p->thread_arg,p->thread_stack,&p->user_stack,&fault);
         if(rc<=-100&&fault.vector!=0xffffffffU)
-            crash_report(p->path,p->pid,1,&fault,p->image_base,p->image_size,p->image_relocatable);
+            crash_report(p->path,p->pid,1,&fault,p->image_base,p->image_size,p->image_relocatable,3);
+    } else {
+        struct Ring3Fault fault;
+        int rc=ring0_run((const void*)p->thread_entry,(usize)p->thread_arg,p->image_base,p->image_base+p->image_size,p->image_bsod,&fault);
+        if(rc<=-100&&fault.vector!=0xffffffffU)
+            crash_report(p->path,p->pid,1,&fault,p->image_base,p->image_size,p->image_relocatable,0);
     }
-    else p->thread_entry(p->thread_arg);
     task_app_leave();
     task_set_data(id,TASK_DATA_CAPTURE,0);
     net_transport_release_owner(id);
@@ -2762,9 +2781,10 @@ int kernel_api_thread_create(void (*entry)(void*),void* arg,usize stack_size) {
     struct KernelProcess* p=process_at(slot);
     /* Ring 3 code runs on its own user stack; ring 0 code on the task stack. */
     usize kernel_stack=ring3?64U*1024U:stack_size;
-    void* stack=kernel_api_mem_alloc(kernel_stack);
+    void* usable=0;
+    void* stack=guarded_stack_alloc(kernel_stack,&usable);
     if(!stack){p->used=0;return -1;}
-    kernel_api_mem_free(p->stack);
+    guarded_stack_free(p->stack);
     p->stack=stack;p->image=0;p->user_stack=0;
     p->pid=g_next_pid;p->parent_pid=g_current_pid;p->owner_pid=g_current_pid;
     p->thread_owner=owner;p->thread_ring3=ring3;p->thread_entry=entry;p->thread_arg=arg;
@@ -2774,11 +2794,14 @@ int kernel_api_thread_create(void (*entry)(void*),void* arg,usize stack_size) {
     string_copy(p->path,parent&&parent->used?parent->path:"kernel",sizeof(p->path));
     p->image_base=parent?parent->image_base:0;p->image_size=parent?parent->image_size:0;
     p->image_relocatable=parent?parent->image_relocatable:0;
+    p->image_ring3=parent?parent->image_ring3:0;p->image_bsod=parent?parent->image_bsod:0;
     string_copy(p->args,"[thread]",sizeof(p->args));
     task_set_data(slot+1,TASK_DATA_CAPTURE,capture_at(owner));
-    if(task_create(slot+1,p->stack,kernel_stack,thread_task)) {
-        task_set_data(slot+1,TASK_DATA_CAPTURE,0);
-        kernel_api_mem_free(p->stack);p->stack=0;p->thread_owner=0;p->used=0;return -1;
+    /* Its output (and crash reports) go to the process' console window. */
+    (void)desktop_share_console(slot+1,owner);
+    if(task_create(slot+1,usable,kernel_stack,thread_task)) {
+        task_set_data(slot+1,TASK_DATA_CAPTURE,0);desktop_release(slot+1);
+        guarded_stack_free(p->stack);p->stack=0;p->thread_owner=0;p->used=0;return -1;
     }
     g_next_pid=g_next_pid==0x7fffffff?0:g_next_pid+1;
     return p->pid;
@@ -2786,6 +2809,33 @@ int kernel_api_thread_create(void (*entry)(void*),void* arg,usize stack_size) {
 int kernel_api_process_task(int task) {
     struct KernelProcess* p=task>0?process_at(task-1):0;
     return p&&p->used&&p->thread_owner?p->thread_owner:task;
+}
+/* ---- current directory ---------------------------------------------- */
+static struct KernelProcess* current_process_record(void) {
+    int owner=kernel_api_process_task(task_current());
+    struct KernelProcess* p=owner>0?process_at(owner-1):0;
+    return p&&p->used?p:0;
+}
+static const char* task_cwd(void) {
+    struct KernelProcess* p=current_process_record();
+    return p&&p->cwd[0]?p->cwd:0;
+}
+int kernel_api_cwd_get(char* out,usize size) {
+    if(!out||!size)return -1;
+    char home[SDOS_CWD_MAX];
+    const char* cwd=task_cwd();
+    if(!cwd){if(users_normalize_path("~",home,sizeof(home)))string_copy(home,"/",sizeof(home));cwd=home;}
+    if(!string_fits(cwd,size))return -1;
+    string_copy(out,cwd,size);
+    return 0;
+}
+int kernel_api_cwd_set(const char* path) {
+    struct KernelProcess* p=current_process_record();
+    char full[SDOS_CWD_MAX];
+    if(!p||!path||!*path||users_normalize_path(path,full,sizeof(full)))return -1;
+    if(!fat32_is_dir(full))return fat32_is_file(full)?-2:-1;
+    string_copy(p->cwd,full,sizeof(p->cwd));
+    return 0;
 }
 int kernel_api_thread_join(int thread_id,u32 timeout_ms) {
     u32 start=uptime_ms();
@@ -2815,6 +2865,10 @@ static void threads_stop(int owner,int first_pid) {
 
 int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     if(task_termination_requested(task_current())||!path||!*path||g_next_pid<=0)return -1;
+    /* Relative and ~ paths name a file from the caller's current directory. */
+    char full_path[PROC_PATH_MAX];
+    if(path[0]!='/'){if(users_normalize_path(path,full_path,sizeof(full_path)))return -1;path=full_path;}
+    const char* parent_cwd=task_cwd();
     /* A truncated path could name, and launch, a different file. */
     if(!string_fits(path,PROC_PATH_MAX)||(args&&!string_fits(args,PROC_ARGS_MAX)))return -1;
     int slot=alloc_process_slot();
@@ -2822,10 +2876,11 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     if(slot<0)return -1;
     struct KernelProcess* p=process_at(slot);
     if(!paging_prepare_context(slot+1)){p->used=0;return -1;}
-    void* stack=kernel_api_mem_alloc(128U*1024U);
+    void* usable=0;
+    void* stack=guarded_stack_alloc(128U*1024U,&usable);
     if(!stack){p->used=0;return -1;}
-    if(desktop_inherit(slot+1,task_current())){desktop_release(slot+1);kernel_api_mem_free(stack);p->used=0;return -1;}
-    kernel_api_mem_free(p->stack);
+    if(desktop_inherit(slot+1,task_current())){desktop_release(slot+1);guarded_stack_free(stack);p->used=0;return -1;}
+    guarded_stack_free(p->stack);
     p->stack=stack;p->image=0;p->thread_owner=0;
     p->pid=g_next_pid;
     int detached=strings_equal(path,"/SDOS/GUI/CORE/WM.BIN");
@@ -2833,12 +2888,13 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     p->page_context=slot+1;p->state=PROC_STATE_READY;p->exit_code=0;p->is_background=1;
     string_copy(p->path,path,sizeof(p->path));
     string_copy(p->args,args?args:"",sizeof(p->args));
+    string_copy(p->cwd,parent_cwd&&!detached?parent_cwd:"",sizeof(p->cwd));
     /* Detached WM.BIN outlives the capturing command; it must neither write
        into its buffer nor keep term_exec_capture waiting. */
     task_set_data(slot+1,TASK_DATA_CAPTURE,detached?0:capture_at(task_current()));
-    if(task_create(slot+1,p->stack,128U*1024U,process_entry)) {
+    if(task_create(slot+1,usable,128U*1024U,process_entry)) {
         desktop_release(slot+1);task_set_data(slot+1,TASK_DATA_CAPTURE,0);
-        kernel_api_mem_free(p->stack);p->stack=0;p->used=0;return -1;
+        guarded_stack_free(p->stack);p->stack=0;p->used=0;return -1;
     }
     g_next_pid=g_next_pid==0x7fffffff?0:g_next_pid+1;
     return p->pid;
@@ -2852,6 +2908,7 @@ int users_spawn_as(const char* path,const char* args,u32 uid) {
     int pid=kernel_api_proc_spawn(path,args,1);
     if(pid>0){
         int slot=find_process_slot_by_pid(pid);
+        if(slot>=0)process_at(slot)->cwd[0]=0;  /* starts in the new user's home */
         if(slot<0||task_set_uid(slot+1,uid)){
             /* Never leave a failed identity transition runnable as _system. */
             (void)kernel_api_proc_kill(pid);
@@ -2906,9 +2963,10 @@ void task_terminate_cleanup(int id) {
     kernel_api_mem_free(process_at(slot)->image);process_at(slot)->image=0;
     /* A ring 3 app killed while it ran: its frames lived on the dead stack. */
     task_set_data(slot+1,TASK_DATA_RING3,0);
-    kernel_api_mem_free(process_at(slot)->user_stack);process_at(slot)->user_stack=0;
+    task_set_data(slot+1,TASK_DATA_RING0,0);
+    guarded_stack_free(process_at(slot)->user_stack);process_at(slot)->user_stack=0;
     /* The active kernel stack is reclaimed when this slot is reused. */
-    if(id!=task_current()) {kernel_api_mem_free(process_at(slot)->stack);process_at(slot)->stack=0;}
+    if(id!=task_current()) {guarded_stack_free(process_at(slot)->stack);process_at(slot)->stack=0;}
 }
 
 int kernel_api_proc_list(usize index, struct ProcessInfo* out_info) {
