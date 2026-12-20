@@ -36,7 +36,14 @@ struct DeskWindow {int task,pid,x,y,w,h;};
    WINDOW_FOCUS takes an int task id. These typed operations are not limited by
    desktop_start's legacy 0x1000-wide encoded selector ranges. */
 /* A copied style, never a function pointer into an unloadable application. */
-struct DeskChrome {u32 enabled;u8 top,bottom,border,inactive;};
+/* DESK_CHROME_TEXT: light title bars. White/black title text pixels take
+   text (focused) or inactive_text, everything else in the title band,
+   including the app's red close box, takes the title color.
+   DESK_CHROME_FRAME: a 1-pixel border on all four sides (border when
+   focused, inactive_border otherwise) instead of only left and right. */
+#define DESK_CHROME_TEXT  0x0002U
+#define DESK_CHROME_FRAME 0x0004U
+struct DeskChrome {u32 enabled;u8 top,bottom,border,inactive,text,inactive_text,inactive_border,reserved;};
 /* enabled bit 0 selects a theme; bits 8..15 give opacity (zero = opaque).
    Glass shell pixels use index 255 only inside these registered rectangles.
    The kernel copies the unpainted background; no client pointer is retained. */

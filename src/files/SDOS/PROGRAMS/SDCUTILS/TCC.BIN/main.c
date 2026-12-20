@@ -102,7 +102,7 @@ void app_main(const struct KernelApi* api) {
                    "  TCC -o ~/X.BIN a.c b.c    build from several files\n"
                    "  TCC -c a.c                object file;  TCC -E a.c  preprocess\n"
                    "  TCC -h                    all TinyCC options\n"
-                   "Examples: " TCCDIR "/EXAMPLES\n");
+                   "Examples: /SDOS/PROGRAMS/SDCUTILS/EXAMPLES/C (also for SDCC)\n");
         return;
     }
     (void)sdos_run_main(api, sdos_driver, "tcc");

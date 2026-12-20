@@ -13,6 +13,11 @@ arrow opens a tray palette. Network, Sound and Battery use the same tray API.
 Themes + wallpaper: cycle installed WM and DESKTOP .LIB files independently.
 An empty theme selection uses the original built-in style. AERO.LIB is a
 palette-based glass-inspired style, not GPU blur or alpha compositing.
+NORMAL.LIB (choose it for both WM and DESKTOP) looks like common desktop
+systems: white title bars with black text and a thin blue border, a flat
+dark taskbar with the focused app underlined, and a dark start menu.
+"Desktop text: smooth" anti-aliases the desktop and taskbar text (blended
+with the palette); "sharp" draws the plain 8x8 font.
 Missing or incompatible libraries fall back to the built-in appearance.
 
 Wallpapers: type an absolute path to a PNG/JPEG, or choose built-in waves.

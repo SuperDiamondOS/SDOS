@@ -19,6 +19,7 @@
 <li><a class="current" href="gui.html">6. GUI apps &amp; desktop</a></li>
 <li><a href="libraries.html">7. Libraries (.LIB)</a></li>
 <li><a href="debugging.html">8. Debugging &amp; testing</a></li>
+<li><a href="compilers.html">9. Compiling on SDOS (SDCUTILS)</a></li>
 </ul>
 </div>
 <div class="content">
@@ -144,6 +145,31 @@ that from an ordinary windowed app.</p>
 <tr><td><code>DESK_THEME</code>, <code>DESK_GLASS</code>, <code>DESK_REGIONS</code>, <code>DESK_REVISION</code>, ...</td><td>Used by the shell/theme code; ordinary apps do not need them.</td></tr>
 </table>
 <p>See <code>GUI/TEST/TRAYTEST.BIN/main.c</code> for a complete tray example.</p>
+
+<h2>Themes and title bars</h2>
+<p>Themes are KLIB libraries in <code>/SDOS/THEMES/WM/*.LIB</code> (window
+chrome) and <code>/SDOS/THEMES/DESKTOP/*.LIB</code> (taskbar, start menu),
+picked in Settings &rarr; Personalization &rarr; Themes and saved in
+<code>DESKTOP.CFG</code>. Each exports <code>theme_info</code>, which fills a
+<code>struct DesktopTheme</code> (<code>theme_api.h</code>, ABI 2), and
+<code>theme_panel</code>. Two themes ship: <code>AERO</code> (glass) and
+<code>NORMAL</code> (flat, light title bars with dark text and a thin accent
+frame on the focused window, a flat dark taskbar with underlined app buttons
+and an "Apps" start menu).</p>
+<p>Apps draw their own title bar (the <code>gui_common.h</code> frame). The
+compositor then recolours the title band according to the WM theme's
+<code>DeskChrome</code>: with <code>DESK_CHROME_TEXT</code> set, the app's
+white/black title ink is redrawn in <code>chrome.text</code> (or
+<code>inactive_text</code>) and the rest of the band, including the red close
+box, takes the title colour; with <code>DESK_CHROME_FRAME</code> the whole
+window border is drawn, in <code>inactive_border</code> when the window is
+not focused. So apps keep drawing the standard frame and look right in every
+theme.</p>
+<p>Smooth desktop text: <code>DesktopConfig.text_aa</code> (Settings &rarr;
+Personalization, "Desktop text: smooth") makes the shell's
+<code>gui_draw_char</code> blend glyph edges into the background through the
+palette (<code>desk_blend</code>). It applies to the desktop shell's own text
+(taskbar, start menu, icon labels); app windows draw unchanged.</p>
 
 <h2>Fonts</h2>
 <ul>

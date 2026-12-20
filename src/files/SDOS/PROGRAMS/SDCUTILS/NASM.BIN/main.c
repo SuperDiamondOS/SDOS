@@ -91,7 +91,8 @@ void app_main(const struct KernelApi* api) {
                    "  NASM -f bin BOOT.ASM            flat binary BOOT.IMG\n"
                    "  NASM -h                         all options\n"
                    "Format defaults to elf64 (an SDOS app). %include \"SDOSAPI.INC\" gives\n"
-                   "API_<function> offsets into KernelApi. Examples: " NASMDIR "/EXAMPLES\n");
+                   "API_<function> offsets into KernelApi.\n"
+                   "Examples: /SDOS/PROGRAMS/SDCUTILS/EXAMPLES/ASM (also for SDCASM)\n");
         return;
     }
     (void)sdos_run_main(api, driver, "nasm");

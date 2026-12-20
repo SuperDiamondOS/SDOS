@@ -2,6 +2,8 @@
 build
 # "build" above also matched the build system itself; keep src/build versioned.
 !src/build/
+# ...and the vendor build recipes (recipe.py, ports' config.h, runtimes).
+!vendor/*/build/
 __pycache__/
 .factory-cache
 dist

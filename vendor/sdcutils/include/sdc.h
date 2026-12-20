@@ -1,0 +1,64 @@
+#ifndef SDC_H
+#define SDC_H
+/* SDC utilities: SDC_ASM_COMPILER (an x86_64 assembler) and SDC_C_COMPILER
+   (a small C compiler), shared by every host.
+
+   Everything under src/ is freestanding C: no libc, no OS calls. A host
+   layer supplies memory, files and console output (hosts/linux uses stdio,
+   hosts/sdos uses the SDOS KernelApi). Both tools produce SDOS x86_64 apps:
+   ELF64 relocatable objects with a global _start that the SDOS loader links
+   at load time and runs at ring 3 with struct KernelApi* in rdi. */
+
+#include <stdarg.h>
+typedef unsigned long sdc_size;
+typedef unsigned char sdc_u8;
+typedef long long sdc_i64;
+typedef unsigned long long sdc_u64;
+
+/* ---- host layer (hosts/<host>/) ---------------------------------------- */
+void* sdc_alloc(sdc_size size);            /* uninitialised, 0 on failure */
+void sdc_free(void* pointer);
+/* Reads a whole file plus a terminating NUL. 0 on success. */
+int sdc_read_file(const char* path, char** data, sdc_size* size);
+int sdc_write_file(const char* path, const void* data, sdc_size size);
+void sdc_out(const char* text);            /* standard output */
+void sdc_err(const char* text);            /* diagnostics */
+
+/* ---- helpers (src/sdc_util.c) ------------------------------------------ */
+struct SdcBuf { char* data; sdc_size len, cap; int failed; };
+void sdc_buf_put(struct SdcBuf* b, const void* data, sdc_size size);
+void sdc_buf_byte(struct SdcBuf* b, int byte);
+void sdc_buf_str(struct SdcBuf* b, const char* text);
+void sdc_buf_num(struct SdcBuf* b, sdc_i64 value);
+void sdc_buf_hex(struct SdcBuf* b, sdc_u64 value);
+void sdc_buf_zero(struct SdcBuf* b, sdc_size size);
+/* printf subset: %s %c %d (int) %D (sdc_i64) %x (sdc_u64 hex) %% */
+void sdc_buf_fmt(struct SdcBuf* b, const char* format, ...);
+void sdc_buf_vfmt(struct SdcBuf* b, const char* format, va_list args);
+const char* sdc_buf_cstr(struct SdcBuf* b);   /* NUL-terminated view */
+void sdc_buf_free(struct SdcBuf* b);
+sdc_size sdc_strlen(const char* s);
+int sdc_streq(const char* a, const char* b);
+int sdc_strieq(const char* a, const char* b);
+int sdc_strneq(const char* a, const char* b, sdc_size n);
+void sdc_copy(void* dst, const void* src, sdc_size size);
+void sdc_fill(void* dst, int value, sdc_size size);
+void* sdc_zalloc(sdc_size size);
+/* Grows *array (element size elem) to hold at least need elements. */
+int sdc_grow(void** array, int* capacity, int need, sdc_size elem);
+
+/* ---- assembler (src/sdc_asm.c) ----------------------------------------- */
+/* Assembles NASM-style Intel syntax into an SDOS ELF64 object in *out.
+   Diagnostics are appended to *errors. Returns the number of errors. */
+int sdc_assemble(const char* source, sdc_size size, const char* name, struct SdcBuf* out, struct SdcBuf* errors);
+
+/* ---- C compiler (src/sdc_cc.c) ----------------------------------------- */
+/* Compiles C into assembly text for sdc_assemble. Returns the error count. */
+int sdc_compile_c(const char* source, sdc_size size, const char* name, struct SdcBuf* assembly, struct SdcBuf* errors);
+
+/* ---- command-line tools (src/sdc_tools.c) ------------------------------ */
+int sdc_asm_main(int argc, char** argv);
+int sdc_cc_main(int argc, char** argv);
+
+#define SDC_VERSION "0.1"
+#endif

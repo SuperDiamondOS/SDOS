@@ -140,13 +140,22 @@ static void compose(void) {
         int left=max(x0,w->x),top=max(y0,w->y),right=min(x1,w->x+w->w),bottom=min(y1,w->y+w->h);
         int step=w->sw/w->w,remainder=w->sw%w->w;
         int start=(left-w->x)*w->sw;
+        int title_h=max(12,16*w->h/w->sh),focused=id==focus;
         for(int y=top;y<bottom;y++) {
             int src_y=w->sy+(y-w->y)*w->sh/w->h;
             int src_x=w->sx+start/w->w,fraction=start%w->w;
             for(int x=left;x<right;x++) {
                 u8 pixel=w->front[src_y*w->width+src_x];
-                if(chrome.enabled&&y-w->y<max(12,16*w->h/w->sh)&&pixel!=231&&pixel!=15&&pixel!=0&&pixel!=124)
-                    pixel=blend(id==focus?(y-w->y<8?chrome.top:chrome.bottom):chrome.inactive,frame[y*width+x],chrome.enabled);
+                if(chrome.enabled&&y-w->y<title_h){
+                    int ink=pixel==231||pixel==15||pixel==0;
+                    if(chrome.enabled&DESK_CHROME_TEXT)
+                        /* Light title bar: recolor the app's title text; its
+                           red close box becomes part of the bar. */
+                        pixel=ink?(focused?chrome.text:chrome.inactive_text):
+                              blend(focused?(y-w->y<8?chrome.top:chrome.bottom):chrome.inactive,frame[y*width+x],chrome.enabled);
+                    else if(!ink&&pixel!=124)
+                        pixel=blend(focused?(y-w->y<8?chrome.top:chrome.bottom):chrome.inactive,frame[y*width+x],chrome.enabled);
+                }
                 frame[y*width+x]=pixel;
                 src_x+=step;fraction+=remainder;
                 if(fraction>=w->w){fraction-=w->w;src_x++;}
@@ -154,8 +163,12 @@ static void compose(void) {
         }
         /* A visible grip belongs to the WM, not to any app's drawing code. */
         if(chrome.enabled){
-            for(int y=top;y<bottom;y++){if(w->x>=left&&w->x<right)frame[y*width+w->x]=chrome.border;
-                if(w->x+w->w-1>=left&&w->x+w->w-1<right)frame[y*width+w->x+w->w-1]=chrome.border;}
+            u8 edge=chrome.enabled&DESK_CHROME_FRAME&&!focused?chrome.inactive_border:chrome.border;
+            for(int y=top;y<bottom;y++){if(w->x>=left&&w->x<right)frame[y*width+w->x]=edge;
+                if(w->x+w->w-1>=left&&w->x+w->w-1<right)frame[y*width+w->x+w->w-1]=edge;}
+            if(chrome.enabled&DESK_CHROME_FRAME)for(int x=left;x<right;x++){
+                if(w->y>=top&&w->y<bottom)frame[w->y*width+x]=edge;
+                if(w->y+w->h-1>=top&&w->y+w->h-1<bottom)frame[(w->y+w->h-1)*width+x]=edge;}
         }
         for(int d=2;d<=8;d+=3)for(int p=0;p<d;p++) {
             int x=w->x+w->w-2-p,y=w->y+w->h-2-(d-1-p);

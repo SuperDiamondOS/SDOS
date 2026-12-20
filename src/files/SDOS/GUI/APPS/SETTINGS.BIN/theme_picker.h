@@ -14,11 +14,16 @@ static void theme_preview(struct GuiCanvas* c,const struct DesktopTheme* t,int x
             unsigned alpha=(t->chrome.enabled>>8)&255;if(alpha)ink=desk_blend(ink,bg,alpha);}
         gui_put_pixel_abs(c,px+xx,py+yy,ink);
     }
+    int light=kind==THEME_WM&&(t->chrome.enabled&DESK_CHROME_TEXT);
     gui_fill_rect(c,px,py,pw,1,t->border);
-    gui_fill_rect(c,px+pw-th+2,py+2,th-4,th-4,124);
+    if(kind==THEME_WM&&(t->chrome.enabled&DESK_CHROME_FRAME)){gui_fill_rect(c,wx,wy,1,wh,t->chrome.border);
+        gui_fill_rect(c,wx+ww-1,wy,1,wh,t->chrome.border);gui_fill_rect(c,wx,wy+wh-1,ww,1,t->chrome.border);}
+    if(!light)gui_fill_rect(c,px+pw-th+2,py+2,th-4,th-4,124);
     if(h>=90){gui_draw_text(c,wx+8,wy+32,16,"Example window");
         gui_fill_rect(c,wx+8,wy+52,ww-16,24,245);gui_draw_text(c,wx+16,wy+60,16,"Preview only");
-        gui_draw_text(c,px+5,py+7,t->text,kind==THEME_WM?"Title bar":"Start     Application");}
+        u8 ink=light?t->chrome.text:t->text;
+        gui_draw_text(c,px+5,py+7,ink,kind==THEME_WM?"Title bar":"Start     Application");
+        if(light)gui_draw_text(c,px+pw-12,py+7,ink,"x");}
 }
 static int choose_theme(const struct KernelApi* a,struct GuiCanvas* c,const char* dir,u32 kind,char path[128]){
     int count=1,capacity=8,selection=0,scroll=0,dirty=1,previous=MOUSE_BTN_LEFT,confirmed=0;

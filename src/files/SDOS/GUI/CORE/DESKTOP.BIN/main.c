@@ -11,6 +11,7 @@ static const struct {const char* label;const char* path;u8 color;} icons[]={
     {"Settings","/SDOS/GUI/APPS/SETTINGS.BIN",60},{"WinTest","/SDOS/GUI/TEST/WINTEST.BIN",94},
     {"Text mode",0,124},{"Browser","/SDOS/GUI/APPS/BROWSER.BIN",33},{"Task manager","/SDOS/GUI/APPS/TASKMGR.BIN",23}
 };
+#define ICON_COUNT ((int)(sizeof(icons)/sizeof(icons[0])))
 struct Bar {struct MonitorInfo monitor;struct DeskRect rect;int edge,page;};
 struct Hit {struct DeskRect r;int kind,value,bar,overflow;};
 enum {H_START,H_APP,H_TRAY,H_CLOCK,H_OVERFLOW,H_PAGE,H_ICON,H_BAR,H_LAUNCH,H_UNLOCK,H_GRIP,H_DESKTOP_PAGE};
@@ -42,6 +43,9 @@ static u32 hover_since;
 static u8* popup_pixels;
 static int unlocked,drag_bar=-1,context_x,context_y;
 static int tray_shown[MONITOR_MAX][DESK_TRAY_MAX];
+static int draw_mouse_x=-1,draw_mouse_y=-1;   /* pointer during draw(), for hover highlights */
+static int flat_style(void){return (appearance.style&THEME_STYLE_FLAT)!=0;}
+static int hovered(int x,int y,int w,int h){return gui_in_rect(draw_mouse_x,draw_mouse_y,x,y,w,h);}
 static void add_hit(int x,int y,int w,int h,int kind,int value,int bar){
     if(hit_count<512)hits[hit_count++]=(struct Hit){{x,y,w,h},kind,value,bar,0};
 }
@@ -145,7 +149,13 @@ static void paint_bar(struct GuiCanvas* c,int index,int focus){
     paint_panel(c,r.x,r.y,r.w,r.h);region(r.x,r.y,r.w,r.h);
     add_hit(r.x,r.y,r.w,r.h,H_BAR,0,index);
     for(int i=0;i<DESK_TRAY_MAX;i++)tray_shown[index][i]=0;
-    int sx=r.x+4,sy=r.y+4;gui_fill_rect(c,sx,sy,28,28,appearance.accent);star(c,sx+14,sy+14);
+    int sx=r.x+4,sy=r.y+4;
+    if(flat_style()){
+        /* Flat start button: highlighted while hovered or while the menu is open. */
+        if(popup==-1&&popup_bar==index)gui_fill_rect(c,r.x,r.y,36,36,appearance.panel_light);
+        else if(hovered(r.x,r.y,36,36))gui_fill_rect(c,r.x,r.y,36,36,appearance.button);
+    }else gui_fill_rect(c,sx,sy,28,28,appearance.accent);
+    star(c,sx+14,sy+14);
     add_hit(sx,sy,28,28,H_START,0,index);
     struct RtcDateTime t={0};char clock[16]="--:--",date[16]="";
     if(c->api->rtc_get_time&&!c->api->rtc_get_time(&t))desk_clock(&t,&config,clock,date);
@@ -183,7 +193,14 @@ static void paint_bar(struct GuiCanvas* c,int index,int focus){
         if(matched++<skip)continue;
         int i=shown_apps++,task=app->task;int x=vertical?r.x+4:start+i*step,y=vertical?start+i*step:r.y+4;
         int w=vertical?r.w-8:step-4;char label[24];u8 color;task_label(c->api,app->pid,label,&color);
-        gui_fill_rect(c,x,y,w,26,task==focus?appearance.accent:appearance.button);
+        if(flat_style()){
+            /* Flat app buttons: focused one lighter with a full accent
+               underline, the others with a short one; hover lightens. */
+            if(task==focus)gui_fill_rect(c,x,y,w,26,appearance.panel_light);
+            else if(hovered(x,y,w,26))gui_fill_rect(c,x,y,w,26,appearance.button);
+            if(task==focus)gui_fill_rect(c,x,y+24,w,2,appearance.accent);
+            else gui_fill_rect(c,x+4,y+24,w-8,2,appearance.accent);
+        }else gui_fill_rect(c,x,y,w,26,task==focus?appearance.accent:appearance.button);
         int textx=x+5;
         if(config.app_style!=1){gui_fill_rect(c,x+5,y+5,16,16,color);char initial[2]={label[0],0};gui_draw_text(c,x+9,y+9,231,initial);textx=x+26;}
         if(config.app_style!=0){int max=(x+w-textx-3)/8;if(max<0)max=0;if(max<23)label[max]=0;gui_draw_text(c,textx,y+9,231,label);}
@@ -206,7 +223,7 @@ static void popup_position(void){
     if(popup_bar>=bar_count)return;
     struct Bar* b=&bars[popup_bar];struct MonitorInfo* m=&b->monitor;
     int network=popup>0&&builtin_kind((u32)popup)==0;
-    int w=popup==-3?200:network?380:popup==-1?360:300,h=popup==-3?92:network?410:popup==-1?94:popup==-2?160:228;
+    int w=popup==-3?200:network?380:popup==-1?280:300,h=popup==-3?92:network?410:popup==-1?44+ICON_COUNT*26:popup==-2?160:228;
     if(w>m->width)w=m->width;
     if(h>m->height-b->rect.h&&b->edge<BAR_LEFT)h=m->height-b->rect.h;
     int x=b->rect.x,y=b->rect.y;
@@ -226,8 +243,16 @@ static void paint_popup(struct GuiCanvas* c){
     popup_position();struct DeskRect p=poprect;
     gui_fill_rect(c,p.x,p.y,p.w,p.h,appearance.panel);gui_fill_rect(c,p.x,p.y,p.w,1,appearance.border);region(p.x,p.y,p.w,p.h);
     if(popup==-1){
-        gui_draw_text(c,p.x+12,p.y+16,231,"Nothing here yet.");
-        gui_draw_text(c,p.x+12,p.y+36,231,"Check back on later releases.");
+        /* Start menu: every built-in app, click to launch. */
+        gui_draw_text(c,p.x+12,p.y+14,appearance.text,"Apps");
+        for(int i=0;i<ICON_COUNT;i++){
+            int y=p.y+34+i*26;
+            if(hovered(p.x+4,y,p.w-8,24))gui_fill_rect(c,p.x+4,y,p.w-8,24,flat_style()?appearance.panel_light:appearance.button);
+            gui_fill_rect(c,p.x+10,y+4,16,16,icons[i].color);
+            char initial[2]={icons[i].label[0],0};gui_draw_text(c,p.x+14,y+8,231,initial);
+            gui_draw_text(c,p.x+34,y+8,appearance.text,icons[i].label);
+            add_hit(p.x+4,y,p.w-8,24,H_LAUNCH,i,popup_bar);
+        }
     }else if(popup==-3){
         status_button(c,p.x+6,p.y+6,p.w-12,"Settings");add_hit(p.x+6,p.y+6,p.w-12,24,H_LAUNCH,6,popup_bar);
         status_button(c,p.x+6,p.y+34,p.w-12,"Terminal");add_hit(p.x+6,p.y+34,p.w-12,24,H_LAUNCH,0,popup_bar);
@@ -250,6 +275,7 @@ static void paint_popup(struct GuiCanvas* c){
     }
 }
 static void draw(struct GuiCanvas* c,int focus,int mouse_x,int mouse_y,u32 now){
+    c->text_aa=config.text_aa;draw_mouse_x=mouse_x;draw_mouse_y=mouse_y;
     gui_clear(c,appearance.background);hit_count=0;regions.count=0;
     for(int i=0;i<screen_count;i++)paint_wallpaper(c,&config,&screens[i]);
     if(screen_count){

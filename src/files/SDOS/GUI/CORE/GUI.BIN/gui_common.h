@@ -4,6 +4,7 @@
 #include "gui_config.h"
 #include "mouse_cursor.h"
 #include "../../../LIBS/GRAPHICS/FONT/font.h"
+#include "desktop_color.h"
 
 #define GUI_SCREEN_W 320
 #define GUI_SCREEN_H 200
@@ -39,6 +40,7 @@ struct GuiCanvas {
     int managed;
     int region_count,region_x,region_y,region_w,region_h;
     int clip_enabled,clip_x,clip_y,clip_w,clip_h;
+    int text_aa;   /* smooth glyph edges (1:1 backbuffer canvases only) */
 };
 
 /* One pinned library/cache per translation unit, shared by at most 16 live
@@ -375,6 +377,34 @@ static inline void gui_draw_char(struct GuiCanvas* c, int x, int y, u8 color, u3
     font = c->api->font_get_data ? (const u8*)c->api->font_get_data(FONT_KIND_GUI, &font_size) : 0;
     struct SdosFontMask scratch;
     const struct SdosFontMask* glyph = sdos_font_mask(c->font, ch, font, (unsigned)font_size, 8, &scratch);
+    if (c->text_aa && c->use_backbuffer && c->view_w == c->screen_w && c->view_h == c->screen_h) {
+        /* Anti-aliasing for the 1-bit glyph: each pixel is split into four
+           subpixels with the scale2x/EPX rule, which fills the inner corners
+           of diagonal steps. Partly covered pixels get a palette blend of the
+           text color and what is already drawn underneath. */
+        static const int weight[5] = {0, 104, 160, 216, 255};
+        #define GUI_AA_BIT(cx, cy) ((cx) >= 0 && (cx) < 8 && (cy) >= 0 && (cy) < 8 && (glyph->rows[cy] & (1U << (cx))))
+        for (row = 0; row < 8; row++) for (col = 0; col < 8; col++) {
+            int p = GUI_AA_BIT(col, row) ? 1 : 0;
+            int up = GUI_AA_BIT(col, row - 1) ? 1 : 0, down = GUI_AA_BIT(col, row + 1) ? 1 : 0;
+            int left = GUI_AA_BIT(col - 1, row) ? 1 : 0, right = GUI_AA_BIT(col + 1, row) ? 1 : 0;
+            int cover;
+            if (p) cover = 4;
+            else cover = (left == up && left != down && up != right ? left : 0) +
+                         (up == right && up != left && right != down ? right : 0) +
+                         (down == left && down != right && left != up ? left : 0) +
+                         (right == down && right != up && down != left ? down : 0);
+            if (!cover) continue;
+            int px = x + col, py = y + row;
+            if (px < 0 || py < 0 || px >= c->screen_w || py >= c->screen_h) continue;
+            u8 under = c->fb[(usize)py * (usize)c->screen_w + (usize)px];
+            /* 255 marks compositor glass: its real color is unknown here. */
+            if (cover < 4 && under == 255) continue;
+            gui_put_pixel_abs(c, px, py, cover == 4 ? color : desk_blend(color, under, weight[cover]));
+        }
+        #undef GUI_AA_BIT
+        return;
+    }
 
     for (row = 0; row < 8; row++) {
         unsigned bits = glyph->rows[row];
@@ -692,6 +722,7 @@ static inline void gui_canvas_init(struct GuiCanvas* c, const struct KernelApi* 
     c->region_count=0;
     c->clip_enabled=0;
     c->clip_x=c->clip_y=c->clip_w=c->clip_h=0;
+    c->text_aa=0;
     c->fb = (u8*)(usize)GUI_FRAMEBUFFER_NEW_ADDR;
     c->current_fb = (u8*)(usize)GUI_FRAMEBUFFER_CURRENT_ADDR;
     c->view_w = view_w;

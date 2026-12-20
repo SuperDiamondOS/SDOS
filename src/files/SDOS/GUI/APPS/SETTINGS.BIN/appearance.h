@@ -47,8 +47,8 @@ static void desktop_settings(const struct KernelApi* a,struct GuiCanvas* c){
                 button(c,400,184,92,"Browse...",24);
                 button(c,12,220,120,"No wallpaper",24);button(c,140,220,120,"Built-in waves",24);
                 static const char* modes[]={"Fit","Fill / crop","Stretch"};button(c,268,220,224,modes[cfg.wallpaper_mode],24);
-                gui_draw_text(c,12,260,245,"Theme folders: /SDOS/THEMES/{WM,DESKTOP}");
-                gui_draw_text(c,12,276,245,"Missing themes fall back to the built-in style.");
+                button(c,12,250,300,cfg.text_aa?"Desktop text: smooth (anti-aliased)":"Desktop text: sharp",24);
+                gui_draw_text(c,12,284,245,"Theme folders: /SDOS/THEMES/{WM,DESKTOP}");
             }
             gui_draw_text(c,12,306,231,message);
             button(c,12,c->view_h-36,130,"Apply + save",34);button(c,152,c->view_h-36,130,"Defaults",124);button(c,292,c->view_h-36,200,"Back",24);gui_present(c);dirty=0;
@@ -93,6 +93,7 @@ static void desktop_settings(const struct KernelApi* a,struct GuiCanvas* c){
                     else if(hit(x,y,12,220,120)){cfg.wallpaper[0]=0;editing=0;}
                     else if(hit(x,y,140,220,120)){desk_copy(cfg.wallpaper,"@waves",256);editing=0;}
                     else if(hit(x,y,268,220,224))cfg.wallpaper_mode=(cfg.wallpaper_mode+1)%3;
+                    else if(hit(x,y,12,250,300))cfg.text_aa=!cfg.text_aa;
                 }dirty=1;
             }previous=mouse.buttons;
         }
