@@ -61,7 +61,9 @@ def compose(root, names):
     selected = layers(root, names)
     if not names:
         return root
-    for name in ('build', 'dist', 'vendor'):
+    from build_paths import build_root, dist_root
+    # The view links every top-level folder, so the selected cache must exist.
+    for name in ('build', 'dist', 'vendor', *(p.parts[0] for p in (build_root(), dist_root()) if not p.is_absolute())):
         (root / name).mkdir(exist_ok=True)
     key = hashlib.sha256(';'.join(names).encode()).hexdigest()[:20]
     view = root / 'build/source_views' / key
@@ -174,7 +176,8 @@ def main():
         suffix = Path(arch)
         if arch == 'arm32':
             suffix /= os.environ.get('BOARD', 'virt')
-        state = root / 'dist' / suffix / 'build-selection.json'
+        from build_paths import dist_root
+        state = root / dist_root() / suffix / 'build-selection.json'
         if state.is_file():
             installed = json.loads(state.read_text())['expansions']
             if 'EXPANSIONS' in os.environ and names != installed:

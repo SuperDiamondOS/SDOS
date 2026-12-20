@@ -7,16 +7,25 @@
                 are accepted
      statements if/else, while, do, for, switch/case/default, break,
                 continue, return, blocks, asm("instruction")
-     expressions all C operators except floating point, function pointers
-                and struct values passed to or returned from functions
+     expressions all C operators except floating point, and struct values
+                passed to or returned from functions; function pointers
+                (int (*fp)(int), calls through pointers and struct members)
      functions  up to 6 parameters; "..." makes a function variadic and
                 __va(n) reads its n-th register argument (0 = first)
-     preprocessor  #define NAME value (no parameters), #ifdef/#ifndef/#if
-                <number>/#else/#endif/#undef; #include is ignored: the
+     preprocessor  apps: #define NAME value (no parameters), #ifdef/#ifndef/
+                #if <number>/#else/#endif/#undef; #include is ignored: the
                 runtime below is always there
    SDOS access: the built-in pointer "api" is the struct KernelApi* the app
    was started with, so api->print("hi\n") calls KernelApi.print. Every
    KernelApi function is available by name.
+
+   Object mode (sdcc -c, SdcCcOptions.object): the full C preprocessor in
+   sdc_cpp.c runs first, there is no runtime or "api" built-in, and the
+   output is a plain ELF64 object: non-static functions and variables are
+   global symbols under their C names, undefined ones are extern. GNU
+   __attribute__, __extension__ and _Static_assert are skipped. This is how
+   TOOLCHAIN=sdc builds SDOS itself (files it cannot compile yet fall back
+   to gcc).
 
    Code generation is a simple stack machine (rax accumulator, temporaries
    on the stack), System V calling convention, rbp frames. */
@@ -126,7 +135,7 @@ struct Var {
     const char* name; struct Type* type;
     int is_local, offset;         /* locals: address is rbp - offset */
     const char* label;            /* globals, static locals, functions */
-    int is_enum, is_typedef, defined, used, scope;
+    int is_enum, is_typedef, defined, used, scope, is_static, is_extern;
     sdc_i64 enum_value;
     struct Var* next;
 };
@@ -138,7 +147,7 @@ struct Switch { struct Case* cases; int default_label; };
 enum {
     N_NUM, N_STR, N_VAR, N_FRAME, N_MEMBER, N_DEREF, N_ADDR, N_ASSIGN, N_OPASSIGN, N_CAST,
     N_NEG, N_NOT, N_BITNOT, N_LAND, N_LOR, N_COND, N_COMMA, N_CALL, N_APICALL, N_VA,
-    N_INC, N_POSTINC,
+    N_INC, N_POSTINC, N_CALLPTR,
     N_ADD, N_SUB, N_MUL, N_DIV, N_MOD, N_AND, N_OR, N_XOR, N_SHL, N_SHR,
     N_EQ, N_NE, N_LT, N_LE, N_GT, N_GE
 };
@@ -150,6 +159,7 @@ struct Node {
     struct Var* var; struct Member* member;
     int api, argc;
     struct Token* tok;
+    struct Type* ftype;           /* N_CALLPTR: the called function's type */
 };
 
 struct Chunk { struct Chunk* next; sdc_size used, cap; };
@@ -169,7 +179,12 @@ struct Cc {
     struct Var* func; int frame, depth, ret_label, va_offset;
     int break_label, continue_label;
     struct Switch* sw;
+    int object;                   /* -c: plain ELF object, C names as symbols */
 };
+/* Assembly label for a file-scope name: SDOS apps prefix every name (so C
+   names never collide with the runtime); objects use the C name itself for
+   external linkage and a prefixed local label for static. */
+static const char* sym_label(struct Cc* c, const char* name, int is_static);
 
 /* ---- errors and memory ------------------------------------------------- */
 static void fail_at(struct Cc* c, struct Token* t, const char* message, const char* detail, int detail_len) {
@@ -204,6 +219,15 @@ static char* dup_text(struct Cc* c, const char* s, int n) {
     char* d = alloc(c, (sdc_size)n + 1);
     sdc_copy(d, s, (sdc_size)n); d[n] = 0;
     return d;
+}
+static const char* sym_label(struct Cc* c, const char* name, int is_static) {
+    struct SdcBuf b = {0};
+    if (!c->object) sdc_buf_fmt(&b, "C_%s", name);
+    else if (is_static) sdc_buf_fmt(&b, "S_%s", name);
+    else sdc_buf_str(&b, name);
+    const char* r = dup_text(c, sdc_buf_cstr(&b), (int)b.len);
+    sdc_buf_free(&b);
+    return r;
 }
 
 /* ---- lexer + preprocessor ---------------------------------------------- */
@@ -322,6 +346,21 @@ static void lex(struct Cc* c, const char* p, const char* end, const char* file, 
             p += 2;
             while (p + 1 < end && !(p[0] == '*' && p[1] == '/')) { if (*p == '\n') line++; p++; }
             p += 2;
+            continue;
+        }
+        if (ch == '#' && line_start && directives == 2) {
+            /* preprocessed input: only line markers, # LINE "FILE" */
+            const char* q = p + 1; while (q < end && (*q == ' ' || *q == '\t')) q++;
+            if (q < end && is_digit(*q)) {
+                int n = 0; while (q < end && is_digit(*q)) n = n * 10 + *q++ - '0';
+                while (q < end && (*q == ' ' || *q == '\t')) q++;
+                if (q < end && *q == '"') {
+                    const char* s = ++q; while (q < end && *q != '"' && *q != '\n') q++;
+                    file = dup_text(c, s, (int)(q - s));
+                }
+                line = n - 1;
+            }
+            while (p < end && *p != '\n') p++;
             continue;
         }
         if (ch == '#' && line_start && directives) {
@@ -550,8 +589,17 @@ static struct Node* deref(struct Cc* c, struct Node* e, struct Token* t) {
     struct Type* p = decay(c, e->type);
     if (p->kind != TY_PTR) fail_at(c, t, "only pointers can be dereferenced", 0, 0);
     if (p->base->kind == TY_VOID) fail_at(c, t, "a void* cannot be dereferenced (cast it first)", 0, 0);
+    if (p->base->kind == TY_FUNC) return e;   /* *fp is the function: calling it calls fp */
     struct Node* n = new_node(c, N_DEREF, p->base, t);
     n->l = e;
+    return n;
+}
+/* A function name used as a value is its address. */
+static struct Node* function_address(struct Cc* c, struct Var* v, struct Token* t) {
+    struct Node* var = new_node(c, N_VAR, v->type, t);
+    var->var = v; v->used = 1;
+    struct Node* n = new_node(c, N_ADDR, pointer_to(c, v->type), t);
+    n->l = var;
     return n;
 }
 static int is_lvalue(struct Node* n) { return n->op == N_VAR || n->op == N_DEREF || n->op == N_MEMBER || n->op == N_FRAME; }
@@ -636,7 +684,7 @@ static struct Node* primary(struct Cc* c) {
     if (t->kind != TK_IDENT) fail_tok(c, "expected an expression");
     next(c);
     struct Var* v = find_var(c, t->text, t->len);
-    if (!v && (equal(t, "api") || equal(t, "sdos_api"))) {   /* sdos_api: TCC's name (<sdos.h>) */
+    if (!v && !c->object && (equal(t, "api") || equal(t, "sdos_api"))) {   /* sdos_api: TCC's name (<sdos.h>) */
         expect(c, "->");
         struct Token* f = tok(c);
         if (f->kind != TK_IDENT) fail_tok(c, "expected a KernelApi function name");
@@ -655,9 +703,8 @@ static struct Node* primary(struct Cc* c) {
         n->api = index;
         return call_args(c, n);
     }
-    if (is(c, "(")) {
+    if (is(c, "(") && (!v || v->type->kind == TY_FUNC)) {
         next(c);
-        if (v && v->type->kind != TY_FUNC) fail_at(c, t, "function pointers are not supported", t->text, t->len);
         if (!v) {   /* implicit declaration: int name() */
             struct Type* f = new_type(c, TY_FUNC, 1, 1);
             f->base = c->t_int; f->variadic = 1;
@@ -665,8 +712,7 @@ static struct Node* primary(struct Cc* c) {
             struct Var** at = &c->vars; while (*at && (*at)->scope > 0) at = &(*at)->next;
             v = alloc(c, sizeof(*v)); v->name = dup_text(c, t->text, t->len); v->type = f;
             v->next = *at; *at = v;
-            struct SdcBuf label = {0}; sdc_buf_fmt(&label, "C_%s", v->name);
-            v->label = dup_text(c, sdc_buf_cstr(&label), (int)label.len); sdc_buf_free(&label);
+            v->label = sym_label(c, v->name, 0);
         }
         v->used = 1;
         struct Node* n = new_node(c, N_CALL, v->type->base, t);
@@ -679,7 +725,7 @@ static struct Node* primary(struct Cc* c) {
     if (!v) fail_at(c, t, "undeclared name", t->text, t->len);
     if (v->is_typedef) fail_at(c, t, "a type name is not a value", t->text, t->len);
     if (v->is_enum) { struct Node* n = new_num(c, v->enum_value, c->t_int); n->tok = t; return n; }
-    if (v->type->kind == TY_FUNC) fail_at(c, t, "function pointers are not supported", t->text, t->len);
+    if (v->type->kind == TY_FUNC) return function_address(c, v, t);
     struct Node* n = new_node(c, N_VAR, v->type, t);
     n->var = v;
     return n;
@@ -715,6 +761,14 @@ static struct Node* postfix(struct Cc* c) {
             struct Node* index = expr(c);
             expect(c, "]");
             n = deref(c, add(c, n, index, t, 0), t);
+        } else if (is(c, "(") && n->type->kind == TY_PTR && n->type->base->kind == TY_FUNC) {
+            next(c);   /* call through a function pointer */
+            struct Type* f = n->type->base;
+            struct Node* call = new_node(c, N_CALLPTR, f->base, t);
+            call->l = n; call->ftype = f;
+            call_args(c, call);
+            if (!f->variadic && call->argc != f->nparams) fail_at(c, t, "wrong number of arguments in a call through a pointer", 0, 0);
+            n = call;
         } else if (accept(c, ".")) n = member(c, n, t);
         else if (accept(c, "->")) n = member(c, deref(c, n, t), t);
         else if (accept(c, "++")) n = incdec(c, n, 1, 1, t);
@@ -731,6 +785,7 @@ static struct Node* unary(struct Cc* c) {
     if (accept(c, "*")) return deref(c, cast_expr(c), t);
     if (accept(c, "&")) {
         struct Node* e = cast_expr(c);
+        if (e->op == N_ADDR && e->l->op == N_VAR && e->l->type->kind == TY_FUNC) return e;   /* &function */
         if (!is_lvalue(e)) fail_at(c, t, "& needs a variable", 0, 0);
         struct Node* n = new_node(c, N_ADDR, pointer_to(c, e->type->kind == TY_ARRAY ? e->type : e->type), t);
         n->l = e;
@@ -1011,8 +1066,12 @@ static void gen_call(struct Cc* c, struct Node* n) {
     int pad = (c->depth + stack_args) & 1;
     if (pad) { emit(c, "sub rsp, 8"); c->depth++; }
     for (int i = count - 1; i >= 0; i--) { gen_expr(c, args[i]); push(c); }
+    if (n->op == N_CALLPTR) { gen_expr(c, n->l); emit(c, "mov r11, rax"); }
     for (int i = 0; i < count && i < 6; i++) pop(c, arg_regs[3][i]);
-    if (n->op == N_APICALL) {
+    if (n->op == N_CALLPTR) {
+        if (n->ftype->variadic) emit(c, "xor eax, eax");
+        emit(c, "call r11");
+    } else if (n->op == N_APICALL) {
         emit(c, "mov rax, [rel __sdc_api]");
         emit(c, "call [rax+%d]", sdc_api_table[n->api].offset);
     } else {
@@ -1091,7 +1150,7 @@ static void gen_expr(struct Cc* c, struct Node* n) {
         return;
     }
     case N_COMMA: gen_expr(c, n->l); gen_expr(c, n->r); return;
-    case N_CALL: case N_APICALL: gen_call(c, n); return;
+    case N_CALL: case N_APICALL: case N_CALLPTR: gen_call(c, n); return;
     case N_VA: {
         /* arguments 0-5: the register save area; 6+: the caller's stack
            (argument k at rbp+16+8*(k-6) = rbp-32+8*k) */
@@ -1397,7 +1456,22 @@ static void statement(struct Cc* c) {
         expect(c, ")"); expect(c, ";");
         return;
     }
-    if (accept(c, "goto")) fail_at(c, t, "goto is not supported", 0, 0);
+    if (accept(c, "goto")) {
+        /* statement boundaries have an empty temporary stack, so a plain jmp is safe */
+        if (is(c, "*")) fail(c, "computed goto is not supported");
+        struct Token* l = tok(c);
+        if (l->kind != TK_IDENT) fail_tok(c, "expected a label name");
+        next(c); expect(c, ";");
+        emit(c, "jmp __G%d_%s", c->ret_label, dup_text(c, l->text, l->len));
+        return;
+    }
+    if (t->kind == TK_IDENT && is_next(c, ":") && !typedef_name(c, t)) {   /* label: */
+        c->pos += 2;
+        sdc_buf_fmt(c->code, "__G%d_%s:\n", c->ret_label, dup_text(c, t->text, t->len));
+        if (is(c, "}")) return;   /* label at the end of a block */
+        statement(c);
+        return;
+    }
     gen_expr(c, expr(c));
     expect(c, ";");
 }
@@ -1514,6 +1588,7 @@ static struct Type* type_suffix(struct Cc* c, struct Type* base, const char** pa
             struct Token* pname = 0;
             struct Type* pt = declarator(c, pb, &pname, 0);
             if (pt->kind == TY_ARRAY) pt = pointer_to(c, pt->base);
+            if (pt->kind == TY_FUNC) pt = pointer_to(c, pt);
             if (pt->kind == TY_STRUCT) fail(c, "structs cannot be passed by value (pass a pointer)");
             if (pt->kind == TY_VOID) fail(c, "a parameter cannot be void");
             if (f->nparams == MAX_ARGS) fail(c, "too many parameters (16 at most)");
@@ -1543,7 +1618,23 @@ static struct Type* declarator(struct Cc* c, struct Type* base, struct Token** n
         base = pointer_to(c, base);
         while (accept(c, "const") || accept(c, "volatile") || accept(c, "restrict")) {}
     }
-    if (is(c, "(") && is_next(c, "*")) fail(c, "function pointers are not supported");
+    if (is(c, "(") && (is_next(c, "*") || is_next(c, "^"))) {
+        /* grouped declarator, e.g. int (*fp)(int): the suffix after the
+           group applies first, then the group's own declarator */
+        int start = c->pos, depth = 0;
+        do {
+            if (tok(c)->kind == TK_EOF) fail(c, "unbalanced parentheses in a declarator");
+            if (is(c, "(")) depth++; else if (is(c, ")")) depth--;
+            next(c);
+        } while (depth);
+        struct Type* outer = type_suffix(c, base, 0);
+        int end = c->pos;
+        c->pos = start + 1;
+        struct Type* t = declarator(c, outer, name, param_names);
+        expect(c, ")");
+        c->pos = end;
+        return t;
+    }
     if (tok(c)->kind == TK_IDENT && !is_typename(c)) *name = next(c);
     return type_suffix(c, base, param_names);
 }
@@ -1598,11 +1689,12 @@ static void global_init(struct Cc* c, struct Type* t, sdc_u8* bytes, int offset,
 /* Globals and static locals: storage in .data (initialised) or .bss. */
 static struct Var* declare_static(struct Cc* c, struct Var* v, int has_init) {
     if (!v->label) {
-        struct SdcBuf b = {0};
-        if (c->func) sdc_buf_fmt(&b, "__V%d_%s", c->statics++, v->name);
-        else sdc_buf_fmt(&b, "C_%s", v->name);
-        v->label = dup_text(c, sdc_buf_cstr(&b), (int)b.len);
-        sdc_buf_free(&b);
+        if (c->func) {
+            struct SdcBuf b = {0};
+            sdc_buf_fmt(&b, "__V%d_%s", c->statics++, v->name);
+            v->label = dup_text(c, sdc_buf_cstr(&b), (int)b.len);
+            sdc_buf_free(&b);
+        } else v->label = sym_label(c, v->name, v->is_static);
     }
     if (!has_init) {
         /* static locals get their storage now (they leave scope before
@@ -1642,7 +1734,7 @@ static struct Var* declare_static(struct Cc* c, struct Var* v, int has_init) {
 }
 static void finish_globals(struct Cc* c) {
     for (struct Var* v = c->vars; v; v = v->next) {
-        if (v->is_typedef || v->is_enum || v->type->kind == TY_FUNC || v->defined || !v->label) continue;
+        if (v->is_typedef || v->is_enum || v->type->kind == TY_FUNC || v->defined || !v->label || v->is_extern) continue;
         v->defined = 1;
         sdc_buf_fmt(&c->bss, "alignb %d\n%s: resb %d\n", v->type->align < 1 ? 1 : v->type->align, v->label, v->type->size ? v->type->size : 1);
     }
@@ -1698,12 +1790,12 @@ static void top_level(struct Cc* c) {
         if (spec.is_typedef) { struct Var* v = add_var(c, n, t); v->is_typedef = 1; if (accept(c, ";")) return; continue; }
         struct Var* v = find_var(c, name->text, name->len);
         if (t->kind == TY_FUNC) {
-            if (sdc_streq(n, "api") || sdc_streq(n, "sdos_api")) fail_at(c, name, "this name is the built-in KernelApi pointer; pick another name", n, -1);
+            if (!c->object && (sdc_streq(n, "api") || sdc_streq(n, "sdos_api"))) fail_at(c, name, "this name is the built-in KernelApi pointer; pick another name", n, -1);
             if (v && v->type->kind != TY_FUNC) fail_at(c, name, "name already used", n, -1);
             if (!v) {
                 v = add_var(c, n, t);
-                struct SdcBuf b = {0}; sdc_buf_fmt(&b, "C_%s", n);
-                v->label = dup_text(c, sdc_buf_cstr(&b), (int)b.len); sdc_buf_free(&b);
+                v->is_static = spec.is_static;
+                v->label = sym_label(c, n, spec.is_static);
             } else if (!v->defined) v->type = t;
             if (is(c, "{")) {
                 if (!first) fail(c, "unexpected function body");
@@ -1712,7 +1804,7 @@ static void top_level(struct Cc* c) {
                 return;
             }
         } else {
-            if (sdc_streq(n, "api") || sdc_streq(n, "sdos_api")) {
+            if (!c->object && (sdc_streq(n, "api") || sdc_streq(n, "sdos_api"))) {
                 /* "extern const struct KernelApi* sdos_api;" (TCC's <sdos.h>): built in */
                 if (!spec.is_extern) fail_at(c, name, "this name is the built-in KernelApi pointer; pick another name", n, -1);
                 if (accept(c, ";")) return;
@@ -1726,8 +1818,9 @@ static void top_level(struct Cc* c) {
                 t = array_of(c, t->base, length);
             }
             if (v && v->type->kind == TY_FUNC) fail_at(c, name, "name already used by a function", n, -1);
-            if (!v) v = add_var(c, n, t);
+            if (!v) { v = add_var(c, n, t); v->is_static = spec.is_static; v->is_extern = spec.is_extern; }
             else if (v->type->kind == TY_ARRAY && v->type->length < 0) v->type = t;
+            if (!spec.is_extern || is(c, "=")) v->is_extern = 0;
             if (!is(c, "=") && (!t->complete || (t->kind == TY_ARRAY && t->length < 0)) && !spec.is_extern)
                 fail_at(c, name, "incomplete type", n, -1);
             declare_static(c, v, is(c, "="));
@@ -1752,6 +1845,80 @@ static void predefine(struct Cc* c, const char* name, const char* body) {
     struct Macro* m = alloc(c, sizeof(*m));
     m->name = name; m->len = (int)sdc_strlen(name); m->body = body; m->body_len = (int)sdc_strlen(body);
     m->next = c->macros; c->macros = m;
+}
+/* GNU spellings and attributes: keywords are mapped to their plain forms;
+   __attribute__((...)), __extension__, _Noreturn and _Static_assert(...);
+   are dropped before parsing. */
+static void gnu_tokens(struct Cc* c) {
+    static const char* const map[][2] = {
+        {"__inline__", "inline"}, {"__inline", "inline"}, {"__restrict__", "restrict"}, {"__restrict", "restrict"},
+        {"__volatile__", "volatile"}, {"__volatile", "volatile"}, {"__const__", "const"}, {"__const", "const"},
+        {"__signed__", "signed"}, {"__signed", "signed"}, {"__asm__", "asm"}, {"__asm", "asm"}, {"_Thread_local", "static"}};
+    int out = 0;
+    for (int i = 0; i < c->ntoks; i++) {
+        struct Token* t = &c->toks[i];
+        if (t->kind == TK_IDENT) {
+            if (equal(t, "__attribute__") || equal(t, "__attribute") || equal(t, "__declspec")) {
+                int depth = 0, j = i + 1;
+                for (; j < c->ntoks; j++) {
+                    if (equal(&c->toks[j], "(")) depth++;
+                    else if (equal(&c->toks[j], ")") && --depth == 0) break;
+                    else if (!depth) { j--; break; }
+                }
+                i = j; continue;
+            }
+            if (equal(t, "_Static_assert") || equal(t, "static_assert")) {
+                int depth = 0, j = i + 1;
+                for (; j < c->ntoks; j++) {
+                    if (equal(&c->toks[j], "(")) depth++;
+                    else if (equal(&c->toks[j], ")") && --depth == 0) break;
+                }
+                if (j + 1 < c->ntoks && equal(&c->toks[j + 1], ";")) j++;
+                i = j; continue;
+            }
+            if (equal(t, "__extension__") || equal(t, "_Noreturn") || equal(t, "__thread")) continue;
+            for (unsigned k = 0; k < sizeof(map) / sizeof(map[0]); k++)
+                if (equal(t, map[k][0])) { t->text = map[k][1]; t->len = (int)sdc_strlen(map[k][1]); break; }
+        }
+        c->toks[out++] = *t;
+    }
+    c->ntoks = out;
+}
+static int compile_object(struct Cc* c, const char* source, sdc_size size, const char* name,
+                          const struct SdcCcOptions* options, struct SdcBuf* assembly) {
+    init_types(c);
+    struct SdcBuf pre = {0};
+    int count = sdc_preprocess(source, size, name, &options->cpp, &pre, c->errors);
+    if (count) { c->error_count += count; sdc_buf_free(&pre); return 1; }
+    /* the preprocessed text must outlive the tokens: copy it into the arena */
+    char* text = alloc(c, pre.len + 1);
+    sdc_copy(text, pre.data ? pre.data : "", pre.len);
+    sdc_size n = pre.len;
+    sdc_buf_free(&pre);
+    static const char builtins[] = "typedef void* __builtin_va_list;\n";
+    lex(c, builtins, builtins + sizeof(builtins) - 1, "<built-in>", 1, 0, 0);
+    lex(c, text, text + n, name, 1, 0, 2);
+    struct Token* eof = new_token(c, TK_EOF, "", 0, 0, name);
+    eof->line = c->ntoks > 1 ? c->toks[c->ntoks - 2].line : 1;
+    gnu_tokens(c);
+    while (tok(c)->kind != TK_EOF) top_level(c);
+    finish_globals(c);
+    sdc_buf_fmt(assembly, "; generated by SDC_C_COMPILER " SDC_VERSION " from %s\nbits 64\ndefault rel\n", name);
+    for (struct Var* v = c->vars; v; v = v->next) {
+        if (v->is_typedef || v->is_enum || !v->label || v->scope > 0 || v->is_static) continue;
+        if (v->defined) sdc_buf_fmt(assembly, "global %s\n", v->label);
+        else sdc_buf_fmt(assembly, "extern %s\n", v->label);
+    }
+    sdc_buf_str(assembly, "section .text\n");
+    sdc_buf_put(assembly, c->text.data, c->text.len);
+    sdc_buf_str(assembly, "\nsection .rodata\n");
+    sdc_buf_put(assembly, c->rodata.data, c->rodata.len);
+    sdc_buf_str(assembly, "\nsection .data\n");
+    sdc_buf_put(assembly, c->data.data, c->data.len);
+    sdc_buf_str(assembly, "\nsection .bss\n");
+    sdc_buf_put(assembly, c->bss.data, c->bss.len);
+    if (c->text.failed || c->rodata.failed || c->data.failed || c->bss.failed || assembly->failed) fail_at(c, 0, "out of memory", 0, 0);
+    return 0;
 }
 static int compile(struct Cc* c, const char* source, sdc_size size, const char* name, struct SdcBuf* assembly) {
     init_types(c);
@@ -1792,10 +1959,18 @@ static int compile(struct Cc* c, const char* source, sdc_size size, const char* 
 }
 
 int sdc_compile_c(const char* source, sdc_size size, const char* name, struct SdcBuf* assembly, struct SdcBuf* errors) {
+    return sdc_compile_c_ex(source, size, name, 0, assembly, errors);
+}
+int sdc_compile_c_ex(const char* source, sdc_size size, const char* name, const struct SdcCcOptions* options,
+                     struct SdcBuf* assembly, struct SdcBuf* errors) {
     struct Cc* c = sdc_zalloc(sizeof(struct Cc));
     if (!c) { sdc_buf_str(errors, "error: out of memory\n"); return 1; }
     c->errors = errors;
-    if (!__builtin_setjmp(c->jump)) compile(c, source, size, name, assembly);
+    c->object = options && options->object;
+    if (!__builtin_setjmp(c->jump)) {
+        if (c->object) compile_object(c, source, size, name, options, assembly);
+        else compile(c, source, size, name, assembly);
+    }
     int errors_found = c->error_count;
     sdc_buf_free(&c->text); sdc_buf_free(&c->data); sdc_buf_free(&c->bss); sdc_buf_free(&c->rodata);
     if (c->toks) sdc_free(c->toks);

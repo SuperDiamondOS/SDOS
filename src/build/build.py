@@ -13,6 +13,7 @@ import sys
 sys.dont_write_bytecode = True
 from licenses import enabled as licenses_enabled, in_licenses, managed_license, sync as sync_licenses
 from source_tree import apply_deletions, read_deletions, expansion_names
+from build_paths import build_root, dist_root, toolchain
 
 ROOT = Path(__file__).resolve().parents[2]
 OPT = shlex.split('-Os -fno-builtin -ffunction-sections -fdata-sections')
@@ -169,9 +170,13 @@ class Builder:
             suffix /= self.board
         elif board:
             raise ValueError('--board is only supported with --arch arm32')
-        self.out = Path('build/obj') / suffix
-        self.cache = Path('build/dist') / suffix
-        self.dist = Path('dist') / suffix
+        self.toolchain = toolchain()
+        self.root = build_root()
+        self.out = self.root / 'obj' / suffix
+        self.cache = self.root / 'dist' / suffix
+        self.dist = dist_root() / suffix
+        self.sdc_report = []
+        self.sdc_strict = os.environ.get('SDC_STRICT') == '1'
         self.env = dict(os.environ, ARCH=arch, BOARD=self.board or '', SCRIPT_DIR=str(ROOT),
                         VENDOR_DIR=str(ROOT / 'vendor'), VENDOR_BUILD_DIR=str(ROOT / 'build/vendor'))
         self.digests = {}
@@ -214,6 +219,10 @@ class Builder:
             self.migrate_virt()
             if self.target['toolchain'] == 'llvm':
                 self.llvm_tools()
+            if self.toolchain == 'sdc':
+                if self.target['family'] != 'x86':
+                    raise ValueError('TOOLCHAIN=sdc supports the x86 targets (i686, x86_64)')
+                self.sdc_tools()
             self.run(['python3', 'src/runtime/generate_api_gates.py', str(self.out / 'generated/api_gates.h')])
             self.headers.append(self.out / 'generated/api_gates.h')
         # The shared -I list only changes where headers *can* be found. Cache
@@ -324,7 +333,59 @@ class Builder:
             inputs = [source, *sorted(source.parent.glob('*.inc'))]
         search = (asm_flags or []) if source.suffix == '.asm' else [*flags, *self.includes]
         inputs += [p for p in self.included_files(source, search) if p not in inputs]
-        return self.cached_command(output, [*inputs, *dependencies], command, f'Compiling [{self.arch}] {source}')
+        command, tools = self.with_sdc(command, output, source)
+        return self.cached_command(output, [*inputs, *dependencies, *tools], command, f'Compiling [{self.arch}] {source}')
+
+    def sdc_tools(self):
+        """TOOLCHAIN=sdc: (re)build the Linux sdcasm/sdcc when their sources changed."""
+        folder = ROOT / 'dist/x86_64/sdcutils/linux'
+        tools = {'asm': folder / 'sdcasm', 'cc': folder / 'sdcc'}
+        sources = [p for p in (ROOT / 'vendor/sdcutils').rglob('*') if p.is_file() and p.suffix in ('.c', '.h', '.py')]
+        newest = max(p.stat().st_mtime for p in sources)
+        if any(not t.is_file() or t.stat().st_mtime < newest for t in tools.values()):
+            print('Building SDC tools (sdcutils_build.sh)...', flush=True)
+            subprocess.run(['sh', str(ROOT / 'sdcutils_build.sh')], check=True, cwd=ROOT,
+                           env=dict(os.environ, ARCH='x86_64'), stdout=subprocess.DEVNULL)
+        self.sdc = tools
+
+    def with_sdc(self, command, output, source):
+        """With TOOLCHAIN=sdc, NASM and C compiles go through sdcasm/sdcc first;
+        returns the command and the tool binaries that key its cache entry."""
+        if self.toolchain != 'sdc':
+            return command, []
+        source = Path(source)
+        if command[0] == 'nasm':
+            tool = self.sdc['asm']; sdc = [str(tool), '-q', *command[1:]]
+        elif command[0] == self.cc and source.suffix == '.c' and self.target['family'] == 'x86':
+            tool = self.sdc['cc']; sdc = [str(tool), *command[1:]]
+        else:
+            return command, []
+        status = str(output) + '.sdc'
+        Path(status).parent.mkdir(parents=True, exist_ok=True)
+        self.sdc_report.append((Path(status), source))
+        wrapped = ['python3', str(ROOT / 'src/build/sdc_compile.py'), status,
+                   '1' if self.sdc_strict else '0', '--', *sdc, '--', *command]
+        return wrapped, [tool]
+
+    def write_sdc_report(self):
+        if self.toolchain != 'sdc':
+            return
+        rows, counts = [], {}
+        for status, source in self.sdc_report:
+            text = status.read_text().strip() if status.is_file() else 'unknown'
+            kind, _, why = text.partition('\t')
+            language = 'asm' if source.suffix == '.asm' else 'c'
+            counts[(language, kind)] = counts.get((language, kind), 0) + 1
+            rows.append(f'{kind:9} {source}' + (f'\n          {why}' if why else ''))
+        summary = []
+        for language in ('asm', 'c'):
+            done = counts.get((language, 'sdc'), 0)
+            total = sum(v for (l, _), v in counts.items() if l == language)
+            if total:
+                summary.append(f'{language}: {done}/{total} by SDC ({100 * done // total}%), {total - done} fell back to {"NASM" if language == "asm" else "gcc"}')
+        report = self.out / 'sdc-report.txt'
+        report.write_text('SDC build report\n' + '\n'.join(summary) + '\n\n' + '\n'.join(rows) + '\n')
+        print('SDC: ' + '; '.join(summary) + f'\nSDC report: {report}', flush=True)
 
     def included_files(self, source, flags):
         # All reachable includes (headers, .c/.inc fragments, incbin data) are
@@ -552,7 +613,8 @@ class Builder:
         if sectors > 127:
             raise RuntimeError(f'BOOT2 too large: {sectors} sectors')
         mbr = self.cache / 'bootldr/mbr/mbr_boot_rec.bin'; source = Path('src/bootldr/mbr/mbr_boot_rec.asm')
-        self.cached_command(mbr, [source], ['nasm', '-f', 'bin', f'-DKERNEL_SECTORS={sectors}', str(source), '-o', str(mbr)], 'Building MBR')
+        command, tools = self.with_sdc(['nasm', '-f', 'bin', f'-DKERNEL_SECTORS={sectors}', str(source), '-o', str(mbr)], mbr, source)
+        self.cached_command(mbr, [source, *tools], command, 'Building MBR')
         if mbr.stat().st_size != 512:
             raise RuntimeError('Invalid MBR size')
         self.boot_outputs.update({'mbr/boot2.bin': binary, 'mbr/mbr_boot_rec.bin': mbr})
@@ -640,7 +702,8 @@ class Builder:
         if flat:
             self.license_inputs.update(sources)
             if len(sources) != 1: raise ValueError('Flat library must have one assembly source')
-            self.cached_command(output, sources, ['nasm', '-f', 'bin', *asm_flags, str(sources[0]), '-o', str(output)], 'Assembling ' + relative)
+            command, tools = self.with_sdc(['nasm', '-f', 'bin', *asm_flags, str(sources[0]), '-o', str(output)], work / 'flat.bin', sources[0])
+            self.cached_command(output, [*sources, *tools], command, 'Assembling ' + relative)
         else:
             extra_inputs = [Path('src') / p for p in words(cfg.get('SDOS_EXTRA_INPUTS'))]
             if symbols and self.arch != 'arm32': asm_flags = [*asm_flags, '-g', '-F', 'dwarf']
@@ -700,7 +763,7 @@ class Builder:
         from unit_generators import generate_units
         generated, artifacts = generate_units([(unit, cfg)],
             Path(self.env.get('SDOS_PROJECT_ROOT', ROOT)) / '.factory-cache'
-            / self.cache.relative_to('build/dist'), self.env)
+            / self.cache.relative_to(self.root / 'dist'), self.env)
         for incoming, registered in ((generated, self.installed), (artifacts, self.artifact_outputs)):
             if {p.casefold() for p in incoming} & {p.casefold() for p in registered}:
                 raise ValueError('Generated files conflict with registered unit outputs')
@@ -796,12 +859,14 @@ class Builder:
             for name, source in self.installed.items(): self.copy(source, self.dist / 'filesystem' / name)
             for name, source in self.boot_outputs.items(): self.copy(source, self.dist / 'bootldr' / name)
             self.finish_filesystem()
+            self.write_sdc_report()
             print(f'Kernel complete: {self.arch}, {self.built} rebuilt steps, {self.cached} cached steps.', flush=True)
             return
         self.bootloaders()
         for unit, cfg in self.units: self.unit(unit, cfg)
         self.generated_files()
         self.install()
+        self.write_sdc_report()
         print(f'Build complete: {self.arch}, {self.built} rebuilt steps, {self.cached} cached steps.\nFilesystem: {self.dist}/filesystem\nBootloaders: {self.dist}/bootldr', flush=True)
 
 def main():

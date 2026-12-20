@@ -1,0 +1,34 @@
+"""Where a build keeps its cache and staged output, and which compilers it uses.
+
+TOOLCHAIN (or SDOS_TOOLCHAIN) selects the compilers:
+  gnu  gcc + NASM (default)
+  sdc  SDOS's own SDC_C_COMPILER (sdcc) and SDC_ASM_COMPILER (sdcasm),
+       built for Linux by ./sdcutils_build.sh. A file they cannot handle yet
+       falls back to gcc/NASM (SDC_STRICT=1 makes that an error instead), and
+       <cache>/obj/<arch>/sdc-report.txt lists what each file used.
+BUILD_CACHE is the cache folder: default "build", or "build_sdc" for sdc.
+Staged output (filesystem, bootloaders, os.img) goes to dist/<arch> for the
+default cache and to <BUILD_CACHE>/out/<arch> otherwise, so an SDC build
+never overwrites the normal one. Third-party vendor libraries stay shared
+in build/vendor.
+"""
+import os
+from pathlib import Path
+
+TOOLCHAINS = ('gnu', 'sdc')
+
+
+def toolchain():
+    value = (os.environ.get('TOOLCHAIN') or os.environ.get('SDOS_TOOLCHAIN') or 'gnu').strip().lower()
+    if value not in TOOLCHAINS:
+        raise ValueError(f'Unknown TOOLCHAIN "{value}" (supported: {", ".join(TOOLCHAINS)})')
+    return value
+
+
+def build_root():
+    return Path(os.environ.get('BUILD_CACHE') or ('build_sdc' if toolchain() == 'sdc' else 'build'))
+
+
+def dist_root():
+    root = build_root()
+    return Path('dist') if root == Path('build') else root / 'out'

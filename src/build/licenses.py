@@ -228,20 +228,22 @@ def main():
         board = None
         if args.board:
             raise ValueError('--board requires arm32')
-    out = root / 'build/obj' / suffix
+    from build_paths import build_root, dist_root
+    out = root / build_root() / 'obj' / suffix
+    filesystem = root / dist_root() / suffix / 'filesystem'
     state = out / 'license-inputs.json'
     use_licenses = enabled()
     if not state.is_file():
         if use_licenses:
             raise ValueError('No installed license dependency manifest; run a full build once first')
-        sync(root, root / 'dist' / suffix / 'filesystem', out, {}, args.arch, board,
+        sync(root, filesystem, out, {}, args.arch, board,
              False, save_inputs=False)
         print('License filesystem disabled; no dependency manifest was fabricated')
         return
     data = json.loads(state.read_text(encoding='utf-8'))
     if data['arch'] != args.arch or data['board'] != board:
         raise ValueError('License dependency manifest target mismatch')
-    tree = sync(root, root / 'dist' / suffix / 'filesystem', out, data['groups'],
+    tree = sync(root, filesystem, out, data['groups'],
                 args.arch, board, use_licenses)
     print(f'License filesystem: {len(tree)} notices ({suffix})')
 

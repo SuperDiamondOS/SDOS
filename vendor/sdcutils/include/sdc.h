@@ -65,9 +65,28 @@ int sdc_assemble_ex(const char* source, sdc_size size, const char* name, const s
 /* NASM-style Intel syntax to an SDOS app object (sdos format, 64-bit). */
 int sdc_assemble(const char* source, sdc_size size, const char* name, struct SdcBuf* out, struct SdcBuf* errors);
 
+/* ---- C preprocessor (src/sdc_cpp.c) ------------------------------------ */
+struct SdcCppOptions {
+    const char* const* defines;    /* "NAME", "NAME=VALUE", or "!NAME" to undefine */
+    int ndefines;
+    const char* const* includes;   /* -I folders, searched in order */
+    int nincludes;
+    const char* const* forced;     /* -include files */
+    int nforced;
+};
+/* Preprocesses C into *out, with "# LINE "FILE"" markers. Returns the error count. */
+int sdc_preprocess(const char* source, sdc_size size, const char* name, const struct SdcCppOptions* options,
+                   struct SdcBuf* out, struct SdcBuf* errors);
+
 /* ---- C compiler (src/sdc_cc.c) ----------------------------------------- */
+struct SdcCcOptions {
+    struct SdcCppOptions cpp;
+    int object;                    /* 1: a plain ELF object (-c): no runtime, no main, extern/global symbols */
+};
 /* Compiles C into assembly text for sdc_assemble. Returns the error count. */
 int sdc_compile_c(const char* source, sdc_size size, const char* name, struct SdcBuf* assembly, struct SdcBuf* errors);
+int sdc_compile_c_ex(const char* source, sdc_size size, const char* name, const struct SdcCcOptions* options,
+                     struct SdcBuf* assembly, struct SdcBuf* errors);
 
 /* ---- command-line tools (src/sdc_tools.c) ------------------------------ */
 int sdc_asm_main(int argc, char** argv);

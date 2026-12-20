@@ -27,7 +27,7 @@ mkdir -p "$WORK" "$OUT"
 
 python3 "$SRC/tools/gen_api_table.py" "$KERNEL_LIB/user_api.h" "$WORK" "$WORK/sdc_api_table.h"
 CFLAGS="$MACHINE -O2 -g -Wall -Wextra -Wno-unused-parameter -I$SRC/include -I$WORK"
-CORE="$SRC/src/sdc_util.c $SRC/src/sdc_asm.c $SRC/src/sdc_cc.c $SRC/src/sdc_tools.c $SRC/hosts/linux/host_linux.c"
+CORE="$SRC/src/sdc_util.c $SRC/src/sdc_asm.c $SRC/src/sdc_cpp.c $SRC/src/sdc_cc.c $SRC/src/sdc_tools.c $SRC/hosts/linux/host_linux.c"
 echo "[sdcutils] $ARCH: sdcasm"
 $CC $CFLAGS $CORE "$SRC/hosts/linux/main_asm.c" -o "$OUT/sdcasm"
 echo "[sdcutils] $ARCH: sdcc"

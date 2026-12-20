@@ -19,7 +19,7 @@ FLAGS = ['-m64', '-mno-red-zone', '-mno-sse', '-mno-sse2', '-mno-mmx', '-Os', '-
          '-fno-stack-protector', '-fno-builtin', '-fno-tree-loop-distribute-patterns', '-fno-strict-aliasing',
          '-ffunction-sections', '-fdata-sections', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0',
          '-DSDOS_X86_64', '-D__SDOS__', '-I' + str(ROOT / 'include'), '-I' + str(KERNEL_LIB)]
-SOURCES = ['src/sdc_util.c', 'src/sdc_asm.c', 'src/sdc_cc.c', 'src/sdc_tools.c', 'hosts/sdos/host_sdos.c']
+SOURCES = ['src/sdc_util.c', 'src/sdc_asm.c', 'src/sdc_cpp.c', 'src/sdc_cc.c', 'src/sdc_tools.c', 'hosts/sdos/host_sdos.c']
 
 
 def prepare(b):

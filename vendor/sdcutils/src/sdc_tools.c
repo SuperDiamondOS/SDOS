@@ -29,24 +29,6 @@ static int write_output(const char* tool, const char* path, struct SdcBuf* data)
     sdc_out(tool); sdc_out(": wrote "); sdc_out(path); sdc_out("\n");
     return 0;
 }
-struct Args { const char* input; const char* output; int assembly_only, help, version, bad; };
-static struct Args parse(int argc, char** argv, int allow_s) {
-    struct Args a = {0, 0, 0, 0, 0, 0};
-    for (int i = 1; i < argc; i++) {
-        const char* s = argv[i];
-        if (sdc_streq(s, "-o") && i + 1 < argc) a.output = argv[++i];
-        else if (s[0] == '-' && s[1] == 'o' && s[2]) a.output = s + 2;
-        else if (allow_s && sdc_streq(s, "-S")) a.assembly_only = 1;
-        else if (sdc_streq(s, "-h") || sdc_streq(s, "--help") || sdc_streq(s, "-?")) a.help = 1;
-        else if (sdc_streq(s, "-v") || sdc_streq(s, "--version")) a.version = 1;
-        else if (s[0] == '-' && s[1]) {
-            sdc_err("unknown option "); sdc_err(s); sdc_err("\n"); a.bad = 1;
-        } else if (!a.input) a.input = s;
-        else { sdc_err("only one input file is supported: "); sdc_err(s); sdc_err("\n"); a.bad = 1; }
-    }
-    return a;
-}
-
 static const char* option_value(int argc, char** argv, int* i, const char* s, int skip) {
     if (s[skip]) return s + skip;
     if (*i + 1 < argc) return argv[++*i];
@@ -129,35 +111,92 @@ int sdc_asm_main(int argc, char** argv) {
     return rc;
 }
 
+/* gcc options that take a separate value and do not matter to SDCC */
+static int skips_value(const char* s) {
+    static const char* const list[] = {"-MF", "-MT", "-MQ", "-isystem", "-idirafter", "-iprefix", "-imacros", "-x", "-Xlinker", "-T", 0};
+    for (int i = 0; list[i]; i++) if (sdc_streq(s, list[i])) return 1;
+    return 0;
+}
+
 int sdc_cc_main(int argc, char** argv) {
-    struct Args a = parse(argc, argv, 1);
-    if (a.version) { sdc_out("SDC_C_COMPILER " SDC_VERSION " (C subset, x86_64, SDOS app output)\n"); return 0; }
-    if (a.help || !a.input || a.bad) {
-        sdc_out("SDC_C_COMPILER " SDC_VERSION ": a small C compiler for SDOS apps\n"
-                "  SDCC HELLO.C               compile HELLO.BIN in the current folder\n"
+    static const char* defines[256]; static const char* includes[128]; static const char* forced[16];
+    static char undefs[64][64];
+    struct SdcCcOptions o; sdc_fill(&o, 0, sizeof(o));
+    o.cpp.defines = defines; o.cpp.includes = includes; o.cpp.forced = forced;
+    const char* input = 0; const char* output_arg = 0;
+    int help = 0, version = 0, bad = 0, assembly_only = 0, preprocess_only = 0, nundefs = 0, m32 = 0;
+    for (int i = 1; i < argc; i++) {
+        const char* s = argv[i];
+        if (sdc_streq(s, "-o") || (s[0] == '-' && s[1] == 'o' && s[2])) output_arg = option_value(argc, argv, &i, s, 2);
+        else if (sdc_streq(s, "-S")) assembly_only = 1;
+        else if (sdc_streq(s, "-E")) preprocess_only = 1;
+        else if (sdc_streq(s, "-c")) o.object = 1;
+        else if (sdc_streq(s, "-h") || sdc_streq(s, "--help") || sdc_streq(s, "-?")) help = 1;
+        else if (sdc_streq(s, "-v") || sdc_streq(s, "--version")) version = 1;
+        else if (s[0] == '-' && s[1] == 'D') { const char* d = option_value(argc, argv, &i, s, 2); if (d && o.cpp.ndefines < 256) defines[o.cpp.ndefines++] = d; }
+        else if (s[0] == '-' && s[1] == 'U') {
+            const char* d = option_value(argc, argv, &i, s, 2);
+            if (d && nundefs < 64 && o.cpp.ndefines < 256) {
+                sdc_size n = sdc_strlen(d); if (n > 62) n = 62;
+                undefs[nundefs][0] = '!'; sdc_copy(undefs[nundefs] + 1, d, n); undefs[nundefs][n + 1] = 0;
+                defines[o.cpp.ndefines++] = undefs[nundefs++];
+            }
+        }
+        else if (s[0] == '-' && s[1] == 'I') { const char* d = option_value(argc, argv, &i, s, 2); if (d && o.cpp.nincludes < 128) includes[o.cpp.nincludes++] = d; }
+        else if (sdc_streq(s, "-iquote")) { if (i + 1 < argc && o.cpp.nincludes < 128) includes[o.cpp.nincludes++] = argv[++i]; }
+        else if (sdc_streq(s, "-include")) { if (i + 1 < argc && o.cpp.nforced < 16) forced[o.cpp.nforced++] = argv[++i]; }
+        else if (sdc_streq(s, "-m32")) m32 = 1;
+        else if (skips_value(s)) i++;
+        /* code generation, warning, language and dependency options: accepted, ignored */
+        else if (s[0] == '-' && (s[1] == 'f' || s[1] == 'W' || s[1] == 'O' || s[1] == 'g' || s[1] == 'm' || s[1] == 'M' ||
+                                 sdc_strneq(s, "-std=", 5) || sdc_strneq(s, "-no", 3) || sdc_streq(s, "-pipe") || sdc_streq(s, "-w") || sdc_streq(s, "-pedantic") ||
+                                 sdc_streq(s, "-static") || sdc_streq(s, "-ansi"))) {}
+        else if (s[0] == '-' && s[1]) { sdc_err("SDCC: unknown option "); sdc_err(s); sdc_err("\n"); bad = 1; }
+        else if (!input) input = s;
+        else { sdc_err("SDCC: only one input file is supported: "); sdc_err(s); sdc_err("\n"); bad = 1; }
+    }
+    if (version) { sdc_out("SDC_C_COMPILER " SDC_VERSION " (C subset, x86_64; SDOS apps or ELF64 objects with -c)\n"); return 0; }
+    if (help || !input || bad) {
+        sdc_out("SDC_C_COMPILER " SDC_VERSION ": a small C compiler for SDOS\n"
+                "  SDCC HELLO.C               compile an SDOS app (HELLO.BIN) in the current folder\n"
                 "  SDCC A.C -o OUT.BIN        choose the output\n"
                 "  SDCC -S A.C                write the assembly (A.ASM) instead\n"
-                "C subset: no floating point or function pointers; printf, malloc, string\n"
-                "functions are built in, and api->name(...) calls any KernelApi function.\n");
-        return a.bad ? 1 : 0;
+                "  SDCC -c A.C -o A.O         an ELF64 object (no runtime), like gcc -c\n"
+                "  SDCC -E A.C                preprocess only\n"
+                "  -I DIR  -D NAME[=VALUE]  -U NAME  -include FILE   as in gcc; other gcc options are ignored\n"
+                "C subset: no floating point or function pointers. Apps get printf, malloc and\n"
+                "string functions built in, and api->name(...) calls any KernelApi function.\n");
+        return bad ? 1 : 0;
     }
+    if (m32) { sdc_err("SDCC: 32-bit (-m32) code is not supported yet\n"); return 1; }
     char* source = 0; sdc_size size = 0;
-    if (sdc_read_file(a.input, &source, &size)) { sdc_err("SDCC: cannot read "); sdc_err(a.input); sdc_err("\n"); return 1; }
-    char output[256];
-    if (a.output) { sdc_size n = sdc_strlen(a.output); if (n >= sizeof(output)) n = sizeof(output) - 1; sdc_copy(output, a.output, n); output[n] = 0; }
-    else {
-        const char* ext = sdc_host_bin_ext();
-        out_name(a.input, a.assembly_only ? (ext[1] == 'B' ? ".ASM" : ".asm") : ext, output, sizeof(output));
-    }
+    if (sdc_read_file(input, &source, &size)) { sdc_err("SDCC: cannot read "); sdc_err(input); sdc_err("\n"); return 1; }
+    char output[512];
+    const char* ext = sdc_host_bin_ext();
+    if (output_arg) { sdc_size n = sdc_strlen(output_arg); if (n >= sizeof(output)) n = sizeof(output) - 1; sdc_copy(output, output_arg, n); output[n] = 0; }
+    else out_name(input, preprocess_only ? ".i" : assembly_only ? (ext[1] == 'B' ? ".ASM" : ".asm") : o.object ? ".o" : ext, output, sizeof(output));
     struct SdcBuf assembly = {0}, errors = {0}, object = {0};
-    int count = sdc_compile_c(source, size, a.input, &assembly, &errors);
-    sdc_free(source);
     int rc = 1;
-    if (!count && a.assembly_only) rc = write_output("SDCC", output, &assembly);
+    if (preprocess_only) {
+        int count = sdc_preprocess(source, size, input, &o.cpp, &assembly, &errors);
+        if (!count) { if (output_arg) rc = write_output("SDCC", output, &assembly); else { sdc_out(sdc_buf_cstr(&assembly)); rc = 0; } }
+        sdc_free(source);
+        report("SDCC", &errors);
+        sdc_buf_free(&assembly); sdc_buf_free(&errors);
+        return rc;
+    }
+    int count = sdc_compile_c_ex(source, size, input, &o, &assembly, &errors);
+    sdc_free(source);
+    if (!count && assembly_only) rc = write_output("SDCC", output, &assembly);
     else if (!count) {
-        count = sdc_assemble(assembly.data, assembly.len, "<generated assembly>", &object, &errors);
+        struct SdcAsmOptions ao; sdc_fill(&ao, 0, sizeof(ao));
+        ao.format = o.object ? SDC_FMT_ELF64 : SDC_FMT_SDOS;
+        count = sdc_assemble_ex(assembly.data, assembly.len, "<generated assembly>", &ao, &object, &errors);
         if (count) sdc_buf_str(&errors, "SDCC: internal error: the generated assembly did not assemble (try -S)\n");
-        else rc = write_output("SDCC", output, &object);
+        else if (o.object) {
+            rc = object.failed || sdc_write_file(output, object.data, object.len);
+            if (rc) { sdc_err("SDCC: cannot write "); sdc_err(output); sdc_err("\n"); }
+        } else rc = write_output("SDCC", output, &object);
     }
     report("SDCC", &errors);
     sdc_buf_free(&assembly); sdc_buf_free(&errors); sdc_buf_free(&object);
