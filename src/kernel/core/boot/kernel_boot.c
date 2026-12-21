@@ -8,6 +8,8 @@
 extern int sdfs_mount_boot(void (*print)(const char*)) __attribute__((weak));
 extern const char* sdfs_mount_io_error(void) __attribute__((weak));
 extern const char* users_init_error(void) __attribute__((weak));
+extern void remote_dbg_configure(const char* host,usize length) __attribute__((weak));
+extern void remote_dbg_start(void) __attribute__((weak));
 
 static void data_io_error(void (*print)(const char*)){
     const char* reason=sdfs_mount_io_error?sdfs_mount_io_error():0;
@@ -41,6 +43,13 @@ static void boot_config(struct BootConfig* config,void (*print)(const char*)) {
         const char* eq=first;while(eq<last&&*eq!='=')eq++;
         if(eq==last)continue;
         const char* key_end=eq;trim(&first,&key_end);
+        if(key_equal(first,key_end,"remote_debug")){
+            /* remote_debug=HOST[:PORT] (see remote_dbg.c); empty disables. */
+            first=eq+1;trim(&first,&last);
+            if(last-first>=2&&*first=='"'&&last[-1]=='"'){first++;last--;}
+            if(remote_dbg_configure)remote_dbg_configure(first,(usize)(last-first));
+            continue;
+        }
         int recovery=key_equal(first,key_end,"recovery_bin");
         if(!recovery&&!key_equal(first,key_end,"startup"))continue;
         char* path=recovery?config->recovery:config->startup;
@@ -119,6 +128,7 @@ void kernel_boot(void* context,const struct KernelBootOps* ops) {
     if(!fat32_is_file(path)){ops->failure(context);return;}
     ops->print("Loading ");ops->print(path);ops->print(" from FAT32...\n");
     if(ops->start_scheduler)ops->start_scheduler(context);
+    if(remote_dbg_start)remote_dbg_start();
     for(;;) {
         int status=ops->run(path,"");
         if(status||!ops->restart_terminal){ops->failure(context);return;}

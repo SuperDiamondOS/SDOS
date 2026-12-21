@@ -5,6 +5,7 @@ SECTIONS {
  .rodata : ALIGN(4096) { *(.rodata*) }
  .data : ALIGN(4096) { *(.data*) }
  .bss (NOLOAD) : ALIGN(4096) { __bss_start = .; *(COMMON) *(.bss*) __bss_end = .; }
- ASSERT(. < 0x400000, "ELF64 module exceeds 4 MiB")
+ /* Same limit as the library loader (LIB_LIMIT, library.c). */
+ ASSERT(. < 0x40000000, "ELF64 module exceeds 1 GiB loader limit")
  /DISCARD/ : { *(.eh_frame*) *(.comment*) *(.note*) }
 }

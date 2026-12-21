@@ -1,6 +1,8 @@
 #include "monitors.h"
 #include "desktop.h"
 #include "kernel_api.h"
+/* Last presented canvas, for remote debugging screenshots (remote_dbg.c). */
+static const u8* last_frame;static int last_stride;
 #include "gpudisp.h"
 #include "task.h"
 
@@ -327,6 +329,7 @@ int monitor_control(u32 op,void* data,usize size) {
     return 0;
 }
 void monitors_end(void) {
+    last_frame=0;
     for(int i=1;i<output_count;i++)if(outputs[i].scanning) {
         provider->set_mode((u32)outputs[i].provider_index,0,0,0);
         outputs[i].scanning=0;
@@ -373,8 +376,13 @@ int monitors_begin(int* width,int* height) {
     *width=right;*height=bottom;running=1;last_poll=poll_info.completed_ms;
     refresh_requested=0;palette_dirty=0;return 0;
 }
+int monitors_last_frame(const u8** pixels,int* stride,int* width,int* height) {
+    if(!running||!last_frame)return -1;
+    *pixels=last_frame;*stride=last_stride;monitors_extent(width,height);return 0;
+}
 void monitors_present(const u8* pixels,int stride,int x,int y,int w,int h) {
     if(!running||!pixels||stride<=0||w<=0||h<=0)return;
+    last_frame=pixels;last_stride=stride;
     for(int i=0;i<output_count;i++) {
         struct Output* o=&outputs[i];struct MonitorInfo* m=&o->info;
         if(!o->scanning||!m->connected)continue;

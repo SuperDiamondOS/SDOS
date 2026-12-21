@@ -641,6 +641,7 @@ static void memory_copy(void* dst_ptr, const void* src_ptr, usize size);
 static struct Heap g_kheap, g_uheap;
 static int g_heaps_ready;
 __attribute__((weak)) int paging_kernel_only(unsigned long start, unsigned long end);
+extern char remote_dbg_take_key(void) __attribute__((weak));   /* remote_dbg.c */
 #define HEAP_SPLIT_ALIGN 0x200000UL
 #define HEAP_MIB (1024UL * 1024UL)
 static void heaps_init(void) {
@@ -2444,6 +2445,13 @@ void kernel_api_video_blit_rect(const u8* frame_buffer, int source_stride,
     video_flush_planar(sx,sy,ex-sx,ey-sy);
 }
 
+/* Remote debugging screenshots of programs using the video API (EZBOOT's
+   graphical setup, full-screen apps): the 8-bit linear framebuffer. */
+int kernel_api_video_snapshot(const u8** pixels,int* stride,int* width,int* height) {
+    if(g_video_mode!=VIDEO_MODE_GFX_320X200X256||g_video_width<=0||g_video_height<=0)return -1;
+    *pixels=(const u8*)video_framebuffer_base();*stride=g_video_width;
+    *width=g_video_width;*height=g_video_height;return *pixels?0:-1;
+}
 void kernel_api_video_blit_frame(const u8* frame_buffer, int source_stride) {
     kernel_api_video_blit_rect(frame_buffer, source_stride, 0, 0,
                                g_video_width, g_video_height);
@@ -3296,6 +3304,12 @@ char kernel_api_read_char_nonblock(void) {
     usize guard = 0;
 
     kernel_api_yield();
+    /* Keys typed by the remote debugger (remote_dbg.c). */
+    char injected=remote_dbg_take_key?remote_dbg_take_key():0;
+    if(injected){
+        if(desktop_active())desktop_input_key(injected);
+        else return injected;
+    }
     if(desktop_active()) {
         desktop_pump();
         return (char)desktop_key();

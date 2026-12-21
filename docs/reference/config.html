@@ -64,8 +64,21 @@ startup=/SDOS/EZBOOT/EZBOOT.BIN
 RECOVERY_BIN=/SDOS/TERM/CORE/TERMINAL.BIN
 usb_order=XHCI,EHCI,UHCI,OHCI
 VIRT_PERMS=1
+remote_debug=laptop.alexidians
 </pre>
 <p class="note">The shipped file also contains <code>usb_order=</code>. No code reads this key.</p>
+<h3 id="remote-debug">remote_debug (x86)</h3>
+<p><code>remote_debug=HOST[:PORT]</code> starts a kernel thread right after the scheduler, before the startup program. It connects over TCP to HOST (a DNS name or IPv4 address, port 7777 by default) and retries every 3 seconds until the network is up. If HOST does not resolve, it broadcasts <code>SDOS_RDBG?</code> on UDP to the same port and uses the address of the server that answers. An empty value or no line disables it.</p>
+<p>Once connected, it sends the whole console since boot (the last 128 KiB) and then everything printed afterwards. The server can type keys (to the text console, or to the focused window when the desktop runs), read the 80&times;25 text screen, take a screenshot (the current graphics canvas with its palette, or the 32-bit text-console framebuffer), read memory, and reboot. There is no password: use it only on a trusted network.</p>
+<p>The server is <code>tools/sdos_remote_dbg.py</code> (Python 3.6+, standard library only):</p>
+<pre>
+python tools/sdos_remote_dbg.py serve            # on the HOST machine; allow it through the firewall
+python tools/sdos_remote_dbg.py run "MOUNT DISKS" # from another terminal: type a command, print its output
+python tools/sdos_remote_dbg.py screen            # text screen
+python tools/sdos_remote_dbg.py shot shot.png     # screenshot
+python tools/sdos_remote_dbg.py log               # console output since the last call
+</pre>
+<p>The protocol is described at the top of <code>src/kernel/core/remote_dbg/remote_dbg.c</code>.</p>
 <p>See <a href="../internals/boot.html">Boot</a> for the full startup sequence.</p>
 
 <h2 id="ezboot">EZBOOT config.json</h2>

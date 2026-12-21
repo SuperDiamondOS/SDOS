@@ -2,6 +2,7 @@
 #include "boot_video.h"
 #include "textdisp.h"
 #include "../media_wait/media_wait_render.h"
+extern void remote_dbg_tap(char c) __attribute__((weak));
 
 #define VGA_WIDTH 80
 #define VGA_HEIGHT 25
@@ -152,6 +153,7 @@ u8 terminal_get_color(void) {
 }
 
 void terminal_put_char(char c) {
+    if(remote_dbg_tap)remote_dbg_tap(c);   /* weak: absent in BOOT2 builds */
     if(media_overlay_mask)return;
     if (c == '\r') {
         cursor_col = 0;

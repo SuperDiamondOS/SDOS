@@ -5,6 +5,8 @@ int monitor_control(u32 operation,void* data,usize size);
 int monitors_begin(int* width,int* height);
 void monitors_end(void);
 void monitors_present(const u8* pixels,int stride,int x,int y,int width,int height);
+/* Last canvas given to monitors_present while running; -1 if none. */
+int monitors_last_frame(const u8** pixels,int* stride,int* width,int* height);
 void monitors_palette(u8 index,u8 r,u8 g,u8 b);
 /* Copy the current indexed scanout palette as 256 RGB888 triplets. No I/O. */
 void monitors_current_palette(u8 rgb[768]);
