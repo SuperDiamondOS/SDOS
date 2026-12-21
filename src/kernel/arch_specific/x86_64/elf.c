@@ -4,7 +4,11 @@
 #include "terminal.h"
 #include <elf.h>
 #include <string.h>
-#define LIMIT (4UL*1024*1024)
+/* No app size slot: apps and libraries get heap allocations sized to the
+   file and its sections, so in practice free memory is the limit. LIMIT only
+   keeps the section arithmetic overflow-free (and 32-bit relocations can
+   only reach +-2 GiB anyway). */
+#define LIMIT (1024UL*1024*1024)
 static int fits(u64 at,u64 n,u64 size){return at<=size && n<=size-at;}
 static int exports_valid(const struct Image64* image) {
     if(image->size<40 || memcmp(image->base,"KLIB",4) || *(u16*)(image->base+4)!=2)return 0;
