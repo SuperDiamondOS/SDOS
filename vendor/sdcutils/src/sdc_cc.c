@@ -135,7 +135,8 @@ struct Var {
     const char* name; struct Type* type;
     int is_local, offset;         /* locals: address is rbp - offset */
     const char* label;            /* globals, static locals, functions */
-    int is_enum, is_typedef, defined, used, scope, is_static, is_extern;
+    int is_enum, is_typedef, defined, used, scope, is_static, is_extern, is_weak;
+    char* fn_text; sdc_size fn_len;   /* object mode: a static function's code, emitted if referenced */
     sdc_i64 enum_value;
     struct Var* next;
 };
@@ -147,7 +148,7 @@ struct Switch { struct Case* cases; int default_label; };
 enum {
     N_NUM, N_STR, N_VAR, N_FRAME, N_MEMBER, N_DEREF, N_ADDR, N_ASSIGN, N_OPASSIGN, N_CAST,
     N_NEG, N_NOT, N_BITNOT, N_LAND, N_LOR, N_COND, N_COMMA, N_CALL, N_APICALL, N_VA,
-    N_INC, N_POSTINC, N_CALLPTR,
+    N_INC, N_POSTINC, N_CALLPTR, N_BUILTIN,
     N_ADD, N_SUB, N_MUL, N_DIV, N_MOD, N_AND, N_OR, N_XOR, N_SHL, N_SHR,
     N_EQ, N_NE, N_LT, N_LE, N_GT, N_GE
 };
@@ -177,6 +178,7 @@ struct Cc {
     int labels, strings, statics;
     /* current function */
     struct Var* func; int frame, depth, ret_label, va_offset;
+    int ret_ptr;                  /* frame slot of the hidden struct-return pointer */
     int break_label, continue_label;
     struct Switch* sw;
     int object;                   /* -c: plain ELF object, C names as symbols */
@@ -515,7 +517,8 @@ static struct Var* typedef_name(struct Cc* c, struct Token* t) {
 }
 static int is_typename(struct Cc* c) {
     static const char* const words[] = {"void","char","short","int","long","signed","unsigned","struct","union","enum",
-                                        "const","volatile","static","extern","typedef","register","inline","auto","_Bool", 0};
+                                        "const","volatile","static","extern","typedef","register","inline","auto","_Bool",
+                                        "restrict","__sdc_weak","__sdc_packed","__sdc_aligned", 0};
     for (int i = 0; words[i]; i++) if (is(c, words[i])) return 1;
     return typedef_name(c, tok(c)) != 0;
 }
@@ -605,7 +608,28 @@ static struct Node* function_address(struct Cc* c, struct Var* v, struct Token* 
 static int is_lvalue(struct Node* n) { return n->op == N_VAR || n->op == N_DEREF || n->op == N_MEMBER || n->op == N_FRAME; }
 
 /* ---- declarations (forward) -------------------------------------------- */
-struct DeclSpec { int is_typedef, is_static, is_extern; };
+/* GNU attributes SDCC honours (gnu_tokens turns them into __sdc_* markers) */
+struct Attr { int weak, packed, align; };
+struct DeclSpec { int is_typedef, is_static, is_extern; struct Attr attr; };
+static sdc_i64 const_expr(struct Cc* c);
+static int attributes(struct Cc* c, struct Attr* a) {
+    int any = 0;
+    for (;;) {
+        if (accept(c, "__sdc_weak")) a->weak = 1;
+        else if (accept(c, "__sdc_packed")) a->packed = 1;
+        else if (accept(c, "__sdc_aligned")) {
+            expect(c, "(");
+            sdc_i64 n = const_expr(c);
+            expect(c, ")");
+            if (n <= 0 || (n & (n - 1)) || n > 65536) fail(c, "aligned() needs a power of two");
+            if (n > a->align) a->align = (int)n;
+        } else return any;
+        any = 1;
+    }
+}
+/* t with at least the given alignment (a copy; struct types are changed in
+   place by struct_decl instead) */
+static struct Type* aligned_type(struct Cc* c, struct Type* t, int align);
 static struct Type* declspec(struct Cc* c, struct DeclSpec* spec);
 static struct Type* declarator(struct Cc* c, struct Type* base, struct Token** name, const char** param_names);
 static struct Type* abstract_type(struct Cc* c);
@@ -641,7 +665,6 @@ static struct Node* call_args(struct Cc* c, struct Node* call) {
     while (!accept(c, ")")) {
         if (call->argc) expect(c, ",");
         struct Node* a = assign(c);
-        if (a->type->kind == TY_STRUCT) fail_at(c, a->tok, "structs cannot be passed by value (pass a pointer)", 0, 0);
         if (a->type->kind == TY_VOID) fail_at(c, a->tok, "void value used as an argument", 0, 0);
         last = last->next = a;
         if (++call->argc > MAX_ARGS) fail_at(c, a->tok, "too many arguments (16 at most)", 0, 0);
@@ -659,6 +682,33 @@ static struct Node* primary(struct Cc* c) {
         return n;
     }
     if (t->kind == TK_STR) return string_literal(c);
+    if (equal(t, "__builtin_offsetof")) {
+        /* __builtin_offsetof(type, member.member[index]...) */
+        next(c); expect(c, "(");
+        struct Type* type = abstract_type(c);
+        expect(c, ",");
+        sdc_i64 offset = 0;
+        for (int first = 1; ; first = 0) {
+            if (!first && accept(c, "[")) {
+                if (type->kind != TY_ARRAY) fail(c, "offsetof index into a non-array");
+                offset += const_expr(c) * type->base->size; type = type->base;
+                expect(c, "]");
+                continue;
+            }
+            if (!first && !accept(c, ".")) break;
+            struct Token* name = tok(c);
+            if (name->kind != TK_IDENT) fail_tok(c, "expected a member name");
+            next(c);
+            if (type->kind != TY_STRUCT) fail_at(c, name, "offsetof member of a non-struct", 0, 0);
+            struct Member* m = type->members;
+            while (m && !(sdc_strlen(m->name) == (sdc_size)name->len && sdc_strneq(m->name, name->text, (sdc_size)name->len))) m = m->next;
+            if (!m) fail_at(c, name, "no such member", name->text, name->len);
+            offset += m->offset; type = m->type;
+        }
+        expect(c, ")");
+        struct Node* n = new_num(c, offset, c->t_ulong); n->tok = t;
+        return n;
+    }
     if (equal(t, "sizeof")) {
         next(c);
         struct Type* type = 0;
@@ -684,6 +734,36 @@ static struct Node* primary(struct Cc* c) {
     if (t->kind != TK_IDENT) fail_tok(c, "expected an expression");
     next(c);
     struct Var* v = find_var(c, t->text, t->len);
+    if (!v && is(c, "(") && t->len > 9 && (sdc_strneq(t->text, "__sync_", 7) || sdc_strneq(t->text, "__builtin_", 10))) {
+        /* GCC builtins: atomics, byte swaps, trap (B_* ids in gen_builtin) */
+        static const char* const names[] = {"__sync_lock_test_and_set", "__sync_lock_release", "__sync_bool_compare_and_swap",
+            "__sync_val_compare_and_swap", "__sync_fetch_and_add", "__sync_fetch_and_sub", "__sync_synchronize",
+            "__builtin_trap", "__builtin_bswap16", "__builtin_bswap32", "__builtin_bswap64", "__builtin_expect",
+            "__builtin_unreachable", 0};
+        int id = -1;
+        for (int i = 0; names[i]; i++) if ((int)sdc_strlen(names[i]) == t->len && sdc_strneq(names[i], t->text, (sdc_size)t->len)) id = i;
+        if (id < 0) fail_at(c, t, "unsupported builtin", t->text, t->len);
+        next(c);
+        struct Node* n = new_node(c, N_BUILTIN, c->t_void, t);
+        n->api = id;
+        call_args(c, n);
+        static const int arity[] = {2, 1, 3, 3, 2, 2, 0, 0, 1, 1, 1, 2, 0};
+        if (n->argc != arity[id]) fail_at(c, t, "wrong number of arguments to builtin", t->text, t->len);
+        struct Type* target = id <= 5 ? n->args->type : 0;
+        if (target) {
+            if (!is_pointer(target) || !is_scalar(target->base) || target->base->size > 8) fail_at(c, t, "builtin needs a pointer to an integer", 0, 0);
+            target = target->base;
+        }
+        switch (id) {
+        case 0: case 3: case 4: case 5: n->type = target->size < 4 ? c->t_int : target; break;
+        case 2: n->type = c->t_int; break;
+        case 8: n->type = c->t_ushort; break;
+        case 9: n->type = c->t_uint; break;
+        case 10: n->type = c->t_ulong; break;
+        case 11: n->type = n->args->type; break;
+        }
+        return n;
+    }
     if (!v && !c->object && (equal(t, "api") || equal(t, "sdos_api"))) {   /* sdos_api: TCC's name (<sdos.h>) */
         expect(c, "->");
         struct Token* f = tok(c);
@@ -795,6 +875,7 @@ static struct Node* unary(struct Cc* c) {
     if (accept(c, "--")) return incdec(c, unary(c), -1, 0, t);
     return postfix(c);
 }
+static struct Node* compound_literal(struct Cc* c, struct Type* type, struct Token* t);
 static struct Node* cast_expr(struct Cc* c) {
     if (is(c, "(")) {
         int save = c->pos;
@@ -803,7 +884,7 @@ static struct Node* cast_expr(struct Cc* c) {
             struct Token* t = tok(c);
             struct Type* type = abstract_type(c);
             expect(c, ")");
-            if (is(c, "{")) fail(c, "compound literals are not supported");
+            if (is(c, "{")) return compound_literal(c, type, t);
             struct Node* e = cast_expr(c);
             if (type->kind != TY_VOID) {
                 need_scalar(c, e);
@@ -1022,8 +1103,9 @@ static void gen_addr(struct Cc* c, struct Node* n) {
         if (n->member->offset) emit(c, "add rax, %d", n->member->offset);
         return;
     case N_COMMA: gen_expr(c, n->l); gen_addr(c, n->r); return;
-    case N_CALL: case N_APICALL: case N_ASSIGN: case N_COND:
-        if (n->type->kind == TY_STRUCT) fail_at(c, n->tok, "struct values from calls are not supported", 0, 0);
+    case N_CALL: case N_APICALL: case N_CALLPTR: case N_ASSIGN: case N_COND:
+        /* a struct value is its address */
+        if (n->type->kind == TY_STRUCT) { gen_expr(c, n); return; }
         break;
     default: break;
     }
@@ -1055,19 +1137,49 @@ static void arith(struct Cc* c, int op, struct Type* t, int unsigned_compare) {
     }
     normalize(c, t);
 }
-/* System V: the first 6 arguments in registers, the rest on the stack
-   (argument 6 at [rsp] at the call). Arguments are evaluated right to left;
-   rsp is 16-byte aligned at the call. */
-static void gen_call(struct Cc* c, struct Node* n) {
-    struct Node* args[MAX_ARGS];
-    int count = 0;
-    for (struct Node* a = n->args; a; a = a->next) args[count++] = a;
-    int stack_args = count > 6 ? count - 6 : 0;
-    int pad = (c->depth + stack_args) & 1;
-    if (pad) { emit(c, "sub rsp, 8"); c->depth++; }
-    for (int i = count - 1; i >= 0; i--) { gen_expr(c, args[i]); push(c); }
+static int alloc_local(struct Cc* c, struct Type* t);
+/* System V classes for structs (SDCC has no floating point, so every
+   struct is INTEGER class): 1 or 2 registers up to 16 bytes, else memory. */
+static int struct_regs(struct Type* t) { return t->size <= 0 || t->size > 16 ? 0 : t->size <= 8 ? 1 : 2; }
+static void copy_bytes(struct Cc* c, const char* dest_lea, int size) {
+    /* rax = source address */
+    emit(c, "mov rsi, rax"); emit(c, "lea rdi, %s", dest_lea); emit(c, "mov ecx, %d", size); emit(c, "rep movsb");
+}
+/* Calls with struct arguments or a struct result: an argument area is
+   reserved first (stack arguments at [rsp], register values above them),
+   each argument is evaluated and stored in place, then the registers are
+   loaded. A large struct result goes to a frame temporary whose address
+   is passed in rdi; a small one comes back in rax:rdx and is stored to a
+   frame temporary. The value of the call is that temporary's address. */
+static void gen_call_struct(struct Cc* c, struct Node* n, struct Node** args, int count) {
+    struct Type* ret = n->type;
+    int hidden = ret->kind == TY_STRUCT && !struct_regs(ret);
+    int gpr = hidden ? 1 : 0, stack = 0;
+    int where[MAX_ARGS], at[MAX_ARGS];   /* where: 0 register, 1 stack */
+    for (int i = 0; i < count; i++) {
+        struct Type* t = args[i]->type;
+        int regs = t->kind == TY_STRUCT ? struct_regs(t) : 1;
+        if (regs && gpr + regs <= 6) { where[i] = 0; at[i] = gpr; gpr += regs; }
+        else { where[i] = 1; at[i] = stack; stack += t->kind == TY_STRUCT ? (t->size + 7) / 8 * 8 : 8; }
+    }
+    int total = stack + 48;
+    if ((c->depth + total / 8) & 1) total += 8;
+    emit(c, "sub rsp, %d", total); c->depth += total / 8;
+    struct SdcBuf dest = {0};
+    for (int i = 0; i < count; i++) {
+        struct Type* t = args[i]->type;
+        gen_expr(c, args[i]);
+        int offset = where[i] ? at[i] : stack + 8 * at[i];
+        if (t->kind == TY_STRUCT) {
+            dest.len = 0; sdc_buf_fmt(&dest, "[rsp+%d]", offset);
+            copy_bytes(c, sdc_buf_cstr(&dest), t->size);
+        } else emit(c, "mov [rsp+%d], rax", offset);
+    }
+    sdc_buf_free(&dest);
+    int temp = ret->kind == TY_STRUCT ? alloc_local(c, hidden ? ret : array_of(c, c->t_long, 2)) : 0;
     if (n->op == N_CALLPTR) { gen_expr(c, n->l); emit(c, "mov r11, rax"); }
-    for (int i = 0; i < count && i < 6; i++) pop(c, arg_regs[3][i]);
+    for (int k = hidden ? 1 : 0; k < gpr; k++) emit(c, "mov %s, [rsp+%d]", arg_regs[3][k], stack + 8 * k);
+    if (hidden) emit(c, "lea rdi, [rbp-%d]", temp);
     if (n->op == N_CALLPTR) {
         if (n->ftype->variadic) emit(c, "xor eax, eax");
         emit(c, "call r11");
@@ -1078,17 +1190,262 @@ static void gen_call(struct Cc* c, struct Node* n) {
         if (n->var->type->variadic) emit(c, "xor eax, eax");
         emit(c, "call %s", n->var->label);
     }
+    emit(c, "add rsp, %d", total); c->depth -= total / 8;
+    if (ret->kind == TY_STRUCT) {
+        if (!hidden) { emit(c, "mov [rbp-%d], rax", temp); emit(c, "mov [rbp-%d], rdx", temp - 8); }
+        emit(c, "lea rax, [rbp-%d]", temp);
+    } else normalize(c, ret);
+}
+static const char* operand_addr(struct Cc* c, struct Node* n);
+static int const_value(struct Node* n, sdc_i64* v);
+/* An argument that needs no evaluation in rax: a constant, a string, a
+   variable (or member of one) or its address. */
+static int simple_arg(struct Cc* c, struct Node* a) {
+    sdc_i64 v;
+    if (is_integer(a->type) && const_value(a, &v)) return 1;
+    if (a->op == N_STR) return 1;
+    if (a->op == N_ADDR) return operand_addr(c, a->l) != 0;
+    if (a->op == N_VAR || a->op == N_FRAME || a->op == N_MEMBER)
+        return a->type->kind != TY_STRUCT && operand_addr(c, a) != 0;
+    return 0;
+}
+static void load_arg(struct Cc* c, struct Node* a, int i) {
+    const char* r64 = arg_regs[3][i]; const char* r32 = arg_regs[2][i];
+    sdc_i64 v;
+    if (is_integer(a->type) && const_value(a, &v)) {
+        if (v == 0) emit(c, "xor %s, %s", r32, r32);
+        else if (v > 0 && v <= 0xffffffffLL) emit(c, "mov %s, %D", r32, v);
+        else emit(c, "mov %s, %D", r64, v);
+        return;
+    }
+    if (a->op == N_STR) { emit(c, "lea %s, [rel __S%D]", r64, a->value); return; }
+    if (a->op == N_ADDR) { emit(c, "lea %s, %s", r64, operand_addr(c, a->l)); return; }
+    const char* addr = operand_addr(c, a);
+    struct Type* t = a->type;
+    if (t->kind == TY_ARRAY || t->kind == TY_FUNC) emit(c, "lea %s, %s", r64, addr);
+    else if (t->size == 1) emit(c, t->is_unsigned ? "movzx %s, byte %s" : "movsx %s, byte %s", t->is_unsigned ? r32 : r64, addr);
+    else if (t->size == 2) emit(c, t->is_unsigned ? "movzx %s, word %s" : "movsx %s, word %s", t->is_unsigned ? r32 : r64, addr);
+    else if (t->size == 4) emit(c, t->is_unsigned ? "mov %s, dword %s" : "movsxd %s, dword %s", t->is_unsigned ? r32 : r64, addr);
+    else emit(c, "mov %s, qword %s", r64, addr);
+}
+static void call_insn(struct Cc* c, struct Node* n) {
+    if (n->op == N_CALLPTR) {
+        if (n->ftype->variadic) emit(c, "xor eax, eax");
+        emit(c, "call r11");
+    } else if (n->op == N_APICALL) {
+        emit(c, "mov rax, [rel __sdc_api]");
+        emit(c, "call [rax+%d]", sdc_api_table[n->api].offset);
+    } else {
+        if (n->var->type->variadic) emit(c, "xor eax, eax");
+        emit(c, "call %s", n->var->label);
+    }
+}
+/* System V: the first 6 arguments in registers, the rest on the stack
+   (argument 6 at [rsp] at the call). Arguments are evaluated right to left;
+   rsp is 16-byte aligned at the call. */
+static void gen_call(struct Cc* c, struct Node* n) {
+    struct Node* args[MAX_ARGS];
+    int count = 0, structs = n->type->kind == TY_STRUCT;
+    for (struct Node* a = n->args; a; a = a->next) { if (a->type->kind == TY_STRUCT) structs = 1; args[count++] = a; }
+    if (structs) { gen_call_struct(c, n, args, count); return; }
+    /* constants, variables and addresses of variables are loaded straight
+       into their argument registers after the other arguments are popped */
+    int simple[MAX_ARGS];
+    for (int i = 0; i < count; i++) simple[i] = i < 6 && simple_arg(c, args[i]);
+    int stack_args = count > 6 ? count - 6 : 0;
+    int pad = (c->depth + stack_args) & 1;
+    if (pad) { emit(c, "sub rsp, 8"); c->depth++; }
+    for (int i = count - 1; i >= 0; i--) if (!simple[i]) { gen_expr(c, args[i]); push(c); }
+    if (n->op == N_CALLPTR) { gen_expr(c, n->l); emit(c, "mov r11, rax"); }
+    for (int i = 0; i < count && i < 6; i++) if (!simple[i]) pop(c, arg_regs[3][i]);
+    for (int i = 0; i < count && i < 6; i++) if (simple[i]) load_arg(c, args[i], i);
+    call_insn(c, n);
     if (stack_args + pad) { emit(c, "add rsp, %d", 8 * (stack_args + pad)); c->depth -= stack_args + pad; }
     normalize(c, n->type);
 }
-static void gen_expr(struct Cc* c, struct Node* n) {
+/* ---- addressing and conditions (code size) ------------------------------ */
+static int const_value(struct Node* n, sdc_i64* v);
+static int fits_imm32(sdc_i64 v) { return v >= -2147483647LL - 1 && v <= 2147483647LL; }
+/* A memory operand for a variable, frame object or member of one, so a
+   load or store needs no address in rax. Returns 0 for anything else. */
+static const char* operand_addr(struct Cc* c, struct Node* n) {
+    sdc_i64 disp = 0;
+    while (n->op == N_MEMBER) { disp += n->member->offset; n = n->l; }
+    struct SdcBuf b = {0};
+    sdc_i64 at;
+    /* locals live at rbp - offset (stack parameters have a negative offset) */
+    if (n->op == N_FRAME) at = n->value + disp;
+    else if (n->op == N_VAR && n->var->is_local) at = -(sdc_i64)n->var->offset + disp;
+    else if (n->op == N_VAR && n->var->label) {
+        if (disp) sdc_buf_fmt(&b, "[rel %s%s%D]", n->var->label, disp < 0 ? "" : "+", disp); else sdc_buf_fmt(&b, "[rel %s]", n->var->label);
+        const char* r = dup_text(c, sdc_buf_cstr(&b), (int)b.len);
+        sdc_buf_free(&b);
+        return r;
+    } else return 0;
+    sdc_buf_fmt(&b, "[rbp%s%D]", at < 0 ? "" : "+", at);
+    const char* r = dup_text(c, sdc_buf_cstr(&b), (int)b.len);
+    sdc_buf_free(&b);
+    return r;
+}
+/* rax = the value of type t at the memory operand addr */
+static void load_at(struct Cc* c, struct Type* t, const char* addr) {
+    if (t->kind == TY_ARRAY || t->kind == TY_STRUCT || t->kind == TY_FUNC) { emit(c, "lea rax, %s", addr); return; }
+    if (t->size == 1) emit(c, t->is_unsigned ? "movzx eax, byte %s" : "movsx rax, byte %s", addr);
+    else if (t->size == 2) emit(c, t->is_unsigned ? "movzx eax, word %s" : "movsx rax, word %s", addr);
+    else if (t->size == 4) emit(c, t->is_unsigned ? "mov eax, dword %s" : "movsxd rax, dword %s", addr);
+    else emit(c, "mov rax, qword %s", addr);
+}
+static void store_at(struct Cc* c, struct Type* t, const char* addr) {
+    emit(c, "mov %s %s, %s", t->size == 1 ? "byte" : t->size == 2 ? "word" : t->size == 4 ? "dword" : "qword", addr,
+         t->size == 1 ? "al" : t->size == 2 ? "ax" : t->size == 4 ? "eax" : "rax");
+}
+static int compare_unsigned(struct Cc* c, struct Node* n) {
+    struct Type* t = arith_type(c, n->l->type, n->r->type);
+    return t->is_unsigned || is_pointer(n->l->type) || is_pointer(n->r->type);
+}
+/* Emits cmp for a comparison node (flags as for l - r). */
+static void gen_compare(struct Cc* c, struct Node* n) {
+    sdc_i64 v;
+    if (const_value(n->r, &v) && fits_imm32(v)) {
+        gen_expr(c, n->l);
+        if (v == 0) emit(c, "test rax, rax"); else emit(c, "cmp rax, %D", v);
+        return;
+    }
+    gen_expr(c, n->l); push(c);
+    gen_expr(c, n->r);
+    emit(c, "mov rdi, rax");
+    pop(c, "rax");
+    emit(c, "cmp rax, rdi");
+}
+/* Jumps to target when the condition's truth equals when. */
+static void gen_cond(struct Cc* c, struct Node* n, int target, int when) {
+    static const char* const jcc[2][6] = {{"je", "jne", "jl", "jle", "jg", "jge"}, {"je", "jne", "jb", "jbe", "ja", "jae"}};
+    static const int inverse[6] = {1, 0, 5, 4, 3, 2};
+    sdc_i64 v;
     switch (n->op) {
-    case N_NUM: emit(c, "mov rax, %D", n->value); return;
+    case N_NOT: gen_cond(c, n->l, target, !when); return;
+    case N_LAND: case N_LOR:
+        if ((n->op == N_LAND) == !when) { gen_cond(c, n->l, target, when); gen_cond(c, n->r, target, when); }
+        else {
+            int skip = c->labels++;
+            gen_cond(c, n->l, skip, !when);
+            gen_cond(c, n->r, target, when);
+            label(c, skip);
+        }
+        return;
+    case N_EQ: case N_NE: case N_LT: case N_LE: case N_GT: case N_GE: {
+        gen_compare(c, n);
+        int k = n->op - N_EQ;
+        if (!when) k = inverse[k];
+        emit(c, "%s __L%d", jcc[compare_unsigned(c, n)][k], target);
+        return;
+    }
+    default:
+        if (const_value(n, &v)) { if ((v != 0) == when) emit(c, "jmp __L%d", target); return; }
+        gen_expr(c, n);
+        emit(c, "test rax, rax");
+        emit(c, when ? "jne __L%d" : "je __L%d", target);
+    }
+}
+static void gen_builtin(struct Cc* c, struct Node* n);
+/* GCC builtins (ids from primary's table). Atomics address *p with the
+   size of the pointed-to integer; locked x86 instructions are full barriers. */
+static void gen_builtin(struct Cc* c, struct Node* n) {
+    static const char* const acc[4][4] = {{"al", "ax", "eax", "rax"}, {"cl", "cx", "ecx", "rcx"},
+                                          {"byte", "word", "dword", "qword"}, {"dil", "di", "edi", "rdi"}};
+    struct Node* a0 = n->args; struct Node* a1 = a0 ? a0->next : 0; struct Node* a2 = a1 ? a1->next : 0;
+    int s = 3;
+    if (n->api <= 5) { int size = a0->type->base->size; s = size == 1 ? 0 : size == 2 ? 1 : size == 4 ? 2 : 3; }
+    switch (n->api) {
+    case 0:   /* __sync_lock_test_and_set(p, v): old = *p, *p = v */
+        gen_expr(c, a0); push(c); gen_expr(c, a1); pop(c, "rdi");
+        emit(c, "xchg [rdi], %s", acc[0][s]);
+        normalize(c, a0->type->base);
+        return;
+    case 1:   /* __sync_lock_release(p): *p = 0 */
+        gen_expr(c, a0);
+        emit(c, "mov %s [rax], 0", acc[2][s]);
+        return;
+    case 2: case 3:   /* __sync_bool/val_compare_and_swap(p, old, new) */
+        gen_expr(c, a0); push(c); gen_expr(c, a1); push(c); gen_expr(c, a2);
+        emit(c, "mov rcx, rax"); pop(c, "rax"); pop(c, "rdi");
+        emit(c, "lock cmpxchg [rdi], %s", acc[1][s]);
+        if (n->api == 2) { emit(c, "sete al"); emit(c, "movzx eax, al"); }
+        else normalize(c, a0->type->base);
+        return;
+    case 4: case 5:   /* __sync_fetch_and_add/sub(p, v) */
+        gen_expr(c, a0); push(c); gen_expr(c, a1); pop(c, "rdi");
+        if (n->api == 5) emit(c, "neg rax");
+        emit(c, "lock xadd [rdi], %s", acc[0][s]);
+        normalize(c, a0->type->base);
+        return;
+    case 6: emit(c, "mfence"); return;
+    case 7: emit(c, "ud2"); return;
+    case 8: gen_expr(c, a0); emit(c, "rol ax, 8"); emit(c, "movzx eax, ax"); return;
+    case 9: gen_expr(c, a0); emit(c, "bswap eax"); return;
+    case 10: gen_expr(c, a0); emit(c, "bswap rax"); return;
+    case 11: gen_expr(c, a0); return;   /* __builtin_expect(x, hint) = x */
+    case 12: return;                    /* __builtin_unreachable() */
+    }
+    (void)acc;
+}
+static void gen_expr(struct Cc* c, struct Node* n) {
+    sdc_i64 folded;
+    if (n->op != N_NUM && n->type && is_integer(n->type) && const_value(n, &folded)) {
+        struct Node k = *n; k.op = N_NUM; k.value = folded;
+        gen_expr(c, &k);
+        return;
+    }
+    switch (n->op) {
+    case N_NUM:
+        if (n->value == 0) emit(c, "xor eax, eax");
+        else if (n->value > 0 && n->value <= 0xffffffffLL) emit(c, "mov eax, %D", n->value);   /* zero-extends */
+        else emit(c, "mov rax, %D", n->value);
+        return;
     case N_STR: emit(c, "lea rax, [rel __S%D]", n->value); return;
-    case N_VAR: case N_FRAME: case N_MEMBER: gen_addr(c, n); load(c, n->type); return;
-    case N_DEREF: gen_expr(c, n->l); load(c, n->type); return;
+    case N_VAR: case N_FRAME: case N_MEMBER: {
+        const char* addr = operand_addr(c, n);
+        if (addr) { load_at(c, n->type, addr); return; }
+        if (n->op == N_MEMBER && n->type->kind != TY_ARRAY && n->type->kind != TY_STRUCT) {
+            gen_addr(c, n->l);
+            struct SdcBuf b = {0}; sdc_buf_fmt(&b, "[rax+%d]", n->member->offset);
+            load_at(c, n->type, sdc_buf_cstr(&b));
+            sdc_buf_free(&b);
+            return;
+        }
+        gen_addr(c, n); load(c, n->type);
+        return;
+    }
+    case N_DEREF: {
+        /* p[k] with a constant k: the offset goes into the load */
+        sdc_i64 k;
+        if (n->l->op == N_ADD && n->type->kind != TY_ARRAY && n->type->kind != TY_STRUCT && n->type->kind != TY_FUNC &&
+            const_value(n->l->r, &k) && fits_imm32(k) && is_pointer(n->l->type)) {
+            gen_expr(c, n->l->l);
+            struct SdcBuf b = {0}; sdc_buf_fmt(&b, k < 0 ? "[rax%D]" : "[rax+%D]", k);
+            load_at(c, n->type, sdc_buf_cstr(&b));
+            sdc_buf_free(&b);
+            return;
+        }
+        gen_expr(c, n->l); load(c, n->type);
+        return;
+    }
     case N_ADDR: gen_addr(c, n->l); return;
     case N_ASSIGN:
+        if (n->type->kind != TY_STRUCT) {
+            const char* addr = operand_addr(c, n->l);
+            if (addr) { gen_expr(c, n->r); store_at(c, n->type, addr); normalize(c, n->type); return; }
+            if (n->l->op == N_MEMBER) {
+                gen_addr(c, n->l->l); push(c);
+                gen_expr(c, n->r);
+                pop(c, "rdi");
+                struct SdcBuf b = {0}; sdc_buf_fmt(&b, "[rdi+%d]", n->l->member->offset);
+                store_at(c, n->type, sdc_buf_cstr(&b));
+                sdc_buf_free(&b);
+                normalize(c, n->type);
+                return;
+            }
+        }
         gen_addr(c, n->l); push(c);
         gen_expr(c, n->r);
         pop(c, "rdi");
@@ -1124,24 +1481,20 @@ static void gen_expr(struct Cc* c, struct Node* n) {
     case N_CAST: gen_expr(c, n->l); normalize(c, n->type); return;
     case N_NEG: gen_expr(c, n->l); emit(c, "neg rax"); normalize(c, n->type); return;
     case N_BITNOT: gen_expr(c, n->l); emit(c, "not rax"); normalize(c, n->type); return;
-    case N_NOT: gen_expr(c, n->l); emit(c, "cmp rax, 0"); emit(c, "sete al"); emit(c, "movzx eax, al"); return;
+    case N_NOT: gen_expr(c, n->l); emit(c, "test rax, rax"); emit(c, "sete al"); emit(c, "movzx eax, al"); return;
     case N_LAND: case N_LOR: {
-        int out = c->labels++;
-        gen_expr(c, n->l);
-        emit(c, "cmp rax, 0");
-        emit(c, n->op == N_LAND ? "je __L%d" : "jne __L%d", out);
-        gen_expr(c, n->r);
-        emit(c, "cmp rax, 0");
+        int no = c->labels++, out = c->labels++;
+        gen_cond(c, n, no, 0);
+        emit(c, "mov eax, 1");
+        emit(c, "jmp __L%d", out);
+        label(c, no);
+        emit(c, "xor eax, eax");
         label(c, out);
-        emit(c, "setne al");
-        emit(c, "movzx eax, al");
         return;
     }
     case N_COND: {
         int other = c->labels++, out = c->labels++;
-        gen_expr(c, n->l);
-        emit(c, "cmp rax, 0");
-        emit(c, "je __L%d", other);
+        gen_cond(c, n->l, other, 0);
         gen_expr(c, n->r);
         emit(c, "jmp __L%d", out);
         label(c, other);
@@ -1151,6 +1504,7 @@ static void gen_expr(struct Cc* c, struct Node* n) {
     }
     case N_COMMA: gen_expr(c, n->l); gen_expr(c, n->r); return;
     case N_CALL: case N_APICALL: case N_CALLPTR: gen_call(c, n); return;
+    case N_BUILTIN: gen_builtin(c, n); return;
     case N_VA: {
         /* arguments 0-5: the register save area; 6+: the caller's stack
            (argument k at rbp+16+8*(k-6) = rbp-32+8*k) */
@@ -1168,20 +1522,73 @@ static void gen_expr(struct Cc* c, struct Node* n) {
     }
     default: break;
     }
-    /* binary operators */
+    /* binary operators; a constant right operand becomes an immediate */
+    sdc_i64 v;
+    if (n->op != N_DIV && n->op != N_MOD && const_value(n->r, &v) && fits_imm32(v)) {
+        if (n->op >= N_EQ) {
+            static const char* const set[2][6] = {{"sete", "setne", "setl", "setle", "setg", "setge"}, {"sete", "setne", "setb", "setbe", "seta", "setae"}};
+            gen_compare(c, n);
+            emit(c, "%s al", set[compare_unsigned(c, n)][n->op - N_EQ]);
+            emit(c, "movzx eax, al");
+            return;
+        }
+        gen_expr(c, n->l);
+        struct Type* t = n->type;
+        switch (n->op) {
+        case N_ADD: if (v) emit(c, "add rax, %D", v); break;
+        case N_SUB: if (v) emit(c, "sub rax, %D", v); break;
+        case N_MUL: emit(c, "imul rax, rax, %D", v); break;
+        case N_AND: emit(c, "and rax, %D", v); break;
+        case N_OR: if (v) emit(c, "or rax, %D", v); break;
+        case N_XOR: if (v) emit(c, "xor rax, %D", v); break;
+        case N_SHL: if (v & 63) emit(c, "shl rax, %d", (int)(v & 63)); break;
+        case N_SHR: if (v & 63) emit(c, t->is_unsigned ? "shr rax, %d" : "sar rax, %d", (int)(v & 63)); break;
+        }
+        normalize(c, t);
+        return;
+    }
     gen_expr(c, n->l); push(c);
     gen_expr(c, n->r);
     emit(c, "mov rdi, rax");
     pop(c, "rax");
     int u = 0;
-    if (n->op >= N_EQ) {
-        struct Type* t = arith_type(c, n->l->type, n->r->type);
-        u = t->is_unsigned || is_pointer(n->l->type) || is_pointer(n->r->type);
-    }
+    if (n->op >= N_EQ) u = compare_unsigned(c, n);
     arith(c, n->op, n->op == N_DIV || n->op == N_MOD ? arith_type(c, n->l->type, n->r->type) : n->type, u);
 }
 
 /* ---- statements -------------------------------------------------------- */
+static void peephole(struct SdcBuf* code);
+/* An expression whose value is not used: i++, x += k and assignments to
+   variables become single memory instructions. */
+static void gen_discard(struct Cc* c, struct Node* n) {
+    static const char* const width[] = {0, "byte", "word", 0, "dword", 0, 0, 0, "qword"};
+    if (n->op == N_COMMA) { gen_discard(c, n->l); gen_discard(c, n->r); return; }
+    if ((n->op == N_INC || n->op == N_POSTINC || n->op == N_OPASSIGN) && is_scalar(n->type) && n->type->size <= 8 && width[n->type->size]) {
+        sdc_i64 v = n->value;
+        const char* insn = "add";
+        if (n->op == N_OPASSIGN) {
+            static const char* const ops[] = {"add", "sub", "and", "or", "xor"};
+            int k = n->binop == N_ADD ? 0 : n->binop == N_SUB ? 1 : n->binop == N_AND ? 2 : n->binop == N_OR ? 3 : n->binop == N_XOR ? 4 : -1;
+            sdc_i64 r;
+            if (k < 0 || !const_value(n->r, &r)) { gen_expr(c, n); return; }
+            if (k <= 1) r *= n->value > 1 ? n->value : 1;   /* pointer += k scales by the element size */
+            else if (n->l->type->kind == TY_PTR) { gen_expr(c, n); return; }
+            v = r; insn = ops[k];
+        }
+        /* the same bits modulo the operand size, as a signed immediate */
+        int size = n->type->size;
+        if (size == 1) v = (signed char)v; else if (size == 2) v = (short)v; else if (size == 4) v = (int)v;
+        if (!fits_imm32(v)) { gen_expr(c, n); return; }
+        const char* addr = operand_addr(c, n->l);
+        if (addr) { emit(c, "%s %s %s, %D", insn, width[n->type->size], addr, v); return; }
+        if (n->l->op == N_DEREF || n->l->op == N_MEMBER) {
+            gen_addr(c, n->l);
+            emit(c, "%s %s [rax], %D", insn, width[n->type->size], v);
+            return;
+        }
+    }
+    gen_expr(c, n);
+}
 static void statement(struct Cc* c);
 static int alloc_local(struct Cc* c, struct Type* t) {
     int align = t->align < 1 ? 1 : t->align;
@@ -1189,10 +1596,331 @@ static int alloc_local(struct Cc* c, struct Type* t) {
     if (c->frame > 1024 * 1024) fail(c, "local variables are too large");
     return c->frame;
 }
+
+/* ---- GNU inline assembly ------------------------------------------------ */
+/* asm [volatile|inline|goto] ("template" : outputs : inputs : clobbers : labels);
+   The template is AT&T syntax, as with gcc. Operands are evaluated into
+   frame slots, loaded into the registers their constraints ask for, the
+   substituted template is emitted between .att_syntax and .intel_syntax,
+   and register outputs are stored back. Callee-saved registers the asm
+   uses or clobbers are saved around it. */
+static const char* const gpr_names[16][5] = {
+    {"al", "ax", "eax", "rax", "ah"}, {"cl", "cx", "ecx", "rcx", "ch"}, {"dl", "dx", "edx", "rdx", "dh"},
+    {"bl", "bx", "ebx", "rbx", "bh"}, {"spl", "sp", "esp", "rsp", 0}, {"bpl", "bp", "ebp", "rbp", 0},
+    {"sil", "si", "esi", "rsi", 0}, {"dil", "di", "edi", "rdi", 0}, {"r8b", "r8w", "r8d", "r8", 0},
+    {"r9b", "r9w", "r9d", "r9", 0}, {"r10b", "r10w", "r10d", "r10", 0}, {"r11b", "r11w", "r11d", "r11", 0},
+    {"r12b", "r12w", "r12d", "r12", 0}, {"r13b", "r13w", "r13d", "r13", 0}, {"r14b", "r14w", "r14d", "r14", 0},
+    {"r15b", "r15w", "r15d", "r15", 0}};
+static int size_index(int size) { return size <= 1 ? 0 : size == 2 ? 1 : size <= 4 ? 2 : 3; }
+static int callee_saved(int r) { return r == 3 || r >= 12; }
+/* The value of a constant integer expression as the generated code would
+   compute it (each node truncated to its type). */
+static int const_value_op(struct Node* n, sdc_i64* v) {
+    sdc_i64 a, b;
+    switch (n->op) {
+    case N_NUM: *v = n->value; return 1;
+    case N_CAST: return const_value(n->l, v);
+    case N_NEG: if (!const_value(n->l, &a)) return 0; *v = (sdc_i64)(0 - (sdc_u64)a); return 1;
+    case N_BITNOT: if (!const_value(n->l, &a)) return 0; *v = ~a; return 1;
+    case N_NOT: if (!const_value(n->l, &a)) return 0; *v = !a; return 1;
+    case N_COND: if (!const_value(n->l, &a)) return 0; return const_value(a ? n->r : n->c3, v);
+    case N_EQ: case N_NE: case N_LT: case N_LE: case N_GT: case N_GE: case N_LAND: case N_LOR: {
+        if (!const_value(n->l, &a) || !const_value(n->r, &b)) return 0;
+        int u = n->l->type->is_unsigned || n->r->type->is_unsigned || is_pointer(n->l->type) || is_pointer(n->r->type);
+        sdc_u64 ua = (sdc_u64)a, ub = (sdc_u64)b;
+        switch (n->op) {
+        case N_EQ: *v = a == b; break; case N_NE: *v = a != b; break;
+        case N_LT: *v = u ? ua < ub : a < b; break; case N_LE: *v = u ? ua <= ub : a <= b; break;
+        case N_GT: *v = u ? ua > ub : a > b; break; case N_GE: *v = u ? ua >= ub : a >= b; break;
+        case N_LAND: *v = a && b; break; default: *v = a || b;
+        }
+        return 1;
+    }
+    case N_ADD: case N_SUB: case N_MUL: case N_AND: case N_OR: case N_XOR: case N_SHL: case N_SHR: case N_DIV: case N_MOD: {
+        if (!const_value(n->l, &a) || !const_value(n->r, &b)) return 0;
+        sdc_u64 ua = (sdc_u64)a, ub = (sdc_u64)b;
+        int u = n->type->is_unsigned || is_pointer(n->type);
+        switch (n->op) {
+        case N_ADD: *v = (sdc_i64)(ua + ub); break; case N_SUB: *v = (sdc_i64)(ua - ub); break;
+        case N_MUL: *v = (sdc_i64)(ua * ub); break;
+        case N_AND: *v = a & b; break; case N_OR: *v = a | b; break; case N_XOR: *v = a ^ b; break;
+        case N_SHL: *v = (sdc_i64)(ua << (b & 63)); break;
+        case N_SHR: *v = u ? (sdc_i64)(ua >> (b & 63)) : a >> (b & 63); break;
+        default:
+            if (!b || (!u && b == -1)) return 0;
+            if (u) *v = (sdc_i64)(n->op == N_DIV ? ua / ub : ua % ub);
+            else *v = n->op == N_DIV ? a / b : a % b;
+        }
+        return 1;
+    }
+    default: return 0;
+    }
+}
+static int const_value(struct Node* n, sdc_i64* v) {
+    if (!const_value_op(n, v)) return 0;
+    if (n->type && is_scalar(n->type) && n->type->kind != TY_ARRAY) *v = truncate(*v, n->type);
+    return 1;
+}
+enum { AK_REG, AK_MEM, AK_IMM };
+struct AsmOp {
+    char name[48];
+    const char* constraint;
+    struct Node* e;
+    int out, rw, kind, reg, tie, size, slot, aslot;
+    sdc_i64 imm;
+};
+static const char* asm_string(struct Cc* c, int* length) {
+    /* adjacent literals joined */
+    struct SdcBuf b = {0};
+    if (tok(c)->kind != TK_STR) fail_tok(c, "expected a string");
+    while (tok(c)->kind == TK_STR) { struct Token* s = next(c); sdc_buf_put(&b, s->str, (sdc_size)s->str_len); }
+    const char* r = dup_text(c, b.data ? b.data : "", (int)b.len);
+    if (length) *length = (int)b.len;
+    sdc_buf_free(&b);
+    return r;
+}
+static int asm_operands(struct Cc* c, struct AsmOp* ops, int n, int out) {
+    if (is(c, ":") || is(c, ")")) return n;
+    for (;;) {
+        if (n >= 30) fail(c, "too many asm operands");
+        struct AsmOp* o = &ops[n]; sdc_fill(o, 0, sizeof(*o));
+        o->tie = -1; o->reg = -1; o->out = out;
+        if (accept(c, "[")) {
+            struct Token* nm = tok(c);
+            if (nm->kind != TK_IDENT) fail_tok(c, "expected an operand name");
+            next(c);
+            int l = nm->len < 47 ? nm->len : 47; sdc_copy(o->name, nm->text, (sdc_size)l); o->name[l] = 0;
+            expect(c, "]");
+        }
+        o->constraint = asm_string(c, 0);
+        expect(c, "(");
+        o->e = expr(c);
+        expect(c, ")");
+        n++;
+        if (!accept(c, ",")) return n;
+    }
+}
+static void asm_operand_text(struct Cc* c, struct SdcBuf* b, struct AsmOp* o, char modifier) {
+    if (o->kind == AK_IMM) {
+        if (modifier != 'c' && modifier != 'P' && modifier != 'n') sdc_buf_byte(b, '$');
+        sdc_buf_num(b, modifier == 'n' ? -o->imm : o->imm);
+        return;
+    }
+    if (o->kind == AK_MEM) { sdc_buf_str(b, "(%"); sdc_buf_str(b, gpr_names[o->reg][3]); sdc_buf_byte(b, ')'); return; }
+    int index = size_index(o->size);
+    if (modifier == 'b') index = 0; else if (modifier == 'w') index = 1; else if (modifier == 'k') index = 2; else if (modifier == 'q') index = 3;
+    const char* name = modifier == 'h' ? gpr_names[o->reg][4] : gpr_names[o->reg][index];
+    if (!name) fail(c, "asm operand has no such register form");
+    if (modifier != 'c' && modifier != 'P') sdc_buf_byte(b, '%');
+    sdc_buf_str(b, name);
+}
+static void gnu_asm(struct Cc* c, struct Token* t) {
+    for (;;) {
+        if (accept(c, "volatile") || accept(c, "inline")) continue;
+        if (accept(c, "goto")) continue;
+        break;
+    }
+    expect(c, "(");
+    int tlen = 0;
+    const char* templ = asm_string(c, &tlen);
+    if (accept(c, ")")) {   /* basic asm: no operands; AT&T in objects, NASM-style in SDOS apps */
+        expect(c, ";");
+        if (c->object) sdc_buf_str(c->code, "    .att_syntax\n");
+        sdc_buf_str(c->code, "    "); sdc_buf_put(c->code, templ, (sdc_size)tlen); sdc_buf_byte(c->code, '\n');
+        if (c->object) sdc_buf_str(c->code, "    .intel_syntax noprefix\n");
+        return;
+    }
+    struct AsmOp ops[32];
+    int nops = 0, nout = 0;
+    int clobbered[16] = {0};
+    const char* labels[16]; int nlabels = 0;
+    expect(c, ":");
+    nops = nout = asm_operands(c, ops, 0, 1);
+    if (accept(c, ":")) {
+        nops = asm_operands(c, ops, nops, 0);
+        if (accept(c, ":")) {
+            while (tok(c)->kind == TK_STR) {
+                const char* cl = asm_string(c, 0);
+                if (*cl == '%') cl++;
+                for (int r = 0; r < 16; r++) for (int s = 0; s < 4; s++) if (sdc_streq(cl, gpr_names[r][s])) clobbered[r] = 1;
+                if (!accept(c, ",")) break;
+            }
+            if (accept(c, ":")) {
+                while (tok(c)->kind == TK_IDENT && nlabels < 16) {
+                    struct Token* l = next(c);
+                    labels[nlabels++] = dup_text(c, l->text, l->len);
+                    if (!accept(c, ",")) break;
+                }
+            }
+        }
+    }
+    expect(c, ")"); expect(c, ";");
+    /* classify operands */
+    int used[16] = {0};
+    used[4] = used[5] = 1;   /* rsp, rbp */
+    for (int r = 0; r < 16; r++) if (clobbered[r]) used[r] = 1;
+    int want[32];
+    for (int i = 0; i < nops; i++) {
+        struct AsmOp* o = &ops[i];
+        int allow_reg = 0, allow_mem = 0, allow_imm = 0; want[i] = -1;
+        for (const char* p = o->constraint; *p; p++) {
+            switch (*p) {
+            case '=': break;
+            case '+': o->rw = 1; break;
+            case '&': case '%': case '?': case '!': case '*': case ',': case ' ': break;
+            case 'a': want[i] = 0; break; case 'b': want[i] = 3; break; case 'c': want[i] = 1; break;
+            case 'd': want[i] = 2; break; case 'S': want[i] = 6; break; case 'D': want[i] = 7; break;
+            case 'r': case 'q': case 'R': case 'Q': case 'l': allow_reg = 1; break;
+            case 'g': allow_reg = allow_mem = allow_imm = 1; break;
+            case 'X': allow_reg = allow_mem = allow_imm = 1; break;
+            case 'm': case 'o': case 'V': case '<': case '>': allow_mem = 1; break;
+            case 'i': case 'n': case 'I': case 'J': case 'K': case 'L': case 'M': case 'N': case 'e': case 'Z': case 's': case 'E': case 'F': case 'O':
+                allow_imm = 1; break;
+            default:
+                if (*p >= '0' && *p <= '9') { o->tie = *p - '0'; break; }
+                fail_at(c, t, "unsupported asm constraint", o->constraint, -1);
+            }
+        }
+        struct Type* ty = o->e->type;
+        o->size = ty->kind == TY_ARRAY || ty->kind == TY_FUNC ? 8 : ty->size > 8 ? 8 : ty->size < 1 ? 8 : ty->size;
+        if (ty->kind == TY_STRUCT && !allow_mem) fail_at(c, t, "struct values cannot be asm register operands", 0, 0);
+        if (o->tie >= 0) {
+            if (o->out || o->tie >= nout) fail_at(c, t, "bad matching asm constraint", o->constraint, -1);
+            o->kind = AK_REG;
+            continue;
+        }
+        sdc_i64 v;
+        if (want[i] >= 0) { o->kind = AK_REG; o->reg = want[i]; used[want[i]] = 1; }
+        else if (!o->out && allow_imm && const_value(o->e, &v)) { o->kind = AK_IMM; o->imm = v; }
+        else if (allow_reg) o->kind = AK_REG;
+        else if (allow_mem) o->kind = AK_MEM;
+        else fail_at(c, t, "asm operand needs a constant", o->constraint, -1);
+        if ((o->out || o->kind == AK_MEM) && !is_lvalue(o->e)) fail_at(c, t, "asm output or memory operand needs a variable", o->constraint, -1);
+    }
+    /* registers for the rest, callee-saved ones last */
+    static const int pool[] = {10, 11, 9, 8, 6, 7, 2, 1, 0, 3, 12, 13, 14, 15};
+    for (int i = 0; i < nops; i++) {
+        struct AsmOp* o = &ops[i];
+        if (o->tie >= 0) continue;
+        if ((o->kind == AK_REG || o->kind == AK_MEM) && o->reg < 0) {
+            for (unsigned k = 0; k < sizeof(pool) / sizeof(pool[0]); k++) if (!used[pool[k]]) { o->reg = pool[k]; used[pool[k]] = 1; break; }
+            if (o->reg < 0) fail_at(c, t, "asm needs more registers than are free", 0, 0);
+        }
+    }
+    for (int i = 0; i < nops; i++) if (ops[i].tie >= 0) {
+        struct AsmOp* target = &ops[ops[i].tie];
+        if (target->kind != AK_REG) fail_at(c, t, "a matching asm constraint needs a register output", 0, 0);
+        ops[i].reg = target->reg;
+    }
+    /* evaluate operands into frame slots (the temporary stack stays balanced) */
+    for (int i = 0; i < nops; i++) {
+        struct AsmOp* o = &ops[i];
+        if (o->kind == AK_IMM) continue;
+        if (o->kind == AK_MEM || o->out) {
+            o->aslot = alloc_local(c, c->t_long);
+            gen_addr(c, o->e);
+            emit(c, "mov [rbp-%d], rax", o->aslot);
+        }
+        if (o->kind == AK_REG && (!o->out || o->rw)) {
+            o->slot = alloc_local(c, c->t_long);
+            gen_expr(c, o->e);
+            emit(c, "mov [rbp-%d], rax", o->slot);
+        }
+    }
+    int saved[16] = {0};
+    for (int r = 0; r < 16; r++) if (used[r] && callee_saved(r)) { saved[r] = 1; emit(c, "push %s", gpr_names[r][3]); }
+    for (int i = 0; i < nops; i++) {
+        struct AsmOp* o = &ops[i];
+        if (o->kind == AK_MEM) emit(c, "mov %s, [rbp-%d]", gpr_names[o->reg][3], o->aslot);
+        else if (o->kind == AK_REG && o->slot) emit(c, "mov %s, [rbp-%d]", gpr_names[o->reg][3], o->slot);
+    }
+    /* the template */
+    struct SdcBuf b = {0};
+    int unique = c->labels++;
+    for (int i = 0; i < tlen; i++) {
+        char ch = templ[i];
+        if (ch != '%') { sdc_buf_byte(&b, ch); continue; }
+        char nx = i + 1 < tlen ? templ[i + 1] : 0;
+        if (nx == '%') { sdc_buf_byte(&b, '%'); i++; continue; }
+        if (nx == '=') { sdc_buf_num(&b, unique); i++; continue; }
+        if (nx == '{' || nx == '|' || nx == '}') { i++; continue; }   /* dialect alternatives: keep the first */
+        int j = i + 1; char modifier = 0;
+        if (j < tlen && ((templ[j] >= 'a' && templ[j] <= 'z') || (templ[j] >= 'A' && templ[j] <= 'Z')) &&
+            j + 1 < tlen && ((templ[j + 1] >= '0' && templ[j + 1] <= '9') || templ[j + 1] == '[')) modifier = templ[j++];
+        int index = -1;
+        if (j < tlen && templ[j] == '[') {
+            int e = j + 1; while (e < tlen && templ[e] != ']') e++;
+            for (int k = 0; k < nops; k++) if ((int)sdc_strlen(ops[k].name) == e - j - 1 && sdc_strneq(ops[k].name, templ + j + 1, (sdc_size)(e - j - 1))) index = k;
+            for (int k = 0; k < nlabels && index < 0; k++) if ((int)sdc_strlen(labels[k]) == e - j - 1 && sdc_strneq(labels[k], templ + j + 1, (sdc_size)(e - j - 1))) index = nops + k;
+            if (index < 0) fail_at(c, t, "unknown asm operand name", templ + j + 1, e - j - 1);
+            j = e + 1;
+        } else if (j < tlen && templ[j] >= '0' && templ[j] <= '9') {
+            index = 0; while (j < tlen && templ[j] >= '0' && templ[j] <= '9') index = index * 10 + templ[j++] - '0';
+        } else { sdc_buf_byte(&b, '%'); continue; }   /* a register like %eax */
+        if (index >= nops + nlabels) fail_at(c, t, "asm operand number out of range", 0, 0);
+        if (index >= nops) sdc_buf_fmt(&b, "__G%d_%s", c->ret_label, labels[index - nops]);
+        else asm_operand_text(c, &b, &ops[index], modifier);
+        i = j - 1;
+    }
+    sdc_buf_str(c->code, "    .att_syntax\n    ");
+    for (sdc_size k = 0; k < b.len; k++) { sdc_buf_byte(c->code, b.data[k]); if (b.data[k] == '\n') sdc_buf_str(c->code, "    "); }
+    sdc_buf_str(c->code, "\n    .intel_syntax noprefix\n");
+    sdc_buf_free(&b);
+    /* store register outputs */
+    int scratch = -1;
+    static const int scratch_pool[] = {11, 10, 9, 8, 6, 7, 2, 1, 0};
+    for (unsigned k = 0; k < sizeof(scratch_pool) / sizeof(scratch_pool[0]) && scratch < 0; k++) {
+        int r = scratch_pool[k], taken = 0;
+        for (int i = 0; i < nout; i++) if (ops[i].kind == AK_REG && ops[i].reg == r) taken = 1;
+        if (!taken) scratch = r;
+    }
+    for (int i = 0; i < nout; i++) {
+        struct AsmOp* o = &ops[i];
+        if (o->kind != AK_REG) continue;
+        emit(c, "mov %s, [rbp-%d]", gpr_names[scratch][3], o->aslot);
+        emit(c, "mov [%s], %s", gpr_names[scratch][3], gpr_names[o->reg][size_index(o->size)]);
+    }
+    for (int r = 15; r >= 0; r--) if (saved[r]) emit(c, "pop %s", gpr_names[r][3]);
+}
+/* asm("...") at file scope: copied into the text section */
+static void toplevel_asm(struct Cc* c) {
+    expect(c, "(");
+    int n = 0;
+    const char* text = asm_string(c, &n);
+    expect(c, ")"); accept(c, ";");
+    if (c->object) sdc_buf_str(&c->text, "\n    section .text\n    .att_syntax\n");
+    sdc_buf_str(&c->text, "    "); sdc_buf_put(&c->text, text, (sdc_size)n);
+    if (c->object) sdc_buf_str(&c->text, "\n    .intel_syntax noprefix\n    section .text\n"); else sdc_buf_byte(&c->text, '\n');
+}
 static struct Node* frame_node(struct Cc* c, sdc_i64 at, struct Type* t) {
     struct Node* n = new_node(c, N_FRAME, t, tok(c));
     n->value = at;
     return n;
+}
+/* Designators in a braced initialiser: ".name =" picks a struct member,
+   "[N] =" an array element; following initialisers continue from there.
+   Returns 1 when one was read. */
+static int designator(struct Cc* c, struct Type* t, int* index, struct Member** member) {
+    if (t->kind == TY_STRUCT && is(c, ".") && c->toks[c->pos + 1].kind == TK_IDENT) {
+        next(c);
+        struct Token* name = next(c);
+        struct Member* m = t->members;
+        while (m && !(sdc_strlen(m->name) == (sdc_size)name->len && sdc_strneq(m->name, name->text, (sdc_size)name->len))) m = m->next;
+        if (!m) fail_at(c, name, "no such member", name->text, name->len);
+        *member = m;
+        if (!accept(c, "=")) fail(c, "nested designators are not supported (write .a = { .b = ... })");
+        return 1;
+    }
+    if (t->kind == TY_ARRAY && accept(c, "[")) {
+        struct Node* e = conditional(c);
+        struct Const v = eval(c, e, 1);
+        expect(c, "]");
+        if (v.value < 0 || (t->length >= 0 && v.value >= t->length)) fail_at(c, e->tok, "array designator out of range", 0, 0);
+        *index = (int)v.value;
+        if (!accept(c, "=")) fail(c, "nested designators are not supported");
+        return 1;
+    }
+    return 0;
 }
 /* Initialises the object at rbp+at (at < 0) of type t. */
 static void local_init(struct Cc* c, sdc_i64 at, struct Type* t) {
@@ -1207,19 +1935,36 @@ static void local_init(struct Cc* c, sdc_i64 at, struct Type* t) {
     if (t->kind == TY_ARRAY || t->kind == TY_STRUCT) {
         if (!is(c, "{")) {
             if (t->kind == TY_STRUCT) {
+                int save = c->pos;
                 struct Node* e = assign(c);
-                struct Node* n = new_node(c, N_ASSIGN, t, e->tok); n->l = frame_node(c, at, t); n->r = e;
-                if (e->type != t) fail_at(c, e->tok, "struct types do not match", 0, 0);
-                gen_expr(c, n);
-                return;
+                if (e->type == t) {
+                    struct Node* n = new_node(c, N_ASSIGN, t, e->tok); n->l = frame_node(c, at, t); n->r = e;
+                    gen_expr(c, n);
+                    return;
+                }
+                c->pos = save;
             }
-            fail(c, "an array needs { ... } or a string");
+            /* brace elision: the aggregate takes the next initialisers */
+            int count = t->kind == TY_ARRAY ? t->length : 0;
+            struct Member* m = t->kind == TY_STRUCT ? t->members : 0;
+            for (int i = 0; t->kind == TY_ARRAY ? i < count : m != 0; i++) {
+                if (i) {
+                    if (!is(c, ",")) break;
+                    struct Token* after = &c->toks[c->pos + 1];
+                    if (equal(after, "}") || equal(after, ".") || equal(after, "[")) break;
+                    next(c);
+                }
+                if (t->kind == TY_ARRAY) local_init(c, at + (sdc_i64)i * t->base->size, t->base);
+                else { local_init(c, at + m->offset, m->type); m = t->is_union ? 0 : m->next; }
+            }
+            return;
         }
         next(c);
         if (t->kind == TY_ARRAY) {
-            for (int i = 0; !is(c, "}"); i++) {
-                if (i && !accept(c, ",")) break;
+            for (int i = 0, first = 1; !is(c, "}"); i++, first = 0) {
+                if (!first && !accept(c, ",")) break;
                 if (is(c, "}")) break;
+                designator(c, t, &i, 0);
                 if (i >= t->length) fail(c, "too many initialisers");
                 local_init(c, at + (sdc_i64)i * t->base->size, t->base);
             }
@@ -1228,6 +1973,7 @@ static void local_init(struct Cc* c, sdc_i64 at, struct Type* t) {
             for (int i = 0; !is(c, "}"); i++) {
                 if (i && !accept(c, ",")) break;
                 if (is(c, "}")) break;
+                designator(c, t, 0, &m);
                 if (!m) fail(c, "too many initialisers");
                 local_init(c, at + m->offset, m->type);
                 m = t->is_union ? 0 : m->next;
@@ -1264,6 +2010,31 @@ static int count_initialisers(struct Cc* c, struct Type* base) {
 static void global_init(struct Cc* c, struct Type* t, sdc_u8* bytes, int offset, struct SdcBuf* relocs);
 static struct Var* declare_static(struct Cc* c, struct Var* v, int has_init);
 
+/* (type){ ... }: inside a function a zeroed, initialised frame object (its
+   stores are emitted where the literal is parsed); at file scope an
+   anonymous static object. */
+static struct Node* compound_literal(struct Cc* c, struct Type* type, struct Token* t) {
+    if (type->kind == TY_ARRAY && type->length < 0) type = array_of(c, type->base, count_initialisers(c, type->base));
+    if (!type->complete && type->kind != TY_ARRAY) fail_at(c, t, "compound literal of an incomplete type", 0, 0);
+    if (!c->func) {
+        struct SdcBuf b = {0}; sdc_buf_fmt(&b, "__cl%d", c->statics++);
+        struct Var* v = add_var(c, dup_text(c, sdc_buf_cstr(&b), (int)b.len), type);
+        sdc_buf_free(&b);
+        v->is_local = 0; v->is_static = 1;
+        declare_static(c, v, 2);
+        struct Node* n = new_node(c, N_VAR, type, t);
+        n->var = v;
+        return n;
+    }
+    int at = alloc_local(c, type);
+    if (type->kind == TY_ARRAY || type->kind == TY_STRUCT) {
+        emit(c, "lea rdi, [rbp-%d]", at); emit(c, "mov ecx, %d", type->size);
+        emit(c, "xor eax, eax"); emit(c, "rep stosb");
+    }
+    local_init(c, -(sdc_i64)at, type);
+    return frame_node(c, -(sdc_i64)at, type);
+}
+
 static void declaration(struct Cc* c) {
     struct DeclSpec spec = {0};
     struct Type* base = declspec(c, &spec);
@@ -1273,9 +2044,25 @@ static void declaration(struct Cc* c) {
         struct Token* name = 0;
         struct Type* t = declarator(c, base, &name, 0);
         if (!name) fail(c, "a declaration needs a name");
+        struct Attr attr = spec.attr;
+        attributes(c, &attr);
+        if (attr.align && t->kind != TY_FUNC) {
+            /* rbp is 16-byte aligned, so frame objects can be aligned up to 16 */
+            if (attr.align > 16 && !spec.is_static && !spec.is_typedef) fail_at(c, name, "aligned() over 16 on a local variable is not supported", 0, 0);
+            t = aligned_type(c, t, attr.align);
+        }
         const char* n = dup_text(c, name->text, name->len);
         if (spec.is_typedef) { struct Var* v = add_var(c, n, t); v->is_typedef = 1; }
-        else if (t->kind == TY_FUNC) fail_at(c, name, "functions cannot be declared inside functions", 0, 0);
+        else if (t->kind == TY_FUNC) {
+            /* a block-scope function declaration names the file-scope function */
+            struct Var* f = find_var(c, name->text, name->len);
+            if (!f || f->type->kind != TY_FUNC) {
+                struct Var** at = &c->vars; while (*at && (*at)->scope > 0) at = &(*at)->next;
+                f = alloc(c, sizeof(*f)); f->name = n; f->type = t;
+                f->next = *at; *at = f;
+                f->label = sym_label(c, n, 0);
+            }
+        }
         else if (t->kind == TY_VOID) fail_at(c, name, "a variable cannot be void", n, -1);
         else {
             if (t->kind == TY_ARRAY && t->length < 0) {
@@ -1323,7 +2110,7 @@ static void statement(struct Cc* c) {
         int other = c->labels++, out = c->labels++;
         expect(c, "("); struct Node* cond = expr(c); expect(c, ")");
         need_scalar(c, cond);
-        gen_expr(c, cond); emit(c, "cmp rax, 0"); emit(c, "je __L%d", other);
+        gen_cond(c, cond, other, 0);
         statement(c);
         if (accept(c, "else")) {
             emit(c, "jmp __L%d", out);
@@ -1340,7 +2127,7 @@ static void statement(struct Cc* c) {
         expect(c, "("); struct Node* cond = expr(c); expect(c, ")");
         need_scalar(c, cond);
         label(c, top);
-        gen_expr(c, cond); emit(c, "cmp rax, 0"); emit(c, "je __L%d", out);
+        gen_cond(c, cond, out, 0);
         statement(c);
         emit(c, "jmp __L%d", top);
         label(c, out);
@@ -1356,7 +2143,7 @@ static void statement(struct Cc* c) {
         expect(c, "while"); expect(c, "("); struct Node* cond = expr(c); expect(c, ")"); expect(c, ";");
         need_scalar(c, cond);
         label(c, cont);
-        gen_expr(c, cond); emit(c, "cmp rax, 0"); emit(c, "jne __L%d", top);
+        gen_cond(c, cond, top, 1);
         label(c, out);
         c->break_label = saved_break; c->continue_label = saved_continue;
         return;
@@ -1367,17 +2154,17 @@ static void statement(struct Cc* c) {
         enter_scope(c);
         expect(c, "(");
         if (is_typename(c)) declaration(c);
-        else { if (!is(c, ";")) gen_expr(c, expr(c)); expect(c, ";"); }
+        else { if (!is(c, ";")) gen_discard(c, expr(c)); expect(c, ";"); }
         struct Node* cond = is(c, ";") ? 0 : expr(c);
         expect(c, ";");
         struct Node* step = is(c, ")") ? 0 : expr(c);
         expect(c, ")");
         c->break_label = out; c->continue_label = cont;
         label(c, top);
-        if (cond) { need_scalar(c, cond); gen_expr(c, cond); emit(c, "cmp rax, 0"); emit(c, "je __L%d", out); }
+        if (cond) { need_scalar(c, cond); gen_cond(c, cond, out, 0); }
         statement(c);
         label(c, cont);
-        if (step) gen_expr(c, step);
+        if (step) gen_discard(c, step);
         emit(c, "jmp __L%d", top);
         label(c, out);
         leave_scope(c);
@@ -1442,18 +2229,29 @@ static void statement(struct Cc* c) {
             struct Node* e = expr(c);
             expect(c, ";");
             if (ret->kind == TY_VOID) { if (e->type->kind != TY_VOID) fail_at(c, t, "a void function cannot return a value", 0, 0); gen_expr(c, e); }
+            else if (ret->kind == TY_STRUCT) {
+                if (e->type->kind != TY_STRUCT || e->type->size != ret->size) fail_at(c, t, "struct types do not match", 0, 0);
+                gen_expr(c, e);   /* rax = address of the value */
+                if (!struct_regs(ret)) {
+                    emit(c, "mov rsi, rax"); emit(c, "mov rdi, [rbp-%d]", c->ret_ptr);
+                    emit(c, "mov ecx, %d", ret->size); emit(c, "rep movsb");
+                    emit(c, "mov rax, [rbp-%d]", c->ret_ptr);
+                } else {
+                    int temp = alloc_local(c, array_of(c, c->t_long, 2));
+                    struct SdcBuf b = {0}; sdc_buf_fmt(&b, "[rbp-%d]", temp);
+                    copy_bytes(c, sdc_buf_cstr(&b), ret->size); sdc_buf_free(&b);
+                    emit(c, "mov rax, [rbp-%d]", temp);
+                    if (ret->size > 8) emit(c, "mov rdx, [rbp-%d]", temp - 8);
+                }
+            }
             else { need_scalar(c, e); gen_expr(c, e); normalize(c, ret); }
         }
         emit(c, "jmp __L%d", c->ret_label);
         return;
     }
-    if (accept(c, "asm") || accept(c, "__asm__")) {
-        expect(c, "(");
-        while (tok(c)->kind == TK_STR) {
-            struct Token* s = next(c);
-            sdc_buf_str(c->code, "    "); sdc_buf_put(c->code, s->str, (sdc_size)s->str_len); sdc_buf_byte(c->code, '\n');
-        }
-        expect(c, ")"); expect(c, ";");
+    if (is(c, "asm") || is(c, "__asm__")) {
+        next(c);
+        gnu_asm(c, t);
         return;
     }
     if (accept(c, "goto")) {
@@ -1472,7 +2270,7 @@ static void statement(struct Cc* c) {
         statement(c);
         return;
     }
-    gen_expr(c, expr(c));
+    gen_discard(c, expr(c));
     expect(c, ";");
 }
 
@@ -1484,9 +2282,21 @@ static struct Tag* find_tag(struct Cc* c, const char* name, int current_scope_on
     }
     return 0;
 }
+static struct Type* aligned_type(struct Cc* c, struct Type* t, int align) {
+    if (align <= t->align) return t;
+    struct Type* n = alloc(c, sizeof(*n));
+    *n = *t;
+    n->align = align;
+    n->size = (t->size + align - 1) / align * align;
+    if (t->kind == TY_ARRAY) n->size = t->size;   /* only the start is aligned */
+    return n;
+}
 static struct Type* struct_decl(struct Cc* c, int is_union) {
     const char* name = 0;
+    struct Attr sa = {0};
+    attributes(c, &sa);
     if (tok(c)->kind == TK_IDENT) name = ident(c);
+    attributes(c, &sa);
     struct Type* t = 0;
     if (name) {
         struct Tag* tag = find_tag(c, name, is(c, "{"));
@@ -1500,7 +2310,7 @@ static struct Type* struct_decl(struct Cc* c, int is_union) {
     if (!accept(c, "{")) return t;
     if (t->complete) fail(c, "struct defined twice");
     struct Member head = {0}; struct Member* last = &head;
-    int offset = 0, align = 1, size = 0;
+    int member_align[1024]; int nmembers = 0;
     while (!accept(c, "}")) {
         struct DeclSpec spec = {0};
         struct Type* base = declspec(c, &spec);
@@ -1509,19 +2319,37 @@ static struct Type* struct_decl(struct Cc* c, int is_union) {
             struct Token* mname = 0;
             struct Type* mt = declarator(c, base, &mname, 0);
             if (!mname) fail(c, "a member needs a name");
+            struct Attr ma = spec.attr;
+            attributes(c, &ma);
+            /* flexible array member: "u8 data[];" last in a struct, size 0 */
+            if (mt->kind == TY_ARRAY && mt->length < 0 && mt->base->complete && is(c, ";") && is_next(c, "}"))
+                mt = array_of(c, mt->base, 0);
             if (!mt->complete || mt->kind == TY_VOID || mt->kind == TY_FUNC || (mt->kind == TY_ARRAY && mt->length < 0))
                 fail_at(c, mname, "member has an incomplete type", mname->text, mname->len);
             if (is(c, ":")) fail(c, "bit fields are not supported");
+            if (nmembers == 1024) fail(c, "too many struct members");
             struct Member* m = alloc(c, sizeof(*m));
             m->name = dup_text(c, mname->text, mname->len); m->type = mt;
-            if (is_union) m->offset = 0;
-            else { offset = (offset + mt->align - 1) / mt->align * mt->align; m->offset = offset; offset += mt->size; }
-            if (mt->size > size) size = mt->size;
-            if (mt->align > align) align = mt->align;
+            member_align[nmembers++] = ma.align ? -ma.align : ma.packed ? 1 : 0;   /* <0: explicit aligned() */
             last = last->next = m;
+            attributes(c, &ma);
             if (accept(c, ";")) break;
         }
     }
+    attributes(c, &sa);
+    /* layout: natural alignment, 1 when packed, raised by aligned(N) */
+    int offset = 0, align = 1, size = 0, k = 0;
+    for (struct Member* m = head.next; m; m = m->next, k++) {
+        int a = sa.packed ? 1 : m->type->align;
+        if (member_align[k] == 1) a = 1;
+        if (member_align[k] < 0 && -member_align[k] > a) a = -member_align[k];
+        if (a < 1) a = 1;
+        if (is_union) m->offset = 0;
+        else { offset = (offset + a - 1) / a * a; m->offset = offset; offset += m->type->size; }
+        if (m->type->size > size) size = m->type->size;
+        if (a > align) align = a;
+    }
+    if (sa.align > align) align = sa.align;
     if (!is_union) size = offset;
     t->members = head.next; t->align = align;
     t->size = (size + align - 1) / align * align;
@@ -1550,6 +2378,7 @@ static struct Type* declspec(struct Cc* c, struct DeclSpec* spec) {
         else if (accept(c, "static")) { if (spec) spec->is_static = 1; }
         else if (accept(c, "extern")) { if (spec) spec->is_extern = 1; }
         else if (accept(c, "const") || accept(c, "volatile") || accept(c, "register") || accept(c, "inline") || accept(c, "auto") || accept(c, "restrict")) {}
+        else if (spec ? attributes(c, &spec->attr) : attributes(c, &(struct Attr){0})) {}
         else if (accept(c, "signed")) is_signed = 1;
         else if (accept(c, "unsigned")) is_unsigned = 1;
         else if (accept(c, "short")) shorts++;
@@ -1579,7 +2408,6 @@ static struct Type* type_suffix(struct Cc* c, struct Type* base, const char** pa
         struct Type* f = new_type(c, TY_FUNC, 1, 1);
         f->base = base;
         if (base->kind == TY_ARRAY || base->kind == TY_FUNC) fail(c, "a function cannot return an array or function");
-        if (base->kind == TY_STRUCT) fail(c, "functions cannot return structs (return a pointer)");
         if (accept(c, ")")) { f->variadic = 1; return f; }   /* () : unspecified parameters */
         if (is(c, "void") && is_next(c, ")")) { c->pos += 2; return f; }
         for (;;) {
@@ -1589,7 +2417,6 @@ static struct Type* type_suffix(struct Cc* c, struct Type* base, const char** pa
             struct Type* pt = declarator(c, pb, &pname, 0);
             if (pt->kind == TY_ARRAY) pt = pointer_to(c, pt->base);
             if (pt->kind == TY_FUNC) pt = pointer_to(c, pt);
-            if (pt->kind == TY_STRUCT) fail(c, "structs cannot be passed by value (pass a pointer)");
             if (pt->kind == TY_VOID) fail(c, "a parameter cannot be void");
             if (f->nparams == MAX_ARGS) fail(c, "too many parameters (16 at most)");
             if (param_names) param_names[f->nparams] = pname ? dup_text(c, pname->text, pname->len) : 0;
@@ -1635,7 +2462,9 @@ static struct Type* declarator(struct Cc* c, struct Type* base, struct Token** n
         c->pos = end;
         return t;
     }
-    if (tok(c)->kind == TK_IDENT && !is_typename(c)) *name = next(c);
+    /* after the specifiers a typedef name is the declared name again
+       (a repeated "typedef unsigned char u8;" or a shadowing variable) */
+    if (tok(c)->kind == TK_IDENT && (!is_typename(c) || typedef_name(c, tok(c)))) *name = next(c);
     return type_suffix(c, base, param_names);
 }
 static struct Type* abstract_type(struct Cc* c) {
@@ -1659,12 +2488,28 @@ static void global_init(struct Cc* c, struct Type* t, sdc_u8* bytes, int offset,
         sdc_buf_free(&joined);
         return;
     }
+    if ((t->kind == TY_ARRAY || t->kind == TY_STRUCT) && !is(c, "{")) {
+        /* brace elision */
+        struct Member* m = t->kind == TY_STRUCT ? t->members : 0;
+        for (int i = 0; t->kind == TY_ARRAY ? i < t->length : m != 0; i++) {
+            if (i) {
+                if (!is(c, ",")) break;
+                struct Token* after = &c->toks[c->pos + 1];
+                if (equal(after, "}") || equal(after, ".") || equal(after, "[")) break;
+                next(c);
+            }
+            if (t->kind == TY_ARRAY) global_init(c, t->base, bytes, offset + i * t->base->size, relocs);
+            else { global_init(c, m->type, bytes, offset + m->offset, relocs); m = t->is_union ? 0 : m->next; }
+        }
+        return;
+    }
     if (t->kind == TY_ARRAY || t->kind == TY_STRUCT) {
         expect(c, "{");
         struct Member* m = t->kind == TY_STRUCT ? t->members : 0;
-        for (int i = 0; !is(c, "}"); i++) {
-            if (i && !accept(c, ",")) break;
+        for (int i = 0, first = 1; !is(c, "}"); i++, first = 0) {
+            if (!first && !accept(c, ",")) break;
             if (is(c, "}")) break;
+            designator(c, t, &i, &m);
             if (t->kind == TY_ARRAY) {
                 if (i >= t->length) fail(c, "too many initialisers");
                 global_init(c, t->base, bytes, offset + i * t->base->size, relocs);
@@ -1707,7 +2552,7 @@ static struct Var* declare_static(struct Cc* c, struct Var* v, int has_init) {
     }
     if (v->defined) fail(c, "variable defined twice");
     v->defined = 1;
-    expect(c, "=");
+    if (has_init != 2) expect(c, "=");
     sdc_u8* bytes = alloc(c, (sdc_size)v->type->size + 1);
     struct SdcBuf relocs = {0};
     global_init(c, v->type, bytes, 0, &relocs);
@@ -1749,14 +2594,28 @@ static void function(struct Cc* c, struct Var* f, const char** names, struct Tok
     c->break_label = c->continue_label = 0; c->sw = 0;
     enter_scope(c);
     struct Type* ft = f->type;
-    int offsets[MAX_ARGS];
+    int offsets[MAX_ARGS], regs[MAX_ARGS], first[MAX_ARGS];
+    /* System V: a struct result over 16 bytes is written through a hidden
+       pointer passed in rdi */
+    int hidden = ft->base->kind == TY_STRUCT && !struct_regs(ft->base);
+    int gpr = hidden ? 1 : 0, stack = 16;
+    c->ret_ptr = hidden ? alloc_local(c, c->t_long) : 0;
     for (int i = 0; i < ft->nparams; i++) {
         if (!names[i]) fail_at(c, t, "parameter without a name", 0, 0);
-        struct Var* p = add_var(c, names[i], ft->params[i]);
+        struct Type* pt = ft->params[i];
+        struct Var* p = add_var(c, names[i], pt);
         p->is_local = 1;
-        /* register parameters are copied into the frame; 7th+ stay where
-           the caller put them (negative offset = above rbp) */
-        p->offset = offsets[i] = i < 6 ? alloc_local(c, ft->params[i]) : -(16 + 8 * (i - 6));
+        /* register parameters are copied into the frame; the rest stay
+           where the caller put them (negative offset = above rbp) */
+        int n = pt->kind == TY_STRUCT ? struct_regs(pt) : 1;
+        if (n && gpr + n <= 6) {
+            regs[i] = n; first[i] = gpr; gpr += n;
+            p->offset = offsets[i] = alloc_local(c, n == 2 ? array_of(c, c->t_long, 2) : pt->kind == TY_STRUCT ? c->t_long : pt);
+        } else {
+            regs[i] = 0;
+            p->offset = offsets[i] = -stack;
+            stack += pt->kind == TY_STRUCT ? (pt->size + 7) / 8 * 8 : 8;
+        }
     }
     if (ft->variadic) { c->frame = (c->frame + 7) / 8 * 8 + 48; c->va_offset = c->frame; }
     expect(c, "{");
@@ -1764,19 +2623,40 @@ static void function(struct Cc* c, struct Var* f, const char** names, struct Tok
     statement(c);
     leave_scope(c);
     int frame = (c->frame + 15) / 16 * 16;
+    sdc_size text_start = c->text.len;
+    /* object mode: one section per function (like gcc -ffunction-sections),
+       so ld --gc-sections can drop the functions nothing calls */
+    if (c->object) sdc_buf_fmt(&c->text, "\nsection .text.%s progbits alloc exec nowrite align=16", f->label);
     sdc_buf_fmt(&c->text, "\n%s:\n    push rbp\n    mov rbp, rsp\n", f->label);
     if (frame) sdc_buf_fmt(&c->text, "    sub rsp, %d\n", frame);
-    for (int i = 0; i < ft->nparams && i < 6; i++)
-        sdc_buf_fmt(&c->text, "    mov [rbp-%d], %s\n", offsets[i], sized(ft->params[i]->size, i));
+    if (hidden) sdc_buf_fmt(&c->text, "    mov [rbp-%d], rdi\n", c->ret_ptr);
+    for (int i = 0; i < ft->nparams; i++) {
+        if (!regs[i]) continue;
+        if (ft->params[i]->kind == TY_STRUCT) {
+            for (int k = 0; k < regs[i]; k++) sdc_buf_fmt(&c->text, "    mov [rbp-%d], %s\n", offsets[i] - 8 * k, arg_regs[3][first[i] + k]);
+        } else sdc_buf_fmt(&c->text, "    mov [rbp-%d], %s\n", offsets[i], sized(ft->params[i]->size, first[i]));
+    }
     if (ft->variadic)
         for (int i = 0; i < 6; i++) sdc_buf_fmt(&c->text, "    mov [rbp-%d], %s\n", c->va_offset - 8 * i, arg_regs[3][i]);
+    sdc_buf_fmt(&body, "    xor eax, eax\n__L%d:\n", c->ret_label);
+    peephole(&body);
     sdc_buf_put(&c->text, body.data, body.len);
-    sdc_buf_fmt(&c->text, "    xor eax, eax\n__L%d:\n    leave\n    ret\n", c->ret_label);
+    sdc_buf_str(&c->text, "    leave\n    ret\n");
     if (body.failed) c->text.failed = 1;
     sdc_buf_free(&body);
+    if (c->object && f->is_static && !c->text.failed) {
+        /* static functions are kept aside; compile_object emits the ones
+           something refers to (unused static inline helpers from headers
+           may call functions that are never defined, as with gcc) */
+        f->fn_len = c->text.len - text_start;
+        f->fn_text = alloc(c, f->fn_len + 1);
+        sdc_copy(f->fn_text, c->text.data + text_start, f->fn_len);
+        c->text.len = text_start;
+    }
     c->code = 0; c->func = 0;
 }
 static void top_level(struct Cc* c) {
+    if (is(c, "asm")) { next(c); toplevel_asm(c); return; }
     struct DeclSpec spec = {0};
     struct Type* base = declspec(c, &spec);
     if (accept(c, ";")) return;
@@ -1786,15 +2666,20 @@ static void top_level(struct Cc* c) {
         const char* names[MAX_ARGS] = {0};
         struct Type* t = declarator(c, base, &name, names);
         if (!name) fail(c, "a declaration needs a name");
+        struct Attr attr = spec.attr;
+        attributes(c, &attr);
+        if (attr.align && t->kind != TY_FUNC) t = aligned_type(c, t, attr.align);
         const char* n = dup_text(c, name->text, name->len);
         if (spec.is_typedef) { struct Var* v = add_var(c, n, t); v->is_typedef = 1; if (accept(c, ";")) return; continue; }
         struct Var* v = find_var(c, name->text, name->len);
+        if (v && attr.weak) v->is_weak = 1;
         if (t->kind == TY_FUNC) {
             if (!c->object && (sdc_streq(n, "api") || sdc_streq(n, "sdos_api"))) fail_at(c, name, "this name is the built-in KernelApi pointer; pick another name", n, -1);
             if (v && v->type->kind != TY_FUNC) fail_at(c, name, "name already used", n, -1);
             if (!v) {
                 v = add_var(c, n, t);
                 v->is_static = spec.is_static;
+                v->is_weak = attr.weak;
                 v->label = sym_label(c, n, spec.is_static);
             } else if (!v->defined) v->type = t;
             if (is(c, "{")) {
@@ -1818,7 +2703,8 @@ static void top_level(struct Cc* c) {
                 t = array_of(c, t->base, length);
             }
             if (v && v->type->kind == TY_FUNC) fail_at(c, name, "name already used by a function", n, -1);
-            if (!v) { v = add_var(c, n, t); v->is_static = spec.is_static; v->is_extern = spec.is_extern; }
+            if (!v) { v = add_var(c, n, t); v->is_static = spec.is_static; v->is_extern = spec.is_extern; v->is_weak = attr.weak; }
+            else if (attr.align > v->type->align) v->type = aligned_type(c, v->type, attr.align);
             else if (v->type->kind == TY_ARRAY && v->type->length < 0) v->type = t;
             if (!spec.is_extern || is(c, "=")) v->is_extern = 0;
             if (!is(c, "=") && (!t->complete || (t->kind == TY_ARRAY && t->length < 0)) && !spec.is_extern)
@@ -1865,6 +2751,41 @@ static void gnu_tokens(struct Cc* c) {
                     else if (equal(&c->toks[j], ")") && --depth == 0) break;
                     else if (!depth) { j--; break; }
                 }
+                /* weak, packed and aligned become markers the parser reads;
+                   attributes that change code generation in ways SDCC does
+                   not implement stop the compile (the build then uses gcc) */
+                struct Token marks[64]; int nm = 0;
+                for (int k = i + 1; k < j; k++) {
+                    struct Token* a = &c->toks[k];
+                    if (a->kind != TK_IDENT) continue;
+                    const char* s = a->text; int l = a->len;
+                    if (l > 4 && s[0] == '_' && s[1] == '_' && s[l - 1] == '_' && s[l - 2] == '_') { s += 2; l -= 4; }
+#define ATTR_IS(w) (l == (int)sizeof(w) - 1 && sdc_strneq(s, w, sizeof(w) - 1))
+                    if (ATTR_IS("naked") || ATTR_IS("cleanup") || ATTR_IS("section") || ATTR_IS("alias") || ATTR_IS("ifunc") ||
+                        ATTR_IS("vector_size") || ATTR_IS("mode") || ATTR_IS("transparent_union") || ATTR_IS("interrupt"))
+                        fail_at(c, a, "unsupported attribute", a->text, a->len);
+                    if (nm > 56) continue;
+                    if (ATTR_IS("weak")) { marks[nm] = *a; marks[nm].text = "__sdc_weak"; marks[nm++].len = 10; }
+                    else if (ATTR_IS("packed")) { marks[nm] = *a; marks[nm].text = "__sdc_packed"; marks[nm++].len = 12; }
+                    else if (ATTR_IS("aligned")) {
+                        marks[nm] = *a; marks[nm].text = "__sdc_aligned"; marks[nm++].len = 13;
+                        if (k + 1 < j && equal(&c->toks[k + 1], "(")) {
+                            int d = 0;
+                            for (k++; k < j && nm < 62; k++) {
+                                marks[nm++] = c->toks[k];
+                                if (equal(&c->toks[k], "(")) d++;
+                                else if (equal(&c->toks[k], ")") && --d == 0) break;
+                            }
+                        } else {   /* aligned alone: the largest useful alignment */
+                            marks[nm] = c->toks[i + 1]; marks[nm].text = "("; marks[nm++].len = 1;
+                            marks[nm] = *a; marks[nm].kind = TK_NUM; marks[nm].text = "16"; marks[nm].len = 2; marks[nm].value = 16;
+                            marks[nm].is_unsigned = marks[nm].is_long = 0; nm++;
+                            marks[nm] = c->toks[i + 1]; marks[nm].text = ")"; marks[nm++].len = 1;
+                        }
+                    }
+#undef ATTR_IS
+                }
+                for (int k = 0; k < nm; k++) c->toks[out++] = marks[k];
                 i = j; continue;
             }
             if (equal(t, "_Static_assert") || equal(t, "static_assert")) {
@@ -1883,6 +2804,104 @@ static void gnu_tokens(struct Cc* c) {
         c->toks[out++] = *t;
     }
     c->ntoks = out;
+}
+/* Whether assembly text refers to a label (whole word). */
+static int asm_ident_char(char ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+           ch == '_' || ch == '.' || ch == '$' || ch == '@' || ch == '?' || ch == '#' || ch == '~';
+}
+static int mentions(const struct SdcBuf* b, const char* label) {
+    sdc_size l = sdc_strlen(label);
+    const char* t = b->data;
+    for (sdc_size i = 0; t && i + l <= b->len; i++) {
+        if (t[i] != label[0] || !sdc_strneq(t + i, label, l)) continue;
+        if ((i && asm_ident_char(t[i - 1])) || (i + l < b->len && asm_ident_char(t[i + l]))) continue;
+        return 1;
+    }
+    return 0;
+}
+/* Peephole pass over one function's code (lines "    insn" and "label:").
+   Removes sign/zero extensions the previous instruction already did,
+   jumps to the next line and code after an unconditional jump. */
+static int starts(const char* s, sdc_size n, const char* p) {
+    sdc_size l = sdc_strlen(p);
+    return n >= l && sdc_strneq(s, p, l);
+}
+static int small_imm_load(const char* s, sdc_size n) {   /* "mov eax, N" with 0 <= N < 2^31 */
+    if (!starts(s, n, "mov eax, ")) return 0;
+    sdc_i64 v = 0; sdc_size i = 9;
+    if (i >= n) return 0;
+    for (; i < n; i++) { if (s[i] < '0' || s[i] > '9') return 0; v = v * 10 + (s[i] - '0'); if (v > 2147483647) return 0; }
+    return 1;
+}
+static int is_extension(const char* s, sdc_size n) {
+    return starts(s, n, "movsxd rax, eax") || starts(s, n, "mov eax, eax") || starts(s, n, "movzx eax, al") ||
+           starts(s, n, "movsx rax, al") || starts(s, n, "movzx eax, ax") || starts(s, n, "movsx rax, ax");
+}
+static int extension_redundant(const char* p, sdc_size pn, const char* l, sdc_size ln) {
+    /* only an extension repeated is a no-op: "add rax, 64" twice is not */
+    if (pn == ln && sdc_strneq(p, l, ln) && is_extension(l, ln)) return 1;
+    if (!is_extension(l, ln)) return 0;
+    int zero = starts(p, pn, "xor eax, eax") || small_imm_load(p, pn);
+    if (starts(l, ln, "movsxd rax, eax"))
+        return zero || starts(p, pn, "movsxd rax, ") || starts(p, pn, "movsx rax, ") || starts(p, pn, "movzx eax, ");
+    if (starts(l, ln, "mov eax, eax")) return zero || starts(p, pn, "mov eax, dword ") || starts(p, pn, "movzx eax, ");
+    /* "mov eax, N" can exceed a byte or word: only xor counts here */
+    if (starts(l, ln, "movzx eax, al")) return starts(p, pn, "xor eax, eax") || starts(p, pn, "movzx eax, byte ");
+    if (starts(l, ln, "movsx rax, al")) return starts(p, pn, "movsx rax, byte ");
+    if (starts(l, ln, "movzx eax, ax")) return starts(p, pn, "xor eax, eax") || starts(p, pn, "movzx eax, word ") || starts(p, pn, "movzx eax, byte ");
+    if (starts(l, ln, "movsx rax, ax")) return starts(p, pn, "movsx rax, word ") || starts(p, pn, "movsx rax, byte ");
+    return 0;
+}
+static void peephole(struct SdcBuf* code) {
+    if (!code->data || code->failed) return;
+    struct SdcBuf out = {0};
+    const char* prev = 0; sdc_size prev_n = 0;   /* previous instruction (without indent) */
+    int dead = 0;                                 /* after jmp/ret, until a label */
+    const char* pending_jmp = 0; sdc_size pending_n = 0;
+    int att = 0;
+    for (sdc_size i = 0; i < code->len; ) {
+        sdc_size e = i; while (e < code->len && code->data[e] != '\n') e++;
+        const char* line = code->data + i; sdc_size n = e - i;
+        i = e + 1;
+        int indented = n > 4 && line[0] == ' ';
+        const char* insn = indented ? line + 4 : line; sdc_size in = indented ? n - 4 : n;
+        int is_label = n && line[n - 1] == ':';   /* also labels inside inline asm */
+        int directive = in && insn[0] == '.';
+        if (directive && starts(insn, in, ".att_syntax")) att = 1;
+        if (directive && starts(insn, in, ".intel_syntax")) att = 0;
+        if (is_label) {
+            dead = 0;
+            if (pending_jmp && !indented && pending_n == n - 1 && sdc_strneq(pending_jmp, line, n - 1)) pending_jmp = 0;   /* jmp to the next line */
+        }
+        if (pending_jmp) { sdc_buf_str(&out, "    jmp "); sdc_buf_put(&out, pending_jmp, pending_n); sdc_buf_byte(&out, '\n'); pending_jmp = 0; }
+        if (!is_label && !directive && !att && dead) continue;
+        if (!is_label && !directive && !att && indented) {
+            if (prev && extension_redundant(prev, prev_n, insn, in)) continue;
+            if (starts(insn, in, "jmp __")) { pending_jmp = insn + 4; pending_n = in - 4; dead = 1; prev = 0; continue; }
+            if (starts(insn, in, "ret")) dead = 1;
+        }
+        sdc_buf_put(&out, line, n); sdc_buf_byte(&out, '\n');
+        if (is_label || directive || att) prev = 0; else { prev = insn; prev_n = in; }
+        if (is_label) prev = 0;
+    }
+    if (pending_jmp) { sdc_buf_str(&out, "    jmp "); sdc_buf_put(&out, pending_jmp, pending_n); sdc_buf_byte(&out, '\n'); }
+    if (out.failed) { sdc_buf_free(&out); return; }
+    sdc_buf_free(code);
+    *code = out;
+}
+/* Emits the static functions reachable from the other code and data. */
+static void emit_used_statics(struct Cc* c) {
+    for (int changed = 1; changed; ) {
+        changed = 0;
+        for (struct Var* v = c->vars; v; v = v->next) {
+            if (!v->fn_text) continue;
+            if (!mentions(&c->text, v->label) && !mentions(&c->data, v->label) && !mentions(&c->rodata, v->label)) continue;
+            sdc_buf_put(&c->text, v->fn_text, v->fn_len);
+            v->fn_text = 0;
+            changed = 1;
+        }
+    }
 }
 static int compile_object(struct Cc* c, const char* source, sdc_size size, const char* name,
                           const struct SdcCcOptions* options, struct SdcBuf* assembly) {
@@ -1903,10 +2922,12 @@ static int compile_object(struct Cc* c, const char* source, sdc_size size, const
     gnu_tokens(c);
     while (tok(c)->kind != TK_EOF) top_level(c);
     finish_globals(c);
+    emit_used_statics(c);
     sdc_buf_fmt(assembly, "; generated by SDC_C_COMPILER " SDC_VERSION " from %s\nbits 64\ndefault rel\n", name);
     for (struct Var* v = c->vars; v; v = v->next) {
         if (v->is_typedef || v->is_enum || !v->label || v->scope > 0 || v->is_static) continue;
-        if (v->defined) sdc_buf_fmt(assembly, "global %s\n", v->label);
+        if (v->defined) sdc_buf_fmt(assembly, v->is_weak ? "weak %s\n" : "global %s\n", v->label);
+        else if (v->is_weak) sdc_buf_fmt(assembly, "extern %s\nweak %s\n", v->label, v->label);   /* may stay 0 at link */
         else sdc_buf_fmt(assembly, "extern %s\n", v->label);
     }
     sdc_buf_str(assembly, "section .text\n");

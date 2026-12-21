@@ -448,6 +448,55 @@ static const struct { const char* name; const char* text; } builtin_headers[] = 
     {"stdalign.h", "#define alignas _Alignas\n#define alignof _Alignof\n"},
     {"stdnoreturn.h", "#define noreturn _Noreturn\n"},
     {"iso646.h", "#define and &&\n#define or ||\n#define not !\n#define xor ^\n#define bitand &\n#define bitor |\n#define compl ~\n"},
+    {"string.h", "#ifndef __SDC_STRING\n#define __SDC_STRING\n#include <stddef.h>\n"
+                 "void* memcpy(void* d, const void* s, size_t n); void* memmove(void* d, const void* s, size_t n);\n"
+                 "void* memset(void* d, int c, size_t n); int memcmp(const void* a, const void* b, size_t n);\n"
+                 "void* memchr(const void* s, int c, size_t n); size_t strlen(const char* s); size_t strnlen(const char* s, size_t n);\n"
+                 "int strcmp(const char* a, const char* b); int strncmp(const char* a, const char* b, size_t n);\n"
+                 "int strcasecmp(const char* a, const char* b); int strncasecmp(const char* a, const char* b, size_t n);\n"
+                 "char* strcpy(char* d, const char* s); char* strncpy(char* d, const char* s, size_t n);\n"
+                 "char* strcat(char* d, const char* s); char* strncat(char* d, const char* s, size_t n);\n"
+                 "char* strchr(const char* s, int c); char* strrchr(const char* s, int c); char* strstr(const char* h, const char* n);\n"
+                 "char* strdup(const char* s); char* strndup(const char* s, size_t n); size_t strspn(const char* s, const char* a);\n"
+                 "size_t strcspn(const char* s, const char* r); char* strpbrk(const char* s, const char* a); char* strtok(char* s, const char* d);\n"
+                 "char* strerror(int e);\n#endif\n"},
+    {"strings.h", "#include <string.h>\n"},
+    {"stdlib.h", "#ifndef __SDC_STDLIB\n#define __SDC_STDLIB\n#include <stddef.h>\n"
+                 "void* malloc(size_t n); void* calloc(size_t n, size_t m); void* realloc(void* p, size_t n); void free(void* p);\n"
+                 "int abs(int v); long labs(long v); long long llabs(long long v); int atoi(const char* s); long atol(const char* s);\n"
+                 "long strtol(const char* s, char** e, int b); unsigned long strtoul(const char* s, char** e, int b);\n"
+                 "long long strtoll(const char* s, char** e, int b); unsigned long long strtoull(const char* s, char** e, int b);\n"
+                 "void qsort(void* b, size_t n, size_t w, int (*cmp)(const void*, const void*));\n"
+                 "void* bsearch(const void* k, const void* b, size_t n, size_t w, int (*cmp)(const void*, const void*));\n"
+                 "void exit(int code); void abort(void); char* getenv(const char* name); int rand(void); void srand(unsigned s);\n"
+                 "#define EXIT_SUCCESS 0\n#define EXIT_FAILURE 1\n#define RAND_MAX 2147483647\n#endif\n"},
+    {"stdio.h", "#ifndef __SDC_STDIO\n#define __SDC_STDIO\n#include <stddef.h>\n#include <stdarg.h>\n"
+                "typedef struct __sdc_file FILE; extern FILE* stdin; extern FILE* stdout; extern FILE* stderr;\n"
+                "#define EOF (-1)\n#define SEEK_SET 0\n#define SEEK_CUR 1\n#define SEEK_END 2\n#define BUFSIZ 1024\n"
+                "int printf(const char* f, ...); int sprintf(char* s, const char* f, ...); int snprintf(char* s, size_t n, const char* f, ...);\n"
+                "int vprintf(const char* f, va_list a); int vsprintf(char* s, const char* f, va_list a);\n"
+                "int vsnprintf(char* s, size_t n, const char* f, va_list a); int fprintf(FILE* f, const char* fmt, ...);\n"
+                "int vfprintf(FILE* f, const char* fmt, va_list a); int puts(const char* s); int putchar(int c); int getchar(void);\n"
+                "int fputs(const char* s, FILE* f); int fputc(int c, FILE* f); int fgetc(FILE* f); char* fgets(char* s, int n, FILE* f);\n"
+                "FILE* fopen(const char* p, const char* m); int fclose(FILE* f); size_t fread(void* b, size_t s, size_t n, FILE* f);\n"
+                "size_t fwrite(const void* b, size_t s, size_t n, FILE* f); int fseek(FILE* f, long o, int w); long ftell(FILE* f);\n"
+                "int fflush(FILE* f); int sscanf(const char* s, const char* f, ...);\n#endif\n"},
+    {"time.h", "#ifndef __SDC_TIME\n#define __SDC_TIME\n#include <stddef.h>\ntypedef long time_t; typedef long clock_t;\n"
+               "struct tm { int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst; };\n"
+               "struct timespec { time_t tv_sec; long tv_nsec; };\n#define CLOCKS_PER_SEC 1000000L\n"
+               "time_t time(time_t* t); clock_t clock(void); struct tm* gmtime(const time_t* t); struct tm* localtime(const time_t* t);\n"
+               "time_t mktime(struct tm* t); size_t strftime(char* s, size_t n, const char* f, const struct tm* t);\n#endif\n"},
+    {"assert.h","#undef assert\n#define assert(x) ((void)0)\n#define static_assert _Static_assert\n"},
+    {"ctype.h", "#ifndef __SDC_CTYPE\n#define __SDC_CTYPE\nint isalnum(int c); int isalpha(int c); int isdigit(int c); int isxdigit(int c);\n"
+                "int isspace(int c); int isupper(int c); int islower(int c); int isprint(int c); int ispunct(int c); int iscntrl(int c);\n"
+                "int isgraph(int c); int tolower(int c); int toupper(int c);\n#endif\n"},
+    {"errno.h", "#ifndef __SDC_ERRNO\n#define __SDC_ERRNO\nextern int errno;\n#define EPERM 1\n#define ENOENT 2\n#define EIO 5\n"
+                "#define EBADF 9\n#define ENOMEM 12\n#define EACCES 13\n#define EEXIST 17\n#define EINVAL 22\n#define ENOSPC 28\n#define ERANGE 34\n"
+                "#define ENOSYS 38\n#endif\n"},
+    {"inttypes.h", "#ifndef __SDC_INTTYPES\n#define __SDC_INTTYPES\n#include <stdint.h>\n#define PRId8 \"d\"\n#define PRId16 \"d\"\n"
+                   "#define PRId32 \"d\"\n#define PRId64 \"ld\"\n#define PRIu8 \"u\"\n#define PRIu16 \"u\"\n#define PRIu32 \"u\"\n#define PRIu64 \"lu\"\n"
+                   "#define PRIx8 \"x\"\n#define PRIx16 \"x\"\n#define PRIx32 \"x\"\n#define PRIx64 \"lx\"\n#define PRIX32 \"X\"\n#define PRIX64 \"lX\"\n"
+                   "#define PRIi32 \"i\"\n#define PRIi64 \"li\"\n#define PRIuPTR \"lu\"\n#define PRIxPTR \"lx\"\n#endif\n"},
     {"float.h", "#define FLT_MAX 3.402823466e+38F\n#define DBL_MAX 1.7976931348623158e+308\n#define FLT_EPSILON 1.192092896e-07F\n#define DBL_EPSILON 2.2204460492503131e-016\n"},
 };
 static char* join_path(const char* dir, sdc_size dn, const char* name, sdc_size n) {

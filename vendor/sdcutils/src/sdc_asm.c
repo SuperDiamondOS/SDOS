@@ -46,7 +46,7 @@ struct Section {
 };
 struct Sym {
     char name[NAME_MAX_LEN];
-    int defined, section, is_const, global, ext, seen_pass, symndx, used, referenced;
+    int defined, section, is_const, global, ext, seen_pass, symndx, used, referenced, weak;
     sdc_i64 value; struct Val cval;
 };
 struct Define { char name[NAME_MAX_LEN]; int nparams, nocase; char params[8][32]; char* value; };
@@ -1507,11 +1507,15 @@ static void symbols_directive(struct Asm* a, char* rest, int global) {
     char* names[64]; int n = split_operands(rest, names, 64);
     for (int i = 0; i < n; i++) {
         char* t = names[i]; if (*t == '$') t++;                              /* $name escapes a keyword */
-        char* c = t; while (is_ident(*c)) c++; *c = 0;                       /* drop ":function" etc. */
+        char* c = t; while (is_ident(*c)) c++;
+        int weak = global == 2;                                              /* "global name:function weak" */
+        for (char* w = c; *w && !weak; w++) if (sdc_strneq(w, "weak", 4)) weak = 1;
+        *c = 0;                                                              /* drop ":function" etc. */
         if (!*t) continue;
         char full[NAME_MAX_LEN]; full_name(a, t, sdc_strlen(t), full);
         struct Sym* sym = add_sym(a, full); if (!sym) continue;
         if (global) sym->global = 1; else sym->ext = 1;
+        if (weak) sym->weak = 1;
     }
 }
 /* GNU as directives (both syntaxes). Returns 1 if handled. */
@@ -1520,7 +1524,8 @@ static int gas_directive(struct Asm* a, const char* w, char* rest) {
     if (sdc_streq(w, ".data")) { a->cur = get_section(a, ".data"); return 1; }
     if (sdc_streq(w, ".bss")) { a->cur = get_section(a, ".bss"); return 1; }
     if (sdc_streq(w, ".section")) { section_directive(a, rest, 1); return 1; }
-    if (sdc_streq(w, ".globl") || sdc_streq(w, ".global") || sdc_streq(w, ".weak")) { symbols_directive(a, rest, 1); return 1; }
+    if (sdc_streq(w, ".globl") || sdc_streq(w, ".global")) { symbols_directive(a, rest, 1); return 1; }
+    if (sdc_streq(w, ".weak")) { symbols_directive(a, rest, 2); return 1; }
     if (sdc_streq(w, ".extern")) { symbols_directive(a, rest, 0); return 1; }
     if (sdc_streq(w, ".intel_syntax")) { a->att = 0; return 1; }
     if (sdc_streq(w, ".att_syntax")) { a->att = 1; return 1; }
@@ -1904,6 +1909,7 @@ static void statement(struct Asm* a, char* s) {
     }
     if (sdc_streq(word, "section") || sdc_streq(word, "segment")) { section_directive(a, rest, 0); return; }
     if (sdc_streq(word, "global") || sdc_streq(word, "export")) { symbols_directive(a, rest, 1); return; }
+    if (sdc_streq(word, "weak")) { symbols_directive(a, rest, 2); return; }
     if (sdc_streq(word, "extern")) {
         if (a->opt.format == SDC_FMT_SDOS) { error(a, "extern symbols need an ELF object (-f elf64); SDOS apps call the KernelApi", rest); return; }
         symbols_directive(a, rest, 0); return;
@@ -2536,18 +2542,18 @@ static void write_object(struct Asm* a, struct SdcBuf* out, int is64) {
         if (!(s->global && s->defined)) continue;
         int shndx = s->is_const ? 0xfff1 : a->secs[s->section].shndx;
         sdc_u64 value = s->is_const ? (sdc_u64)s->cval.v : (sdc_u64)s->value;
-        sym_entry(&symtab, is64, (sdc_u64)strtab_add(&strtab, s->name), 0x10, shndx, value);
+        sym_entry(&symtab, is64, (sdc_u64)strtab_add(&strtab, s->name), s->weak ? 0x20 : 0x10, shndx, value);
         s->symndx = index++;
     }
     for (int i = 0; i < a->nsyms; i++) {
         struct Sym* s = &a->syms[i];
         if (s->defined || !(s->ext && s->used)) continue;
-        sym_entry(&symtab, is64, (sdc_u64)strtab_add(&strtab, s->name), 0x10, 0, 0);
+        sym_entry(&symtab, is64, (sdc_u64)strtab_add(&strtab, s->name), s->weak ? 0x20 : 0x10, 0, 0);
         s->symndx = index++;
     }
     for (int i = 0; i < a->nsyms; i++) {
         struct Sym* s = &a->syms[i];
-        if (s->global && !s->defined && !s->ext) { a->file = a->name; a->line = 0; error(a, "global symbol is never defined", s->name); }
+        if (s->global && !s->defined && !s->ext && !s->weak) { a->file = a->name; a->line = 0; error(a, "global symbol is never defined", s->name); }
     }
     /* section data */
     out->len = 0;

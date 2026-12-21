@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One build graph/cache/filesystem installer for every SDOS architecture."""
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
@@ -177,6 +178,9 @@ class Builder:
         self.dist = dist_root() / suffix
         self.sdc_report = []
         self.sdc_strict = os.environ.get('SDC_STRICT') == '1'
+        self.sdc_off = None   # reason, while a unit is rebuilt without SDC (size limit)
+        self.sdc_kernel_off = set()   # kernel sources moved to gcc to fit BOOT2
+        self.compiled = {}            # object path -> compile() arguments
         self.env = dict(os.environ, ARCH=arch, BOARD=self.board or '', SCRIPT_DIR=str(ROOT),
                         VENDOR_DIR=str(ROOT / 'vendor'), VENDOR_BUILD_DIR=str(ROOT / 'build/vendor'))
         self.digests = {}
@@ -310,6 +314,7 @@ class Builder:
         return output
 
     def compile(self, source, output, flags=None, asm_flags=None, bits=None, dependencies=()):
+        self.compiled[str(output)] = (source, output, flags, asm_flags, bits, dependencies)
         source, output = Path(source), Path(output)
         if in_licenses(source) or in_licenses(output):
             raise ValueError('Cannot compile inside a licenses folder: ' + str(source))
@@ -354,6 +359,19 @@ class Builder:
         if self.toolchain != 'sdc':
             return command, []
         source = Path(source)
+        # SDC_EXCLUDE="src/kernel/core/sdfs/*,*.asm": sources that always use gcc/NASM
+        excluded = next((p for p in os.environ.get('SDC_EXCLUDE', '').replace(' ', ',').split(',')
+                         if p and fnmatch.fnmatch(str(source), p)), None)
+        off = self.sdc_off or (f'SDC_EXCLUDE matches {excluded}' if excluded else None)
+        if str(source) in self.sdc_kernel_off:
+            off = 'the SDC kernel exceeded the BOOT2 load limit; this object (one of the largest) uses gcc'
+        if off and command[0] in ('nasm', self.cc):
+            # built with the fallback tools (size limit, or SDC_EXCLUDE)
+            status = Path(str(output) + '.sdc')
+            status.parent.mkdir(parents=True, exist_ok=True)
+            status.write_text('fallback\t' + off + '\n')
+            self.sdc_report.append((status, source))
+            return command, []
         if command[0] == 'nasm':
             tool = self.sdc['asm']; sdc = [str(tool), '-q', *command[1:]]
         elif command[0] == self.cc and source.suffix == '.c' and self.target['family'] == 'x86':
@@ -371,7 +389,8 @@ class Builder:
         if self.toolchain != 'sdc':
             return
         rows, counts = [], {}
-        for status, source in self.sdc_report:
+        # a unit rebuilt without SDC lists its sources twice: keep the last
+        for status, source in dict(self.sdc_report).items():
             text = status.read_text().strip() if status.is_file() else 'unknown'
             kind, _, why = text.partition('\t')
             language = 'asm' if source.suffix == '.asm' else 'c'
@@ -532,9 +551,42 @@ class Builder:
         crypto = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(crypto)
         objects += crypto.kernel_objects(self)
-        elf = self.link(self.out / 'kernel/kernel.elf', objects,
-                        'src/kernel/' + self.target['kernel_linker'],
-                        ['--gc-sections'] if self.target['family'] == 'x86' else [])
+        linker = 'src/kernel/' + self.target['kernel_linker']
+        gc = ['--gc-sections'] if self.target['family'] == 'x86' else []
+        try:
+            elf = self.link(self.out / 'kernel/kernel.elf', objects, linker, gc)
+        except subprocess.CalledProcessError:
+            if self.toolchain != 'sdc' or self.sdc_strict:
+                raise
+            elf = self.kernel_size_fallback(objects, linker, gc)
+        self.kernel_finish(elf, kernel_image, kernel_symbols)
+
+    def kernel_size_fallback(self, objects, linker, gc):
+        """SDCC code is about twice gcc's size, so the SDC kernel can outgrow
+        the BOOT2 load window: rebuild its biggest SDC objects with gcc, one
+        at a time, until it links. Other link errors are reported as usual."""
+        test = self.out / 'kernel/size-test.elf'
+        def overflow():
+            command = [self.ld, *words(self.target['ldflags']), *gc, '-T', linker, '-o', str(test), *map(str, objects)]
+            result = subprocess.run(command, env=self.env, capture_output=True, text=True)
+            return result.returncode != 0 and 'exceeds BOOT2' in result.stderr
+        if not overflow():
+            raise RuntimeError('Kernel link failed (not a size problem; see the ld errors above)')
+        def by_sdc(o):
+            status = Path(str(o) + '.sdc')
+            return str(o) in self.compiled and status.is_file() and status.read_text().startswith('sdc')
+        while overflow():
+            candidates = sorted((o for o in objects if by_sdc(o)), key=lambda o: Path(o).stat().st_size, reverse=True)
+            if not candidates:
+                raise RuntimeError('Kernel exceeds the BOOT2 load limit even with gcc fallbacks')
+            arguments = self.compiled[str(candidates[0])]
+            print(f'SDC: kernel exceeds the BOOT2 load limit; rebuilding {arguments[0]} with gcc', flush=True)
+            self.sdc_kernel_off.add(str(arguments[0]))
+            self.compile(*arguments)
+        test.unlink(missing_ok=True)
+        return self.link(self.out / 'kernel/kernel.elf', objects, linker, gc)
+
+    def kernel_finish(self, elf, kernel_image, kernel_symbols):
         with (self.out / 'symbols.txt').open('w') as stream:
             subprocess.run([self.nm, str(elf)], stdout=stream, env=self.env, check=True)
         if kernel_symbols:
@@ -750,6 +802,15 @@ class Builder:
                     self.digests.pop(output, None)
         limit = int(cfg.get('SDOS_MAX_SIZE') or '0')
         if limit and output.stat().st_size > limit:
+            if self.toolchain == 'sdc' and not self.sdc_off and not self.sdc_strict:
+                # SDCC code is larger than gcc -O2: rebuild this unit with the
+                # fallback compilers so it fits, and say so in the report.
+                print(f'SDC: {relative} is {output.stat().st_size} bytes (limit {limit}); rebuilding it with gcc/NASM', flush=True)
+                self.sdc_off = f'{relative} with SDC code was {output.stat().st_size} bytes, over its {limit} byte limit'
+                try:
+                    return self.unit(unit, cfg)
+                finally:
+                    self.sdc_off = None
             raise RuntimeError(f'{relative}: {output.stat().st_size} bytes exceeds {limit}')
         self.installed[relative] = output
         self.install_sources(image, unit)

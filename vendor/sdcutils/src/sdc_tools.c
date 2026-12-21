@@ -113,13 +113,14 @@ int sdc_asm_main(int argc, char** argv) {
 
 /* gcc options that take a separate value and do not matter to SDCC */
 static int skips_value(const char* s) {
-    static const char* const list[] = {"-MF", "-MT", "-MQ", "-isystem", "-idirafter", "-iprefix", "-imacros", "-x", "-Xlinker", "-T", 0};
+    static const char* const list[] = {"-MF", "-MT", "-MQ", "-iprefix", "-imacros", "-x", "-Xlinker", "-T", 0};
     for (int i = 0; list[i]; i++) if (sdc_streq(s, list[i])) return 1;
     return 0;
 }
 
 int sdc_cc_main(int argc, char** argv) {
-    static const char* defines[256]; static const char* includes[128]; static const char* forced[16];
+    /* SDOS builds pass one -I per header folder: hundreds of them */
+    static const char* defines[256]; static const char* includes[2048]; static const char* forced[16];
     static char undefs[64][64];
     struct SdcCcOptions o; sdc_fill(&o, 0, sizeof(o));
     o.cpp.defines = defines; o.cpp.includes = includes; o.cpp.forced = forced;
@@ -142,8 +143,13 @@ int sdc_cc_main(int argc, char** argv) {
                 defines[o.cpp.ndefines++] = undefs[nundefs++];
             }
         }
-        else if (s[0] == '-' && s[1] == 'I') { const char* d = option_value(argc, argv, &i, s, 2); if (d && o.cpp.nincludes < 128) includes[o.cpp.nincludes++] = d; }
-        else if (sdc_streq(s, "-iquote")) { if (i + 1 < argc && o.cpp.nincludes < 128) includes[o.cpp.nincludes++] = argv[++i]; }
+        else if (s[0] == '-' && s[1] == 'I') { const char* d = option_value(argc, argv, &i, s, 2); if (d && o.cpp.nincludes < 2048) includes[o.cpp.nincludes++] = d; }
+        else if (sdc_streq(s, "-iquote") || sdc_streq(s, "-isystem") || sdc_streq(s, "-idirafter")) {
+            if (i + 1 < argc && o.cpp.nincludes < 2048) includes[o.cpp.nincludes++] = argv[++i];
+        }
+        else if (sdc_strneq(s, "-isystem", 8) || sdc_strneq(s, "-iquote", 7)) {
+            if (o.cpp.nincludes < 2048) includes[o.cpp.nincludes++] = s + (s[2] == 's' ? 8 : 7);
+        }
         else if (sdc_streq(s, "-include")) { if (i + 1 < argc && o.cpp.nforced < 16) forced[o.cpp.nforced++] = argv[++i]; }
         else if (sdc_streq(s, "-m32")) m32 = 1;
         else if (skips_value(s)) i++;
