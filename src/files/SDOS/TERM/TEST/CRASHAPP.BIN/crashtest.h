@@ -116,7 +116,7 @@ noinline static void do_pf(void) {
 #ifdef SDOS_X86_64
     (void)*(volatile int*)0x00007f0000000000UL;                            /* not mapped */
 #else
-    (void)*(volatile int*)0x0013f000U;                                     /* guard below the app slot */
+    (void)*(volatile int*)0x0013f000U;                                     /* i686 fault-probe page (never mapped) */
 #endif
 }
 noinline static void do_mf(void) {

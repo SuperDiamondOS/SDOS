@@ -2,7 +2,7 @@ ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x140000;
+    . = 0;   /* relocatable: the kernel picks the address */
 
     .text : ALIGN(4)
     {

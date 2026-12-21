@@ -2286,9 +2286,10 @@ static struct Type* aligned_type(struct Cc* c, struct Type* t, int align) {
     if (align <= t->align) return t;
     struct Type* n = alloc(c, sizeof(*n));
     *n = *t;
+    /* Like GCC, aligned(N) on a variable or typedef moves only the start:
+       sizeof is unchanged (a 31-byte USB CBW aligned(64) is still 31 bytes).
+       Struct types get their padded size from struct_decl instead. */
     n->align = align;
-    n->size = (t->size + align - 1) / align * align;
-    if (t->kind == TY_ARRAY) n->size = t->size;   /* only the start is aligned */
     return n;
 }
 static struct Type* struct_decl(struct Cc* c, int is_union) {

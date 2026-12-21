@@ -2,7 +2,7 @@ ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x140000;
+    . = 0;   /* relocatable: the kernel picks the address */
 
     .text : ALIGN(4)
     {
@@ -28,5 +28,4 @@ SECTIONS
     }
 
     __bss_end = .;
-    ASSERT(__bss_end <= 0x180000, "BROWSER.BIN exceeds the i686 application slot")
 }

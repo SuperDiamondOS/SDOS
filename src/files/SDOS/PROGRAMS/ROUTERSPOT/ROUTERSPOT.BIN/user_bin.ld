@@ -1,6 +1,6 @@
 ENTRY(_start)
 SECTIONS {
-    . = 0x140000;
+    . = 0;   /* relocatable: the kernel picks the address */
     .text : ALIGN(4) { *(.text*) }
     .rodata : ALIGN(4) { *(.rodata*) }
     .data : ALIGN(4) { *(.data*) }
@@ -8,5 +8,4 @@ SECTIONS {
     .bss : ALIGN(4) { *(COMMON) *(.bss*) }
     . = ALIGN(4);
     __bss_end = .;
-    ASSERT(__bss_end <= 0x180000, "Application exceeds i686 slot")
 }

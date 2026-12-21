@@ -6,6 +6,9 @@
 struct KernelExtApi;
 int kernel_api_lib_open_owned(const char* path, int owner);
 void kernel_api_lib_release_owner(int owner);
+/* i686/arm32: loads a relocatable ELF app into its own heap allocation. */
+int kernel_api_load_app_image_at(const char* path, void** allocation, user_entry_t* entry,
+                                 usize* image_base, usize* image_size);
 void kernel_api_configure_heap(const struct KernelExtApi* boot);
 void kernel_api_yield(void);
 int kernel_api_system_usage(struct SystemUsage* out, usize size);

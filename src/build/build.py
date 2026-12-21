@@ -767,7 +767,9 @@ class Builder:
                     coreflags += OPT if ccfg.get('SDOS_OPTIMIZE') == '1' else []
                 objects.append(self.compile(self.core_path(core), work / ('core-' + core + '.o'), coreflags))
             linker = self.target['module_linker'] or str(unit / (cfg.get('SDOS_LINKER') or ('user_bin.ld' if mode == 'app' else 'library.ld')))
-            fmt = (cfg.get('SDOS_OUTPUT_FORMAT') or ('elf' if unit.suffix == '.LIB' and not cfg else 'binary')) if self.arch == 'i686' else 'elf'
+            # i686 apps are ELF linked at 0 with relocations: the kernel loads
+            # each one into its own heap allocation (no fixed app slot).
+            fmt = (cfg.get('SDOS_OUTPUT_FORMAT') or ('elf' if (unit.suffix == '.LIB' and not cfg) or mode == 'app' else 'binary')) if self.arch == 'i686' else 'elf'
             linkflags = words(cfg.get('SDOS_LDFLAGS'))
             if fmt == 'elf': linkflags += ['--emit-relocs']
             if mode == 'library' or self.arch == 'x86_64': linkflags += ['--gc-sections']

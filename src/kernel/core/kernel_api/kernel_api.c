@@ -21,16 +21,17 @@
 #include "platform64.h"
 #endif
 
-#define USER_APP_LOAD_ADDRESS 0x00140000U
-/* Keep this in sync with APP_SIZE_BYTES in paging.c. */
-#define USER_APP_MAX_SIZE 0x00040000U
+/* Apps have no fixed slot: each image is a heap allocation sized to the file
+   (x86_64 elf.c, i686/arm32 library.c). Hibernation still snapshots the old
+   boot-reserved app region in 256 KiB per-context units. */
+#define HIBER_APP_SLOT_SIZE 0x00040000U
 #define HIBER_SNAPSHOT_PATH "/SDOS/HIBER.BIN"
 #define TERMINAL_APP_PATH "/SDOS/TERM/CORE/TERMINAL.BIN"
 #define HIBER_MAGIC 0x52424948U
 #define HIBER_VERSION 4U
 #define HIBER_APP_MEMORY_ADDRESS 0x01000000U
 #define HIBER_APP_CONTEXT_COUNT 33U
-#define HIBER_APP_MEMORY_SIZE (HIBER_APP_CONTEXT_COUNT * USER_APP_MAX_SIZE)
+#define HIBER_APP_MEMORY_SIZE (HIBER_APP_CONTEXT_COUNT * HIBER_APP_SLOT_SIZE)
 #define HIBER_FRAMEBUFFER_ADDRESS 0x00400000U
 #define HIBER_FRAMEBUFFER_NEW_ADDRESS 0x00600000U
 #define HIBER_FRAMEBUFFER_SIZE 0x00200000U
@@ -2612,7 +2613,7 @@ int kernel_api_fs_list_dir(const char* path, usize index, struct FsDirEntry* out
 static int launch_binary_internal(const char* path, const char* args, int reload_terminal_after_return, int pid_for_run) {
     user_entry_t entry;
     usize loaded_size = 0;
-    void* load_address = (void*)USER_APP_LOAD_ADDRESS;
+    void* load_address = 0;
     char previous_cmdline[CMDLINE_MAX];
     int previous_pid = g_current_pid;
     int previous_page_context = paging_get_current_context();
@@ -2641,9 +2642,12 @@ static int launch_binary_internal(const char* path, const char* args, int reload
     struct Image64 image={0};
     if(image_load64(path,&image,0)) {
 #else
-    if (!fat32_load_file(path, load_address, USER_APP_MAX_SIZE, &loaded_size)) {
+    /* i686: a relocatable ELF app in its own heap allocation, sized to the
+       image (no fixed slot, so no app size limit beyond free memory). */
+    void* app_allocation=0;usize app_base=0,app_size=0;
+    if(kernel_api_load_app_image_at(path,&app_allocation,&entry,&app_base,&app_size)) {
 #endif
-        (void)loaded_size;
+        (void)loaded_size;(void)load_address;
         string_copy(g_current_cmdline, previous_cmdline, sizeof(g_current_cmdline));
         g_current_pid = previous_pid;
         paging_switch_context(previous_page_context);
@@ -2657,15 +2661,16 @@ static int launch_binary_internal(const char* path, const char* args, int reload
     int ring3=tagged&&(image.flags&SDOS_ELF_RING3);
     int bsod=tagged&&!ring3&&(image.flags&SDOS_ELF_BSOD);
 #else
-    entry = (user_entry_t)load_address;
-    int ring3=ring3_flat_image(load_address);
-    int bsod=ring3_flat_image_bsod(load_address);
+    if(target_slot>=0)process_at(target_slot)->image=app_allocation;
+    /* The tagged entry stub (bin_entry_ring3/bsod.asm) marks the ring. */
+    int ring3=ring3_flat_image((const void*)entry);
+    int bsod=ring3_flat_image_bsod((const void*)entry);
 #endif
     int first_thread=g_next_pid;
 #ifdef SDOS_X86_64
     usize image_base=(usize)image.base,image_size=image.size;int relocatable=1;
 #else
-    usize image_base=(usize)load_address,image_size=loaded_size?loaded_size:USER_APP_MAX_SIZE;int relocatable=0;
+    usize image_base=app_base,image_size=app_size;int relocatable=1;
 #endif
     if(target_slot>=0) {
         process_at(target_slot)->image_base=image_base;process_at(target_slot)->image_size=image_size;
@@ -2692,32 +2697,19 @@ static int launch_binary_internal(const char* path, const char* args, int reload
     threads_stop(task_current(),first_thread);
 #ifdef SDOS_X86_64
     free64(image.allocation);
-    if(target_slot>=0)process_at(target_slot)->image=0;
+#else
+    kernel_api_mem_free(app_allocation);
 #endif
+    if(target_slot>=0)process_at(target_slot)->image=0;
 
     /* Restore text mode when a GUI app was launched directly from text mode. */
     if (!desktop_active() && previous_video_mode == VIDEO_MODE_TEXT && g_video_mode != VIDEO_MODE_TEXT) {
         (void)kernel_api_video_set_mode(VIDEO_MODE_TEXT);
     }
 
-    if (reload_terminal_after_return && !is_terminal_path(path)) {
-        paging_switch_context(0);
-        if (fat32_load_file(TERMINAL_APP_PATH, load_address, USER_APP_MAX_SIZE, &loaded_size)) {
-            g_current_cmdline[0] = 0;
-            g_current_pid = 0;
-            reset_keyboard_parser_state();
-            entry = (user_entry_t)load_address;
-            task_app_enter();
-            entry(&g_user_api);
-            task_app_leave();
-            reset_keyboard_parser_state();
-        } else {
-            terminal_print("Failed to reload ");
-            terminal_print(TERMINAL_APP_PATH);
-            terminal_print("\n");
-            halt_forever();
-        }
-    }
+    /* The old "reload the terminal into the app slot" path is gone: apps no
+       longer share one fixed address, and every caller passes 0. */
+    (void)reload_terminal_after_return;
 
     string_copy(g_current_cmdline, previous_cmdline, sizeof(g_current_cmdline));
     g_current_pid = previous_pid;
@@ -3068,11 +3060,7 @@ int kernel_api_proc_usage(int pid,struct ProcessUsage* out,usize size) {
     if(task_usage(slot+1,&usage.cpu_ticks,&usage.scheduler_ticks,&usage.generation))return -1;
     kernel_api_owned_usage(pid,&usage);
     usage.stack_reserved_bytes=kernel_api_allocation_size(process_at(slot)->stack);
-#ifdef SDOS_X86_64
     usage.image_reserved_bytes=kernel_api_allocation_size(process_at(slot)->image);
-#else
-    usage.image_reserved_bytes=USER_APP_MAX_SIZE;
-#endif
     *out=usage;return 0;
 }
 

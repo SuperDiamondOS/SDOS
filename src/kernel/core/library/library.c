@@ -165,12 +165,16 @@ static int validate_exports(const u8* base,usize size) {
     return 1;
 }
 
-#ifdef SDOS_ARM32
+#if defined(SDOS_ARM32) || !defined(SDOS_X86_64)
 /* Apps share the validated library relocation path; the caller owns allocation
-   until app return. Only aligned entries in executable sections are accepted. */
-int kernel_api_load_app_image(const char* path,void** allocation,user_entry_t* entry) {
+   until app return. Only aligned entries in executable sections are accepted.
+   i686 and arm32 apps are ELF images linked at 0: each one gets its own heap
+   allocation sized to the image, so there is no fixed app slot or size. */
+int kernel_api_load_app_image_at(const char* path,void** allocation,user_entry_t* entry,usize* image_base,usize* image_size) {
     usize length=0,got=0,size=0;
     *allocation=0;*entry=0;
+    if(image_base)*image_base=0;
+    if(image_size)*image_size=0;
     if(fat32_get_file_size(path,&length) || length<52 || length>LIB_LIMIT)return -1;
     u8* file=kernel_api_mem_alloc(length);
     if(!file)return -2;
@@ -190,7 +194,13 @@ int kernel_api_load_app_image(const char* path,void** allocation,user_entry_t* e
     int ok=executable && !(pc&3) && load_elf(file,length,base,size) && read32(base)!=0x42494c4b;
     kernel_api_mem_free(file);
     if(!ok){kernel_api_mem_free(memory);return -3;}
-    *allocation=memory;*entry=(user_entry_t)(base+pc);return 0;
+    *allocation=memory;*entry=(user_entry_t)(base+pc);
+    if(image_base)*image_base=(usize)base;
+    if(image_size)*image_size=size;
+    return 0;
+}
+int kernel_api_load_app_image(const char* path,void** allocation,user_entry_t* entry) {
+    return kernel_api_load_app_image_at(path,allocation,entry,0,0);
 }
 #endif
 

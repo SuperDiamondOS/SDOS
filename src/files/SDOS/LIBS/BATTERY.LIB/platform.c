@@ -36,8 +36,9 @@ uacpi_status uacpi_kernel_get_rsdp(uacpi_phys_addr* out) {
 }
 void* uacpi_kernel_map(uacpi_phys_addr address,uacpi_size length) {
     if(address>0xFFFFFFFFULL || !length || length>0xFFFFFFFFULL-address)return 0;
-    /* Process virtual aliases/guard pages are not physical mappings. */
-    if(address<0x190000 && address+length>0x130000)return 0;
+    /* i686 keeps one unmapped fault-probe page (paging.c); there are no
+       per-process app slots aliasing low memory any more. */
+    if(address<0x140000 && address+length>0x13f000)return 0;
     return (void*)(usize)address;
 }
 void uacpi_kernel_unmap(void* p,uacpi_size n){(void)p;(void)n;}
