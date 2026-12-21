@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Internals - File systems and volumes</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Kernel internals</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="boot.html">Boot flow</a></li>
+<li><a href="memory.html">Memory and paging</a></li>
+<li><a href="tasks.html">Tasks, scheduler, threads</a></li>
+<li><a href="ring3.html">Ring 3 and system calls</a></li>
+<li><a href="loader.html">Loading apps and libraries</a></li>
+<li><a href="users.html">Users, EZBOOT, services</a></li>
+<li><a class="current" href="filesystems.html">File systems and volumes</a></li>
+<li><a href="desktop.html">Desktop compositor</a></li>
+<li><a href="crashes.html">Crash handling</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>File systems and volumes</h1>
+
+<p>Storage is built in layers:</p>
+<pre>
+ apps:    fs_* API (paths)
+            |  users_fs_prepare_mode: permissions, links  (see Users)
+ volumes: volume.c        links, permission records, /mnt and /data
+            |
+ FS:      fat32.c (built in)   sdfs (built in)   FS drivers (read-only, loaded)
+            |
+ disks:   disk.c registry  &lt;-  ATA, USB, SD, virtio ... drivers
+</pre>
+<p>Disk drivers are covered in <a href="../drivers/disk.html">Disk drivers</a>. The
+directory layout of a running system is in
+<a href="../reference/filesystem.html">File system layout</a>.</p>
+
+<h2>Disks</h2>
+<p><code>core/disk/disk.c</code> keeps up to 16 disks. Each has a bus type (virtio 1,
+ATA 2, USB 3, ATAPI 5) and sector read/write callbacks. Loadable disk drivers come
+from <code>/SDOS/DRIVERS/DISK</code>.</p>
+
+<h2>Mount points</h2>
+<table>
+<tr><th>Path</th><th>Volume</th><th>Chosen by</th></tr>
+<tr><td><code>/</code></td><td>System volume, FAT32, label <code>SDOS_SYS</code></td><td>Highest score (below)</td></tr>
+<tr><td><code>/data</code></td><td>Data volume <code>SDOS_DATA</code>: FAT32, or SDFS (partition type 0x7F)</td><td>Exactly one on the same disk as the system volume</td></tr>
+<tr><td><code>/mnt/&lt;id&gt;</code></td><td>Any other FAT32 partition, or a partition read by an FS driver</td><td>Named by partition id</td></tr>
+<tr><td><code>/home</code>, <code>/programs</code></td><td>Links to <code>/data/home</code> and <code>/data/programs</code></td><td>Link records written by the packager</td></tr>
+</table>
+
+<h3>Picking the system volume</h3>
+<p><code>fat32.c</code> scores every FAT32 partition and mounts the best one at
+<code>/</code>:</p>
+<table>
+<tr><th>Test</th><th>Score</th></tr>
+<tr><td>Matches the boot hint (MBR disk signature and partition LBA)</td><td>+1024</td></tr>
+<tr><td>Label is <code>SDOS_SYS</code></td><td>+64</td></tr>
+<tr><td>Contains <code>TERMINAL.BIN</code>, <code>KERNEXT.BIN</code>, <code>FILES.BIN</code>, <code>KERNEL.LIB</code></td><td>Smaller bonuses</td></tr>
+</table>
+<p>The boot hint comes from the MBR the loader booted from, so several SDOS disks can
+be attached at once.</p>
+
+<h2>FAT32</h2>
+<p><code>core/fat32/fat32.c</code> is the built-in file system. It supports long file
+names and creates 8.3 aliases when needed. It mounts up to 32 volumes. When the data
+volume is SDFS, FAT32 forwards <code>/data</code> paths to it through
+<code>fat32_register_data_backend</code>.</p>
+
+<h2>SDFS</h2>
+<p>SDFS is SDOS's own data file system (<code>core/sdfs/</code>). The kernel prints
+<code>SDFS: experimental SDOS_DATA mounted at /data.</code> when it mounts it.</p>
+<table>
+<tr><th>Property</th><th>Value</th></tr>
+<tr><td>Block size</td><td>4096 bytes, 4032 bytes of payload</td></tr>
+<tr><td>Magic</td><td><code>"SDFS\r\n\032\n"</code></td></tr>
+<tr><td>Checksums</td><td>CRC32</td></tr>
+<tr><td>Integers</td><td>ULEB128 varints</td></tr>
+<tr><td>Features</td><td>Journal (bit 0), RLE compression (bit 0 of the compression flags)</td></tr>
+<tr><td>Rename</td><td>Never overwrites an existing target</td></tr>
+</table>
+
+<h3>Journal</h3>
+<pre>
+1. write page images to journal blocks 2+i      (up to 32)
+2. flush barrier
+3. write commit header "SDJCOM1" with ids and CRCs
+4. flush barrier
+5. write pages to their home locations
+6. flush barrier
+7. mark journal "SDJCLEAN"
+</pre>
+<p>A journaled volume is only mounted if the disk supports a flush barrier. Without a
+journal the kernel mounts the volume and prints a warning.</p>
+
+<h3>RLE compression</h3>
+<p>A token 0-127 is followed by token+1 literal bytes. A token 128-255 repeats the next
+byte (token &amp; 127) + 3 times. One physical page holds up to 4 logical pages.</p>
+
+<h3>Mount at boot: sdfs_mount_boot</h3>
+<ol>
+<li>Read the system disk's MBR and look for a partition of type 0x7F. None: continue
+with FAT32 only.</li>
+<li>Refuse overlapping partitions, or a disk with both a FAT32 and an SDFS data
+partition.</li>
+<li>If encrypted, unlock it (below).</li>
+<li>Check the label is <code>SDOS_DATA</code>, set up the read cache, mount and
+register <code>/data</code>.</li>
+</ol>
+<p>If this fails, normal startup stops with
+<code>Experimental data filesystem unavailable; normal startup stopped.</code> and the
+kernel enters <a href="boot.html">recovery</a>.</p>
+
+<h3>Encryption</h3>
+<ul>
+<li>AES-256-GCM (BearSSL constant-time AES-CTR), 12-byte nonce, 16-byte tag.</li>
+<li>Keys from PBKDF2-SHA256 (at least 600000 rounds) and HKDF. The data key is stored
+wrapped.</li>
+<li>Encrypted volume header: magic <code>"SDFSE1\r\n"</code>, version 2, 16 header
+sectors, data from sector 32.</li>
+<li>Unlock first tries the factory password, then asks:
+<code>SDOS_DATA unlock password (hidden; Esc cancels):</code> (8 to 127 characters).</li>
+</ul>
+<p><code>core/encryption/provider.c</code> is a registry for storage crypto providers.</p>
+
+<h2>Loadable partition and FS drivers</h2>
+<p><code>storage_init</code> (<code>core/disk/fs_dispatch.c</code>) loads drivers from
+<code>/SDOS/DRIVERS/PARTITION</code> and <code>/SDOS/DRIVERS/FS</code> (ABI version 1).
+FS drivers are read-only. Their volumes (up to 64) appear under <code>/mnt</code>.</p>
+
+<h2>Volume metadata</h2>
+<p><code>core/volume/volume.c</code> stores links and permissions as JSON files in a
+hidden directory on each volume, <code>/__sdos_vol__</code> (older volumes:
+<code>/sdos_vol</code>). Apps cannot open this directory.</p>
+<pre>
+/__sdos_vol__/
+  perms/.json                 rules for "/"
+  perms/home/.json            rules for the directory /home
+  perms/docs/report.txt.json  rules for one file
+  links/link-N.json           symbolic links
+</pre>
+
+<h3>Permission records</h3>
+<pre>
+{"path":"/home/alice",
+ "everyone":{"read":false,"write":false},
+ "uid":{"3":{"read":true,"write":true}},
+ "gid":{"2":{"read":true,"write":false}}}
+</pre>
+<p>Limits: 64 rules per record, 1024-byte records. How the rules combine is in
+<a href="users.html">Users</a>. superadmin accounts bypass them.</p>
+
+<h3>Links</h3>
+<pre>{"path":"/home","target":"/data/home"}</pre>
+<p><code>volume_resolve</code> follows links (at most 32 hops). A relative target is
+resolved from the link's parent directory.</p>
+
+<h3>volume_init</h3>
+<ul>
+<li>If the system volume's label is <code>SDOS_SYS</code>, <code>/data</code> must be mounted.
+Otherwise boot prints
+<code>Volume setup failed: check SDOS_DATA and SDOS volume metadata.</code></li>
+<li>Reads <code>VIRT_PERMS</code> from <code>KERNEL.INI</code>.</li>
+<li>Creates the metadata directory and a default <code>perms/.json</code>
+(everyone may read, nobody may write) on the system volume and <code>/data</code> if
+missing.</li>
+</ul>
+<p>The packager (<code>src/build/volume_layout.py</code>) writes the initial records: the
+<code>/home</code> and <code>/programs</code> links on the system volume, read-only
+defaults, and private homes for <code>_system</code> (uid 0) and <code>root</code>
+(uid 1) on the data volume.</p>
+
+<h2>Missing media</h2>
+<p>If the system or data volume is removed, <code>media_wait</code> pauses apps until it
+returns. See <a href="tasks.html">Tasks</a>.</p>
+
+<p class="sources">Source: src/kernel/core/disk/disk.c, src/kernel/core/disk/fs_dispatch.c, src/kernel/core/fat32/fat32.c, src/kernel/core/sdfs/sdfs.h, src/kernel/core/sdfs/sdfs_mount.c, src/kernel/core/sdfs/sdfs_rle.h, src/kernel/core/sdfs/crypto.c, src/kernel/core/sdfs/encrypted_io.h, src/kernel/core/volume/volume.c, src/build/volume_layout.py</p>
+</div>
+</div>
+</body>
+</html>

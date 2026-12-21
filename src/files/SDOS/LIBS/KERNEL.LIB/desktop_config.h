@@ -24,6 +24,9 @@ static inline void desk_copy(char* d,const char* s,usize n){if(!n)return;usize i
 static inline void desk_defaults(struct DesktopConfig* c){
     *c=(struct DesktopConfig){0};c->magic=DESKTOP_CONFIG_MAGIC;c->version=2;c->size=sizeof(*c);
     c->all_displays=1;c->app_style=2;c->text_aa=1;
+    /* New installs start with the Modern (Windows 10 style) themes. */
+    desk_copy(c->wm_theme,"/SDOS/THEMES/WM/MODERN.LIB",sizeof(c->wm_theme));
+    desk_copy(c->desktop_theme,"/SDOS/THEMES/DESKTOP/MODERN.LIB",sizeof(c->desktop_theme));
 }
 static inline u32 desk_checksum_n(const struct DesktopConfig* c,usize size){
     const u8* p=(const u8*)c;u32 h=2166136261U;

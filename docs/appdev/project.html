@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS App Development - Project layout and build.conf</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>App development</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="quickstart.html">Hello world</a></li>
+<li><a class="current" href="project.html">Project layout and build.conf</a></li>
+<li><a href="api.html">KernelApi reference</a></li>
+<li><a href="rings.html">Ring 3 and ring 0 apps</a></li>
+<li><a href="storage.html">Files and storage</a></li>
+<li><a href="gui.html">GUI apps</a></li>
+<li><a href="libraries.html">Libraries and networking</a></li>
+<li><a href="compilers.html">Compilers</a></li>
+<li><a href="debugging.html">Debugging and crash reports</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Project layout and build.conf</h1>
+
+<h2>A folder is a package</h2>
+<p>The builder walks <code>src/files/</code>. Every folder whose name ends in
+<code>.BIN</code> is an app and every folder ending in <code>.LIB</code> is a
+library. The folder's path below <code>src/files</code> is where the result
+is installed:</p>
+<pre><code>src/files/SDOS/TERM/TOOLS/CLOCK.BIN/   -&gt;  /SDOS/TERM/TOOLS/CLOCK.BIN
+src/files/SDOS/GUI/APPS/FILES.BIN/     -&gt;  /SDOS/GUI/APPS/FILES.BIN
+src/files/SDOS/LIBS/NET/TCP.LIB/       -&gt;  /SDOS/LIBS/NET/TCP.LIB</code></pre>
+<p>Adding a package needs no change to any build script. Keep names in 8.3
+form (at most 8 characters before <code>.BIN</code>/<code>.LIB</code>), as
+every package in the tree does.</p>
+
+<h2>What goes in a package</h2>
+<table>
+<tr><th>File</th><th>Purpose</th></tr>
+<tr><td><code>build.conf</code></td><td>Targets and options (below). Without it, the package builds for i686 only.</td></tr>
+<tr><td><code>*.c</code>, <code>*.cpp</code>/<code>.cc</code>/<code>.cxx</code>, <code>*.S</code>, <code>*.asm</code></td><td>All sources in the folder and its subfolders are compiled and linked. An app defines <code>void app_main(const struct KernelApi* api)</code>.</td></tr>
+<tr><td><code>user_bin.ld</code></td><td>The i686 app linker script (copy it from <a href="quickstart.html">Hello world</a>). x86_64 and arm32 use a shared script and ignore it.</td></tr>
+<tr><td><code>arch_specific/&lt;dir&gt;/</code></td><td>Sources compiled only when <code>&lt;dir&gt;</code> is the target (<code>i686</code>, <code>x86_64</code>, <code>arm32</code>) or its family (<code>x86</code>, <code>arm</code>).</td></tr>
+<tr><td>Headers</td><td>Every folder under <code>src/</code> that holds a <code>.h</code> file is on the include path, so <code>#include "user_api.h"</code> or <code>"gui_common.h"</code> works anywhere. Give your headers unique names.</td></tr>
+</table>
+<p>On arm32, <code>.asm</code> files are skipped, and every package also links
+<code>src/runtime/arm32/memory.c</code> and <code>context.S</code>.</p>
+
+<h3>Entry stubs</h3>
+<p>The builder puts an entry stub in front of every app; you do not write
+one. On i686 it clears <code>.bss</code> and calls <code>app_main(api)</code>;
+on x86_64 it aligns the stack and calls <code>app_main</code> with the
+pointer in <code>rdi</code>; on arm32 it branches to <code>app_main</code>
+with the pointer in <code>r0</code>.</p>
+
+<h2>build.conf</h2>
+<p><code>build.conf</code> is a shell fragment. The builder runs it with
+<code>sh</code> and reads the keys below. <code>ARCH</code>,
+<code>BOARD</code>, <code>SCRIPT_DIR</code>, <code>VENDOR_DIR</code> and
+<code>VENDOR_BUILD_DIR</code> are set, so per-target settings work:</p>
+<pre><code>SDOS_ARCHS="i686 x86_64 arm32"
+SDOS_RING=3
+SDOS_CFLAGS="-O2 -fno-builtin"
+if [ "${ARCH:-i686}" = i686 ]; then
+    SDOS_CFLAGS="$SDOS_CFLAGS -mno-sse -mno-sse2 -mno-mmx -mfpmath=387"
+fi</code></pre>
+
+<h3>Keys for apps</h3>
+<table>
+<tr><th>Key</th><th>Effect</th></tr>
+<tr><td><code>SDOS_ARCHS</code></td><td>Targets, e.g. <code>"i686 x86_64 arm32"</code>. Default: <code>i686</code>.</td></tr>
+<tr><td><code>SDOS_RING</code></td><td><code>0</code> (default) or <code>3</code>. See <a href="rings.html">Ring 3 and ring 0 apps</a>. x86 only; arm32 ignores it.</td></tr>
+<tr><td><code>SDOS_I_LOVE_BSODS</code></td><td><code>1</code> for a ring 0 app: a CPU fault in the app halts the machine with the kernel exception screen instead of stopping only the app. Rejected with <code>SDOS_RING=3</code>.</td></tr>
+<tr><td><code>SDOS_CFLAGS</code>, <code>SDOS_CXXFLAGS</code>, <code>SDOS_NASM_FLAGS</code>, <code>SDOS_LDFLAGS</code></td><td>Extra flags, added after the target flags.</td></tr>
+<tr><td><code>SDOS_NO_SIMD</code></td><td>i686: <code>1</code> adds <code>-mno-mmx -mno-sse -mno-sse2 -msoft-float</code>.</td></tr>
+<tr><td><code>SDOS_MAX_SIZE</code></td><td>Fail the build if the output is larger than this many bytes.</td></tr>
+<tr><td><code>SDOS_EXCLUDE_SOURCES</code></td><td>Package-relative sources not to compile (for example host test files).</td></tr>
+<tr><td><code>SDOS_EXTRA_INPUTS</code></td><td>Paths below <code>src/</code> that trigger a rebuild when they change (use it when you <code>#include</code> a <code>.c</code> from elsewhere).</td></tr>
+<tr><td><code>SDOS_OUTPUT_ALIASES</code></td><td>Extra installed copies, e.g. <code>SDOS/GUI/CORE/TERMINAL.BIN</code>.</td></tr>
+<tr><td><code>SDOS_LINKER</code></td><td>i686: another linker script name in the package.</td></tr>
+<tr><td><code>SDOS_ARM_DISABLED</code>, <code>SDOS_BOARDS</code></td><td>Skip arm32, or limit arm32 to boards (<code>virt</code>, <code>rpi1b+</code>).</td></tr>
+<tr><td><code>SDOS_VENDOR</code></td><td>Link a third-party library through <code>vendor/&lt;name&gt;/build/recipe.py</code> (BearSSL, QuickJS, FFmpeg and others).</td></tr>
+</table>
+<p>Library keys (<code>SDOS_MODE</code>, <code>SDOS_FIRST_OBJECT</code>,
+<code>SDOS_OUTPUT_FORMAT</code>, <code>SDOS_ARM_EXPORTS</code>,
+<code>SDOS_CAN_RING_3_IMPORT</code>) are on
+<a href="libraries.html#writing">Libraries</a>. The complete key list,
+including kernel and driver keys, is in
+<a href="../build/building.html">Building</a>.</p>
+
+<h2>Compiler flags you get</h2>
+<table>
+<tr><th>Target</th><th>Base flags (your <code>SDOS_CFLAGS</code> follow)</th></tr>
+<tr><td>i686</td><td class="sig"><code>-m32 -ffreestanding -fno-pie -fno-stack-protector -nostdlib -nostartfiles -nodefaultlibs -Wall -Wextra</code> (no <code>-O</code> level for apps)</td></tr>
+<tr><td>x86_64</td><td class="sig"><code>-m64 -DSDOS_X86_64 -Os -ffreestanding -fno-pie -fno-stack-protector -fno-builtin ... -mno-red-zone -mno-sse -mno-sse2 -mno-mmx</code>; libgcc is linked</td></tr>
+<tr><td>arm32</td><td class="sig"><code>--target=arm-none-eabi -mcpu=cortex-a15 -mfloat-abi=soft -DSDOS_ARM32 -Os -ffreestanding -fno-builtin ...</code> plus <code>-fpie -mno-movt</code>; Raspberry Pi adds <code>-mcpu=arm1176jzf-s -DSDOS_RPI1</code></td></tr>
+</table>
+<p>Test the target in code with <code>SDOS_X86_64</code>,
+<code>SDOS_ARM32</code> and <code>SDOS_RPI1</code>. i686 defines none of
+them.</p>
+
+<h2>Data files</h2>
+<p>Files under <code>src/static_files/</code> are copied unchanged into every
+image, for example <code>src/static_files/SDOS/CONFIG/MYAPP.INI</code>. Paths
+that start with <code>home/</code>, <code>programs/</code> or
+<code>data/</code> go to the data volume. Files under a
+<code>noinclude</code> folder are staged but never put into an image.</p>
+
+<h2>Keeping an app outside the tree</h2>
+<p>An expansion is an overlay folder that the build combines with
+<code>src/</code> without changing the checkout:</p>
+<pre><code>src_expansions/myapps/files/SDOS/TERM/TOOLS/HELLO.BIN/build.conf
+src_expansions/myapps/files/SDOS/TERM/TOOLS/HELLO.BIN/main.c
+src_expansions/myapps/files/SDOS/TERM/TOOLS/HELLO.BIN/user_bin.ld
+
+export EXPANSIONS='myapps'
+ARCH=x86_64 ./build.sh</code></pre>
+<p>Details are in <a href="../build/building.html">Building</a>.</p>
+
+<p class="sources">Source: <code>src/build/build.py</code> (<code>KEYS</code>,
+<code>Builder.unit</code>, <code>arm_entry</code>), <code>src/build/targets.json</code>,
+<code>src/runtime/bin_entry.asm</code>,
+<code>src/kernel/arch_specific/x86_64/bin_entry.asm</code>,
+<code>src/build/volume_layout.py</code>, <code>src/build/source_tree.py</code>.</p>
+</div>
+</div>
+</body>
+</html>

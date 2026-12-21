@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Drivers - Audio</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Drivers</h2>
+<ul>
+<li><a href="index.html">Driver model</a></li>
+<li><a href="disk.html">Disks, partitions, file systems</a></li>
+<li><a href="usb.html">USB</a></li>
+<li><a href="display.html">Display, GPU, text display</a></li>
+<li><a href="network.html">Network and Wi-Fi</a></li>
+<li><a class="current" href="audio.html">Audio</a></li>
+<li><a href="input.html">Keyboard, mouse, input</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Audio</h1>
+
+<p>Audio output is PCM playback through one active driver from
+<code>/SDOS/DRIVERS/AUDIO</code>. There is no mixer: one stream plays at a time,
+and the kernel applies a master volume. Recording is not supported.</p>
+
+<h2>Drivers</h2>
+<table>
+<tr><th>Library</th><th>Hardware</th><th>Formats</th><th>Targets</th></tr>
+<tr><td><code>SB16.LIB</code></td><td>Sound Blaster 16 at port 0x220, ISA DMA channel 1</td><td>16-bit input, mono or stereo, 4000-48000 Hz. Played as 8-bit mono (stereo is mixed down).</td><td>i686, x86_64</td></tr>
+<tr><td><code>HDA.LIB</code></td><td>Intel High Definition Audio controllers 8086:8c20, 8086:2668, 8086:293e (PCI class 040300)</td><td>16-bit mono or stereo at 44100 or 48000 Hz</td><td>i686, x86_64</td></tr>
+<tr><td><code>VIRTIO.LIB</code> <span class="arm">ARM</span></td><td>VirtIO sound device (MMIO)</td><td>16-bit mono or stereo; rates from the VirtIO sound rate list (5512 Hz up to 384000 Hz) that the device offers</td><td>arm32 <code>virt</code></td></tr>
+</table>
+<ul>
+<li><b>SB16</b> streams through three 4096-byte DMA buffers that must sit below
+16 MiB (an ISA DMA limit).</li>
+<li><b>HDA</b> talks to the codec through the CORB/RIRB command rings and fills
+the output stream by polling. Its software ring holds 524288 frames. It also
+exports <code>audio_debug</code>, which <code>AUDIO DRIVERS</code> prints.</li>
+<li><span class="arm">ARM</span> The <code>virt</code> board opens
+<code>AUDIO/VIRTIO.LIB</code>, calls <code>audio_bind_device(mmio)</code> with the
+sound device found in the device tree, then refreshes the audio list. The
+Raspberry Pi target has no audio driver.</li>
+</ul>
+<p><code>qemu.sh</code> adds an HDA device for x86_64 and SB16 for i686 by
+default; set <code>AUDIO_DEVICE=hda</code> or <code>sb16</code> to choose. See <a href="../build/index.html">Building and testing</a>.</p>
+
+<h2>Driver ABI</h2>
+<p>The audio manager is <code>src/kernel/core/audio/audio.c</code>. On refresh
+it opens up to four libraries (<code>AUDIO_DRIVER_MAX</code>) in
+<code>/SDOS/DRIVERS/AUDIO</code> and looks up these exports:</p>
+<table>
+<tr><th>Export</th><th>Required</th><th>Meaning</th></tr>
+<tr><td><code>int audio_driver_api(void)</code></td><td>yes</td><td>Must return 1.</td></tr>
+<tr><td><code>int audio_probe(void)</code></td><td>yes</td><td>Non-zero when the hardware is present.</td></tr>
+<tr><td class="sig"><code>int audio_open(u32 rate, u8 channels, u8 bits)</code></td><td>yes</td><td>Start a stream. 0 on success.</td></tr>
+<tr><td class="sig"><code>int audio_write(const void* pcm, usize frames)</code></td><td>yes</td><td>Queue interleaved little-endian PCM. Negative on failure.</td></tr>
+<tr><td><code>void audio_stop(void)</code></td><td>yes</td><td>Stop output and drop queued audio.</td></tr>
+<tr><td><code>void audio_poll(void)</code></td><td>no</td><td>Move queued audio to the hardware. Called from the kernel's idle loop and by players.</td></tr>
+<tr><td><code>usize audio_buffered_frames(void)</code></td><td>no</td><td>Frames queued but not yet played.</td></tr>
+<tr><td><code>usize audio_writable_frames(void)</code></td><td>no</td><td>Frames that can be written without blocking. Without it the kernel reports up to 2048 minus the buffered count.</td></tr>
+<tr><td><code>int audio_drain(void)</code></td><td>no</td><td>Wait until queued audio has played. 0 on success.</td></tr>
+<tr><td class="sig"><code>int audio_bind_dma(void* window, usize bytes)</code></td><td>no</td><td>x86_64 only: the kernel passes a 64 KiB identity-mapped window at <code>0x00900000 + n * 0x10000</code> for ISA DMA. A non-zero return drops the driver. SB16 uses this.</td></tr>
+</table>
+<p>Libraries missing a required export, or whose version is not 1, are closed.
+The driver name is the file name without the extension. The first driver
+whose probe succeeds becomes active; <code>audio_set_active(name)</code> stops
+the current one and switches (-2 if the target is not available, -1 if the name
+is unknown).</p>
+
+<h2>Master volume</h2>
+<p>The kernel keeps one master volume, 0 to 100 percent. Below 100 it scales
+each sample of 8-bit or 16-bit PCM before passing it to the driver. The desktop
+sets it through the <code>DESK_VOLUME</code> desktop control.</p>
+
+<h2>Application API</h2>
+<p>Applications use these <code>KernelApi</code> calls, which forward to the
+active driver:</p>
+<table>
+<tr><th>Call</th><th>Purpose</th></tr>
+<tr><td><code>audio_refresh</code>, <code>audio_get_count</code>, <code>audio_get_info</code>, <code>audio_set_active</code></td><td>List drivers (<code>AudioInfo</code>: name, path, active, available, current format) and choose one.</td></tr>
+<tr><td><code>audio_open</code>, <code>audio_write</code>, <code>audio_stop</code></td><td>Play a stream.</td></tr>
+<tr><td><code>audio_poll</code>, <code>audio_buffered_frames</code>, <code>audio_writable_frames</code>, <code>audio_drain</code></td><td>Keep the stream fed and wait for the end.</td></tr>
+</table>
+<p>A typical player opens the stream, keeps writing while
+<code>audio_writable_frames</code> is above zero, calls <code>audio_poll</code>
+between writes, and calls <code>audio_drain</code> then <code>audio_stop</code>
+at the end. See <a href="../appdev/api.html">KernelApi reference</a>.</p>
+
+<h2>AUDIO tool</h2>
+<table>
+<tr><th>Command</th><th>Does</th></tr>
+<tr><td><code>AUDIO DRIVERS</code></td><td>Lists drivers with their state and any <code>audio_debug</code> text.</td></tr>
+<tr><td><code>AUDIO TEST</code></td><td>Plays a quiet one-second 440 Hz tone at 48000 Hz, stereo, 16-bit.</td></tr>
+<tr><td><code>AUDIO PLAY &lt;file.mp3|file.aac&gt;</code></td><td>Decodes and plays the file. Q or Esc stops.</td></tr>
+<tr><td><code>AUDIO INFO &lt;file.mp3|file.aac&gt;</code></td><td>Shows the stream format without playing.</td></tr>
+</table>
+
+<p class="sources">Source: src/kernel/core/audio/audio.c, audio.h; src/kernel/core/boot/services.c; src/kernel/core/desktop/desktop.c; src/kernel/arch_specific/arm32/runtime.c; src/files/SDOS/DRIVERS/AUDIO/SB16.LIB, HDA.LIB, VIRTIO.LIB; src/files/SDOS/LIBS/KERNEL.LIB/user_api.h; src/files/SDOS/TERM/TOOLS/AUDIO.BIN/main.c</p>
+</div>
+</div>
+</body>
+</html>

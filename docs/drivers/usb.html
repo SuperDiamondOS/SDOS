@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Drivers - USB</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Drivers</h2>
+<ul>
+<li><a href="index.html">Driver model</a></li>
+<li><a href="disk.html">Disks, partitions, file systems</a></li>
+<li><a class="current" href="usb.html">USB</a></li>
+<li><a href="display.html">Display, GPU, text display</a></li>
+<li><a href="network.html">Network and Wi-Fi</a></li>
+<li><a href="audio.html">Audio</a></li>
+<li><a href="input.html">Keyboard, mouse, input</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>USB</h1>
+
+<p>USB in SDOS is built from host-controller libraries under
+<code>/SDOS/DRIVERS/USB/</code>. On x86 they are not loaded by a directory
+scan: the boot loader loads them and hands them to the kernel, because the
+kernel may itself live on a USB stick. Class drivers (storage, HID, the SD card
+reader, serial adapters) sit on top of the host through small versioned
+interfaces.</p>
+
+<h2>Host drivers</h2>
+<table>
+<tr><th>Library</th><th>Controller</th><th>What it supports</th><th>Targets</th></tr>
+<tr><td><code>XHCI.LIB</code></td><td>xHCI (PCI class 0C0330)</td><td>Mass storage (bulk-only, SCSI) with multi-sector transfers, flush and reconnect recovery; HID mice; raw access to devices on free root ports</td><td>i686, x86_64</td></tr>
+<tr><td><code>EHCI.LIB</code></td><td>EHCI (0C0320)</td><td>Mass storage (bulk-only, SCSI)</td><td>i686, x86_64</td></tr>
+<tr><td><code>UHCI.LIB</code></td><td>UHCI (0C0300)</td><td>Mass storage (bulk-only, SCSI)</td><td>i686, x86_64</td></tr>
+<tr><td><code>OHCI.LIB</code></td><td>OHCI (0C0310)</td><td>Detection only. <code>host_init</code> returns -30 (<q>legacy transfer scheduler unavailable</q>)</td><td>i686</td></tr>
+<tr><td><code>USBSTACK.LIB</code></td><td>none</td><td>i686 coordinator that tries the four hosts in order</td><td>i686</td></tr>
+<tr><td><code>DWC2.LIB</code> <span class="arm">ARM</span></td><td>BCM2835 DWC2 OTG</td><td>HID keyboards and mice, including through hubs</td><td>arm32 <code>rpi1b+</code></td></tr>
+</table>
+
+<h3>Host exports</h3>
+<p>The x86 hosts share one export set, declared in
+<code>USBSTACK.LIB/usb_host.h</code>:</p>
+<table>
+<tr><th>Export</th><th>Meaning</th></tr>
+<tr><td><code>host_probe</code></td><td>Non-zero when a PCI controller of this type exists.</td></tr>
+<tr><td><code>host_init</code></td><td>Start the controller and find a mass-storage device. 0 on success.</td></tr>
+<tr><td><code>host_read_sector</code>, <code>host_write_sector</code></td><td>One 512-byte sector on the found disk.</td></tr>
+<tr><td><code>host_get_error_stage</code> (i686), <code>host_error</code> (x86_64)</td><td>Text describing where initialization stopped.</td></tr>
+<tr><td><code>host_get_status</code>, <code>host_get_name</code></td><td>i686 only: 0 none, 1 controller, 2 mass storage; controller name.</td></tr>
+</table>
+<p>XHCI.LIB adds <code>host_read_sectors</code>, <code>host_write_sectors</code>,
+<code>host_flush</code>, <code>host_debug</code>, <code>host_disk_recovery</code>,
+<code>usb_hid_host</code> and <code>usb_device_host</code>. On x86_64 the
+export table comes from <code>XHCI.LIB/header64.asm</code>; EHCI and UHCI use
+<code>kernel/arch_specific/x86_64/usb_header.asm</code>.</p>
+
+<h2>Boot handoff</h2>
+
+<h3>i686</h3>
+<p>BOOT2 contains its own USB code to read the boot disk. It also loads
+<code>USBSTACK.LIB</code>, <code>XHCI.LIB</code>, <code>EHCI.LIB</code>,
+<code>UHCI.LIB</code>, <code>OHCI.LIB</code> and <code>FS/FAT32.LIB</code> into
+fixed memory and passes the table to the kernel.
+<code>initialize_passed_usb_stack</code> (<code>kernel/core/boot/services.c</code>)
+then does one of two things:</p>
+<ul>
+<li><b>Booted from USB.</b> BOOT2 keeps ownership of its controller. Its boot
+disk is already disk 0 (<code>BOOT-DISK</code>), so the kernel only binds
+BOOT2's device host and HID host and prints <q>USB stack: BOOT2 USB disk
+already registered.</q></li>
+<li><b>Booted from another disk.</b> The kernel calls <code>usb_init</code> in
+USBSTACK.LIB, which tries xHCI, EHCI, UHCI, then OHCI and keeps the first host
+whose <code>host_init</code> succeeds. The disk is registered as
+<code>USB-STACK</code>. When xHCI found the disk, the kernel calls XHCI.LIB
+directly for multi-sector I/O, flush and reconnect recovery. FAT32 is then
+remounted so the USB volume is visible.</li>
+</ul>
+
+<h3>x86_64</h3>
+<p>BOOT2 copies the ELF64 files of XHCI, EHCI and UHCI to 0xA00000, 0xA40000
+and 0xA80000 as plain data; long mode never calls 32-bit USB code.
+<code>usb_disks_init64</code> (<code>kernel/arch_specific/x86_64/usb.c</code>)
+handles them in that order and prints one line per controller:</p>
+<table>
+<tr><th>Message</th><th>Meaning</th></tr>
+<tr><td><code>USB64-XHCI: missing or invalid ELF64 driver</code></td><td>BOOT2 did not load the file, or it is not a valid ELF64 image.</td></tr>
+<tr><td><code>... incomplete driver exports</code></td><td><code>host_probe</code>, <code>host_init</code>, <code>host_read_sector</code>, <code>host_write_sector</code> or <code>host_error</code> is missing.</td></tr>
+<tr><td><code>... not detected</code></td><td><code>host_probe</code> found no controller of that type in PCI.</td></tr>
+<tr><td>an error text</td><td><code>host_init</code> failed; the text comes from <code>host_error</code>. The driver's buffers stay allocated because the controller may still own DMA.</td></tr>
+<tr><td><code>native 64-bit USB mass storage ready</code></td><td>The disk is registered as <code>USB64-XHCI</code>, <code>USB64-EHCI</code> or <code>USB64-UHCI</code>.</td></tr>
+</table>
+<p>The first controller that finds a disk ends the loop, so later controllers
+are not touched and their ports are not rerouted. Every controller that is
+detected has its <code>usb_device_host</code> (if exported) bound for class
+drivers, whether or not it found a disk. XHCI.LIB is the only x86_64 host that
+exports <code>usb_hid_host</code>; the kernel binds it for mouse input.</p>
+
+<h3>ARM <span class="arm">ARM</span></h3>
+<p>The Raspberry Pi board file names <code>/SDOS/DRIVERS/USB/DWC2.LIB</code>.
+<code>arm_display_init</code> opens it and passes its <code>usb_hid_host</code>
+to <code>INPUT/USBHID.LIB</code>. DWC2 handles up to 16 devices, 8 HID
+endpoints, hubs with up to 8 ports and three levels of nesting. The
+<code>virt</code> board has no USB driver.</p>
+
+<h2>Class-driver interfaces</h2>
+
+<h3>UsbDeviceHost</h3>
+<p>Declared in <code>USBSTACK.LIB/usb_device_host.h</code> (version 1).
+XHCI.LIB exports one through <code>usb_device_host()</code>. The kernel keeps up
+to eight hosts (<code>disk_usb_host_bind</code>) and offers them to disk drivers
+that export <code>disk_usb_bind</code>, such as RTS5129.LIB.</p>
+<pre><code>struct UsbDeviceHost {
+    u32 version, size;
+    int (*open)(u16 vendor, u16 product, u32 index, struct UsbDeviceInfo* out);
+    int (*control)(u32 handle, u8 type, u8 request, u16 value, u16 index,
+                   void* data, u16 bytes);
+    int (*bulk)(u32 handle, u8 endpoint, void* data, u32 bytes);
+    int (*present)(u32 handle);
+    void (*delay_ms)(u32 milliseconds);
+    /* appended, may be null on older hosts: */
+    int (*ports)(struct UsbPortInfo* out, u32 max);
+    int (*open_port)(u32 port, struct UsbDeviceInfo* out);
+    int (*bulk_poll)(u32 handle, u8 endpoint, void* data, u32 bytes, u32 wait_ms);
+    void (*close)(u32 handle);
+};</code></pre>
+<p>Transfers return the number of bytes moved or a negative error.
+<code>open</code> never resets a device or controller that is already in use.
+XHCI.LIB drives up to four such devices at once, each with its own slot,
+rings and DMA buffers, separate from the boot disk.</p>
+
+<h3>UsbHidHost</h3>
+<p>Declared in <code>DWC2.LIB/usb_hid_host.h</code>. A host returns HID reports
+(<code>USB_HID_KEYBOARD</code>, <code>USB_HID_MOUSE</code>,
+<code>USB_HID_MOUSE_RELATIVE</code>, <code>USB_HID_REMOVED</code>) through
+<code>next_report</code>. XHCI.LIB and DWC2.LIB both export one. See
+<a href="input.html">Keyboard, mouse, input</a> for who consumes it.</p>
+
+<h2>Raw USB access for applications: usb_control</h2>
+<p><code>KernelApi.usb_control(operation, request, size)</code> gives
+applications access to devices on xHCI root ports that SDOS does not use itself
+(not the boot disk, not a keyboard or mouse). Structures are in
+<code>src/files/SDOS/LIBS/KERNEL.LIB/usb_api.h</code>; the kernel side is
+<code>usb_api_control</code> in <code>kernel/core/disk/drivers.c</code>.</p>
+<table>
+<tr><th>Operation</th><th>Request</th><th>Result</th></tr>
+<tr><td><code>USB_OP_PORTS</code> (1)</td><td><code>UsbPortsRequest {ports, max}</code></td><td>Number of <code>UsbPortInfo</code> entries written, across all hosts.</td></tr>
+<tr><td><code>USB_OP_OPEN</code> (2)</td><td><code>UsbOpenRequest {host, port, info}</code></td><td>0; <code>info</code> holds the handle, IDs and bulk endpoints. Opens the vendor-class (FF) or CDC data (0A) interface.</td></tr>
+<tr><td><code>USB_OP_CONTROL</code> (3)</td><td><code>UsbControlRequest</code>, up to 4096 data bytes</td><td>Bytes transferred.</td></tr>
+<tr><td><code>USB_OP_BULK</code> (4)</td><td><code>UsbBulkRequest</code>, up to 4096 bytes, <code>wait_ms</code> at most 20</td><td>Bytes transferred; 0 means no IN data yet (the request stays queued).</td></tr>
+<tr><td><code>USB_OP_CLOSE</code> (5)</td><td><code>UsbCloseRequest {handle}</code></td><td>0.</td></tr>
+</table>
+<p>Port status values are <code>USB_PORT_EMPTY</code>, <code>FREE</code>,
+<code>STORAGE</code>, <code>HID</code>, <code>OPEN</code> and
+<code>UNSUPPORTED</code>. A handle belongs to the process that opened it; other
+processes get an error, and the kernel closes all of a process's handles when
+it exits. At most 16 handles are open system-wide. Only hosts that provide the
+appended calls (currently XHCI.LIB) are listed.</p>
+
+<h3>SERIAL.LIB</h3>
+<p><code>/SDOS/LIBS/USB/SERIAL.LIB</code> (i686, x86_64) is a ring-3 library
+that drives USB serial adapters through <code>usb_control</code>: FTDI
+FT232/FT2232/FT4232/FT232H/FT-X, Silicon Labs CP210x, WCH CH340/CH341,
+Prolific PL2303 and CDC-ACM devices. Ports are always 8N1 with no flow control
+and DTR/RTS on. Bind it with <code>sdos_serial_bind(api, &amp;serial)</code> from
+<code>serial.h</code>, then call <code>list</code>, <code>open(host, port, baud)</code>,
+<code>write</code>, <code>read(handle, buf, n, timeout_ms)</code> and
+<code>close</code>. <code>read</code> yields while it waits and returns bytes
+read, 0 on timeout, or a negative error when the device is gone.</p>
+
+<h3>USBMNGR</h3>
+<table>
+<tr><th>Command</th><th>Does</th></tr>
+<tr><td><code>USBMNGR</code> or <code>USBMNGR LIST</code></td><td>Lists root ports with speed, status, vendor/product, class and the serial chip SERIAL.LIB recognizes.</td></tr>
+<tr><td><code>USBMNGR CONNECT &lt;port&gt; [baud] [CRLF|CR|LF|RAW]</code></td><td>Opens a serial terminal. Port is <code>port</code> or <code>host:port</code>; baud defaults to 115200 and line ending to CRLF. <code>RAW</code> sends each key as typed. Ctrl+Q quits.</td></tr>
+</table>
+
+<h2>Limits</h2>
+<ul>
+<li>USB HID on x86 is xHCI-only: root-attached low, full and high-speed mice,
+up to four devices. Keyboards on x86 use PS/2.</li>
+<li>OHCI controllers are detected but not driven.</li>
+<li>The <code>virt</code> ARM board has no USB support.</li>
+</ul>
+<p>More detail on HID parsing: <a href="../../src/files/SDOS/DRIVERS/INPUT/USBHID.LIB/README.md">USBHID.LIB README</a>.</p>
+
+<p class="sources">Source: src/bootldr/mbr/boot2/main.c, src/kernel/core/boot/services.c, src/kernel/arch_specific/x86_64/usb.c, src/kernel/arch_specific/x86_64/usb_header.asm, src/kernel/core/disk/drivers.c, src/files/SDOS/DRIVERS/USB/*, src/files/SDOS/LIBS/KERNEL.LIB/usb_api.h, src/files/SDOS/LIBS/USB/SERIAL.LIB/serial.h, src/files/SDOS/TERM/TOOLS/USBMNGR.BIN/main.c</p>
+</div>
+</div>
+</body>
+</html>

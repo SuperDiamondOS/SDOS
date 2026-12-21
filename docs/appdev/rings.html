@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS App Development - Ring 3 and ring 0 apps</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>App development</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="quickstart.html">Hello world</a></li>
+<li><a href="project.html">Project layout and build.conf</a></li>
+<li><a href="api.html">KernelApi reference</a></li>
+<li><a class="current" href="rings.html">Ring 3 and ring 0 apps</a></li>
+<li><a href="storage.html">Files and storage</a></li>
+<li><a href="gui.html">GUI apps</a></li>
+<li><a href="libraries.html">Libraries and networking</a></li>
+<li><a href="compilers.html">Compilers</a></li>
+<li><a href="debugging.html">Debugging and crash reports</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Ring 3 and ring 0 apps</h1>
+
+<p>On i686 and x86_64 an app runs either in user mode (ring 3) or in kernel
+mode (ring 0). You choose with one line in <code>build.conf</code>:</p>
+<pre><code>SDOS_RING=3     # user mode
+SDOS_RING=0     # kernel mode (the default when the key is missing)</code></pre>
+<p>The source code is the same either way: both kinds call the same
+<code>KernelApi</code>. On arm32 the key has no effect; every ARM app runs
+in kernel mode.</p>
+
+<h2>Which to choose</h2>
+<p>Use <b>ring 3</b> unless your app needs direct hardware access. The
+browser, Python, the SDCUTILS compilers, SYMLOOK, USBMNGR and the media and
+network libraries are ring 3. Programs built on SDOS with TCC, SDCC, NASM or
+SDCASM always run in ring 3.</p>
+
+<table>
+<tr><th></th><th>Ring 3</th><th>Ring 0</th></tr>
+<tr><td>Bad pointer into kernel memory</td><td>x86_64: page fault, only the app stops. i686: the kernel image and the low 4 MiB are read-only, so writes there fault.</td><td>Silently corrupts the kernel.</td></tr>
+<tr><td>CPU fault in the app's own code</td><td>Only the app stops; a crash report is printed.</td><td>Only the app stops; a crash report is printed (unless built with <code>SDOS_I_LOVE_BSODS=1</code>).</td></tr>
+<tr><td>Fault inside kernel code the app called</td><td colspan="2">Kernel code always runs in ring 0. A fault there is a kernel fault and halts the machine, so pass the API valid pointers and sizes.</td></tr>
+<tr><td>Port I/O, <code>cli</code>, privileged instructions</td><td>Fault: the app stops.</td><td>Allowed.</td></tr>
+<tr><td>Libraries it can open</td><td>Ring 3 libraries, and ring 0 libraries built with <code>SDOS_CAN_RING_3_IMPORT=1</code>. Others: <code>lib_open</code> returns -7.</td><td>All libraries.</td></tr>
+<tr><td>Stack</td><td>A private 512 KiB user stack.</td><td>The process stack (128 KiB).</td></tr>
+<tr><td>Speed of kernel calls</td><td>Each call is a system call (SYSCALL on x86_64, <code>int 0x80</code> on i686).</td><td>Direct function calls.</td></tr>
+</table>
+
+<div class="warn"><b>Ring 3 is not a sandbox between apps.</b> All apps share
+one address space, so a ring 3 app can still overwrite another app's memory.
+Ring 3 protects the kernel from the app, not apps from each other.</div>
+
+<h2>What changes for your code in ring 3</h2>
+<ul>
+<li>Nothing for normal API use: the <code>KernelApi</code> pointer you get
+holds small stubs that enter the kernel. Unimplemented members are still
+<code>NULL</code>.</li>
+<li>The string from <code>get_command_line()</code> is a copy at the top of
+your user stack.</li>
+<li>Threads you create run in ring 3 too.</li>
+<li>To use a ring 0 library from ring 3, that library must be built with
+<code>SDOS_CAN_RING_3_IMPORT=1</code>. Calls into it then run in ring 0 (for
+example <code>BATTERY.BIN</code>, ring 3, uses the ring 0
+<code>BATTERY.LIB</code>).</li>
+<li>If you write a library for ring 3 apps, build it with
+<code>SDOS_RING=3</code>. A ring 3 library runs in the ring of the app that
+opened it, so ring 0 apps can use it as well.</li>
+</ul>
+
+<h2>Testing</h2>
+<p><code>R3TEST</code> (<code>/SDOS/TERM/TEST/R3TEST.BIN</code>) checks the
+ring 3 rules. <code>CRASHAPP</code> (ring 3), <code>CRASHAPPKERNEL</code>
+(ring 0) and <code>CRASHBSOD</code> (ring 0 with
+<code>SDOS_I_LOVE_BSODS=1</code>) crash on purpose; see
+<a href="debugging.html">Debugging</a>.</p>
+
+<p>How the kernel implements this is in
+<a href="../internals/ring3.html">Ring 3 and system calls</a>.</p>
+
+<p class="sources">Source: <code>src/build/build.py</code> (<code>ring_settings</code>,
+<code>love_bsods</code>, <code>stamp_ring</code>), <code>src/kernel/core/ring3/ring3.c</code>,
+<code>src/kernel/core/kernel_api/kernel_api.c</code> (<code>launch_binary_internal</code>),
+<code>src/kernel/arch_specific/x86/paging.c</code>, package <code>build.conf</code> files.</p>
+</div>
+</div>
+</body>
+</html>

@@ -3,214 +3,193 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SDOS App Development - GUI apps and the desktop</title>
-<link rel="stylesheet" href="style.css">
+<title>SDOS App Development - GUI apps</title>
+<link rel="stylesheet" href="../style.css">
 </head>
 <body>
 <div class="layout">
 <div class="nav">
-<h2>SDOS App Dev</h2>
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>App development</h2>
 <ul>
-<li><a href="index.html">1. Overview</a></li>
-<li><a href="build.html">2. Project layout &amp; build</a></li>
-<li><a href="quickstart.html">3. Hello world (terminal + GUI)</a></li>
-<li><a href="api.html">4. KernelApi reference</a></li>
-<li><a href="storage.html">5. Files &amp; storage</a></li>
-<li><a class="current" href="gui.html">6. GUI apps &amp; desktop</a></li>
-<li><a href="libraries.html">7. Libraries (.LIB)</a></li>
-<li><a href="debugging.html">8. Debugging &amp; testing</a></li>
-<li><a href="compilers.html">9. Compiling on SDOS (SDCUTILS)</a></li>
+<li><a href="index.html">Overview</a></li>
+<li><a href="quickstart.html">Hello world</a></li>
+<li><a href="project.html">Project layout and build.conf</a></li>
+<li><a href="api.html">KernelApi reference</a></li>
+<li><a href="rings.html">Ring 3 and ring 0 apps</a></li>
+<li><a href="storage.html">Files and storage</a></li>
+<li><a class="current" href="gui.html">GUI apps</a></li>
+<li><a href="libraries.html">Libraries and networking</a></li>
+<li><a href="compilers.html">Compilers</a></li>
+<li><a href="debugging.html">Debugging and crash reports</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
 </ul>
 </div>
 <div class="content">
-<h1>GUI apps and the desktop</h1>
+<h1>GUI apps</h1>
 
-<h2>Architecture in one paragraph</h2>
-<p>The compositor lives in the kernel (<code>src/kernel/core/desktop/desktop.c</code>).
-One process, <code>/SDOS/GUI/CORE/WM.BIN</code>, becomes the desktop
-<i>owner</i>: it switches to graphics, calls <code>desktop_start(DESKTOP_START)</code>
-and from then on drives mouse dispatch, window moves/resizes, stacking,
-cursor and scan-out. An optional <i>shell</i> (taskbar/launcher) registers with
-<code>DESKTOP_SHELL</code>. Every other GUI program is a <i>client</i> that owns
-one private, double-buffered, 8-bit indexed window surface. Clients only
-submit pixels and read input; they never touch the screen directly. Running
-<code>GUI</code> starts the same desktop on all three architectures.</p>
+<p>A desktop app owns one window. It draws 8-bit palette pixels into a
+private surface and hands finished frames to the desktop, which composes
+all windows onto the screen. Apps never draw on the screen directly. The
+same desktop runs on all three targets; type <code>GUI</code> in the text
+terminal to start it.</p>
 
-<h2>Client lifecycle</h2>
+<h2>The window lifecycle</h2>
 <ol>
-<li><b>Connect.</b> Call <code>desktop_start(DESKTOP_CONNECT)</code> in a loop:
-it returns <code>1</code> while WM.BIN is being started (it spawns
-<code>WM.BIN --session</code> if no desktop is running), <code>0</code> when
-connected, <code>-1</code> on failure or while the desktop is shutting down.
-Yield between attempts.</li>
-<li><b>Detach the console</b> (optional): <code>desktop_control(DESK_DETACH_CONSOLE, 0, 0)</code>
-stops your process from consuming keyboard input of the terminal that
-launched you.</li>
-<li><b>Get a surface.</b> <code>window_surface(&amp;s)</code> allocates (on first
-call) a <code>width&times;height</code> back and front buffer. Client surfaces
-are <b>520&times;380</b> by default (<code>desktop_dimensions</code>); the
-shell and owner get the full screen. Inside the desktop,
-<code>video_get_info</code> reports your surface size.</li>
-<li><b>Choose the visible rectangle</b> with <code>window_region(x, y, w, h)</code>.
-That rectangle of the surface becomes the window. The user can resize the
-window afterwards; the compositor then scales your region, and
-<code>mouse_get_state</code> maps pointer coordinates back into surface
-coordinates for you.</li>
-<li><b>Draw</b> 8-bit palette indices into <code>s.back</code> (stride =
-<code>s.width</code>) and call <code>window_present(s.back, s.width)</code>.
-The kernel diffs it into the front buffer, invalidates only the changed box
-and then yields.</li>
-<li><b>Read input</b> each frame: <code>read_char_nonblock()</code> for keys
-(only the focused window receives them) and <code>mouse_get_state()</code>
-(x/y are -1 and buttons 0 unless your window is focused and nothing is being
-dragged). Up to 16 button-change events are queued per window.</li>
-<li><b>Exit</b> when you read Esc (27), when your own close control is hit, or
-when <code>desktop_start(DESKTOP_EXIT_PENDING)</code> returns nonzero. Then
-call <code>desktop_start(DESKTOP_DISCONNECT)</code> and return.</li>
+<li><b>Connect.</b> Call <code>desktop_start(DESKTOP_CONNECT)</code> until it
+stops returning 1. It returns 1 while the window manager is starting (it
+starts <code>/SDOS/GUI/CORE/WM.BIN</code> if no desktop runs), 0 when
+connected, and -1 on failure or while the desktop is closing. Yield between
+tries.</li>
+<li><b>Detach the console</b> (optional):
+<code>desktop_control(DESK_DETACH_CONSOLE, 0, 0)</code> stops your app from
+reading the keyboard of the terminal that started it.</li>
+<li><b>Get the surface.</b> <code>window_surface(&amp;s)</code> returns a back
+buffer, a front buffer and their size: 520&times;380 for normal apps. Inside
+the desktop, <code>video_get_info</code> reports the same size.</li>
+<li><b>Pick the window rectangle</b> with
+<code>window_region(x, y, w, h)</code>. That part of the surface is your
+window. When the user resizes the window, the desktop scales your region,
+and mouse coordinates are mapped back to surface coordinates for you.</li>
+<li><b>Draw and present.</b> Write palette indices into <code>s.back</code>
+(stride <code>s.width</code>) and call
+<code>window_present(s.back, s.width)</code>. Only changed pixels are
+redrawn on screen. <code>window_present</code> yields afterwards.</li>
+<li><b>Read input</b> every frame: <code>read_char_nonblock()</code> for keys
+(only the focused window gets them) and <code>mouse_get_state()</code>
+(coordinates are -1 unless your window is focused and nothing is being
+dragged). Button changes are queued, so short clicks are not lost.</li>
+<li><b>Exit</b> when you read Esc (27), when your own close control is hit,
+or when <code>desktop_start(DESKTOP_EXIT_PENDING)</code> returns nonzero.
+Then call <code>desktop_start(DESKTOP_DISCONNECT)</code> and return.</li>
 </ol>
 
-<h3>Close, Escape and returning to text mode</h3>
+<h3>Closing and leaving the desktop</h3>
 <ul>
-<li>Clicking the top-right 16 pixels of a window's title area makes the
-compositor <b>queue Esc (27)</b> to that window. Treat 27 as "close".</li>
-<li>When the shell has focus and the user clicks elsewhere, the shell receives
-27 as well; normal apps do not need to care.</li>
-<li><code>TEXT</code> in the GUI terminal (TEXT.BIN) and the launcher's Text
-Mode button call <code>desktop_start(DESKTOP_REQUEST_TEXT)</code>. From then
-on <code>read_char_nonblock()</code> returns 27 to every desktop client and
-<code>DESKTOP_EXIT_PENDING</code> is true. The owner waits until clients have
-returned through their normal exit paths, tears the surfaces down and
-restores the original text shell. <b>Windows are closed, not suspended.</b></li>
-<li>The kernel never frees a running app's stack underneath it; an app that
-ignores Esc or sits in long I/O delays the return to text mode.</li>
-<li>If a GUI program was launched directly from text mode (no desktop) and
-switched video modes itself, the loader switches back to text mode when it
-returns.</li>
+<li>Clicking the close box in a window's title bar sends Esc (27) to that
+window. Treat Esc as "close".</li>
+<li>The <code>TEXT</code> command and the launcher's text-mode button ask the
+whole desktop to close. Every app then reads 27 and
+<code>DESKTOP_EXIT_PENDING</code> becomes true. The desktop waits until the
+apps have returned, then goes back to the text terminal. Windows are closed,
+not suspended, so an app that ignores Esc delays this.</li>
+<li>A GUI program started from text mode that switched the video mode itself
+is put back into text mode when it returns.</li>
 </ul>
 
-<h2>Using the shared helpers (gui_common.h)</h2>
-<p>All in-tree GUI apps include <code>GUI/CORE/GUI.BIN/gui_common.h</code>
-(header-only, already on the include path). <code>gui_canvas_init(&amp;c, api, w, h)</code>
-tries <code>window_surface</code> first; on success the canvas is
-<i>managed</i> (<code>c.managed=1</code>, <code>c.view_w/h</code> = surface
-size) and <code>gui_present</code> calls <code>window_region</code> for the
-rectangle you last drew with <code>gui_draw_window</code> /
-<code>gui_window_draw_standard</code> (or the whole surface if you drew none or
-several), then <code>window_present</code>. Without a desktop it falls back to
-full-screen drawing through the <code>video_*</code> calls and fixed
-framebuffer addresses.</p>
+<h2>The helpers in gui_common.h</h2>
+<p>All shipped GUI apps include <code>GUI/CORE/GUI.BIN/gui_common.h</code>, a
+header-only helper set that is already on the include path.
+<code>gui_canvas_init(&amp;c, api, w, h)</code> gets the window surface; then
+<code>gui_present</code> sets the window region to the frame you drew with
+<code>gui_draw_window</code> or <code>gui_window_draw_standard</code> (or the
+whole surface) and presents it. Without a desktop the canvas falls back to
+full-screen drawing.</p>
 <table>
 <tr><th>Helper</th><th>Purpose</th></tr>
-<tr><td><code>gui_canvas_init</code>, <code>gui_canvas_close</code></td><td>Create/release a canvas (close also releases the FONT.LIB lease).</td></tr>
-<tr><td><code>gui_clear</code>, <code>gui_fill_rect</code>, <code>gui_put_pixel_abs</code>, <code>gui_fill_rect_abs</code></td><td>Drawing in view or absolute pixel coordinates.</td></tr>
-<tr><td><code>gui_draw_text</code>, <code>gui_draw_char</code></td><td>UTF-8 text, 8 px advance, 9 px line height.</td></tr>
-<tr><td><code>gui_draw_window</code>, <code>gui_window_draw_standard</code>, <code>gui_window_hit_title</code>, <code>gui_window_hit_close</code></td><td>Standard frame with title bar and an "X" box; hit tests.</td></tr>
+<tr><td><code>gui_canvas_init</code>, <code>gui_canvas_close</code></td><td>Create and release a canvas.</td></tr>
+<tr><td><code>gui_clear</code>, <code>gui_fill_rect</code>, <code>gui_put_pixel_abs</code>, <code>gui_fill_rect_abs</code></td><td>Fill and plot, in view or absolute coordinates.</td></tr>
+<tr><td><code>gui_draw_text</code>, <code>gui_draw_char</code></td><td>UTF-8 text: 8 pixels per character, 9-pixel lines.</td></tr>
+<tr><td><code>gui_draw_text_scaled(c, x, y, color, text, scale)</code>, <code>gui_draw_char_scaled</code></td><td>The same text drawn 1, 2, 3... times larger, for high-resolution screens.</td></tr>
+<tr><td><code>gui_draw_window</code>, <code>gui_window_draw_standard(c, x, y, w, h, title, body, title_color)</code></td><td>The standard window frame: title bar and a red close box.</td></tr>
+<tr><td><code>gui_window_hit_title</code>, <code>gui_window_hit_close</code>, <code>gui_in_rect</code></td><td>Hit tests.</td></tr>
 <tr><td><code>gui_clip_rect</code>, <code>gui_clip_reset</code></td><td>Clipping.</td></tr>
-<tr><td><code>gui_mouse_sample</code></td><td>Mouse state plus <code>left_pressed</code>/<code>left_released</code> edges and view coordinates.</td></tr>
-<tr><td><code>gui_present</code></td><td>Present the frame (managed or full-screen).</td></tr>
-<tr><td><code>gui_idle</code></td><td><code>api-&gt;yield()</code>.</td></tr>
-<tr><td><code>gui_ticks</code></td><td><code>uptime_ms()/55</code> (legacy 18.2 Hz tick unit).</td></tr>
+<tr><td><code>gui_mouse_sample(c, api, previous_buttons, &amp;m)</code></td><td>Mouse state with <code>left_pressed</code>/<code>left_released</code> edges and view coordinates; returns 0 when valid.</td></tr>
+<tr><td><code>gui_present</code></td><td>Show the frame.</td></tr>
+<tr><td><code>gui_idle</code></td><td><code>api-&gt;yield()</code>. Call it once per loop.</td></tr>
 </table>
-<p>Raw usage without the helpers (what <code>gui_present</code> boils down to):</p>
+
+<p>Without the helpers, presenting a frame looks like this:</p>
 <pre><code>struct GuiSurface s;
 if (api-&gt;window_surface(&amp;s) != 0) return;
-int w = 240, h = 120;                       /* must fit inside s.width x s.height */
+int w = 240, h = 120;                       /* must fit in s.width x s.height */
 for (int y = 0; y &lt; h; y++)
     for (int x = 0; x &lt; w; x++)
         s.back[y * s.width + x] = (u8)(y &lt; 14 ? 60 : 232);
 api-&gt;window_region(0, 0, w, h);
-api-&gt;window_present(s.back, s.width);       /* yields afterwards */</code></pre>
+api-&gt;window_present(s.back, s.width);</code></pre>
 
 <h2 id="palette">Colours</h2>
-<p>Surfaces and the full-screen modes use one global 256-entry palette. The
-kernel's default (<code>monitors.c</code>) is the familiar xterm-style
-layout: 0-15 basic colours, 16-231 a 6&times;6&times;6 RGB cube
-(index <code>16 + 36r + 6g + b</code>, levels 0, 95, 135, 175, 215, 255),
-232-255 a grey ramp from 8 to 238. The ARM backend initialises its own copy
-with slightly different values for 0-15 and the cube. Palette entries can be
-changed system-wide with <code>video_set_palette_rgb</code>, so avoid doing
-that from an ordinary windowed app.</p>
-
-<h2>Desktop requests (desktop_control)</h2>
-<p>Defined in <code>desktop_api.h</code> (plus <code>clipboard_api.h</code>,
-<code>screen_capture.h</code>, <code>theme_api.h</code>):</p>
-<table>
-<tr><th>Operation</th><th>Use</th></tr>
-<tr><td><code>DESK_DETACH_CONSOLE</code></td><td>Stop reading the parent terminal's keyboard.</td></tr>
-<tr><td><code>DESK_WINDOW</code>, <code>DESK_WINDOW_LIST</code>, <code>DESK_WINDOW_FOCUS</code></td><td>Query visible app windows (<code>struct DeskWindow</code>) and raise one.</td></tr>
-<tr><td><code>TRAY_PUT</code>, <code>TRAY_REMOVE</code>, <code>TRAY_EVENT</code>, <code>TRAY_POPUP</code></td><td>Tray icon (16&times;16 indexed pixels, 255 = transparent in TRAYTEST), click/open events and an app-drawn popup (max <code>TRAY_POPUP_W</code>&times;<code>TRAY_POPUP_H</code> = 288&times;192). Entries are removed at process exit.</td></tr>
-<tr><td><code>DESK_VOLUME</code></td><td>-1 reads, 0..100 sets the software PCM master gain.</td></tr>
-<tr><td><code>DESK_CLIPBOARD_SET/GET/CLEAR</code></td><td>Text, file and file-list clipboard (<code>CLIPBOARD_CAPACITY</code> 1024).</td></tr>
-<tr><td><code>DESK_CAPTURE</code></td><td>Screen capture (<code>screen_capture.h</code>).</td></tr>
-<tr><td><code>DESK_THEME</code>, <code>DESK_GLASS</code>, <code>DESK_REGIONS</code>, <code>DESK_REVISION</code>, ...</td><td>Used by the shell/theme code; ordinary apps do not need them.</td></tr>
-</table>
-<p>See <code>GUI/TEST/TRAYTEST.BIN/main.c</code> for a complete tray example.</p>
+<p>Windows use one shared 256-colour palette in the xterm layout: 0-15 basic
+colours, 16-231 a 6&times;6&times;6 colour cube (index
+<code>16 + 36r + 6g + b</code>, levels 0, 95, 135, 175, 215, 255), 232-255 a
+grey ramp. Common values in the shipped apps: 231 white, 232 and 236 dark
+greys, 244 mid grey, 60 title blue, 124 close-box red.
+<code>video_set_palette_rgb</code> changes the palette for everyone, so
+windowed apps should not call it.</p>
 
 <h2>Themes and title bars</h2>
-<p>Themes are KLIB libraries in <code>/SDOS/THEMES/WM/*.LIB</code> (window
-chrome) and <code>/SDOS/THEMES/DESKTOP/*.LIB</code> (taskbar, start menu),
-picked in Settings &rarr; Personalization &rarr; Themes and saved in
-<code>DESKTOP.CFG</code>. Each exports <code>theme_info</code>, which fills a
-<code>struct DesktopTheme</code> (<code>theme_api.h</code>, ABI 2), and
-<code>theme_panel</code>. Two themes ship: <code>AERO</code> (glass) and
-<code>NORMAL</code> (flat, light title bars with dark text and a thin accent
-frame on the focused window, a flat dark taskbar with underlined app buttons
-and an "Apps" start menu).</p>
-<p>Apps draw their own title bar (the <code>gui_common.h</code> frame). The
-compositor then recolours the title band according to the WM theme's
-<code>DeskChrome</code>: with <code>DESK_CHROME_TEXT</code> set, the app's
-white/black title ink is redrawn in <code>chrome.text</code> (or
-<code>inactive_text</code>) and the rest of the band, including the red close
-box, takes the title colour; with <code>DESK_CHROME_FRAME</code> the whole
-window border is drawn, in <code>inactive_border</code> when the window is
-not focused. So apps keep drawing the standard frame and look right in every
-theme.</p>
-<p>Smooth desktop text: <code>DesktopConfig.text_aa</code> (Settings &rarr;
-Personalization, "Desktop text: smooth") makes the shell's
-<code>gui_draw_char</code> blend glyph edges into the background through the
-palette (<code>desk_blend</code>). It applies to the desktop shell's own text
-(taskbar, start menu, icon labels); app windows draw unchanged.</p>
+<p>Apps draw their own frame with the helpers above; the desktop then
+restyles the title bar to match the theme, so apps look right in every
+theme without changes. Themes are libraries in
+<code>/SDOS/THEMES/WM/</code> (window frames) and
+<code>/SDOS/THEMES/DESKTOP/</code> (taskbar and start menu), chosen in
+Settings and saved in <code>~/.AppData/SDOS/settings/DESKTOP.CFG</code>.</p>
+<table>
+<tr><th>Theme</th><th>Look</th></tr>
+<tr><td><code>MODERN</code> (default for new settings)</td><td>A Windows 10 style shell: tall taskbar with a start button, search box, icon buttons with accent underlines and a two-line clock; a start menu with an app list and tiles. It scales by screen height: 1&times; below 1300 pixels, 2&times; up to 2000, 3&times; above. The close box turns red when the pointer is over it.</td></tr>
+<tr><td><code>NORMAL</code></td><td>Flat: light title bars with dark text, a thin accent frame on the focused window, a flat dark taskbar and an "Apps" start menu.</td></tr>
+<tr><td><code>AERO</code></td><td>Glass title bars and taskbar.</td></tr>
+</table>
+<p>What the desktop does to your title bar depends on the theme's chrome
+flags (<code>desktop_api.h</code>): with <code>DESK_CHROME_TEXT</code> your
+white or black title text takes the theme's text colour and the rest of the
+title band, including the red close box, takes the title colour; with
+<code>DESK_CHROME_HOVER</code> the close box shows red with a white cross
+while the pointer is over it; <code>DESK_CHROME_FRAME</code> draws a border
+on all four sides. So: keep the close box in palette colour 124 in the title
+band, as <code>gui_window_draw_standard</code> does.</p>
+<p>Writing a theme: a theme library exports <code>theme_info</code>, which
+fills a <code>struct DesktopTheme</code> (<code>theme_api.h</code>, ABI 2;
+<code>style</code> is <code>THEME_STYLE_FLAT</code> 1 and/or
+<code>THEME_STYLE_MODERN</code> 2), and <code>theme_panel</code>.</p>
+
+<h2>Tray icons, clipboard and other desktop requests</h2>
+<table>
+<tr><th><code>desktop_control</code> operation</th><th>Use</th></tr>
+<tr><td><code>DESK_DETACH_CONSOLE</code></td><td>Stop reading the launching terminal's keyboard.</td></tr>
+<tr><td><code>DESK_WINDOW</code>, <code>DESK_WINDOW_LIST</code>, <code>DESK_WINDOW_FOCUS</code></td><td>List visible app windows (<code>struct DeskWindow</code>) and raise one.</td></tr>
+<tr><td><code>TRAY_PUT</code>, <code>TRAY_REMOVE</code>, <code>TRAY_EVENT</code>, <code>TRAY_POPUP</code></td><td>A 16&times;16 tray icon, its click/open events, and a popup you draw (up to 288&times;192). Removed when your process exits. Example: <code>GUI/TEST/TRAYTEST.BIN</code>.</td></tr>
+<tr><td><code>DESK_VOLUME</code></td><td>-1 reads, 0..100 sets the master volume.</td></tr>
+<tr><td><code>DESK_CLIPBOARD_SET</code>, <code>_GET</code>, <code>_CLEAR</code></td><td>Text and file clipboard (<code>clipboard_api.h</code>).</td></tr>
+<tr><td><code>DESK_CAPTURE</code></td><td>Screen capture (<code>screen_capture.h</code>).</td></tr>
+</table>
 
 <h2>Fonts</h2>
 <ul>
-<li><code>/SDOS/FONTS/TEXT.FNT</code> (8192 bytes) is the text-mode/terminal
-font; the ARM renderer reads 32 bytes per glyph and draws 8&times;16 cells.
-<code>BLUETEXT.FNT</code> is an alternative of the same size.</li>
-<li><code>/SDOS/FONTS/GUI.FNT</code> (2048 bytes) is the 8&times;8 GUI font
-(256 glyphs &times; 8 rows).</li>
-<li><code>font_get_data(FONT_KIND_TEXT|FONT_KIND_GUI, &amp;size)</code> returns
-the live copy; <code>font_set_data</code> replaces it (size must match).</li>
-<li>For characters beyond ASCII, <code>gui_draw_text</code> decodes UTF-8 and
-uses <code>/SDOS/LIBS/GRAPHICS/FONT.LIB</code> (Unifont-based,
-<code>sdos_font_api</code> export, ABI version 1) through
-<code>LIBS/GRAPHICS/FONT/font.h</code> (<code>sdos_font_open</code>,
-<code>sdos_font_mask</code>, <code>sdos_font_close</code>). If the library is
-missing, ASCII still renders from GUI.FNT and other code points show a
-"missing glyph" box.</li>
+<li><code>/SDOS/FONTS/GUI.FNT</code> is the 8&times;8 GUI font (2048 bytes);
+<code>/SDOS/FONTS/TEXT.FNT</code> the terminal font (8192 bytes).</li>
+<li><code>gui_draw_text</code> decodes UTF-8. Characters outside ASCII come
+from <code>/SDOS/LIBS/GRAPHICS/FONT.LIB</code> (Unifont glyphs; API in
+<code>LIBS/GRAPHICS/FONT/font.h</code>). Without that library, other
+characters show a "missing glyph" box.</li>
 </ul>
 
-<h2>Full-screen programs (no desktop)</h2>
-<p>A program can instead call <code>video_set_mode_ex(VIDEO_MODE_GFX_320X200X256, w, h)</code>
-(see <code>gui_enter_graphics_mode</code>) and draw with
-<code>video_blit_rect</code>/<code>video_blit_frame</code>. If the desktop is
-active, <code>video_set_mode(VIDEO_MODE_TEXT)</code> instead requests the
-desktop-wide text return. On ARM only 640&times;480 graphics is available.</p>
+<h2>Full-screen programs</h2>
+<p>Without a desktop, a program can call
+<code>video_set_mode_ex(VIDEO_MODE_GFX_320X200X256, w, h)</code> and draw
+with <code>video_blit_rect</code> or <code>video_blit_frame</code>
+(<code>gui_enter_graphics_mode</code> does this). Inside the desktop,
+<code>video_set_mode(VIDEO_MODE_TEXT)</code> closes the desktop instead. On
+arm32 graphics is 640&times;480.</p>
 
-<p class="sources">Source references: <code>src/kernel/core/desktop/desktop.c</code>
-(<code>desktop_start</code>, <code>desktop_dimensions</code>, <code>desktop_surface</code>,
-<code>desktop_region</code>, <code>desktop_present</code>, <code>desktop_pump</code>,
-<code>desktop_mouse</code>, <code>desktop_key</code>, <code>desktop_control</code>),
-<code>src/files/SDOS/LIBS/KERNEL.LIB/user_api.h</code>, <code>desktop_api.h</code>,
+<p>How the compositor works is in
+<a href="../internals/desktop.html">Desktop compositor</a>.</p>
+
+<p class="sources">Source: <code>src/files/SDOS/LIBS/KERNEL.LIB/user_api.h</code>,
+<code>desktop_api.h</code>, <code>theme_api.h</code>, <code>desktop_config.h</code>,
 <code>clipboard_api.h</code>, <code>screen_capture.h</code>,
 <code>src/files/SDOS/GUI/CORE/GUI.BIN/gui_common.h</code>,
-<code>src/files/SDOS/GUI/TEST/WINTEST.BIN/main.c</code>,
-<code>src/files/SDOS/GUI/TEST/TRAYTEST.BIN/main.c</code>,
-<code>src/files/SDOS/TERM/TEXT.BIN/main.c</code>,
-<code>src/kernel/core/monitors/monitors.c</code>,
-<code>src/kernel/arch_specific/arm32/runtime.c</code>,
-<code>src/files/SDOS/LIBS/GRAPHICS/FONT/font.h</code>,
-<code>src/files/SDOS/LIBS/GRAPHICS/FONT.LIB/</code>,
-<code>src/ARCHITECTURES.md</code> ("Shared GUI Desktop").</p>
+<code>src/files/SDOS/GUI/CORE/DESKTOP.BIN/modern.h</code>,
+<code>src/files/SDOS/THEMES/</code>, <code>src/kernel/core/desktop/desktop.c</code>,
+<code>src/files/SDOS/GUI/TEST/WINTEST.BIN/main.c</code>.</p>
 </div>
 </div>
 </body>

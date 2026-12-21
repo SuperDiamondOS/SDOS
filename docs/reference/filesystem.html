@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Reference - File system layout</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Reference</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="filesystem.html" class="current">File system layout</a></li>
+<li><a href="config.html">Configuration files</a></li>
+<li><a href="tools.html">Programs and commands</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>File system layout</h1>
+
+<p>An SDOS disk image has an MBR with two partitions. The build stages every file
+under one logical tree and then routes each path to a volume.</p>
+
+<table>
+<tr><th>Partition</th><th>Label</th><th>File system</th><th>Mounted at</th><th>Holds</th></tr>
+<tr><td>1 (active)</td><td><code>SDOS_SYS</code></td><td>FAT32 (type 0x0C)</td><td><code>/</code></td><td>The operating system: <code>/SDOS</code>, boot files, volume metadata.</td></tr>
+<tr><td>2</td><td><code>SDOS_DATA</code></td><td>FAT32 (type 0x0C), or experimental SDFS (type 0x7F) when built with <code>SDOS_DATA_FS=sdfs</code></td><td><code>/data</code></td><td>User homes, installed programs, system account data.</td></tr>
+</table>
+
+<p>The system volume starts at LBA 2048. The volume sizes come from <code>SDOS_FS_SIZE_MB</code>
+and <code>SDOS_DATA_SIZE_MB</code> (at least 33 MiB each); see
+<a href="../build/packaging.html">Packaging</a>.</p>
+
+<h2>Routing between the volumes</h2>
+<p><code>src/build/volume_layout.py</code> decides where each staged path goes:</p>
+<table>
+<tr><th>Staged path starts with</th><th>Volume</th><th>Path on that volume</th><th>Path seen at run time</th></tr>
+<tr><td><code>home/</code></td><td>SDOS_DATA</td><td><code>home/...</code></td><td><code>/data/home/...</code>, also <code>/home/...</code></td></tr>
+<tr><td><code>programs/</code></td><td>SDOS_DATA</td><td><code>programs/...</code></td><td><code>/data/programs/...</code>, also <code>/programs/...</code></td></tr>
+<tr><td><code>data/</code></td><td>SDOS_DATA</td><td>the rest of the path (<code>data/</code> is removed)</td><td><code>/data/...</code></td></tr>
+<tr><td>anything else</td><td>SDOS_SYS</td><td>unchanged</td><td><code>/...</code></td></tr>
+</table>
+<p>The packager always creates <code>/data</code> on SDOS_SYS (the mount point) and
+<code>home</code>, <code>programs</code>, <code>home/_system</code> and <code>home/root</code> on SDOS_DATA.
+<code>/home</code> and <code>/programs</code> are volume links stored in the SDOS_SYS metadata
+(<code>/__sdos_vol__/links/home.json</code> and <code>programs.json</code>), pointing to
+<code>/data/home</code> and <code>/data/programs</code>. Both names give the same file and the same
+access checks.</p>
+<p>Paths under a top-level <code>noinclude/</code> folder are never packaged. With <code>LICENSES=0</code>,
+<code>/SDOS/LICENSES</code> and <code>/SDOS/PROGRAMS/SDNODE/LICENSES</code> are left out.</p>
+
+<h2>Where installed files come from</h2>
+<table>
+<tr><th>Source</th><th>Installed as</th></tr>
+<tr><td><code>src/files/&lt;path&gt;.BIN/</code> and <code>src/files/&lt;path&gt;.LIB/</code></td><td>One package each, built into a single file at the same relative path, for example <code>src/files/SDOS/TERM/TOOLS/HTOP.BIN/</code> becomes <code>/SDOS/TERM/TOOLS/HTOP.BIN</code>. A package is built only for the targets in its <code>SDOS_ARCHS</code> (default <code>i686</code>). <code>SDOS_OUTPUT_ALIASES</code> installs extra copies under other paths.</td></tr>
+<tr><td><code>src/static_files/</code></td><td>Copied unchanged (except <code>vendorcfg.json</code> files, which stay in the source tree).</td></tr>
+<tr><td>Build-generated files</td><td>See <a href="#generated">Generated files</a>.</td></tr>
+<tr><td>Boot loader profile (<code>src/bootldr/*/package.json</code>)</td><td>Boot files on SDOS_SYS; see <a href="#boot">Boot files</a>.</td></tr>
+</table>
+
+<h2 id="tree">The /SDOS tree</h2>
+<pre>
+/SDOS
+  KERNEXT.BIN          x86 kernel image, loaded by the boot loader (i686, x86_64)
+  KERNEL.ELF           kernel for the Raspberry Pi 1 B+ (rpi1b+ only)
+  HIBER.BIN            9 MiB hibernation snapshot file (x86 only)
+  BOOTFLAG             written at run time by MEMTEST; read and deleted by the kernel at boot
+  EZBOOT/
+    EZBOOT.BIN         startup program: first-time setup, sign-in, user sessions
+    SVCMNGR.BIN        service manager, started by EZBOOT
+  TERM/
+    TEXT.BIN           leave the GUI and switch to text mode
+    CORE/TERMINAL.BIN  the command terminal
+    TOOLS/             terminal tools (see Programs and commands)
+    GAMES/             text-mode games
+    TEST/              test and crash-test programs
+  GUI/
+    CORE/              GUI.BIN (session launcher), WM.BIN (window manager),
+                       DESKTOP.BIN (desktop shell), GUI_TERM.BIN and its copy TERMINAL.BIN
+    APPS/              GUI applications
+    GAMES/             GUI games
+    TEST/              GUI test programs
+  LIBS/                shared libraries (see below)
+  DRIVERS/&lt;family&gt;/    loadable drivers, one folder per device family
+  PROGRAMS/            larger programs: SDPYTHON, SDNODE, SDVM, ROUTERSPOT, SDCUTILS, BROWSER
+  THEMES/
+    WM/                window manager themes: AERO.LIB, NORMAL.LIB, MODERN.LIB
+    DESKTOP/           desktop shell themes: AERO.LIB, NORMAL.LIB, MODERN.LIB
+    README.TXT
+  WALLPAPERS/          place for PNG/JPEG wallpapers (ships with README.TXT only)
+  CONFIG/              system configuration (see Configuration files)
+    KERNEL.INI
+    ASSOC.INI
+    CA/                HTTPS root certificates (GLSIGN.DER, GTSR1.DER, ISRGROOTX1.DER)
+      TLS/             generated Mozilla CA bundle: CA000.DER ... and BUNDLE.BIN
+  FONTS/
+    TEXT.FNT           8192-byte VGA text-mode font
+    GUI.FNT            2048-byte GUI font
+    BLUETEXT.FNT       extra text font file (not loaded automatically)
+  EXAMPLES/            sample scripts: PYTHON/, NODE/, WEBGAME.HTML
+  SYMBOLS/             .SDSYM symbol files (only for units built with SYMBOLS=...:ON)
+  SOURCE/              installed headers or sources (SOURCE_INCLUDE, default headers only)
+  LICENSES/            license notices (omitted with LICENSES=0)
+</pre>
+
+<h3>/SDOS/LIBS</h3>
+<table>
+<tr><th>Library</th><th>Purpose</th><th>Targets</th></tr>
+<tr><td><code>KERNEL.LIB</code></td><td>Kernel API library. Its package folder holds the app API headers (<code>user_api.h</code>, <code>desktop_api.h</code>, <code>desktop_config.h</code>, <code>file_associations.h</code>, ...).</td><td>all</td></tr>
+<tr><td><code>USER.LIB</code></td><td>User-level API library.</td><td>all</td></tr>
+<tr><td><code>LIBC.LIB</code></td><td>C library.</td><td>i686, x86_64</td></tr>
+<tr><td><code>BEARSSL.LIB</code></td><td>TLS (BearSSL); reads the CA bundle in <code>/SDOS/CONFIG/CA</code>.</td><td>all</td></tr>
+<tr><td><code>BATTERY.LIB</code></td><td>ACPI battery information.</td><td>all</td></tr>
+<tr><td><code>NET/HTTP.LIB</code>, <code>NET/HTTP/CLIENT.LIB</code>, <code>NET/TCP.LIB</code>, <code>NET/UDP.LIB</code>, <code>NET/WIFI.LIB</code>, <code>NET/TLS/SERVER.LIB</code></td><td>Networking.</td><td>all</td></tr>
+<tr><td><code>MEDIA/IMAGE/{PNG,JPG,WEBP}.LIB</code>, <code>MEDIA/VIDEO/MP4.LIB</code>, <code>MEDIA/VIDEO/CODEC/H264.LIB</code>, <code>MEDIA/AUDIO/{MP3,AAC}.LIB</code></td><td>Image, video and audio decoders.</td><td>all</td></tr>
+<tr><td><code>GRAPHICS/OPENGL.LIB</code>, <code>GRAPHICS/FONT.LIB</code></td><td>OpenGL and font rendering.</td><td>all</td></tr>
+<tr><td><code>LANG/QUICKJS.LIB</code></td><td>QuickJS JavaScript engine (browser and SDNode).</td><td>all</td></tr>
+<tr><td><code>WEB/BROWSVC.LIB</code></td><td>Browser service library.</td><td>i686</td></tr>
+<tr><td><code>USB/SERIAL.LIB</code></td><td>USB serial adapters.</td><td>i686, x86_64</td></tr>
+</table>
+
+<h3>/SDOS/DRIVERS</h3>
+<p>Each family folder holds <code>.LIB</code> drivers. The targets matter here, because most
+drivers are hardware-specific.</p>
+<table>
+<tr><th>Family</th><th>x86 (i686, x86_64)</th><th>arm32</th></tr>
+<tr><td><code>FS</code></td><td><code>FAT32.LIB</code>, <code>ISO9660.LIB</code></td><td><code>ISO9660.LIB</code></td></tr>
+<tr><td><code>PARTITION</code></td><td><code>MBR.LIB</code>, <code>GPT.LIB</code></td><td><code>MBR.LIB</code>, <code>GPT.LIB</code></td></tr>
+<tr><td><code>DISK</code></td><td><code>ATA.LIB</code>, <code>ATAPI.LIB</code>, <code>USB.LIB</code>, <code>RTS5129.LIB</code></td><td><code>VIRTIO.LIB</code> (virt), <code>BCMSD.LIB</code> (rpi1b+)</td></tr>
+<tr><td><code>USB</code></td><td><code>XHCI.LIB</code>, <code>EHCI.LIB</code>, <code>UHCI.LIB</code>; <code>USBSTACK.LIB</code> and <code>OHCI.LIB</code> on i686 only</td><td><code>DWC2.LIB</code> (rpi1b+)</td></tr>
+<tr><td><code>DISPADAP</code> (display adapters)</td><td><code>VGA.LIB</code>, <code>VBE.LIB</code>, <code>QEMU_STD.LIB</code>, <code>VGA640.LIB</code>, <code>INTEL.LIB</code>, <code>GPUDISP.LIB</code></td><td><code>VIRTIO.LIB</code> (virt), <code>BCM2835.LIB</code> (rpi1b+)</td></tr>
+<tr><td><code>GPU</code></td><td><code>QEMU_FAST.LIB</code>, <code>QEMUDISP.LIB</code>, <code>RADEON.LIB</code>, <code>INTEL.LIB</code></td><td>none</td></tr>
+<tr><td><code>TEXTDISP</code> (text consoles)</td><td><code>VGA.LIB</code>, <code>FRAMEBUF.LIB</code></td><td><code>DISPADAP.LIB</code></td></tr>
+<tr><td><code>INPUT</code></td><td>none (keyboard and mouse are in the kernel)</td><td><code>VIRTIO.LIB</code> (virt), <code>USBHID.LIB</code> (rpi1b+)</td></tr>
+<tr><td><code>ETHERNET</code></td><td><code>RTL8139.LIB</code>, <code>QCA8172.LIB</code></td><td><code>VIRTIO.LIB</code> (virt)</td></tr>
+<tr><td><code>WIFI</code></td><td><code>BCM4313.LIB</code>, plus <code>FIRMWARE/BCM43XX-0.FW</code> and <code>BCM43XX_HDR-0.FW</code></td><td>firmware files only</td></tr>
+<tr><td><code>AUDIO</code></td><td><code>SB16.LIB</code>, <code>HDA.LIB</code></td><td><code>VIRTIO.LIB</code> (virt)</td></tr>
+</table>
+<p>See <a href="../drivers/index.html">Drivers</a> for how each family is loaded.</p>
+
+<h3>/SDOS/PROGRAMS</h3>
+<table>
+<tr><th>Folder</th><th>Contents</th><th>Targets</th></tr>
+<tr><td><code>SDPYTHON/</code></td><td><code>BIN/PYTHON.BIN</code>, <code>MODULES/NATIVE.LIB</code> and Python modules (<code>socket</code>, <code>threading</code>, <code>tkinter</code>, <code>serial</code>).</td><td>all</td></tr>
+<tr><td><code>SDNODE/</code></td><td><code>BIN/NODE.BIN</code>, <code>NODE.JS</code>, <code>README.TXT</code>.</td><td>all</td></tr>
+<tr><td><code>SDVM/</code></td><td><code>SDVM.BIN</code> virtual machine, <code>README.TXT</code>.</td><td>x86_64</td></tr>
+<tr><td><code>ROUTERSPOT/</code></td><td><code>ROUTERSPOT.BIN</code> Wi-Fi hotspot router.</td><td>all</td></tr>
+<tr><td><code>SDCUTILS/</code></td><td><code>TCC.BIN</code>, <code>NASM.BIN</code>, <code>SDCC.BIN</code>, <code>SDCASM.BIN</code>, <code>README.TXT</code>, <code>EXAMPLES/C</code> and <code>EXAMPLES/ASM</code>.</td><td>x86_64</td></tr>
+<tr><td><code>BROWSER/</code></td><td>JavaScript support files the browser loads at run time (<code>WEB.JS</code>, <code>FRAMES.JS</code>, <code>CRYPTO.JS</code>, <code>NETWORK.JS</code>, <code>STORAGE.JS</code>, <code>STREAMS.JS</code>, <code>WORKER.JS</code>).</td><td>all</td></tr>
+</table>
+<p>This <code>/SDOS/PROGRAMS</code> folder is on SDOS_SYS. The separate <code>/programs</code> link
+points to <code>/data/programs</code> on SDOS_DATA.</p>
+
+<h2 id="generated">Generated files</h2>
+<table>
+<tr><th>Path</th><th>When</th><th>What</th></tr>
+<tr><td><code>/SDOS/KERNEXT.BIN</code></td><td>x86 targets</td><td>Flat kernel binary, at most 512 KiB.</td></tr>
+<tr><td><code>/SDOS/KERNEL.ELF</code></td><td>arm32, board rpi1b+</td><td>Kernel ELF. On the virt board the kernel ELF is a boot output passed to QEMU, not a file in the image.</td></tr>
+<tr><td><code>/SDOS/HIBER.BIN</code></td><td>x86 targets</td><td>9,437,184-byte (9 MiB) file reserved for the hibernation snapshot.</td></tr>
+<tr><td><code>/SDOS/CONFIG/CA/TLS/*.DER</code>, <code>BUNDLE.BIN</code></td><td>always</td><td>The Mozilla CA bundle split into DER files, plus <code>BUNDLE.BIN</code>, the fast index BearSSL uses.</td></tr>
+<tr><td><code>/SDOS/SYMBOLS/&lt;path&gt;.SDSYM</code></td><td>units matched by <code>SYMBOLS="PATH:ON;..."</code></td><td>Symbol and line tables. The <code>/SDOS</code> prefix is dropped: <code>/SDOS/PROGRAMS/X.BIN</code> gets <code>/SDOS/SYMBOLS/PROGRAMS/X.BIN.SDSYM</code>. Crash reports point to this file and <code>SYMLOOK</code> reads it.</td></tr>
+<tr><td><code>/SDOS/SOURCE/&lt;path&gt;/</code></td><td><code>SOURCE_INCLUDE</code>, default <code>/SDOS/*:H</code></td><td>Package sources: <code>H</code> installs headers only, <code>ALL</code> all source files, <code>NONE</code> nothing. By default every package's headers are installed, for example <code>/SDOS/SOURCE/LIBS/KERNEL.LIB/user_api.h</code>. The kernel's headers go to <code>/SDOS/SOURCE/KERNEXT.BIN/</code>.</td></tr>
+<tr><td><code>/SDOS/LICENSES/</code></td><td><code>LICENSES=1</code> (default)</td><td>License notices for the files and vendored code in the image.</td></tr>
+<tr><td><code>/home/_system/AppData/routerspot/stock_settings.json</code></td><td>ROUTERSPOT generator</td><td>Factory Wi-Fi settings for ROUTERSPOT (on SDOS_DATA).</td></tr>
+<tr><td><code>/__sdos_vol__/</code> and <code>/data/__sdos_vol__/</code></td><td>always</td><td>Volume metadata: default permissions and links. See <a href="config.html#volume">Configuration files</a>.</td></tr>
+</table>
+
+<h2 id="boot">Boot files on SDOS_SYS</h2>
+<table>
+<tr><th>Package mode</th><th>Image</th><th>Extra files</th></tr>
+<tr><td><code>mbr</code> (i686, x86_64)</td><td><code>os.img</code></td><td>None in the file system. The MBR boot code and BOOT2 sit in the sectors before the first partition.</td></tr>
+<tr><td><code>efi</code> (i686)</td><td><code>os-efi.img</code></td><td><code>/EFI/BOOT/BOOTIA32.EFI</code></td></tr>
+<tr><td><code>rpi</code> (arm32, rpi1b+)</td><td><code>os.img</code>, size rounded up to a power of two</td><td><code>kernel.img</code>, <code>config.txt</code>, <code>bootcode.bin</code>, <code>start.elf</code>, <code>fixup.dat</code>, <code>bcm2708-rpi-b-plus.dtb</code> in the root</td></tr>
+<tr><td><code>virt</code> (arm32, virt)</td><td><code>os.img</code></td><td>None; QEMU loads the kernel ELF directly.</td></tr>
+</table>
+
+<h2 id="data">The data volume</h2>
+<pre>
+/data                    (SDOS_DATA)
+  home/                  also reachable as /home
+    _system/             home of the _system account (UID 0), private to UID 0
+      users.json         account database (users.bak and users.tmp during saves)
+      services/          one folder per service, each with service.json
+      AppData/
+        ezboot/          config.json, oobe_completed.bool
+        routerspot/      ROUTERSPOT settings
+      .AppData/SDOS/settings/DISPLAYS.CFG   saved display layout
+    root/                home of root (UID 1), private to UID 1
+    &lt;user&gt;/              one folder per account
+  programs/              also reachable as /programs
+  svchome/
+    service_&lt;name&gt;/      private homes of automatically created service accounts
+  __sdos_vol__/          volume metadata for SDOS_DATA
+</pre>
+
+<h2 id="home">Per-user home folder</h2>
+<p>The kernel creates each account's home when it creates the account (and for
+<code>_system</code> and <code>root</code> when it creates a new account database). Apps that
+write settings call <code>sdos_ensure_home()</code> from <code>user_home.h</code>, which creates the
+same folders if they are missing.</p>
+<table>
+<tr><th>Path</th><th>Contents</th></tr>
+<tr><td><code>~</code></td><td><code>/home/&lt;name&gt;</code>; the database can store a different home path (for example service accounts).</td></tr>
+<tr><td><code>~/desktop</code></td><td>Desktop icons. Files and folders here appear on the desktop; <code>*.shortcut</code> files are launchers.</td></tr>
+<tr><td><code>~/.AppData</code></td><td>Per-application data.</td></tr>
+<tr><td><code>~/.AppData/SDOS</code></td><td>Data of the built-in SDOS apps.</td></tr>
+<tr><td><code>~/.AppData/SDOS/settings</code></td><td><code>DESKTOP.CFG</code>, <code>ASSOC.INI</code>, <code>files-columns.ini</code>.</td></tr>
+<tr><td><code>~/.AppData/SDOS/browser</code></td><td>Browser data: <code>COOKIES.JSN</code>, <code>EXTENS.CFG</code>, <code>storage/</code>.</td></tr>
+</table>
+<p>The image ships <code>/home/root/desktop</code> with eleven shortcuts (Terminal, Files, Clock,
+Network, Snake, Memtest, Settings, WinTest, Text mode, Browser, Task manager).</p>
+<p>When the account database is ready and <code>VIRT_PERMS</code> is on (the default), a
+non-administrator can only reach its own home among the account homes, cannot write the
+home folder entry itself, and cannot write anything under <code>/SDOS</code>. See
+<a href="../internals/users.html">Users and permissions</a> and
+<a href="../appdev/storage.html">Storage for apps</a>.</p>
+
+<p class="sources">Source: src/build/volume_layout.py, src/build/build.py (unit, kernel_finish, generated_files, install, install_symbols, install_sources), src/build/targets.json, src/bootldr/*/package.json, src/files/ (build.conf of every package), src/static_files/, src/kernel/core/users/users.c, src/kernel/core/volume/volume.c, src/files/SDOS/LIBS/KERNEL.LIB/user_home.h, src/files/SDOS/EZBOOT/, src/files/SDOS/GUI/CORE/GUI.BIN/display_settings.h, src/files/SDOS/GUI/APPS/FILES.BIN/columns.h, src/kernel/core/boot/services.c, src/kernel/core/kernel_api/kernel_api.c.</p>
+</div>
+</div>
+</body>
+</html>

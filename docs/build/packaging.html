@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Build - Disk images (package.sh)</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Building and testing</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="building.html">Building (build.sh)</a></li>
+<li><a class="current" href="packaging.html">Disk images (package.sh)</a></li>
+<li><a href="qemu.html">Testing in QEMU</a></li>
+<li><a href="hardware.html">Running on hardware</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Disk images (package.sh)</h1>
+
+<p><code>package.sh</code> turns a finished build (<code>dist/&lt;arch&gt;/</code>)
+into one raw disk image. It never compiles anything; run
+<code>build.sh</code> first with the same <code>ARCH</code>, <code>BOARD</code>,
+<code>TOOLCHAIN</code>/<code>BUILD_CACHE</code> and <code>EXPANSIONS</code>.
+It needs <code>python3</code>, <code>mkfs.fat</code>, <code>mcopy</code> and
+<code>mmd</code>.</p>
+
+<h2>Image types</h2>
+<table>
+<tr><th>Option</th><th>Targets</th><th>Output</th><th>Boot method</th></tr>
+<tr><td><code>--mbr-img</code></td><td>i686, x86_64</td><td><code>dist/&lt;arch&gt;/os.img</code></td><td>BIOS: MBR boot record plus BOOT2 in sectors 1 to 127.</td></tr>
+<tr><td><code>--efi-img</code></td><td>i686</td><td><code>dist/i686/os-efi.img</code></td><td>IA32 UEFI: <code>EFI/BOOT/BOOTIA32.EFI</code> on the system volume. Rejected for x86_64 (<code>x86_64 EFI loader is not implemented yet</code>).</td></tr>
+<tr><td><code>--virt-img</code></td><td>arm32, <code>BOARD=virt</code></td><td><code>dist/arm32/virt/os.img</code></td><td>Storage disk only; QEMU loads <code>bootldr/virt/kernel.elf</code> directly.</td></tr>
+<tr><td><code>--rpi-img</code></td><td>arm32, <code>BOARD=rpi1b+</code></td><td><code>dist/arm32/rpi1b+/os.img</code></td><td>Pi firmware files, <code>kernel.img</code> loader and <code>config.txt</code> in the root of the system volume. Image size is rounded up to a power of two.</td></tr>
+</table>
+<pre>ARCH=i686 ./package.sh --mbr-img
+ARCH=i686 ./package.sh --efi-img
+ARCH=x86_64 ./package.sh --mbr-img
+ARCH=arm32 ./package.sh --virt-img
+ARCH=arm32 BOARD=rpi1b+ ./package.sh --rpi-img
+./package.sh --help</pre>
+<p>ARM targets accept only <code>--virt-img</code> or <code>--rpi-img</code>,
+matching the board. Each image type is described by a
+<code>package.json</code> under <code>src/bootldr/</code> (mode, output name,
+required build files, files copied into the system volume); the generic writer
+in <code>src/build/volume_layout.py</code> reads them through
+<code>src/build/package_profiles.py</code>.</p>
+
+<h2>Disk layout</h2>
+<p>Every image has an MBR partition table with exactly two partitions:</p>
+<table>
+<tr><th>Partition</th><th>Label</th><th>Start</th><th>Type</th><th>Filesystem</th></tr>
+<tr><td>1 (active)</td><td><code>SDOS_SYS</code></td><td>LBA 2048</td><td><code>0x0C</code></td><td>Always FAT32.</td></tr>
+<tr><td>2</td><td><code>SDOS_DATA</code></td><td>right after SDOS_SYS</td><td><code>0x0C</code>, or <code>0x7F</code> for SDFS</td><td>FAT32 (default) or SDFS.</td></tr>
+</table>
+<p>Each new image gets a random MBR disk signature. Both volumes are built in
+ordinary temporary files inside <code>dist/</code>, assembled into the final
+image, and the old image is replaced in one rename at the end. No loop device,
+mount or root access is used.</p>
+
+<h3>Which files go where</h3>
+<p>The staged tree <code>dist/&lt;arch&gt;/filesystem/</code> is split by its
+first path component:</p>
+<ul>
+<li><code>home/...</code> and <code>programs/...</code> go to the data volume
+(as <code>home/</code> and <code>programs/</code>).</li>
+<li><code>data/...</code> goes to the root of the data volume (the
+<code>data/</code> prefix is removed).</li>
+<li><code>noinclude/...</code> is left out.</li>
+<li>Everything else goes to the system volume.</li>
+</ul>
+<p>The system volume gets an empty <code>data</code> directory as the mount
+point and link records that make <code>/home</code> and
+<code>/programs</code> point to <code>/data/home</code> and
+<code>/data/programs</code>. The data volume always contains
+<code>home/</code>, <code>programs/</code>, <code>home/_system/</code> and
+<code>home/root/</code>. Default permission records are written for both
+volumes unless the staged tree supplies its own in
+<code>__sdos_vol__/</code>. The resulting layout is described in
+<a href="../reference/filesystem.html">Reference: filesystem layout</a> and
+<a href="../internals/filesystems.html">Kernel internals: filesystems</a>.</p>
+
+<h2>Settings</h2>
+<table>
+<tr><th>Variable</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>SDOS_FS_SIZE_MB</code></td><td>64</td><td>Size of SDOS_SYS in MiB. At least 33 (FAT32 minimum).</td></tr>
+<tr><td><code>SDOS_DATA_SIZE_MB</code></td><td>64</td><td>Size of SDOS_DATA in MiB. At least 33. The whole disk must stay within the 32-bit MBR LBA limit.</td></tr>
+<tr><td><code>SDOS_DATA_FS</code></td><td><code>fat32</code></td><td><code>fat32</code> or <code>sdfs</code> (experimental). SDOS_SYS stays FAT32.</td></tr>
+<tr><td><code>SDFS_JOURNAL</code></td><td>1</td><td><code>0</code> or <code>1</code>: the SDFS journal.</td></tr>
+<tr><td><code>SDFS_COMPRESSION</code></td><td><code>none</code></td><td><code>none</code> or <code>rle</code>.</td></tr>
+<tr><td><code>SDFS_ENCRYPTION</code></td><td><code>none</code></td><td><code>none</code> or <code>aes256-gcm</code>.</td></tr>
+<tr><td><code>SDFS_PASSWORD</code> / <code>SDFS_PASSWORD_FILE</code></td><td>unset</td><td>Encryption password, from the environment or a file. Set at most one.</td></tr>
+<tr><td><code>HOST_CC</code></td><td><code>cc</code></td><td>Native C compiler used to build the host SDFS tool. Needed only with <code>SDOS_DATA_FS=sdfs</code>.</td></tr>
+<tr><td><code>LICENSES</code></td><td>1</td><td><code>0</code> leaves <code>SDOS/LICENSES</code> out of the image (private test images only).</td></tr>
+</table>
+<p>Any other compression or encryption value is rejected, and compression or
+encryption without <code>SDOS_DATA_FS=sdfs</code> is an error.</p>
+
+<pre>ARCH=x86_64 SDOS_FS_SIZE_MB=512 SDOS_DATA_SIZE_MB=128 ./package.sh --mbr-img
+ARCH=i686 SDOS_DATA_FS=sdfs HOST_CC=gcc ./package.sh --mbr-img
+ARCH=i686 SDOS_DATA_FS=sdfs SDFS_ENCRYPTION=aes256-gcm SDFS_PASSWORD_FILE=$HOME/sdfs.pw ./package.sh --mbr-img</pre>
+
+<h2>SDFS encryption passwords</h2>
+<ul>
+<li>The password comes only from <code>SDFS_PASSWORD</code> or
+<code>SDFS_PASSWORD_FILE</code>, never from a command-line argument. The file
+must be a regular file, not a symlink; one trailing LF or CRLF is removed.</li>
+<li>For a bootable image the password must be 8 to 127 printable ASCII
+characters, because it is typed at the SDOS boot prompt.</li>
+</ul>
+<div class="warn">
+<p>Without a password the image is encrypted with a <b>public provisioning
+password</b>. Such an image is not confidential storage; packaging prints a
+warning.</p>
+<p>Changing the password later does not rotate the data key: anyone holding
+the original factory image can decrypt data written later. Every copy of an
+image shares its data key until a completed <code>RESET_DAK</code>. For confidential storage, package a fresh image
+with a private <code>SDFS_PASSWORD_FILE</code>.</p>
+</div>
+<div class="note">A journaled SDFS volume needs a disk driver with real flush
+barriers for writable use. The on-disk format is described in
+<a href="../internals/filesystems.html">Kernel internals: filesystems</a>.</div>
+
+<h2>What packaging checks</h2>
+<ul>
+<li>Inputs are validated before anything is written: sizes, the staged
+filesystem, every file the image type needs (for example
+<code>bootldr/mbr/boot2.bin</code> of 1 to 127 sectors, a 512-byte MBR with the
+<code>55 AA</code> signature), and the SDFS tools and password.</li>
+<li>The delete list recorded in <code>build-selection.json</code> is applied
+again, and the build's expansions are reused (a different
+<code>EXPANSIONS</code> value is refused).</li>
+<li>Names that FAT cannot store faithfully, host symlinks, case-insensitive
+name collisions and malformed permission or link metadata stop packaging
+with an error.</li>
+<li>License notices are refreshed before the image is written.</li>
+</ul>
+<p>On success it prints <code>Packaged &lt;path&gt;</code> and the start LBA,
+size and filesystem of both volumes.</p>
+
+<p class="sources">Source: package.sh, src/build/source_tree.py,
+src/build/volume_layout.py, src/build/package_profiles.py,
+src/build/sdfs_image.py (validate_password, validate_host_tools),
+src/bootldr/{mbr,efi,virt,rpi1}/package.json.</p>
+</div>
+</div>
+</body>
+</html>

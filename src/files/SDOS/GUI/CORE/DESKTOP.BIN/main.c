@@ -14,7 +14,7 @@ static const struct {const char* label;const char* path;u8 color;} icons[]={
 #define ICON_COUNT ((int)(sizeof(icons)/sizeof(icons[0])))
 struct Bar {struct MonitorInfo monitor;struct DeskRect rect;int edge,page;};
 struct Hit {struct DeskRect r;int kind,value,bar,overflow;};
-enum {H_START,H_APP,H_TRAY,H_CLOCK,H_OVERFLOW,H_PAGE,H_ICON,H_BAR,H_LAUNCH,H_UNLOCK,H_GRIP,H_DESKTOP_PAGE};
+enum {H_START,H_APP,H_TRAY,H_CLOCK,H_OVERFLOW,H_PAGE,H_ICON,H_BAR,H_LAUNCH,H_UNLOCK,H_GRIP,H_DESKTOP_PAGE,H_SEARCH};
 static struct DesktopConfig config;
 static int desktop_settings_refresh(const struct KernelApi* a,int* revision,int force){
     int next_revision=a->desktop_control(DESK_REVISION,0,0);
@@ -60,6 +60,8 @@ static void task_label(const struct KernelApi* a,int pid,char text[24],u8* color
     }
     int i=0;while(name[i]&&name[i]!='.'&&i<22){text[i]=name[i];i++;}text[i]=0;
 }
+static void close_popup(const struct KernelApi* a);
+#include "modern.h"
 static void focus_window(const struct KernelApi* a,int task){
     a->desktop_control(DESK_WINDOW_FOCUS,&task,sizeof(task));
 }
@@ -92,7 +94,7 @@ static int refresh_layout(const struct KernelApi* a){
         struct DeskMonitorConfig* pref=desk_monitor(&config,screens[i].key);
         struct Bar* b=&bars[bar_count++];b->monitor=screens[i];b->edge=pref->edge;
         struct MonitorInfo* m=&b->monitor;int vertical=b->edge>=BAR_LEFT;
-        int thick=vertical?112:36;if(thick>(vertical?m->width:m->height))thick=vertical?m->width:m->height;
+        int thick=vertical?112:modern()?modern_bar_thickness(m):36;if(thick>(vertical?m->width:m->height))thick=vertical?m->width:m->height;
         b->rect=(struct DeskRect){m->x,m->y,vertical?thick:m->width,vertical?m->height:thick};
         if(b->edge==BAR_BOTTOM)b->rect.y+=m->height-thick;
         if(b->edge==BAR_RIGHT)b->rect.x+=m->width-thick;
@@ -146,6 +148,7 @@ static void tray_icon(struct GuiCanvas* c,const struct TrayItem* item,int x,int 
 }
 static void paint_bar(struct GuiCanvas* c,int index,int focus){
     struct Bar* b=&bars[index];struct DeskRect r=b->rect;int vertical=b->edge>=BAR_LEFT;
+    if(modern()&&!vertical){paint_bar_modern(c,index,focus);return;}
     paint_panel(c,r.x,r.y,r.w,r.h);region(r.x,r.y,r.w,r.h);
     add_hit(r.x,r.y,r.w,r.h,H_BAR,0,index);
     for(int i=0;i<DESK_TRAY_MAX;i++)tray_shown[index][i]=0;
@@ -211,7 +214,7 @@ static void paint_bar(struct GuiCanvas* c,int index,int focus){
 }
 static void close_popup(const struct KernelApi* a){
     if(popup>0&&builtin_kind((u32)popup)<0){struct TrayEvent e={(u32)popup,TRAY_CLOSE,0,0};a->desktop_control(TRAY_SEND,&e,sizeof(e));}
-    popup=0;
+    popup=0;search_len=0;search_text[0]=0;
 }
 static void taskbar_menu_action(const struct KernelApi* a,const struct Hit* hit,int* launch){
     if(hit->kind==H_LAUNCH)*launch=hit->value;
@@ -224,6 +227,7 @@ static void popup_position(void){
     struct Bar* b=&bars[popup_bar];struct MonitorInfo* m=&b->monitor;
     int network=popup>0&&builtin_kind((u32)popup)==0;
     int w=popup==-3?200:network?380:popup==-1?280:300,h=popup==-3?92:network?410:popup==-1?44+ICON_COUNT*26:popup==-2?160:228;
+    if(popup==-1&&modern()&&b->edge<BAR_LEFT){int s=ui_scale(m);w=start_menu_w(s);h=start_menu_h(s);}
     if(w>m->width)w=m->width;
     if(h>m->height-b->rect.h&&b->edge<BAR_LEFT)h=m->height-b->rect.h;
     int x=b->rect.x,y=b->rect.y;
@@ -241,6 +245,7 @@ static void popup_position(void){
 static void paint_popup(struct GuiCanvas* c){
     if(!popup)return;
     popup_position();struct DeskRect p=poprect;
+    if(popup==-1&&modern()&&bars[popup_bar].edge<BAR_LEFT){region(p.x,p.y,p.w,p.h);paint_start_modern(c,p);return;}
     gui_fill_rect(c,p.x,p.y,p.w,p.h,appearance.panel);gui_fill_rect(c,p.x,p.y,p.w,1,appearance.border);region(p.x,p.y,p.w,p.h);
     if(popup==-1){
         /* Start menu: every built-in app, click to launch. */
@@ -277,39 +282,54 @@ static void paint_popup(struct GuiCanvas* c){
 static void draw(struct GuiCanvas* c,int focus,int mouse_x,int mouse_y,u32 now){
     c->text_aa=config.text_aa;draw_mouse_x=mouse_x;draw_mouse_y=mouse_y;
     gui_clear(c,appearance.background);hit_count=0;regions.count=0;
-    for(int i=0;i<screen_count;i++)paint_wallpaper(c,&config,&screens[i]);
+    for(int i=0;i<screen_count;i++){
+        if(modern()&&!wallpaper.pixels&&!config.wallpaper[0])paint_beam(c,&screens[i]);
+        else paint_wallpaper(c,&config,&screens[i]);
+    }
     if(screen_count){
-        struct MonitorInfo m=screens[0];int x=m.x+12,y=m.y+38;
-        struct DeskMonitorConfig* pref=desk_monitor(&config,m.key);if(pref->edge==BAR_LEFT)x+=112;if(pref->edge==BAR_TOP)y+=36;
-        int usable=m.width-(pref->edge>=BAR_LEFT?112:0),columns=(usable-24)/100;if(columns<1)columns=1;
-        int rows=(m.y+m.height-70-y)/82;if(rows<1)rows=1;desktop_page_size=rows*columns;
+        /* k scales the icon grid: 1 for the classic shell, the display's
+           unit for the modern one. Icons keep clear of the real bar. */
+        struct MonitorInfo m=screens[0];int k=modern()?ui_scale(&m):1;
+        struct DeskMonitorConfig* pref=desk_monitor(&config,m.key);
+        int horizontal_bar=modern()?modern_bar_thickness(&m):36;
+        int x=m.x+12*k,y=m.y+(modern()?12*k:38);
+        if(pref->edge==BAR_LEFT)x+=112;if(pref->edge==BAR_TOP)y+=horizontal_bar;
+        int bottom=m.y+m.height-(pref->edge==BAR_BOTTOM?horizontal_bar:0)-(modern()?8*k:30);
+        int usable=m.width-(pref->edge>=BAR_LEFT?112:0),columns=(usable-24*k)/(100*k);if(columns<1)columns=1;
+        int rows=(bottom-32*k-y)/(82*k);if(rows<1)rows=1;desktop_page_size=rows*columns;
         if(desktop_page*desktop_page_size>=desktop_count)desktop_page=0;
-        gui_draw_text(c,x,y-24,231,"SDOS DESKTOP");
+        if(!modern())gui_draw_text(c,x,y-24,231,"SDOS DESKTOP");
         for(int slot=0;slot<desktop_page_size&&desktop_page*desktop_page_size+slot<desktop_count;slot++){
             int i=desktop_page*desktop_page_size+slot;struct DesktopFile* f=&desktop_files[i];
-            int ix=x+slot%columns*100,iy=y+slot/columns*82;
-            if(iy+76>m.y+m.height-40)break;
-            if(i==selected)gui_fill_rect(c,ix,iy,96,76,appearance.accent);
-            gui_fill_rect(c,ix+28,iy+6,36,34,245);gui_fill_rect(c,ix+30,iy+8,32,30,f->directory?178:f->shortcut?24:60);
+            int ix=x+slot%columns*100*k,iy=y+slot/columns*82*k;
+            if(iy+76*k>bottom)break;
+            if(i==selected)gui_fill_rect_abs(c,ix,iy,96*k,76*k,modern()?26:appearance.accent);
+            else if(modern()&&hovered(ix,iy,96*k,76*k))gui_fill_rect_abs(c,ix,iy,96*k,76*k,25);
+            gui_fill_rect_abs(c,ix+28*k,iy+6*k,36*k,34*k,245);gui_fill_rect_abs(c,ix+30*k,iy+8*k,32*k,30*k,f->directory?178:f->shortcut?24:60);
             if(f->bitmap.pixels&&f->bitmap.width&&f->bitmap.height){
-                for(int yy=0;yy<32;yy++)for(int xx=0;xx<32;xx++){
-                    usize p=(usize)(yy*f->bitmap.height/32)*f->bitmap.width+xx*f->bitmap.width/32;
-                    if(!f->bitmap.alpha||f->bitmap.alpha[p]>=128)gui_put_pixel_abs(c,ix+30+xx,iy+7+yy,f->bitmap.pixels[p]);}
+                int n=32*k;
+                for(int yy=0;yy<n;yy++)for(int xx=0;xx<n;xx++){
+                    usize p=(usize)(yy*f->bitmap.height/n)*f->bitmap.width+xx*f->bitmap.width/n;
+                    if(!f->bitmap.alpha||f->bitmap.alpha[p]>=128)gui_put_pixel_abs(c,ix+30*k+xx,iy+7*k+yy,f->bitmap.pixels[p]);}
             }
             char label[23];const char* name=f->name;
             if(name[0]>='0'&&name[0]<='9'&&name[1]>='0'&&name[1]<='9'&&name[2]==' ')name+=3;
             desk_copy(label,name,sizeof(label));int len=0;while(label[len])len++;
             if(f->shortcut&&suffix_ci(label,".shortcut")){len-=9;label[len]=0;}
-            char line[12];desk_copy(line,label,12);gui_draw_text(c,ix+4,iy+48,231,line);
-            if(len>11)gui_draw_text(c,ix+4,iy+58,231,label+11);
-            add_hit(ix,iy,96,76,H_ICON,i,0);
+            char line[12];desk_copy(line,label,12);
+            int lw=(len>11?11:len)*8*k;   /* centred like desktop systems */
+            gui_draw_text_scaled(c,modern()?ix+(96*k-lw)/2:ix+4,iy+48*k,231,line,k);
+            if(len>11){int rest=len-11;if(rest>11)rest=11;
+                gui_draw_text_scaled(c,modern()?ix+(96*k-rest*8*k)/2:ix+4,iy+58*k+(k>1?2*k:0),231,label+11,k);}
+            add_hit(ix,iy,96*k,76*k,H_ICON,i,0);
         }
         if(desktop_count>desktop_page_size){
-            gui_fill_rect(c,x+usable-192,m.y+m.height-68,168,20,24);
-            gui_draw_text(c,x+usable-186,m.y+m.height-62,231,"Previous      Next");
-            add_hit(x+usable-192,m.y+m.height-68,84,20,H_DESKTOP_PAGE,-1,0);
-            add_hit(x+usable-108,m.y+m.height-68,84,20,H_DESKTOP_PAGE,1,0);}
-        gui_draw_text(c,x,m.y+m.height-50,245,desktop_notice[0]?desktop_notice:asset_notice);
+            int bx=x+usable-192*k,by=bottom-28*k;
+            gui_fill_rect_abs(c,bx,by,168*k,20*k,24);
+            gui_draw_text_scaled(c,bx+6*k,by+6*k,231,"Previous      Next",k);
+            add_hit(bx,by,84*k,20*k,H_DESKTOP_PAGE,-1,0);
+            add_hit(bx+84*k,by,84*k,20*k,H_DESKTOP_PAGE,1,0);}
+        gui_draw_text_scaled(c,x,bottom-10*k,245,desktop_notice[0]?desktop_notice:asset_notice,k);
     }
     struct DeskGlass glass={0};glass.style=appearance.chrome;glass.background=c->fb;glass.stride=c->screen_w;
     if(appearance.chrome.enabled>>8)for(int i=0;i<bar_count;i++)glass.rects[glass.count++]=bars[i].rect;
@@ -357,6 +377,9 @@ void app_main(const struct KernelApi* a){
         if(popup>0&&builtin_kind((u32)popup)==0&&net_form&&wifi_enabled){
             network_text_key(key);
             if(key)dirty=1;
+        }else if(popup==-1&&modern()&&key&&key!=27){
+            /* Typing in the open start menu searches the app list. */
+            search_key(a,key,&launch);dirty=1;
         }else{
             if(key>='1'&&key<='9')launch=key-'1';
             if(key=='b'||key=='B')launch=9;
@@ -391,6 +414,7 @@ void app_main(const struct KernelApi* a){
                     if(hit.kind==H_DESKTOP_PAGE){desktop_page+=hit.value;if(desktop_page<0)desktop_page=0;close_popup(a);}
                     if(hit.kind==H_APP){focus_window(a,hit.value);close_popup(a);}
                     if(hit.kind==H_START){int old=popup;close_popup(a);popup=old==-1?0:-1;}
+                    if(hit.kind==H_SEARCH){if(popup!=-1){close_popup(a);popup=-1;}}
                     if(hit.kind==H_CLOCK){launch=2;close_popup(a);}
                     if(hit.kind==H_PAGE){bars[hit.bar].page++;close_popup(a);}
                     if(hit.kind==H_OVERFLOW){int old=popup;close_popup(a);popup=old==-2?0:-2;}

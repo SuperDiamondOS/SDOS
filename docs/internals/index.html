@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Internals - Overview</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Kernel internals</h2>
+<ul>
+<li><a class="current" href="index.html">Overview</a></li>
+<li><a href="boot.html">Boot flow</a></li>
+<li><a href="memory.html">Memory and paging</a></li>
+<li><a href="tasks.html">Tasks, scheduler, threads</a></li>
+<li><a href="ring3.html">Ring 3 and system calls</a></li>
+<li><a href="loader.html">Loading apps and libraries</a></li>
+<li><a href="users.html">Users, EZBOOT, services</a></li>
+<li><a href="filesystems.html">File systems and volumes</a></li>
+<li><a href="desktop.html">Desktop compositor</a></li>
+<li><a href="crashes.html">Crash handling</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Kernel internals</h1>
+
+<p>This section explains how the SDOS kernel works. It is written for people
+who change SDOS itself. If you want to write an app, start with
+<a href="../appdev/index.html">App development</a> instead.</p>
+
+<h2>One kernel, three targets</h2>
+<p>Most of the kernel lives in <code>src/kernel/core/</code> and is shared by every
+target. A small part in <code>src/kernel/arch_specific/</code> is different per CPU.
+<code>src/build/targets.json</code> lists which source files each target compiles.</p>
+
+<table>
+<tr><th>Target</th><th>CPU mode</th><th>Boot path</th><th>Kernel image</th></tr>
+<tr><td>i686</td><td>32-bit protected mode</td><td>MBR + BOOT2, or IA32 UEFI</td><td><code>/SDOS/KERNEXT.BIN</code>, flat binary at 0x200000</td></tr>
+<tr><td>x86_64</td><td>64-bit long mode</td><td>MBR + BOOT2 only</td><td><code>/SDOS/KERNEXT.BIN</code>, flat binary at 0x200000</td></tr>
+<tr><td>arm32 <span class="arm">ARM</span></td><td>32-bit ARM, soft-float</td><td>QEMU <code>virt</code>, or Raspberry Pi 1 B+</td><td>ELF</td></tr>
+</table>
+
+<h3>Shared code</h3>
+<p>Every target builds these core components: boot sequence (<code>kernel_boot.c</code>),
+disk registry and drivers, FAT32, SDFS and its encryption, volumes and permissions,
+terminal and text display, tasks, media wait, the desktop compositor, monitors,
+users and passwords.</p>
+<p>The x86 targets add <code>services.c</code> (x86 startup steps),
+<code>kernel_api.c</code> (the app API, heap and processes), <code>ring3.c</code>,
+networking, audio, ATA, PS/2 keyboard and mouse, USB input and paging.
+ARM replaces <code>services.c</code>, <code>kernel_api.c</code> and <code>ring3.c</code>
+with <code>arm32/main.c</code>, <code>runtime.c</code> and <code>process.c</code>.</p>
+
+<h2>Big picture</h2>
+<pre>
+ firmware
+   |
+ MBR / UEFI / ARM loader          src/bootldr/
+   |
+ BOOT2 (x86 MBR path only)        mounts FAT32, loads modules
+   |
+ KERNEXT.BIN  kext_main / arm_main
+   |
+ kernel_boot.c  kernel_boot()     shared startup sequence
+   |   prepare -> FAT32 -> devices -> SDFS -> volumes -> users
+   |
+ scheduler starts (100 Hz)
+   |
+ /SDOS/EZBOOT/EZBOOT.BIN          login supervisor, runs as _system
+   |-- SVCMNGR.BIN --boot         service manager
+   '-- user session               DESKTOP.BIN or TERMINAL.BIN
+</pre>
+
+<h2>Key design points</h2>
+<ul>
+<li><b>Preemptive scheduler.</b> A 100 Hz timer switches tasks. Kernel code is
+protected by a per-task kernel depth counter instead of locks. See
+<a href="tasks.html">Tasks, scheduler, threads</a>.</li>
+<li><b>One address space.</b> All tasks share one identity-mapped address space.
+Ring 3 apps run at CPL 3 but can still read and write each other's memory.
+See <a href="ring3.html">Ring 3 and system calls</a>.</li>
+<li><b>Apps are loaded anywhere.</b> Apps and libraries are relocatable ELF images
+placed in the heap. There are no fixed app slots. See
+<a href="loader.html">Loading apps and libraries</a>.</li>
+<li><b>Accounts are kernel state.</b> The kernel owns the user database and
+checks file access on every path. See <a href="users.html">Users, EZBOOT, services</a>.</li>
+<li><b>Two volumes.</b> <code>SDOS_SYS</code> (FAT32) holds the system;
+<code>SDOS_DATA</code> (FAT32 or SDFS) holds homes and programs. See
+<a href="filesystems.html">File systems and volumes</a>.</li>
+</ul>
+
+<h2>Pages in this section</h2>
+<div class="cards">
+<a class="card" href="boot.html"><b>Boot flow</b><span>MBR, BOOT2, UEFI and ARM loaders, then the shared startup sequence.</span></a>
+<a class="card" href="memory.html"><b>Memory and paging</b><span>Physical layout, heaps, page tables and stacks.</span></a>
+<a class="card" href="tasks.html"><b>Tasks, scheduler, threads</b><span>Task structure, preemption, kernel sections, processes.</span></a>
+<a class="card" href="ring3.html"><b>Ring 3 and system calls</b><span>syscall and int 0x80 entry, stubs, thunks into ring 0 libraries.</span></a>
+<a class="card" href="loader.html"><b>Loading apps and libraries</b><span>ELF loading, relocations, KLIB export tables, handles.</span></a>
+<a class="card" href="users.html"><b>Users, EZBOOT, services</b><span>Account database, permissions, login supervisor, service manager.</span></a>
+<a class="card" href="filesystems.html"><b>File systems and volumes</b><span>FAT32, SDFS, encryption, mount points, links and ACLs.</span></a>
+<a class="card" href="desktop.html"><b>Desktop compositor</b><span>Windows, composition, input routing, monitors.</span></a>
+<a class="card" href="crashes.html"><b>Crash handling</b><span>CPU faults, app crash reports, symbols, blue screens.</span></a>
+</div>
+
+<p>Related: <a href="../drivers/index.html">Drivers</a>,
+<a href="../build/index.html">Building and testing</a>,
+<a href="../reference/filesystem.html">File system layout</a>,
+<a href="../reference/config.html">Configuration files</a>.</p>
+
+<p class="sources">Source: src/build/targets.json, src/kernel/core/boot/kernel_boot.c, src/kernel/core/boot/services.c, src/kernel/arch_specific/arm32/main.c</p>
+</div>
+</div>
+</body>
+</html>

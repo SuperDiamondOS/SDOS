@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Drivers - Driver model</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Drivers</h2>
+<ul>
+<li><a class="current" href="index.html">Driver model</a></li>
+<li><a href="disk.html">Disks, partitions, file systems</a></li>
+<li><a href="usb.html">USB</a></li>
+<li><a href="display.html">Display, GPU, text display</a></li>
+<li><a href="network.html">Network and Wi-Fi</a></li>
+<li><a href="audio.html">Audio</a></li>
+<li><a href="input.html">Keyboard, mouse, input</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Driver model</h1>
+
+<p>An SDOS driver is a KLIB library: a <code>.LIB</code> file installed under
+<code>/SDOS/DRIVERS/&lt;FAMILY&gt;/</code>. Each driver has its own package
+directory in the source tree, <code>src/files/SDOS/DRIVERS/&lt;FAMILY&gt;/&lt;NAME&gt;.LIB/</code>,
+with a <code>build.conf</code> and its sources. The kernel finds drivers by
+listing these directories on the system FAT32 volume, opening each library and
+looking up named exports. There is no driver registry file: installing or
+removing a <code>.LIB</code> file is enough.</p>
+
+<div class="cards">
+<a class="card" href="disk.html"><b>Disks, partitions, file systems</b><span>ATA, ATAPI, USB, VirtIO and SD disks; MBR and GPT; FAT32 and ISO9660.</span></a>
+<a class="card" href="usb.html"><b>USB</b><span>xHCI, EHCI, UHCI, OHCI and DWC2 hosts, the boot handoff, usb_control and USB serial.</span></a>
+<a class="card" href="display.html"><b>Display, GPU, text display</b><span>Display adapters, render accelerators, extra monitors and the text console.</span></a>
+<a class="card" href="network.html"><b>Network and Wi-Fi</b><span>Ethernet drivers, the shared network stack, net_dispatch and the BCM4313 radio.</span></a>
+<a class="card" href="audio.html"><b>Audio</b><span>SB16, Intel HDA and VirtIO sound under the kernel audio manager.</span></a>
+<a class="card" href="input.html"><b>Keyboard, mouse, input</b><span>PS/2, USB HID and VirtIO input.</span></a>
+</div>
+
+<h2>Library format</h2>
+<p>Every driver starts with a KLIB export table. The table is the first thing
+in the loaded image:</p>
+<table>
+<tr><th>Offset</th><th>Size</th><th>Field</th></tr>
+<tr><td>0</td><td>4</td><td>Magic <code>KLIB</code></td></tr>
+<tr><td>4</td><td>2</td><td>Format version, <code>2</code></td></tr>
+<tr><td>6</td><td>2</td><td>Number of exports</td></tr>
+<tr><td>8 + 32&times;n</td><td>32</td><td>Export entry: 16-bit ordinal, 16-bit flags, 32-bit offset from the image base, 24-byte NUL-terminated name</td></tr>
+</table>
+<p>The table is written in each driver's <code>header.asm</code> (or a shared
+header such as <code>kernel/arch_specific/x86_64/usb_header.asm</code>). Export
+names must fit in 24 bytes including the terminating NUL.</p>
+
+<p>Two loaders read these files:</p>
+<ul>
+<li><b>i686 and arm32</b>: <code>kernel/core/library/library.c</code>. It accepts
+a raw KLIB image or a relocatable ELF whose first bytes are the KLIB table.
+On arm32 only ELF images are accepted, so x86 binaries can never run there.</li>
+<li><b>x86_64</b>: <code>kernel/arch_specific/x86_64/elf.c</code> loads ELF64
+images and resolves exports from the same table.</li>
+</ul>
+<p>Both expose the same calls: <code>kernel_api_lib_open</code>,
+<code>kernel_api_lib_get_export</code> and <code>kernel_api_lib_close</code>.
+Libraries opened by the kernel belong to owner 0 (the kernel), so they are not
+released when an application exits. Disk, partition, file-system, GPU and
+connector drivers stay open (pinned) for the life of the kernel, because their
+function pointers and DMA buffers stay in use.</p>
+
+<h2>Which targets build a driver</h2>
+<p>The build (<code>src/build/build.py</code>) reads three keys from each
+package's <code>build.conf</code>:</p>
+<table>
+<tr><th>Key</th><th>Effect</th></tr>
+<tr><td><code>SDOS_ARCHS</code></td><td>Space-separated list of <code>i686</code>, <code>x86_64</code>, <code>arm32</code>. When the key is missing the package builds for <code>i686</code> only.</td></tr>
+<tr><td><code>SDOS_BOARDS</code></td><td>For arm32, the boards (<code>virt</code>, <code>rpi1b+</code>) that get the package. Missing means all boards.</td></tr>
+<tr><td><code>SDOS_ARM_DISABLED=1</code></td><td>Skips the package on arm32 even if <code>SDOS_ARCHS</code> lists it.</td></tr>
+</table>
+<p>See <a href="../build/index.html">Building and testing</a> for the other
+<code>build.conf</code> keys.</p>
+
+<h2>How drivers are loaded</h2>
+<p>Drivers reach the kernel in two ways.</p>
+
+<h3>1. Boot modules (x86 USB)</h3>
+<p>The x86 kernel needs USB before it can read its own drivers from a USB
+stick, so BOOT2 (<code>src/bootldr/mbr/boot2/main.c</code>) loads the USB host
+drivers from FAT32 itself and passes them to the kernel in a module table.</p>
+<table>
+<tr><th>Target</th><th>Modules BOOT2 loads</th><th>Who uses them</th></tr>
+<tr><td>i686</td><td><code>USB/USBSTACK.LIB</code>, <code>USB/XHCI.LIB</code>, <code>USB/EHCI.LIB</code>, <code>USB/UHCI.LIB</code>, <code>USB/OHCI.LIB</code>, <code>FS/FAT32.LIB</code> (raw KLIB images at fixed addresses)</td><td><code>initialize_passed_usb_stack</code> in <code>kernel/core/boot/services.c</code> calls <code>usb_init</code> in USBSTACK.LIB with the four host modules.</td></tr>
+<tr><td>x86_64</td><td><code>USB/XHCI.LIB</code>, <code>USB/EHCI.LIB</code>, <code>USB/UHCI.LIB</code> (ELF64 files copied as data to 0xA00000, 0xA40000, 0xA80000)</td><td><code>usb_disks_init64</code> in <code>kernel/arch_specific/x86_64/usb.c</code> loads each image and calls it in long mode.</td></tr>
+</table>
+<p>A module that is missing or has a bad header is reported as
+<q>missing or invalid; skipped</q> and boot continues. The i686 EFI loader
+(<code>src/bootldr/efi/i686/boot.c</code>) loads the same six i686 modules.
+Details are on the <a href="usb.html">USB page</a>.</p>
+
+<h3>2. Subsystem managers</h3>
+<p>Every other driver is opened by the kernel subsystem that uses it. Each
+manager lists one directory, opens each <code>.LIB</code>, checks a version
+export and keeps the drivers whose probe succeeds.</p>
+<table>
+<tr><th>Directory</th><th>Manager</th><th>Required exports</th><th>Selection</th></tr>
+<tr><td><code>DISK</code></td><td><code>kernel/core/disk/drivers.c</code> (<code>disk_drivers_load</code>)</td><td><code>disk_driver</code> returning a <code>DiskDriver</code> with ABI 1</td><td>All valid drivers attach; each claims disks on its bus.</td></tr>
+<tr><td><code>PARTITION</code></td><td><code>kernel/core/disk/fs_dispatch.c</code> (<code>storage_init</code>)</td><td><code>partition_driver</code>, ABI 1</td><td>Tried in turn on each disk; first match wins.</td></tr>
+<tr><td><code>FS</code></td><td><code>kernel/core/disk/fs_dispatch.c</code></td><td><code>storage_fs_driver</code>, ABI 1</td><td>Tried on each partition that is not FAT32.</td></tr>
+<tr><td><code>DISPADAP</code></td><td><code>kernel_api_display_refresh</code> in <code>kernel/core/kernel_api/kernel_api.c</code></td><td><code>display_driver_api</code> = 1, <code>display_probe</code></td><td>One active adapter; fixed preference order, or <code>DISPLAY USE</code>.</td></tr>
+<tr><td><code>GPU</code></td><td><code>kernel_api_gpu_refresh</code> in <code>kernel_api.c</code>; connectors through <code>DISPADAP/GPUDISP.LIB</code> and <code>kernel/core/monitors</code></td><td><code>gpu_driver_api</code>, <code>gpu_probe</code>, <code>gpu_blit_rect</code>, <code>gpu_fill_rect</code>; or <code>gpu_ports_api</code> for monitor outputs</td><td>One active render driver; <code>GPU USE</code>.</td></tr>
+<tr><td><code>TEXTDISP</code></td><td><code>kernel/core/textdisp/textdisp.c</code></td><td><code>textdisp_api</code> = 1, <code>textdisp_probe</code>, <code>textdisp_present</code></td><td>First available; <code>TEXTDISP USE</code>.</td></tr>
+<tr><td><code>AUDIO</code></td><td><code>kernel/core/audio/audio.c</code></td><td><code>audio_driver_api</code> = 1, <code>audio_probe</code>, <code>audio_open</code>, <code>audio_write</code>, <code>audio_stop</code></td><td>First available; <code>kernel_api_audio_set_active</code>.</td></tr>
+<tr><td><code>ETHERNET</code></td><td><code>driver_try_init_ethernet</code> in <code>kernel/core/boot/services.c</code>; <code>kernel/core/net_dispatch</code></td><td>The 15 <code>net_*</code> exports of <code>NetDriverApi</code></td><td>First port becomes WAN; others stay disabled.</td></tr>
+<tr><td><code>WIFI</code></td><td><code>kernel/core/net_dispatch/net_dispatch.c</code></td><td><code>wifi_scan</code>, <code>wifi_connect</code>, <code>wifi_disconnect</code>, <code>wifi_status</code>, <code>wifi_net_api</code></td><td>Opened on demand by <code>WIFI SCAN</code>, <code>WIFI CONNECT</code> and the hotspot.</td></tr>
+<tr><td><code>INPUT</code> <span class="arm">ARM</span></td><td><code>arm_display_init</code> in <code>kernel/arch_specific/arm32/runtime.c</code></td><td><code>input_init</code>, <code>input_read_char</code> and the mouse/event exports</td><td>Fixed path chosen by the board file.</td></tr>
+</table>
+<p>Each family has its own ABI header, described on its page. The managers
+skip a library that lacks a required export or reports the wrong version, so a
+broken driver never stops boot.</p>
+
+<h3>Generic driver ABI</h3>
+<p>For <code>FS</code>, <code>DISPADAP</code>, <code>GPU</code>, <code>USB</code>
+and <code>ETHERNET</code>, the x86 kernel also runs <code>driver_scan_and_load</code>
+(<code>services.c</code>) at boot. It prints every library it finds and, if a
+library exports <code>driver_api()</code> returning 1, calls the optional
+<code>driver_probe()</code> (non-zero means hardware present) and
+<code>driver_init()</code> (0 means success). Libraries without
+<code>driver_api</code> are reported as <q>loaded (no generic ABI; subsystem
+manager decides)</q>. The library is closed again after the scan; the subsystem
+managers do the real loading.</p>
+
+<h3>Boot order on x86</h3>
+<ol>
+<li><code>prepare_x86</code> registers the disk BOOT2 booted from as disk 0
+(<code>BOOT-DISK</code>), registers the IDE disks with the built-in ATA code,
+and starts the USB stack from the boot modules.</li>
+<li><code>fat32_init</code> mounts the system volume. If this fails the kernel
+prints <q>FAT32 init failed in kernel EXT.</q> and shuts down.</li>
+<li><code>ready_x86</code> refreshes TEXTDISP, lists and scans the driver
+directories, then initializes display adapters, GPU drivers, Ethernet, audio
+and finally the <code>DISK</code> drivers.</li>
+<li><code>storage_init</code> loads <code>PARTITION</code> and <code>FS</code>
+drivers and mounts the remaining volumes.</li>
+</ol>
+<p><span class="arm">ARM</span> The board file
+(<code>kernel/arch_specific/arm32/boards/virt.c</code> or <code>rpi1.c</code>)
+names one display adapter, one input driver and, on the Raspberry Pi, the DWC2
+USB host. <code>arm_display_init</code> opens those, then
+<code>TEXTDISP/DISPADAP.LIB</code>, and on <code>virt</code> the VirtIO network
+and sound drivers. The bootstrap block driver (VirtIO or BCMSD) is compiled into
+the kernel; <code>disk_drivers_load</code> then rebinds the disk to the
+library copy.</p>
+
+<h2>Listing and switching drivers</h2>
+<p>Applications and terminal tools reach the managers through the
+<code>KernelApi</code> table (<code>src/files/SDOS/LIBS/KERNEL.LIB/user_api.h</code>).
+See <a href="../appdev/api.html">the API reference</a> for the full table.</p>
+<table>
+<tr><th>Tool</th><th>Commands</th><th>KernelApi calls</th></tr>
+<tr><td><code>DISPLAY</code></td><td><code>DISPLAY</code>, <code>DISPLAY USE &lt;name&gt;</code>, <code>DISPLAY TEST</code></td><td><code>display_get_count</code>, <code>display_get_info</code>, <code>display_set_active</code></td></tr>
+<tr><td><code>GPU</code></td><td><code>GPU LIST</code>, <code>GPU REFRESH</code>, <code>GPU USE &lt;driver&gt;</code>, <code>GPU DISPLAY &lt;adapter&gt;</code>, <code>GPU INFO</code></td><td><code>gpu_refresh</code>, <code>gpu_get_count</code>, <code>gpu_get_info</code>, <code>gpu_set_active</code></td></tr>
+<tr><td><code>GUIEDIT</code></td><td><code>GUIEDIT LIST</code>, <code>REFRESH</code>, <code>MODE</code>, <code>MOVE</code>, <code>MIRROR</code> and others</td><td><code>monitor_control</code></td></tr>
+<tr><td><code>TEXTDISP</code></td><td><code>TEXTDISP</code>, <code>TEXTDISP USE &lt;name&gt;</code></td><td><code>textdisp_get_info</code>, <code>textdisp_set_active</code></td></tr>
+<tr><td><code>AUDIO</code></td><td><code>AUDIO DRIVERS</code>, <code>AUDIO TEST</code>, <code>AUDIO PLAY</code>, <code>AUDIO INFO</code></td><td><code>audio_refresh</code>, <code>audio_get_count</code>, <code>audio_get_info</code>, <code>audio_open</code>, <code>audio_write</code></td></tr>
+<tr><td><code>NET</code></td><td><code>NET</code>, <code>NET PING</code>, <code>NET DNS</code>, <code>NET SETDNS</code>, <code>NET DEBUG</code>, <code>NET CURL</code></td><td><code>net_get_info</code>, <code>net_get_debug</code>, <code>net_ping_host</code>, <code>net_resolve_host</code>, <code>net_transport</code></td></tr>
+<tr><td><code>WIFI</code></td><td><code>WIFI DRIVERS</code>, <code>WIFI SCAN</code>, <code>WIFI CONNECT</code>, <code>WIFI STATUS</code>, <code>WIFI HOTSPOT ...</code></td><td><code>wifi_control</code></td></tr>
+<tr><td><code>MOUNT</code></td><td><code>MOUNT DISKS</code>, <code>PARTITIONS</code>, <code>VOLUMES</code>, <code>ADD</code>, <code>REMOVE</code>, <code>RESCAN</code></td><td><code>storage_control</code></td></tr>
+<tr><td><code>DISKCLI</code></td><td><code>DISKCLI DISKS</code>, <code>PARTITIONS</code>, <code>VOLUMES</code>, <code>SPACE</code>, <code>REFRESH</code>, <code>READER</code></td><td><code>storage_control</code></td></tr>
+<tr><td><code>USBMNGR</code></td><td><code>USBMNGR LIST</code>, <code>USBMNGR CONNECT &lt;port&gt; [baud]</code></td><td><code>usb_control</code></td></tr>
+</table>
+
+<h2>All driver packages</h2>
+<p>Paths are relative to <code>src/files/SDOS/DRIVERS/</code>. Targets come
+from each package's <code>build.conf</code>.</p>
+<table>
+<tr><th>Package</th><th>Drives</th><th>Targets</th></tr>
+<tr><td><code>DISK/ATA.LIB</code></td><td>IDE/PATA hard disks, PIO, 28-bit LBA</td><td>i686, x86_64</td></tr>
+<tr><td><code>DISK/ATAPI.LIB</code></td><td>CD/DVD drives on IDE and AHCI, read-only</td><td>i686, x86_64</td></tr>
+<tr><td><code>DISK/USB.LIB</code></td><td>Disk-class wrapper for USB mass storage found by the USB hosts</td><td>i686, x86_64</td></tr>
+<tr><td><code>DISK/RTS5129.LIB</code></td><td>Realtek RTS5129 USB SD card reader (0bda:0129)</td><td>i686, x86_64</td></tr>
+<tr><td><code>DISK/VIRTIO.LIB</code></td><td>VirtIO block devices</td><td>arm32 (virt)</td></tr>
+<tr><td><code>DISK/BCMSD.LIB</code></td><td>BCM2835 SD card controller</td><td>arm32 (rpi1b+)</td></tr>
+<tr><td><code>PARTITION/MBR.LIB</code></td><td>MBR tables with extended/logical partitions</td><td>i686, x86_64, arm32</td></tr>
+<tr><td><code>PARTITION/GPT.LIB</code></td><td>GPT tables with CRC checks and backup header</td><td>i686, x86_64, arm32</td></tr>
+<tr><td><code>FS/FAT32.LIB</code></td><td>FAT32 boot module passed by the i686 loaders</td><td>i686, x86_64</td></tr>
+<tr><td><code>FS/ISO9660.LIB</code></td><td>ISO9660 file systems, read-only</td><td>i686, x86_64, arm32</td></tr>
+<tr><td><code>USB/USBSTACK.LIB</code></td><td>i686 boot USB coordinator</td><td>i686</td></tr>
+<tr><td><code>USB/XHCI.LIB</code></td><td>xHCI (USB 3) host: storage, HID mouse, raw device access</td><td>i686, x86_64</td></tr>
+<tr><td><code>USB/EHCI.LIB</code></td><td>EHCI (USB 2) host: mass storage</td><td>i686, x86_64</td></tr>
+<tr><td><code>USB/UHCI.LIB</code></td><td>UHCI (USB 1.1) host: mass storage</td><td>i686, x86_64</td></tr>
+<tr><td><code>USB/OHCI.LIB</code></td><td>OHCI host: detection only, no transfers</td><td>i686</td></tr>
+<tr><td><code>USB/DWC2.LIB</code></td><td>Raspberry Pi DWC2 host: HID keyboards and mice, hubs</td><td>arm32 (rpi1b+)</td></tr>
+<tr><td><code>DISPADAP/VGA.LIB</code></td><td>Standard VGA</td><td>i686, x86_64</td></tr>
+<tr><td><code>DISPADAP/VGA640.LIB</code></td><td>VGA mode 12h, 640x480 16 colours</td><td>i686, x86_64</td></tr>
+<tr><td><code>DISPADAP/QEMU_STD.LIB</code></td><td>QEMU/Bochs standard VGA (BGA)</td><td>i686, x86_64</td></tr>
+<tr><td><code>DISPADAP/VBE.LIB</code></td><td>Boot framebuffer set up by the loader</td><td>i686, x86_64</td></tr>
+<tr><td><code>DISPADAP/INTEL.LIB</code></td><td>Intel 8086:0416 internal laptop panel (Lenovo G510)</td><td>i686, x86_64</td></tr>
+<tr><td><code>DISPADAP/GPUDISP.LIB</code></td><td>Aggregator for extra monitor outputs from GPU drivers</td><td>i686, x86_64</td></tr>
+<tr><td><code>DISPADAP/VIRTIO.LIB</code></td><td>VirtIO GPU scanout, 640x480</td><td>arm32 (virt)</td></tr>
+<tr><td><code>DISPADAP/BCM2835.LIB</code></td><td>Raspberry Pi HDMI framebuffer, 640x480</td><td>arm32 (rpi1b+)</td></tr>
+<tr><td><code>GPU/QEMU_FAST.LIB</code></td><td>Fast rectangle copy and fill for linear framebuffers</td><td>i686, x86_64</td></tr>
+<tr><td><code>GPU/RADEON.LIB</code></td><td>Radeon HD 8570M (Hainan, 1002:6663) off-screen DMA and shader tests</td><td>i686, x86_64</td></tr>
+<tr><td><code>GPU/QEMUDISP.LIB</code></td><td>QEMU <code>secondary-vga</code> outputs as extra monitors</td><td>i686, x86_64</td></tr>
+<tr><td><code>GPU/INTEL.LIB</code></td><td>Lenovo G510 Haswell HDMI output as an extra monitor</td><td>i686, x86_64</td></tr>
+<tr><td><code>TEXTDISP/VGA.LIB</code></td><td>VGA text mode at 0xB8000</td><td>i686, x86_64</td></tr>
+<tr><td><code>TEXTDISP/FRAMEBUF.LIB</code></td><td>Text console drawn into the boot framebuffer</td><td>i686, x86_64</td></tr>
+<tr><td><code>TEXTDISP/DISPADAP.LIB</code></td><td>Text console drawn through an ARM display adapter</td><td>arm32</td></tr>
+<tr><td><code>TEXTDISP/PL011.LIB</code></td><td>PL011 UART text output</td><td>not built (<code>SDOS_ARM_DISABLED=1</code>)</td></tr>
+<tr><td><code>AUDIO/SB16.LIB</code></td><td>Sound Blaster 16 at port 0x220</td><td>i686, x86_64</td></tr>
+<tr><td><code>AUDIO/HDA.LIB</code></td><td>Intel HD Audio analog output</td><td>i686, x86_64</td></tr>
+<tr><td><code>AUDIO/VIRTIO.LIB</code></td><td>VirtIO sound</td><td>arm32 (virt)</td></tr>
+<tr><td><code>ETHERNET/RTL8139.LIB</code></td><td>Realtek RTL8139 (10ec:8139)</td><td>i686, x86_64</td></tr>
+<tr><td><code>ETHERNET/QCA8172.LIB</code></td><td>Qualcomm Atheros QCA8172 (1969:10a0)</td><td>i686, x86_64</td></tr>
+<tr><td><code>ETHERNET/VIRTIO.LIB</code></td><td>VirtIO network</td><td>arm32 (virt)</td></tr>
+<tr><td><code>WIFI/BCM4313.LIB</code></td><td>Broadcom BCM4313 Wi-Fi (14e4:4727), station and hotspot</td><td>i686, x86_64</td></tr>
+<tr><td><code>INPUT/VIRTIO.LIB</code></td><td>VirtIO keyboard and tablet</td><td>arm32 (virt)</td></tr>
+<tr><td><code>INPUT/USBHID.LIB</code></td><td>USB keyboards and mice through DWC2</td><td>arm32 (rpi1b+)</td></tr>
+<tr><td><code>INPUT/PL011.LIB</code></td><td>PL011 UART keyboard input</td><td>not built (<code>SDOS_ARM_DISABLED=1</code>)</td></tr>
+</table>
+
+<h2>Writing a new driver</h2>
+<ol>
+<li>Create <code>src/files/SDOS/DRIVERS/&lt;FAMILY&gt;/&lt;NAME&gt;.LIB/</code> with
+a <code>build.conf</code> (<code>SDOS_MODE=library</code>, <code>SDOS_ARCHS</code>)
+and a <code>header.asm</code> export table, or copy a driver of the same family.</li>
+<li>Implement the exports of the family ABI header listed on that family's page.</li>
+<li>Return a failed probe when the hardware is absent; never touch hardware
+another driver owns.</li>
+<li>Build; the build discovers the package automatically and installs it under
+<code>/SDOS/DRIVERS/&lt;FAMILY&gt;/</code>.</li>
+</ol>
+
+<p class="sources">Source: src/kernel/core/boot/services.c, src/kernel/core/library/library.c, src/kernel/arch_specific/x86_64/elf.c, src/kernel/arch_specific/x86_64/usb.c, src/bootldr/mbr/boot2/main.c, src/kernel/arch_specific/arm32/runtime.c, src/kernel/core/boot/kernel_boot.c, src/build/build.py, src/files/SDOS/DRIVERS/*/*/build.conf, src/files/SDOS/LIBS/KERNEL.LIB/user_api.h</p>
+</div>
+</div>
+</body>
+</html>

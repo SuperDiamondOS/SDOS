@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Internals - Ring 3 and system calls</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Kernel internals</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="boot.html">Boot flow</a></li>
+<li><a href="memory.html">Memory and paging</a></li>
+<li><a href="tasks.html">Tasks, scheduler, threads</a></li>
+<li><a class="current" href="ring3.html">Ring 3 and system calls</a></li>
+<li><a href="loader.html">Loading apps and libraries</a></li>
+<li><a href="users.html">Users, EZBOOT, services</a></li>
+<li><a href="filesystems.html">File systems and volumes</a></li>
+<li><a href="desktop.html">Desktop compositor</a></li>
+<li><a href="crashes.html">Crash handling</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Ring 3 and system calls</h1>
+
+<p>On x86, an app runs either in ring 0 (same privilege as the kernel) or in
+ring 3 (user mode). Ring 3 is implemented in <code>src/kernel/core/ring3/ring3.c</code>
+with small assembly entry files per target. <code>ring3.c</code> is not built for
+ARM; ARM apps run like ring 0 apps.
+How app authors choose a ring is in <a href="../appdev/rings.html">Rings</a>.</p>
+
+<div class="warn">Ring 3 stops apps from executing privileged instructions, touching
+the kernel heap (x86_64) and writing the kernel image. It does not isolate apps from
+each other: every task shares one address space, so a ring 3 app can still write
+another app's memory.</div>
+
+<h2>How the ring is chosen</h2>
+<p>The build stamps the ring into the binary (<code>SDOS_RING</code> in a unit's
+<code>build.conf</code>, default 0):</p>
+<table>
+<tr><th>Image</th><th>Ring 3 marker</th><th>"BSOD" ring 0 marker</th></tr>
+<tr><td>x86_64 ELF app</td><td><code>e_flags = 0x53440000 | 0x1</code></td><td><code>| 0x4</code></td></tr>
+<tr><td>i686 app</td><td>Entry stub <code>bin_entry_ring3.asm</code>: bytes 2-5 are <code>SDR3</code></td><td><code>bin_entry_bsod.asm</code>: <code>SDB0</code></td></tr>
+<tr><td>x86_64 <code>ET_REL</code> object</td><td>Always ring 3</td><td>-</td></tr>
+<tr><td>KLIB library</td><td>Flag 0x1 (RING3) in every export entry</td><td>Flag 0x2 (RING3_IMPORT): ring 0 library that ring 3 may call</td></tr>
+</table>
+<p>A "BSOD" app (<code>SDOS_I_LOVE_BSODS</code>) is a ring 0 app called directly,
+without fault recovery: a CPU exception in it stops the whole machine. Normal ring 0
+apps run under a recovery frame instead (see <a href="crashes.html">Crash handling</a>).</p>
+
+<h2>Setup: ring3_init()</h2>
+<ul>
+<li>Allocates a stub area in the user heap: one 16-byte stub per API entry, one
+exit stub, and 512 thunk slots.</li>
+<li>Builds <code>g_syscall_api</code>, a <code>KernelApi</code> table whose entries point
+at the stubs. Ring 3 apps receive this table instead of the real one.</li>
+<li>Sets <code>CR0.NE</code>, <code>CR0.AM</code> and <code>CR4.OSXMMEXCPT</code>.</li>
+<li><b>x86_64:</b> enables <code>EFER.SCE</code> and sets <code>STAR</code> (kernel CS 0x18,
+user base 0x38), <code>LSTAR</code> = <code>ring3_syscall_entry64</code>, <code>FMASK</code> 0x44700.</li>
+<li><b>i686:</b> loads a new GDT (kernel 0x08/0x10, user 0x18/0x20, TSS 0x28), replaces
+IDT vectors 0-31 with ring 3 aware fault stubs (keeping the old handlers) and adds an
+<code>int 0x80</code> gate callable from ring 3. This needs the 256-entry runtime IDT.</li>
+</ul>
+
+<h3>Stub code</h3>
+<pre>
+x86_64:  mov r10, rcx        i686:  mov eax, nr
+         mov eax, nr                int 0x80
+         syscall                    ret
+         ret
+</pre>
+<p>Number ranges:</p>
+<table>
+<tr><th>Number</th><th>Meaning</th></tr>
+<tr><td>0 .. API count - 1</td><td>Slot in <code>struct KernelApi</code></td></tr>
+<tr><td>0x40000000 | index</td><td>Thunk into a ring 0 library export</td></tr>
+<tr><td>0x7fff0001</td><td>Exit: the app's entry function returned</td></tr>
+</table>
+
+<h2>Entering ring 3</h2>
+<p><code>ring3_run_arg(entry, arg, stack_size, ...)</code>:</p>
+<ol>
+<li>allocates the user stack in the user heap (default 512 KiB plus 1024 bytes for the
+command line), with a guard page on x86_64;</li>
+<li>pushes the exit stub as the return address;</li>
+<li>pushes a <code>Ring3Frame</code> on the task's RING3 list (frames nest). It records
+the kernel stack pointer, stack bounds, code range and the fault record;</li>
+<li>calls <code>ring3_enter</code>, which saves callee-saved registers and
+<code>iret</code>s to the user code segment with interrupts on and IOPL 0.</li>
+</ol>
+<p><code>ring3_task_switched</code> updates the TSS kernel stack on every task switch, so
+an interrupt in ring 3 lands on the right kernel stack.</p>
+
+<h2>System call dispatch</h2>
+<pre>
+ app calls api-&gt;print(...)          (pointer into g_syscall_api)
+   stub: syscall / int 0x80
+ ring3_syscall_entry64 / i686 gate
+   switch to kernel stack, sti
+ ring3_dispatch(nr, args)
+   exit stub        -&gt; ring3_leave (return to ring3_run_arg)
+   thunk            -&gt; owner check, call ring 0 export
+   lib_open         -&gt; open, refuse ring 0 libraries not marked for ring 3 (-7)
+   lib_get_export   -&gt; ring 3 lib: real address; importable ring 0 lib: thunk
+   get_command_line -&gt; copy into the args area on the user stack
+   otherwise        -&gt; g_user_api[nr](args)   (the gated kernel API)
+   sysret / iret
+</pre>
+<p>Up to 14 integer arguments are passed. On x86_64 six come from registers
+(<code>r10</code> replaces <code>rcx</code>, which <code>syscall</code> overwrites) and eight
+from the user stack. On i686 all 14 come from the user stack.</p>
+<p>A thunk call replaces any argument equal to <code>g_syscall_api</code> with the real
+gated table, so a ring 0 library called from ring 3 receives a kernel API it can
+call directly.</p>
+
+<h2>Ring 0 apps</h2>
+<p><code>ring0_run</code> calls a BSOD app directly. For other ring 0 apps it pushes a
+RING0 frame with the app's code range and calls through <code>ring0_enter</code>, so a
+fault inside that range ends only the app.</p>
+
+<p class="sources">Source: src/kernel/core/ring3/ring3.c, src/kernel/core/ring3/ring3.h, src/kernel/arch_specific/x86_64/ring3.asm, src/kernel/arch_specific/i686/ring3.asm, src/build/build.py, src/runtime/bin_entry_ring3.asm, src/runtime/bin_entry_bsod.asm</p>
+</div>
+</div>
+</body>
+</html>

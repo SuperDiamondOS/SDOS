@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Reference - Programs and commands</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Reference</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="filesystem.html">File system layout</a></li>
+<li><a href="config.html">Configuration files</a></li>
+<li><a href="tools.html" class="current">Programs and commands</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Programs and commands</h1>
+
+<p>Every command except a handful of terminal built-ins is a <code>.BIN</code> file on disk.
+The <b>Targets</b> column comes from <code>SDOS_ARCHS</code> in each package's
+<code>build.conf</code>; <b>all</b> means i686, x86_64 and arm32.</p>
+
+<h2 id="terminal">The terminal</h2>
+<p><code>/SDOS/TERM/CORE/TERMINAL.BIN</code> is the command line in text mode. In the GUI the
+same commands run inside a terminal window (<code>/SDOS/GUI/CORE/GUI_TERM.BIN</code>). The prompt
+shows the current folder. Command names are case-insensitive.</p>
+
+<h3>Built-in commands</h3>
+<table>
+<tr><th>Command</th><th>Effect</th></tr>
+<tr><td><code>HELP</code></td><td>List the built-ins and the search rules.</td></tr>
+<tr><td><code>ABOUT</code></td><td>Show terminal information.</td></tr>
+<tr><td><code>RUN app [args]</code></td><td>Start a program as a separate process and return to the prompt immediately.</td></tr>
+<tr><td><code>CD [folder]</code>, <code>CD..</code></td><td>Change the current folder. <code>CD</code> alone goes to the home folder.</td></tr>
+<tr><td><code>PWD</code></td><td>Print the current folder.</td></tr>
+<tr><td><code>DIR [folder]</code>, <code>LS [folder]</code></td><td>List a folder (default: the current one) with sizes and file/folder counts.</td></tr>
+<tr><td><code>EXIT</code> or <kbd>Esc</kbd></td><td>Leave the terminal.</td></tr>
+</table>
+<p><code>TERMINAL.BIN -c command</code> runs one command and exits. With <code>--recovery</code> the
+kernel starts it as the recovery console (see <a href="config.html#kernel-ini">KERNEL.INI</a>).</p>
+
+<h3>How a command is found</h3>
+<p>The first word is the program, the rest is passed to it as its command line. A program
+name in single or double quotes may contain spaces. If the name has no extension,
+<code>.BIN</code> is added.</p>
+<ol>
+<li><code>PYTHON</code>, <code>PYTHON.BIN</code> and <code>SDPYTHON</code> run <code>/SDOS/PROGRAMS/SDPYTHON/BIN/PYTHON.BIN</code>; <code>SDVM</code> runs <code>/SDOS/PROGRAMS/SDVM/SDVM.BIN</code>.</li>
+<li>A name that starts with <code>/</code> or <code>~</code> is used as a path.</li>
+<li>A plain name (no <code>/</code>, not starting with <code>.</code>) is looked up in these folders, in order:
+<code>/SDOS/TERM/TOOLS/</code>, <code>/SDOS/TERM/GAMES/</code>, <code>/SDOS/TERM/CORE/</code>, <code>/SDOS/TERM/</code>,
+<code>/SDOS/TERM/TEST/</code>, <code>/SDOS/PROGRAMS/SDCUTILS/</code>, <code>/SDOS/GUI/APPS/</code>,
+<code>/SDOS/GUI/GAMES/</code>, <code>/SDOS/GUI/TEST/</code>, <code>/SDOS/GUI/CORE/</code>, <code>/SDOS/GUI/</code>, <code>/SDOS/</code>.</li>
+<li>Finally the name is tried relative to the current folder (<code>./X</code>, <code>SUB/X.BIN</code>, <code>../X</code>).</li>
+</ol>
+<p>Three long names are mapped to their 8.3 file names: <code>KERNELDBG</code> &rarr; <code>KERNDBG</code>,
+<code>CRASHAPPKERNEL</code> &rarr; <code>CRASHKRN</code>, <code>CRASHBSOD</code> &rarr; <code>CRASHBSD</code>.</p>
+<p class="note">Because <code>/SDOS/TERM/TOOLS/</code> is searched first, <code>FILES</code>, <code>CLOCK</code>,
+<code>NET</code>, <code>MEMTEST</code>, <code>OPEN</code> and <code>SNAKE</code> start the text-mode versions. Give
+the full path (for example <code>/SDOS/GUI/APPS/FILES.BIN</code>) for the GUI version.</p>
+
+<h2 id="term-tools">Terminal tools (/SDOS/TERM/TOOLS)</h2>
+<table>
+<tr><th>Command</th><th>Description</th><th>Targets</th></tr>
+<tr><td><code>ANALYZE &lt;file.BIN&gt;</code></td><td>Inspect an executable: ELF sections and the kernel APIs it uses (ARM32 images by instruction scan).</td><td>all</td></tr>
+<tr><td><code>AUDIO PLAY|INFO &lt;file&gt;</code>, <code>AUDIO DRIVERS</code>, <code>AUDIO TEST</code></td><td>Play or inspect MP3/AAC files; list audio drivers. <kbd>Q</kbd> stops playback.</td><td>all</td></tr>
+<tr><td><code>BATTERY [INFO] [0-9] [-o file]</code></td><td>ACPI battery percentage, charging state, capacity, voltage and identity.</td><td>all</td></tr>
+<tr><td><code>CLOCK</code></td><td>Show the real-time clock and set it with the arrow keys (<kbd>S</kbd> saves, <kbd>R</kbd> resets, <kbd>Q</kbd> quits).</td><td>all</td></tr>
+<tr><td><code>CURL [options] &lt;url&gt;</code></td><td>HTTP/HTTPS client. <code>-L</code> follows up to 8 redirects, <code>-o file</code> saves the body, <code>-O</code> saves under the URL's file name, <code>-v</code> shows request details.</td><td>all</td></tr>
+<tr><td><code>DD if=/dev/zero|/dev/urandom of=/path bs=N count=N</code></td><td>Write zero or random blocks to a file. <code>bs</code> is 1 to 4096 bytes and accepts K/M suffixes.</td><td>all</td></tr>
+<tr><td><code>DISKCLI</code></td><td>Storage information and control: <code>LIST</code>, <code>DISKS</code>, <code>PARTITIONS</code>, <code>VOLUMES</code>, <code>SPACE &lt;mount&gt;</code>, <code>REFRESH</code>, <code>MOUNT &lt;id&gt; [/mnt/name] [RO]</code>, <code>UNMOUNT &lt;id&gt;</code>, <code>READER [-o file]</code> (cached card-reader diagnostics). Mount, unmount and refresh need superadmin.</td><td>all</td></tr>
+<tr><td><code>DISKMGR</code></td><td>Copy of the GUI Disk Manager (<code>SDOS_OUTPUT_ALIASES</code>).</td><td>all</td></tr>
+<tr><td><code>DISPLAY USE &lt;name&gt;</code>, <code>DISPLAY TEST</code></td><td>Choose the display adapter (from text mode) and draw a palette test.</td><td>all</td></tr>
+<tr><td><code>ERROR DE|UD|GP|PF</code>, <code>ERROR vector [code]</code></td><td>Trigger a real CPU exception, or a synthetic one for vector 0 to 31. Halts the system after a <kbd>Y</kbd> confirmation.</td><td>i686, x86_64</td></tr>
+<tr><td><code>FILES</code></td><td>Text-mode file browser: open, run or edit files; create, delete and rename files; make folders.</td><td>all</td></tr>
+<tr><td><code>FONT EXPORT|IMPORT -T file -G file</code></td><td>Export or import the 8192-byte text font (<code>-T</code>) and the 2048-byte GUI font (<code>-G</code>).</td><td>all</td></tr>
+<tr><td><code>GPU</code></td><td>List GPU render/copy drivers and display adapters, Radeon status; <code>GPU DMA TEST</code> and <code>GPU SHADER TEST</code> exercise the Radeon backend.</td><td>all</td></tr>
+<tr><td><code>GUIEDIT</code></td><td>Multi-display layout: <code>LIST</code>, <code>DEBUG</code>, <code>ENABLE</code>/<code>DISABLE &lt;id&gt;</code>, <code>MODE &lt;id&gt; w h</code>, <code>MOVE &lt;id&gt; x y</code>, <code>LEFT|RIGHT|ABOVE|BELOW</code>, <code>MIRROR</code>, <code>EXTEND</code>, <code>SAVE</code>, <code>LOAD</code>, <code>RESET</code>. Examples in <code>DISPLAYS.TXT</code>.</td><td>all</td></tr>
+<tr><td><code>HTOP [refresh-ms]</code></td><td>Live CPU and memory monitor (100 to 10000 ms, default 1000). Examples in <code>TASKS.TXT</code>.</td><td>all</td></tr>
+<tr><td><code>KERNELDBG [-o file]</code></td><td>Kernel diagnostic report (APIs, libraries, drivers, network, GPU, certificate store); <code>-o</code> writes it to a file. File name <code>KERNDBG.BIN</code>.</td><td>all</td></tr>
+<tr><td><code>LINK CREATE &lt;target&gt; &lt;link&gt;</code>, <code>LINK READ &lt;path&gt;</code>, <code>LINK REMOVE &lt;path&gt;</code></td><td>Manage volume links. <code>REMOVE</code> deletes the link, not its target.</td><td>all</td></tr>
+<tr><td><code>MEMTEST</code></td><td>Write <code>/SDOS/BOOTFLAG</code> and reboot into the boot-time memory test.</td><td>all</td></tr>
+<tr><td><code>MOUNT</code></td><td><code>DISKS</code>, <code>PARTITIONS</code>, <code>VOLUMES</code>, <code>LIST</code>, <code>ADD &lt;id&gt; [/mnt/name] [RO]</code>, <code>REMOVE &lt;id&gt;</code>, <code>RESCAN</code>. Changes need superadmin; never formats or writes partitions.</td><td>all</td></tr>
+<tr><td><code>NET</code></td><td><code>PING [-n count] [-w ms] &lt;host&gt;</code>, <code>DNS &lt;host&gt;</code>, <code>SETDNS &lt;IPv4|AUTO&gt;</code>, <code>CURL &lt;url&gt; [-o file]</code>.</td><td>all</td></tr>
+<tr><td><code>NODE</code></td><td>Copy of SDNode (see <a href="#programs">Programs</a>).</td><td>all</td></tr>
+<tr><td><code>OPEN &lt;file&gt;</code></td><td>Open a file with its text-mode association (<code>text.&lt;ext&gt;</code> in <a href="config.html#assoc">ASSOC.INI</a>).</td><td>all</td></tr>
+<tr><td><code>POWER REBOOT|SHUTDOWN|SUSPEND|HIBERNATE</code></td><td>Power control.</td><td>all</td></tr>
+<tr><td><code>ROUTERSPOT</code></td><td>Copy of ROUTERSPOT (see <a href="#programs">Programs</a>).</td><td>all</td></tr>
+<tr><td><code>SCREENREC -o clip.gif [options]</code></td><td>Record the screen to a GIF: <code>--seconds 1..120</code> (default 10), <code>--fps 1..30</code> (10), <code>--delay 0..30</code>, <code>--width 16..1280</code> (640) or <code>--scale 1..16</code>.</td><td>all</td></tr>
+<tr><td><code>SVCMNGR status</code></td><td>Copy of the service manager; <code>status</code> lists running services (see <a href="config.html#service">service.json</a>).</td><td>all</td></tr>
+<tr><td><code>SYMLOOK &lt;file.SDSYM|program&gt; &lt;hex address&gt; ...</code></td><td>Resolve crash-report addresses to functions and lines using <code>/SDOS/SYMBOLS</code>.</td><td>i686, x86_64</td></tr>
+<tr><td><code>TASKCLI ps|usage|info PID|term PID|help</code></td><td>Process list with sampled CPU and memory, system heap usage, process details, terminate a process.</td><td>all</td></tr>
+<tr><td><code>TEXTDISP</code>, <code>TEXTDISP USE &lt;name&gt;</code></td><td>List text console drivers and select one.</td><td>all</td></tr>
+<tr><td><code>TEXTEDIT /path/file</code></td><td>Full-screen text editor.</td><td>all</td></tr>
+<tr><td><code>USBMNGR [LIST]</code>, <code>USBMNGR CONNECT &lt;port&gt; [baud] [CRLF|CR|LF|RAW]</code></td><td>List USB root ports and devices; serial terminal to a USB serial adapter (default 115200 baud). Needs an xHCI controller.</td><td>i686, x86_64</td></tr>
+<tr><td><code>USER</code></td><td><code>INFO</code>, <code>LIST</code>, <code>LOGIN name [password]</code>, <code>CREATE name</code>, <code>DELETE name</code>, <code>RESETPASSWD name password</code>, <code>HOME name /path</code>, <code>GROUP LIST|ADD|REMOVE</code>. New accounts start locked until a password is set; deleting keeps the home files.</td><td>all</td></tr>
+<tr><td><code>WIFI</code></td><td><code>SCAN</code>, <code>LIST</code>, <code>CONNECT</code>, <code>INFO</code>, <code>DRIVERS</code>, <code>FIRMWARE</code>, <code>TEST</code>, and <code>HOTSPOT ENABLE|DISABLE|STATUS|SETPASSWD|OTP|MODE</code>. Most accept <code>-o file</code>.</td><td>all</td></tr>
+</table>
+<p>The same folder holds <code>TASKS.TXT</code> and <code>DISPLAYS.TXT</code>, short usage notes for the
+task and display tools.</p>
+
+<h2 id="term-other">Other text-mode programs</h2>
+<table>
+<tr><th>Path</th><th>Command</th><th>Description</th><th>Targets</th></tr>
+<tr><td><code>/SDOS/TERM/TEXT.BIN</code></td><td><code>TEXT</code></td><td>Leave the GUI and switch to text mode. <code>/SDOS/GUI/CORE/GUI.BIN</code> returns to the GUI.</td><td>all</td></tr>
+<tr><td><code>/SDOS/TERM/CORE/TERMINAL.BIN</code></td><td><code>TERMINAL</code></td><td>The terminal itself.</td><td>all</td></tr>
+<tr><td><code>/SDOS/TERM/GAMES/SNAKE.BIN</code></td><td><code>SNAKE</code></td><td>Snake; arrows or WASD, <kbd>Q</kbd> quits.</td><td>all</td></tr>
+<tr><td><code>/SDOS/TERM/TEST/PREEMPT.BIN</code></td><td><code>PREEMPT</code></td><td>Preemption test: two workers that never yield must both run with their registers intact. Prints PASS or FAIL.</td><td>all</td></tr>
+<tr><td><code>/SDOS/TERM/TEST/R3TEST.BIN</code></td><td><code>R3TEST [CLI|IO|NULL|KWRITE]</code></td><td>Ring 3 self-test; the arguments provoke a CPU fault that must stop only this app.</td><td>i686, x86_64</td></tr>
+<tr><td><code>/SDOS/TERM/TEST/CRASHAPP.BIN</code></td><td><code>CRASHAPP &lt;mode&gt;</code>, <code>CRASHAPP int &lt;0-31&gt;</code></td><td>Ring 3 crash test.</td><td>i686, x86_64</td></tr>
+<tr><td><code>/SDOS/TERM/TEST/CRASHKRN.BIN</code></td><td><code>CRASHAPPKERNEL</code></td><td>Ring 0 crash test; the kernel stops the app without halting.</td><td>i686, x86_64</td></tr>
+<tr><td><code>/SDOS/TERM/TEST/CRASHBSD.BIN</code></td><td><code>CRASHBSOD</code></td><td>Ring 0 crash test built with <code>SDOS_I_LOVE_BSODS=1</code>; a fault halts the machine with the kernel exception screen.</td><td>i686, x86_64</td></tr>
+</table>
+
+<h2 id="gui">GUI programs</h2>
+<h3>/SDOS/GUI/CORE</h3>
+<table>
+<tr><th>Program</th><th>Description</th><th>Targets</th></tr>
+<tr><td><code>GUI.BIN</code></td><td>Session launcher: starts the window manager and the desktop.</td><td>all</td></tr>
+<tr><td><code>WM.BIN</code></td><td>Window manager: owns composition and input for the session.</td><td>all</td></tr>
+<tr><td><code>DESKTOP.BIN</code></td><td>Desktop shell: taskbar, start menu, tray, desktop icons, Wi-Fi and sound popups.</td><td>all</td></tr>
+<tr><td><code>GUI_TERM.BIN</code> (copy: <code>TERMINAL.BIN</code>)</td><td>Terminal window. Accepts <code>-c command</code>.</td><td>all</td></tr>
+</table>
+
+<h3>/SDOS/GUI/APPS</h3>
+<table>
+<tr><th>Program</th><th>Description</th><th>Targets</th></tr>
+<tr><td><code>BROWSER.BIN</code></td><td>Web browser with HTML, CSS and JavaScript (QuickJS).</td><td>all</td></tr>
+<tr><td><code>CLOCK.BIN</code></td><td>Clock; arrows adjust, <kbd>S</kbd> saves to the RTC.</td><td>all</td></tr>
+<tr><td><code>CRASH.BIN</code></td><td>Crash report popup. The kernel starts it when a GUI app without a terminal is stopped by a CPU fault.</td><td>all</td></tr>
+<tr><td><code>DISKMGR.BIN</code></td><td>Disk Manager: create a partition in unallocated space (adds an MBR type 0C entry; no formatting or deleting).</td><td>all</td></tr>
+<tr><td><code>FILES.BIN</code></td><td>File manager with configurable columns.</td><td>all</td></tr>
+<tr><td><code>MEDIAVIEW.BIN "/path/file"</code></td><td>Image and video viewer for local files.</td><td>all</td></tr>
+<tr><td><code>MEMTEST.BIN</code></td><td>Writes <code>/SDOS/BOOTFLAG</code> and reboots into the memory test.</td><td>all</td></tr>
+<tr><td><code>NET.BIN</code></td><td>Network test: ping, DNS lookup, test Ethernet frame.</td><td>all</td></tr>
+<tr><td><code>OPEN.BIN</code></td><td>Choose the application for a file; can save the choice as an association.</td><td>all</td></tr>
+<tr><td><code>SETTINGS.BIN</code></td><td>Settings: displays, and desktop settings (taskbar, clock, tray, themes, wallpaper).</td><td>all</td></tr>
+<tr><td><code>TASKMGR.BIN</code></td><td>Task manager: processes with CPU and memory, end a process.</td><td>all</td></tr>
+</table>
+
+<h3>/SDOS/GUI/GAMES and /SDOS/GUI/TEST</h3>
+<table>
+<tr><th>Program</th><th>Description</th><th>Targets</th></tr>
+<tr><td><code>GAMES/SNAKE.BIN</code></td><td>Snake in a window.</td><td>all</td></tr>
+<tr><td><code>TEST/WINTEST.BIN</code></td><td>Opens test windows as independent processes (<kbd>+</kbd> add, <kbd>-</kbd> close last, <kbd>Q</kbd> close all).</td><td>all</td></tr>
+<tr><td><code>TEST/TRAYTEST.BIN</code></td><td>Tray icon and app-owned popup example.</td><td>all</td></tr>
+</table>
+
+<h2 id="programs">Programs (/SDOS/PROGRAMS)</h2>
+<table>
+<tr><th>Program</th><th>Usage</th><th>Targets</th></tr>
+<tr><td><code>SDPYTHON/BIN/PYTHON.BIN</code></td><td>SDPython 0.5, a Python subset with classes, a Tk-style GUI and a pygame subset. <code>PYTHON /path/script.py</code>, <code>PYTHON -c code</code>. Imports come from the script folder and <code>/SDOS/PROGRAMS/SDPYTHON/MODULES</code>. Examples in <code>/SDOS/EXAMPLES/PYTHON</code>.</td><td>all</td></tr>
+<tr><td><code>SDNODE/BIN/NODE.BIN</code></td><td>SDNode: JavaScript (QuickJS) with a Node-style API subset. <code>NODE script.js [args]</code>, <code>NODE -e "code"</code>, <code>NODE --version</code>. <kbd>Esc</kbd> interrupts. Examples in <code>/SDOS/EXAMPLES/NODE</code>.</td><td>all</td></tr>
+<tr><td><code>SDVM/SDVM.BIN</code></td><td>Virtual machine for 32-bit PC guests using Intel VT-x or AMD-V: <code>SDVM -info</code>, <code>-create file -size 16M</code>, <code>-demo</code>, <code>-hda file</code>, <code>-cdrom file</code>, <code>-m MB</code>, <code>-timeout</code>, <code>-display window</code>. See its <code>README.TXT</code>.</td><td>x86_64</td></tr>
+<tr><td><code>ROUTERSPOT/ROUTERSPOT.BIN</code></td><td>Wi-Fi hotspot router with a settings portal at <code>http://192.168.8.1</code>. <code>ROUTERSPOT ["SSID" ["password"]]</code>; with no arguments it resumes saved settings or uses the factory defaults. Needs superadmin.</td><td>all</td></tr>
+<tr><td><code>SDCUTILS/TCC.BIN</code></td><td>TinyCC C compiler. <code>TCC HELLO.C</code> builds <code>HELLO.BIN</code> in the current folder; <code>-o</code>, <code>-c</code>, <code>-E</code>, <code>-h</code>.</td><td>x86_64</td></tr>
+<tr><td><code>SDCUTILS/NASM.BIN</code></td><td>NASM 2.16.03; output format defaults to an elf64 SDOS app. <code>NASM HELLO.ASM</code>, <code>-o</code>, <code>-f bin</code>.</td><td>x86_64</td></tr>
+<tr><td><code>SDCUTILS/SDCC.BIN</code></td><td>SDC C compiler. <code>SDCC HELLO.C</code>, <code>-o</code>, <code>-S</code> (write assembly).</td><td>x86_64</td></tr>
+<tr><td><code>SDCUTILS/SDCASM.BIN</code></td><td>SDC assembler. <code>SDCASM HELLO.ASM</code>, <code>-o</code>.</td><td>x86_64</td></tr>
+</table>
+<p>The SDCUTILS folder is in the terminal search path, so <code>TCC</code>, <code>NASM</code>,
+<code>SDCC</code> and <code>SDCASM</code> work as plain commands. See
+<a href="../appdev/index.html">App development</a> for compiling apps on SDOS.</p>
+
+<h2 id="system">System programs (/SDOS/EZBOOT)</h2>
+<table>
+<tr><th>Program</th><th>Description</th><th>Targets</th></tr>
+<tr><td><code>EZBOOT.BIN</code></td><td>Default startup program: starts SVCMNGR, runs first-time setup and sign-in, then runs each session as the signed-in user (desktop or terminal). Must run as <code>_system</code>.</td><td>all</td></tr>
+<tr><td><code>SVCMNGR.BIN</code></td><td><code>--boot</code> starts all services and stays resident; <code>status</code> lists them. Requires UID 0 except for <code>status</code>.</td><td>all</td></tr>
+</table>
+
+<p class="sources">Source: src/files/SDOS/TERM/CORE/TERMINAL.BIN/main.c (resolve_launch_path, binary_alias, execute_command, show_help), the main.c and build.conf of every package under src/files/SDOS/TERM, src/files/SDOS/GUI, src/files/SDOS/PROGRAMS and src/files/SDOS/EZBOOT, src/static_files/SDOS/PROGRAMS/SDVM/README.TXT, src/files/SDOS/PROGRAMS/ROUTERSPOT/ROUTERSPOT.BIN/routerspot.h.</p>
+</div>
+</div>
+</body>
+</html>

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Reference - Overview</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Reference</h2>
+<ul>
+<li><a href="index.html" class="current">Overview</a></li>
+<li><a href="filesystem.html">File system layout</a></li>
+<li><a href="config.html">Configuration files</a></li>
+<li><a href="tools.html">Programs and commands</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Reference</h1>
+
+<p>Lookup tables for an installed SDOS system: where files live on the disk image,
+which configuration files exist and who reads them, and which programs and terminal
+commands ship with the system. Each page is generated from the source tree, so the
+tables list what the build actually installs.</p>
+
+<div class="cards">
+<a class="card" href="filesystem.html"><b>File system layout</b><span>The two volumes (SDOS_SYS and SDOS_DATA), the /SDOS tree, generated files, per-user home folders and which packages build for which architecture.</span></a>
+<a class="card" href="config.html"><b>Configuration files</b><span>KERNEL.INI, EZBOOT config.json, service.json, DESKTOP.CFG, ASSOC.INI, users.json, volume permission and link metadata, and the other settings files.</span></a>
+<a class="card" href="tools.html"><b>Programs and commands</b><span>Terminal built-ins and the command search order, every terminal tool, GUI app, game, test program and language runtime, with the targets each one builds for.</span></a>
+</div>
+
+<h2>Conventions</h2>
+<ul>
+<li>Paths are the paths a running SDOS program sees, for example <code>/SDOS/CONFIG/KERNEL.INI</code> or <code>/home/root/desktop</code>.</li>
+<li><code>~</code> is the current user's home folder (for example <code>/home/alice</code>).</li>
+<li>Targets are named as in the build: <code>i686</code>, <code>x86_64</code> and <code>arm32</code>. On arm32 the boards are <code>virt</code> (QEMU) and <code>rpi1b+</code> (Raspberry Pi 1 B+).</li>
+<li>File names on the FAT32 volumes are case-insensitive.</li>
+</ul>
+
+<p class="sources">Source: src/build/build.py, src/build/targets.json, src/build/volume_layout.py.</p>
+</div>
+</div>
+</body>
+</html>

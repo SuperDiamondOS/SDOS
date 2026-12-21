@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Drivers - Display, GPU, text display</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Drivers</h2>
+<ul>
+<li><a href="index.html">Driver model</a></li>
+<li><a href="disk.html">Disks, partitions, file systems</a></li>
+<li><a href="usb.html">USB</a></li>
+<li><a class="current" href="display.html">Display, GPU, text display</a></li>
+<li><a href="network.html">Network and Wi-Fi</a></li>
+<li><a href="audio.html">Audio</a></li>
+<li><a href="input.html">Keyboard, mouse, input</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Display, GPU, text display</h1>
+
+<p>Graphics output uses three driver families:</p>
+<table>
+<tr><th>Family</th><th>Directory</th><th>Role</th></tr>
+<tr><td>Display adapter</td><td><code>/SDOS/DRIVERS/DISPADAP</code></td><td>Owns the primary screen: mode setting and scan-out. Exactly one is active.</td></tr>
+<tr><td>GPU</td><td><code>/SDOS/DRIVERS/GPU</code></td><td>Optional rectangle copy/fill acceleration, and extra monitor outputs (connectors).</td></tr>
+<tr><td>Text display</td><td><code>/SDOS/DRIVERS/TEXTDISP</code></td><td>Draws the 80x25 text console.</td></tr>
+</table>
+<p>The x86 video and desktop code works with 8-bit indexed pixels plus a
+256-colour palette; display adapters and connector providers convert them to
+the hardware format.</p>
+
+<h2>Display adapters (DISPADAP)</h2>
+
+<h3>x86 adapter ABI</h3>
+<p><code>kernel_api_display_refresh</code> (<code>kernel/core/kernel_api/kernel_api.c</code>)
+lists <code>/SDOS/DRIVERS/DISPADAP</code>. The adapter name is the file name
+without <code>.LIB</code>, in upper case. For each file it opens the library and
+calls:</p>
+<table>
+<tr><th>Export</th><th>Meaning</th></tr>
+<tr><td><code>int display_driver_api(void)</code></td><td>Must return 1, or the adapter is listed as unavailable.</td></tr>
+<tr><td><code>int display_probe(void)</code></td><td>Non-zero when the hardware is present.</td></tr>
+<tr><td><code>int display_backend(void)</code></td><td>0 VGA, 1 BGA (Bochs/QEMU), 2 VGA640, 3 framebuffer (<code>VIDEO_BACKEND_*</code> in <code>user_api.h</code>).</td></tr>
+</table>
+<p>Adapters with their own mode and present code also export
+<code>display_set_mode(width, height)</code>,
+<code>display_present(source, stride, x, y, w, h)</code> and
+<code>display_palette(index, r, g, b)</code>. The Intel panel adapter adds
+<code>display_init</code>, <code>display_check_mode</code> and
+<code>display_panel_info</code> (<code>kernel/core/kernel_api/primary_display.h</code>).</p>
+
+<h3>Selection</h3>
+<p>After a refresh the previously active adapter stays active if it still
+exists. Otherwise the kernel picks the first available adapter in this order:</p>
+<ol>
+<li>If the loader set up a boot framebuffer: <code>INTEL</code>, then <code>VBE</code>.</li>
+<li><code>QEMU_STD</code>, <code>VBE</code>, <code>VGA640</code>, <code>VGA</code>.</li>
+<li><code>VGA_SAFE</code>, a built-in VGA entry added only when the directory has no adapters.</li>
+</ol>
+<p>While a boot framebuffer is in use only framebuffer adapters (backend 3) can
+be activated. <code>DISPLAY USE &lt;name&gt;</code> and <code>GPU DISPLAY &lt;name&gt;</code>
+switch adapters; both call <code>display_set_active</code>, which returns -2
+for an unavailable adapter and restores the previous one if the switch fails.
+<code>DISPLAY</code> must be run from text mode.</p>
+
+<h3>Adapters</h3>
+<table>
+<tr><th>Library</th><th>Backend</th><th>Hardware and behaviour</th></tr>
+<tr><td><code>VGA.LIB</code></td><td>VGA</td><td>Standard VGA. Assembly driver; probe always succeeds.</td></tr>
+<tr><td><code>QEMU_STD.LIB</code></td><td>BGA</td><td>QEMU/Bochs standard VGA. Probe reads the BGA ID register (0xB0C0..0xB0CF) through ports 0x1CE/0x1CF.</td></tr>
+<tr><td><code>VGA640.LIB</code></td><td>VGA640</td><td>VGA mode 12h, 640x480 at 60 Hz. The 256-colour palette is mapped to the nearest of 16 VGA colours. Probes for a VGA-class device with PCI ID 8086:0416 or 1234:1111.</td></tr>
+<tr><td><code>VBE.LIB</code></td><td>framebuffer</td><td>Uses the 32-bit framebuffer the loader set up. Only the boot resolution is accepted.</td></tr>
+<tr><td><code>INTEL.LIB</code></td><td>framebuffer</td><td>Same framebuffer code as VBE, gated on PCI 8086:0416 at slot 2 (Lenovo G510). Can switch to the panel's native 1366x768 when the firmware already drives that timing; it never programs panel timings, clocks or link training. <a href="../../src/files/SDOS/DRIVERS/DISPADAP/INTEL.LIB/README.md">README</a></td></tr>
+<tr><td><code>GPUDISP.LIB</code></td><td>none</td><td>Not a primary adapter: the monitor aggregator described below. It has no <code>display_driver_api</code>, so <code>DISPLAY</code> lists it as unavailable.</td></tr>
+</table>
+
+<h3>ARM adapters <span class="arm">ARM</span></h3>
+<p>On arm32 the board file names one adapter and <code>arm_display_init</code>
+(<code>kernel/arch_specific/arm32/runtime.c</code>) opens it directly. These use
+a separate surface ABI (<code>display_surface.h</code>):
+<code>display_surface_api</code>, <code>display_init(u32)</code>,
+<code>display_surface</code> and <code>display_present(x, y, w, h)</code>. Both
+provide a fixed 640x480, 32-bit surface.</p>
+<table>
+<tr><th>Library</th><th>Board</th><th>Hardware</th></tr>
+<tr><td><code>DISPADAP/VIRTIO.LIB</code></td><td><code>virt</code></td><td>VirtIO GPU 2D scan-out</td></tr>
+<tr><td><code>DISPADAP/BCM2835.LIB</code></td><td><code>rpi1b+</code></td><td>Framebuffer set up by the Pi boot loader, sent to HDMI</td></tr>
+</table>
+
+<h2>GPU acceleration (GPU)</h2>
+<p><code>kernel_api_gpu_refresh</code> opens every file in
+<code>/SDOS/DRIVERS/GPU</code>. A render driver exports:</p>
+<table>
+<tr><th>Export</th><th>Meaning</th></tr>
+<tr><td><code>int gpu_driver_api(void)</code></td><td>ABI version, 1 or 2.</td></tr>
+<tr><td><code>int gpu_probe(void)</code></td><td>Version 1: positive when usable. Version 2: must return 2.</td></tr>
+<tr><td class="sig"><code>void gpu_blit_rect(volatile u8* dst, int dst_stride, const u8* src, int src_stride, int x, int y, int w, int h)</code></td><td>Copy a rectangle into the framebuffer.</td></tr>
+<tr><td class="sig"><code>void gpu_fill_rect(volatile u8* dst, int dst_stride, int x, int y, int w, int h, u8 color)</code></td><td>Fill a rectangle.</td></tr>
+</table>
+<p>A driver without both rectangle exports is listed as unavailable and
+closed. The kernel always adds a built-in <code>SOFTWARE</code> entry. The default
+is <code>QEMU_FAST</code> when available, else the first available loaded
+driver, else <code>SOFTWARE</code>. <code>GPU USE &lt;name&gt;</code> changes it.</p>
+<table>
+<tr><th>Library</th><th>Role</th></tr>
+<tr><td><code>QEMU_FAST.LIB</code></td><td>Assembly rectangle copy and fill for any linear framebuffer. Version 1; probe always succeeds.</td></tr>
+<tr><td><code>RADEON.LIB</code></td><td>Radeon HD 8570M (Hainan, 1002:6663). Version 2 with no rectangle exports, so it is not a render driver for the desktop. It provides <code>GPU INFO</code>, <code>GPU DMA TEST</code>, <code>GPU SHADER TEST</code> and a GCN compute-shader triangle renderer used by <code>GPU OPENGL 2D|3D RADEON</code>. The README marks the hardware path as experimental and not yet verified on the Lenovo. <a href="../../src/files/SDOS/DRIVERS/GPU/RADEON.LIB/README.md">README</a></td></tr>
+<tr><td><code>QEMUDISP.LIB</code></td><td>Connector provider: each QEMU <code>secondary-vga</code> (PCI 1234:1111, class 0x0380) becomes an extra monitor, up to 16. <a href="../../src/files/SDOS/DRIVERS/GPU/QEMUDISP.LIB/README.md">README</a></td></tr>
+<tr><td><code>INTEL.LIB</code></td><td>Connector provider for the Lenovo G510 HDMI port (8086:0416, subsystem 17aa:3801). Reads EDID, programs a free pipe and PLL, and supports 640x480, 800x600, 1024x768, 1280x720 and 1920x1080 when the monitor advertises them. No HDMI audio, HDCP or DisplayPort. <a href="../../src/files/SDOS/DRIVERS/GPU/INTEL.LIB/README.md">README</a></td></tr>
+</table>
+
+<h2>Multiple monitors</h2>
+<p>Monitor 0 is always the primary screen driven by the active display
+adapter. Extra monitors come from connector providers in the GPU directory:</p>
+<ol>
+<li><code>kernel/core/monitors/monitors.c</code> opens
+<code>/SDOS/DRIVERS/DISPADAP/GPUDISP.LIB</code> as a kernel-owned library,
+validates <code>gpudisp_api()</code> and calls <code>gpudisp_init(host)</code>
+with callbacks for listing, opening and allocating.</li>
+<li>GPUDISP lists <code>/SDOS/DRIVERS/GPU</code> and keeps every library that
+exports <code>gpu_ports_api</code> (calling <code>gpu_ports_init(host)</code> when
+present). Rendering-only libraries are ignored. It holds up to 16 providers and
+64 outputs and namespaces each provider's connector keys.</li>
+<li>Each provider returns a <code>GpuDisplayProvider</code> table
+(<code>DISPADAP/GPUDISP.LIB/gpudisp.h</code>, ABI version 1):
+<code>count</code>, <code>info</code>, <code>set_mode</code>,
+<code>present</code>, <code>refresh</code> and optional <code>check_mode</code>.
+<code>present</code> receives an 8-bit indexed surface and a 256-entry
+<code>0x00RRGGBB</code> palette.</li>
+</ol>
+<p>The compositor refreshes providers once per second. If a refresh takes
+longer than 100 ms (<code>MONITOR_POLL_BUDGET_MS</code>) automatic polling
+pauses; <code>GUIEDIT REFRESH</code> probes again. Up to eight monitors
+(<code>MONITOR_MAX</code>) are exposed. Connector providers are x86 only.</p>
+<p>Applications use <code>KernelApi.monitor_control(operation, data, size)</code>
+with the structures in <code>src/files/SDOS/LIBS/KERNEL.LIB/monitor_api.h</code>:</p>
+<table>
+<tr><th>Operation</th><th>Purpose</th></tr>
+<tr><td><code>MONITOR_COUNT</code>, <code>MONITOR_INFO</code></td><td>Number of monitors; <code>MonitorInfo</code> (connected, enabled, position, size, name).</td></tr>
+<tr><td><code>MONITOR_LAYOUT_GET</code>, <code>MONITOR_LAYOUT_SET</code>, <code>MONITOR_LAYOUT_STATUS</code></td><td>Read or atomically replace the layout (position, mode, mirror source per monitor). Status 1 pending, 0 applied, negative failed.</td></tr>
+<tr><td><code>MONITOR_CHECK_MODE</code></td><td>Ask whether a monitor supports a resolution.</td></tr>
+<tr><td><code>MONITOR_REFRESH</code>, <code>MONITOR_POLL_INFO</code></td><td>Probe connectors now; read polling timings.</td></tr>
+<tr><td><code>MONITOR_PRIMARY_INFO</code>, <code>MONITOR_DRIVER_INFO</code></td><td>Cached primary-display capabilities and per-output driver details.</td></tr>
+<tr><td><code>MONITOR_CONFIGURE</code></td><td>Set one monitor from a <code>MonitorInfo</code> (enabled, position, mode). Refuses to disable the last usable display. Returns <code>MONITOR_ERR_BUSY</code> while the desktop is running.</td></tr>
+<tr><td><code>MONITOR_RESET</code></td><td>Enable only the primary, place outputs side by side and set adjustable modes to 640x480. Also refused while the desktop runs.</td></tr>
+<tr><td><code>MONITOR_CONFIG_ONCE</code></td><td>Returns whether the saved configuration was already loaded this boot, and marks it loaded.</td></tr>
+</table>
+<p><code>GUIEDIT</code> is the command-line front end: <code>LIST</code>,
+<code>DEBUG</code>, <code>REFRESH</code>, <code>ENABLE</code>/<code>DISABLE</code>,
+<code>MODE</code>, <code>MOVE</code>, <code>LEFT</code>/<code>RIGHT</code>/<code>ABOVE</code>/<code>BELOW</code>,
+<code>MIRROR</code>, <code>EXTEND</code>, <code>MODES</code>, <code>SAVE</code>, <code>LOAD</code>,
+<code>RESET</code>.</p>
+
+<h2>Text display (TEXTDISP)</h2>
+<p>The text console is a 80x25 grid of VGA-style character cells kept by the
+terminal (<code>kernel/core/terminal</code>). A text-display driver turns that
+grid into pixels or text-mode memory. The ABI is in
+<code>kernel/core/textdisp/textdisp.h</code> (version 1):</p>
+<table>
+<tr><th>Export</th><th>Meaning</th></tr>
+<tr><td><code>u32 textdisp_api(void)</code></td><td>Must return 1.</td></tr>
+<tr><td class="sig"><code>int textdisp_probe(const struct TextDisplayFrame* frame)</code></td><td>Non-zero when the driver can draw this frame (for example, a framebuffer is present).</td></tr>
+<tr><td class="sig"><code>void textdisp_present(const struct TextDisplayFrame* frame)</code></td><td>Draw the cells, colour and cursor. <code>frame->force</code> asks for a full redraw.</td></tr>
+</table>
+<p><code>TextDisplayFrame</code> carries the cell array, cursor, colour, the
+framebuffer address, size and pitch, the font, the RGB channel shifts and a UART
+address. <code>textdisp_refresh</code> loads up to eight drivers and activates
+the first available one. When no driver is active the terminal uses its
+built-in output.</p>
+<table>
+<tr><th>Library</th><th>Targets</th><th>Draws to</th></tr>
+<tr><td><code>VGA.LIB</code></td><td>i686, x86_64</td><td>VGA text memory at 0xB8000; available when there is no framebuffer.</td></tr>
+<tr><td><code>FRAMEBUF.LIB</code></td><td>i686, x86_64</td><td>A 32-bit boot framebuffer of at least 640x400, using the 8x16 text font; only changed cells are redrawn.</td></tr>
+<tr><td><code>DISPADAP.LIB</code></td><td>arm32</td><td>The ARM display adapter's surface, bound with <code>textdisp_bind</code>.</td></tr>
+<tr><td><code>PL011.LIB</code></td><td>not built</td><td>PL011 UART (<code>SDOS_ARM_DISABLED=1</code>).</td></tr>
+</table>
+<p><code>TEXTDISP</code> lists drivers as <code>[ACTIVE]</code>, <code>[AVAILABLE]</code>
+or <code>[NOT PRESENT]</code>; <code>TEXTDISP USE &lt;name&gt;</code> switches.
+Applications use <code>KernelApi.textdisp_get_info</code> and
+<code>textdisp_set_active</code>.</p>
+
+<p class="sources">Source: src/kernel/core/kernel_api/kernel_api.c, src/kernel/core/kernel_api/primary_display.h, src/kernel/core/monitors/monitors.c, src/kernel/core/textdisp/textdisp.c, textdisp.h, src/kernel/arch_specific/arm32/runtime.c, src/files/SDOS/DRIVERS/DISPADAP/*, GPU/*, TEXTDISP/*, src/files/SDOS/LIBS/KERNEL.LIB/monitor_api.h, src/files/SDOS/TERM/TOOLS/DISPLAY.BIN, GPU.BIN, TEXTDISP.BIN, GUIEDIT.BIN</p>
+</div>
+</div>
+</body>
+</html>

@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Internals - Users, EZBOOT, services</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Kernel internals</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="boot.html">Boot flow</a></li>
+<li><a href="memory.html">Memory and paging</a></li>
+<li><a href="tasks.html">Tasks, scheduler, threads</a></li>
+<li><a href="ring3.html">Ring 3 and system calls</a></li>
+<li><a href="loader.html">Loading apps and libraries</a></li>
+<li><a class="current" href="users.html">Users, EZBOOT, services</a></li>
+<li><a href="filesystems.html">File systems and volumes</a></li>
+<li><a href="desktop.html">Desktop compositor</a></li>
+<li><a href="crashes.html">Crash handling</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Users, EZBOOT, services</h1>
+
+<p>Accounts are kernel state. Every task has a uid, the kernel stores the account
+database, and every file path an app passes in is checked against that uid. User
+space only provides the login screen (EZBOOT) and the service manager (SVCMNGR).</p>
+
+<h2>Built-in identities</h2>
+<table>
+<tr><th>Name</th><th>uid</th><th>Groups</th><th>Use</th></tr>
+<tr><td><code>_system</code></td><td>0</td><td>superadmin</td><td>The boot task and EZBOOT run as _system. Created locked, without <code>canlogin</code>.</td></tr>
+<tr><td><code>root</code></td><td>1</td><td>superadmin, canlogin</td><td>Locked until first-time setup gives it a password.</td></tr>
+<tr><td><code>_recovery</code></td><td>0</td><td>superadmin</td><td>Replaces the database in <a href="boot.html">recovery mode</a>. Home is <code>/</code>; only <code>USER_CURRENT</code>, <code>USER_LIST</code>, <code>USER_PROCESS</code> and <code>USER_GROUP_LIST</code> work; <code>/data</code>, <code>/home</code>, <code>/programs</code> and non-system volumes are blocked.</td></tr>
+</table>
+<p>New accounts get uids from 2 up. <code>volume_next_uid</code> skips uids that still
+appear in permission records, so a deleted account's files are not inherited.</p>
+
+<h2>Account database</h2>
+<p><code>src/kernel/core/users/users.c</code> keeps the database in
+<code>/home/_system/users.json</code> (at most 32768 bytes). A save writes
+<code>users.tmp</code>, keeps the previous file as <code>users.bak</code>, then renames.
+If <code>users_init</code> cannot load a valid database, boot stops with
+<code>Boot stopped; accounts were NOT reset.</code> and enters recovery.</p>
+<pre>
+{ "version": 3, "next_uid": N, "salt_sequence": N, "used_group_ids": ...,
+  "groups": [ ...16 slots, slot 0 = "superadmin"... ],
+  "users": [ { "uid", "name", "groups" (bit mask), "locked", "home",
+               "service", "salt" (hex), "password_hash" (hex) } ] }
+</pre>
+<table>
+<tr><th>Limit</th><th>Value</th></tr>
+<tr><td>Accounts</td><td>32</td></tr>
+<tr><td>Groups</td><td>16 (slot 0 is <code>superadmin</code>; a <code>canlogin</code> group must exist)</td></tr>
+<tr><td>Names</td><td><code>a-z 0-9 _ -</code>, at most 31 characters</td></tr>
+</table>
+
+<h3>Passwords</h3>
+<p><code>password.c</code> implements SHA-256 and PBKDF2-HMAC-SHA256. Hashes use 600000
+rounds and a 16-byte salt built from <code>'SDOS'</code>, the uid, a sequence number and
+the tick count. The hash loop yields every 4096 rounds so other tasks keep running.</p>
+
+<h3>Homes</h3>
+<p>Creating an account makes its home with <code>desktop</code>, <code>.AppData</code> and
+<code>.AppData/SDOS/{settings,browser}</code>, and writes a permission record that
+gives only that uid access (<code>volume_protect_home_path</code>).</p>
+
+<h2>USER_* operations</h2>
+<p>Apps reach the account code through the <code>user_control</code> API call.</p>
+<table>
+<tr><th>Operation</th><th>Who may call</th><th>Effect</th></tr>
+<tr><td><code>USER_CURRENT</code>, <code>USER_LIST</code>, <code>USER_PROCESS</code>, <code>USER_GROUP_LIST</code></td><td>Anyone</td><td>Read account, list, a process's owner, groups</td></tr>
+<tr><td><code>USER_SETUP</code></td><td>First boot only (root still locked)</td><td>Create the first user and set root's password</td></tr>
+<tr><td><code>USER_SETUP_BATCH</code></td><td>First boot only</td><td>Same, for several accounts, rolled back on failure</td></tr>
+<tr><td><code>USER_AUTHENTICATE</code></td><td>Anyone</td><td>Checks the password (also for admins) and returns the account</td></tr>
+<tr><td><code>USER_LOGIN</code></td><td>Correct password, or any admin without a password</td><td>Switch the current task (and a parent with the same uid) to the account</td></tr>
+<tr><td><code>USER_RUN_AS</code></td><td>superadmin</td><td>Spawn a process as another uid; returns its pid</td></tr>
+<tr><td><code>USER_RESETPASSWD</code></td><td>Self or admin</td><td>Set a password</td></tr>
+<tr><td><code>USER_CREATE</code>, <code>USER_SET_HOME</code>, <code>USER_GROUP_ADD/REMOVE</code></td><td>Admin</td><td>Manage accounts</td></tr>
+<tr><td><code>USER_CREATE_SERVICE</code></td><td>Admin</td><td>Locked account with no groups</td></tr>
+<tr><td><code>USER_DELETE</code></td><td>Admin</td><td>uid 2 and up, with no running tasks</td></tr>
+</table>
+<p>A password check succeeds only for an account in the <code>canlogin</code> group that is
+neither locked nor a service account. The admin path of <code>USER_LOGIN</code> skips that
+check, which is why EZBOOT uses <code>USER_AUTHENTICATE</code>.</p>
+
+<h2>File permission checks</h2>
+<p>Every file API call goes through <code>users_fs_prepare_mode</code>:</p>
+<pre>
+path -&gt; volume_resolve (follow links, pick volume)
+     -&gt; deny volume metadata (/__sdos_vol__)
+     -&gt; deny writes on read-only media
+     -&gt; superadmin? allow
+     -&gt; VIRT_PERMS: deny writes under /sdos, deny other users' homes
+     -&gt; volume_check (permission records)
+</pre>
+<p><code>volume_check</code> (<code>src/kernel/core/volume/volume.c</code>) reads permission
+records stored on each volume. The most specific path with a decision wins; within
+it, a uid rule beats group rules, any denying group denies, then the
+<code>everyone</code> rule applies. With no rule the answer is deny. The record format
+is described in <a href="filesystems.html">File systems and volumes</a>.</p>
+<p><code>VIRT_PERMS</code> in <code>KERNEL.INI</code> turns the extra checks on (<code>1</code> or
+<code>true</code>) or off (<code>0</code> or <code>false</code>). Any other value fails volume
+setup.</p>
+
+<h2>EZBOOT</h2>
+<p><code>/SDOS/EZBOOT/EZBOOT.BIN</code> is the default startup app. The kernel runs it as
+<code>_system</code>. It is the login supervisor and never returns during normal use.</p>
+<pre>
+EZBOOT (uid 0)
+  data security check            (boot barrier, see data_security.h)
+  USER_RUN_AS 0: SVCMNGR.BIN --boot
+  loop:
+     first boot?  -&gt; setup form (user, password, root password) -&gt; USER_SETUP
+     sign-in form -&gt; USER_AUTHENTICATE
+     USER_RUN_AS uid: EZBOOT.BIN --session-gui | --session-cli
+     wait for the session, then end_session (kill leftovers, close desktop)
+</pre>
+<ul>
+<li><b>First boot</b> means root is still locked and
+<code>/home/_system/AppData/ezboot/oobe_completed.bool</code> does not contain
+<code>true</code>. The flag is written after the first successful sign-in.</li>
+<li><b>GUI or text:</b> <code>/home/_system/AppData/ezboot/config.json</code> keys
+<code>oobe_display</code> and <code>login_screen_display</code>. A missing file or key, or
+the value <code>gui</code>, means the graphical form.</li>
+<li><b>Sign-in</b> is refused for locked accounts, accounts without
+<code>canlogin</code>, and uid 0.</li>
+<li><b>Session:</b> the session copy of EZBOOT runs as the user. In GUI mode it connects
+to the desktop and spawns <code>/SDOS/GUI/CORE/DESKTOP.BIN</code>; when the desktop
+asks for text mode, or in CLI mode, it runs <code>/SDOS/TERM/CORE/TERMINAL.BIN</code>.</li>
+<li><b>Fail closed:</b> if the session cannot be cleaned up, or the desktop will not stop,
+EZBOOT prints a message and stops accepting logins instead of returning to a
+privileged shell.</li>
+</ul>
+<table>
+<tr><th>Message</th><th>Cause</th></tr>
+<tr><td><code>EZBOOT: service manager could not start.</code></td><td><code>USER_RUN_AS</code> for SVCMNGR failed</td></tr>
+<tr><td><code>EZBOOT: session could not start. Please sign in again.</code></td><td><code>USER_RUN_AS</code> for the session failed</td></tr>
+<tr><td><code>EZBOOT: session cleanup failed; login remains locked.</code></td><td>Leftover session processes could not be stopped</td></tr>
+<tr><td><code>EZBOOT supervisor requires the _system boot identity.</code></td><td>Started without <code>--session-*</code> by a non-system user</td></tr>
+</table>
+
+<h2>Service manager (SVCMNGR)</h2>
+<p><code>/SDOS/EZBOOT/SVCMNGR.BIN</code> (also installed as
+<code>/SDOS/TERM/TOOLS/SVCMNGR.BIN</code>) starts background services at boot.</p>
+<ul>
+<li><code>SVCMNGR --boot</code> needs uid 0. If another manager is already running, the
+one with the lower pid wins.</li>
+<li><code>SVCMNGR status</code> lists the running manager and its direct children.</li>
+<li>Each directory in <code>/home/_system/services/</code> is one service. Its name may use
+letters, digits, <code>_</code> and <code>-</code>.</li>
+<li>After starting all services the manager stays resident as their parent. Failed or
+exited services are not restarted.</li>
+</ul>
+<p><code>service.json</code> is a flat JSON object with string values only (at most 16
+keys, no duplicates):</p>
+<table>
+<tr><th>Key</th><th>Required</th><th>Meaning</th></tr>
+<tr><td><code>BIN_PATH</code></td><td>Yes</td><td>Absolute path of an existing binary</td></tr>
+<tr><td><code>RUN_AS</code></td><td>No</td><td>Existing account to run as. Without it, SVCMNGR creates (or reuses) the service account <code>service_&lt;folder&gt;</code> with home <code>/data/svchome/service_&lt;folder&gt;</code>; the folder name must then be at most 23 characters.</td></tr>
+<tr><td><code>ARGS</code></td><td>No</td><td>Command line</td></tr>
+</table>
+<pre>{"BIN_PATH":"/programs/myservice/SERVICE.BIN","ARGS":"--quiet"}</pre>
+
+<p class="sources">Source: src/kernel/core/users/users.c, src/kernel/core/users/users.h, src/kernel/core/users/password.c, src/kernel/core/volume/volume.c, src/files/SDOS/EZBOOT/EZBOOT.BIN/main.c, src/files/SDOS/EZBOOT/EZBOOT.BIN/config.c, src/files/SDOS/EZBOOT/EZBOOT.BIN/services.c, src/files/SDOS/EZBOOT/SVCMNGR.BIN/main.c</p>
+</div>
+</div>
+</body>
+</html>

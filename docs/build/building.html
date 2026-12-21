@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Build - Building (build.sh)</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Building and testing</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a class="current" href="building.html">Building (build.sh)</a></li>
+<li><a href="packaging.html">Disk images (package.sh)</a></li>
+<li><a href="qemu.html">Testing in QEMU</a></li>
+<li><a href="hardware.html">Running on hardware</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Building (build.sh)</h1>
+
+<p><code>build.sh</code> runs <code>src/build/source_tree.py build</code>, which
+selects the source tree (plain <code>src/</code>, or a composed view when
+<a href="#expansions">expansions</a> are enabled) and then runs the one build
+engine, <code>src/build/build.py</code>. The engine reads target settings from
+<code>src/build/targets.json</code>, so there is no separate script per
+architecture.</p>
+
+<h2>Commands</h2>
+<pre>ARCH=i686 ./build.sh                    # default target
+ARCH=x86_64 ./build.sh
+ARCH=arm32 ./build.sh                   # BOARD=virt is the default
+ARCH=arm32 BOARD=rpi1b+ ./build.sh      # Raspberry Pi 1 Model B+
+./build.sh --arch x86_64                # same as ARCH=x86_64
+./build.sh --arch arm32 --board rpi1b+
+./build.sh --arch arm32 --plan          # print the source graph, compile nothing
+ARCH=i686 ./build.sh --kernel-only      # rebuild and install only the kernel</pre>
+
+<table>
+<tr><th>Option</th><th>Effect</th></tr>
+<tr><td><code>--arch</code> / <code>ARCH</code></td><td><code>i686</code> (default), <code>x86_64</code> or <code>arm32</code>.</td></tr>
+<tr><td><code>--board</code> / <code>BOARD</code></td><td>ARM only: <code>virt</code> (default) or <code>rpi1b+</code>. <code>--board</code> with an x86 target is an error.</td></tr>
+<tr><td><code>--plan</code></td><td>Prints JSON with the target, output folder, expansions, compiler flags, kernel sources, selected packages and bootloaders. Nothing is compiled and no toolchain is downloaded.</td></tr>
+<tr><td><code>--kernel-only</code></td><td>Builds the kernel and installs it (<code>SDOS/KERNEXT.BIN</code> on x86, <code>bootldr/virt/kernel.elf</code> on ARM virt, <code>SDOS/KERNEL.ELF</code> on the Pi) without touching other packages or the loaders. It needs one earlier full build (for license tracking) and cannot switch <code>EXPANSIONS</code>.</td></tr>
+</table>
+
+<h2>What a build does</h2>
+<ol>
+<li>Compiles the kernel: the shared <code>common_kernel</code> list from
+<code>targets.json</code>, the <code>x86_kernel</code> list on x86, then the
+target's own entry and kernel sources. The x86 kernel image is a flat binary
+limited to 512 KiB. Kernel symbols are written to
+<code>build/obj/&lt;arch&gt;/symbols.txt</code> (output of <code>nm</code>).</li>
+<li>Builds the loaders: MBR and BOOT2 for both x86 targets, the IA32 EFI
+loader for i686, the ARMv6 loader and Pi firmware for <code>rpi1b+</code>.
+BOOT2 must fit in 127 sectors.</li>
+<li>Builds every package: each directory under <code>src/files/</code> whose
+name ends in <code>.BIN</code> (app) or <code>.LIB</code> (library) and whose
+<code>build.conf</code> lists the target in <code>SDOS_ARCHS</code> (no
+<code>build.conf</code> or no <code>SDOS_ARCHS</code> means i686 only).</li>
+<li>Generates files: <code>SDOS/HIBER.BIN</code> (9 MiB, x86) and the TLS CA
+store in <code>SDOS/CONFIG/CA/TLS/</code>.</li>
+<li>Installs: merges <code>src/static_files/</code> with the package outputs
+into <code>dist/&lt;arch&gt;/filesystem/</code>, copies loaders to
+<code>dist/&lt;arch&gt;/bootldr/</code>, applies the delete list and writes
+<code>build-selection.json</code>.</li>
+</ol>
+<p>The last lines of the log report <code>Build complete: &lt;arch&gt;, N rebuilt
+steps, M cached steps.</code> followed by the filesystem and bootloader paths.</p>
+
+<h3>Packages and apps</h3>
+<p>i686 apps are ELF files linked at address 0 with <code>--emit-relocs</code>;
+the kernel loads each one into its own heap allocation. x86_64 and ARM apps
+and libraries are relocatable ELF as well. The details for app authors
+(package layout, entry stubs, linker scripts, <code>build.conf</code>
+examples) are in <a href="../appdev/project.html">App development: project
+layout</a>.</p>
+
+<h2>Outputs</h2>
+<table>
+<tr><th>Path</th><th>Contents</th></tr>
+<tr><td><code>build/obj/&lt;arch&gt;/</code></td><td>Objects (<code>kernel/</code>, <code>units/</code>, <code>bootldr/</code>), linked ELFs, <code>.sha256</code> stamps, <code>symbols.txt</code>, <code>filesystem-manifest.json</code>, generated headers.</td></tr>
+<tr><td><code>build/dist/&lt;arch&gt;/</code></td><td>Package outputs at their installed paths, plus <code>bootldr/</code> images.</td></tr>
+<tr><td><code>dist/&lt;arch&gt;/filesystem/</code></td><td>The complete staged filesystem.</td></tr>
+<tr><td><code>dist/&lt;arch&gt;/bootldr/</code></td><td><code>mbr/mbr_boot_rec.bin</code>, <code>mbr/boot2.bin</code>, <code>efi/boot.efi</code>; <code>virt/kernel.elf</code>; <code>rpi1/kernel.img</code>, <code>rpi1/kernel.uimg</code>, <code>config.txt</code> and firmware.</td></tr>
+<tr><td><code>dist/&lt;arch&gt;/build-selection.json</code></td><td>The expansions and deletions used by the last build. <code>package.sh</code> reads it.</td></tr>
+<tr><td><code>dist/&lt;arch&gt;/artifacts/</code></td><td>Extra build artifacts from units with <code>SDOS_GENERATOR</code>.</td></tr>
+</table>
+<p>On ARM every path uses <code>arm32/&lt;board&gt;</code>. The installer keeps
+a manifest of the files it placed. Files removed from the source are deleted
+from the staged filesystem on the next build; files you added by hand are
+kept.</p>
+
+<h2>Caching</h2>
+<p>Every compile, link and conversion step is cached. Its key is a SHA256 over
+the command line and the SHA256 of every input: the source, sibling
+<code>.inc</code> files, every header or <code>include</code>/<code>incbin</code>
+file it can reach through the include paths, extra dependencies and (for SDC
+builds) the compiler binary. The key is stored beside the output as
+<code>&lt;output&gt;.sha256</code>. A step runs only when its key changes, and
+the new output is written to <code>&lt;output&gt;.new</code> and renamed into
+place only on success. Editing one header rebuilds only the objects that
+include it; an unchanged rebuild reports <code>0 rebuilt steps</code>.</p>
+<p>Objects are never shared between targets or ARM boards. Vendor library
+caches stay in <code>build/vendor/</code>, split per ABI.</p>
+
+<h2 id="sdc">SDC toolchain (TOOLCHAIN=sdc)</h2>
+<p><code>TOOLCHAIN</code> (or <code>SDOS_TOOLCHAIN</code>) chooses the
+compilers: <code>gnu</code> (gcc and NASM, the default) or <code>sdc</code>,
+SDOS's own C compiler (<code>sdcc</code>) and assembler (<code>sdcasm</code>)
+built for Linux. <code>sdc</code> supports only the x86 targets.</p>
+<pre>TOOLCHAIN=sdc ARCH=x86_64 ./build.sh
+TOOLCHAIN=sdc ARCH=x86_64 ./package.sh --mbr-img   # build_sdc/out/x86_64/os.img</pre>
+<ul>
+<li>The build rebuilds <code>dist/x86_64/sdcutils/linux/sdcasm</code> and
+<code>sdcc</code> with <code>sdcutils_build.sh</code> whenever a source in
+<code>vendor/sdcutils</code> is newer.</li>
+<li>Every NASM compile and every <code>.c</code> compile first goes through
+SDC. If SDC fails on a file, gcc or NASM builds that file instead (per-file
+fallback).</li>
+<li><code>SDC_STRICT=1</code> turns any SDC failure into a build error and
+disables all fallbacks.</li>
+<li><code>SDC_EXCLUDE</code> is a comma- or space-separated list of
+<code>fnmatch</code> patterns for sources that always use gcc/NASM, for
+example <code>SDC_EXCLUDE="src/kernel/core/sdfs/*,*.asm"</code>.</li>
+<li>Size-limit fallback: if a unit built with SDC exceeds its
+<code>SDOS_MAX_SIZE</code>, the whole unit is rebuilt with gcc/NASM.</li>
+<li>Kernel fallback: if the SDC kernel no longer fits the BOOT2 load window
+(link error <code>exceeds BOOT2</code>), the largest SDC-built kernel objects
+are rebuilt with gcc one at a time until it links.</li>
+<li><code>&lt;cache&gt;/obj/&lt;arch&gt;/sdc-report.txt</code> lists, for every
+source, whether SDC built it or why it fell back, with a summary per language.
+The summary is also printed at the end of the build.</li>
+</ul>
+
+<h2>Build cache folder (BUILD_CACHE)</h2>
+<p><code>src/build/build_paths.py</code> decides where a build lives.
+<code>BUILD_CACHE</code> names the cache folder; the default is
+<code>build</code>, or <code>build_sdc</code> when <code>TOOLCHAIN=sdc</code>.
+With the default cache, staged output goes to <code>dist/&lt;arch&gt;</code>.
+With any other cache, objects go to <code>&lt;cache&gt;/obj/&lt;arch&gt;</code>
+and staged output (filesystem, loaders, <code>os.img</code>) to
+<code>&lt;cache&gt;/out/&lt;arch&gt;</code>, so it never overwrites the normal
+build. <code>package.sh</code> applies the same rule, so run it with the same
+<code>TOOLCHAIN</code>/<code>BUILD_CACHE</code>. Third-party vendor caches stay
+shared in <code>build/vendor</code>.</p>
+
+<h2>Debug data (SYMBOLS, SOURCE_INCLUDE)</h2>
+<p>Both variables take <code>;</code>-separated <code>PATH:MODE</code> rules.
+Paths are image paths; the leading <code>/SDOS</code> may be omitted,
+<code>*</code> also matches <code>/</code>, a plain path matches itself and
+everything below it, and the last matching rule wins.</p>
+<table>
+<tr><th>Variable</th><th>Modes</th><th>Effect</th></tr>
+<tr><td><code>SYMBOLS</code> (default: none)</td><td><code>ON</code>, <code>NONE</code></td><td>Matching units are compiled with <code>-g</code> (NASM <code>-g -F dwarf</code>) and get <code>/SDOS/SYMBOLS/&lt;path&gt;.SDSYM</code> (generated by <code>src/build/sdsym.py</code>). The installed binary has its debug sections stripped. The kernel's image path is <code>/SDOS/KERNEXT.BIN</code> (<code>/SDOS/KERNEL.ELF</code> on the Pi).</td></tr>
+<tr><td><code>SOURCE_INCLUDE</code> (default: <code>/SDOS/*:H</code>)</td><td><code>ALL</code>, <code>H</code>, <code>NONE</code></td><td>Copies a matching unit's sources to <code>/SDOS/SOURCE/&lt;path&gt;/</code>: <code>ALL</code> every source file, <code>H</code> headers only, <code>NONE</code> nothing.</td></tr>
+</table>
+<pre>SYMBOLS="/SDOS/KERNEXT.BIN:ON;/PROGRAMS/*:ON" SOURCE_INCLUDE="/SDOS/*:H;/PROGRAMS/*:ALL" ARCH=x86_64 ./build.sh</pre>
+<p>Using the symbol files on SDOS is covered in
+<a href="../appdev/debugging.html">App development: debugging</a>.</p>
+
+<h2>Boot video (BOOT_VIDEO)</h2>
+<p>The x86 BOOT2 loader takes three build variables:
+<code>BOOT_VIDEO</code> (0, 1 or 2; default 2),
+<code>BOOT_VIDEO_WIDTH</code> (640 to 1920; default 640) and
+<code>BOOT_VIDEO_HEIGHT</code> (480 to 1080; default 480). <code>0</code> keeps
+VGA text mode, <code>1</code> always looks for a 32-bit VBE linear framebuffer
+mode of that size, and <code>2</code> does so only on the Intel Haswell mobile
+graphics device (PCI 8086:0416).</p>
+
+<h2 id="expansions">Expansions (EXPANSIONS)</h2>
+<p>An expansion is an overlay folder <code>src_expansions/&lt;name&gt;/</code>
+that adds or replaces source files without editing <code>src/</code>.</p>
+<pre>export EXPANSIONS='router_boot;router_utils'   # quote it: ; separates names
+ARCH=x86_64 ./build.sh
+ARCH=x86_64 ./package.sh --mbr-img</pre>
+<ul>
+<li><code>source_tree.py</code> copies <code>src/</code> and then each named
+expansion in order (later ones win) into
+<code>build/source_views/&lt;hash&gt;/src</code>, links the other top-level
+folders into the view, and runs the build there. The checkout is never
+modified.</li>
+<li>An expansion may contain only <code>files/</code>,
+<code>static_files/</code>, <code>bootldr/</code>,
+<code>kernel/arch_specific/</code>, <code>runtime/</code>, <code>build/</code>,
+a delete list and README files. Overriding <code>kernel/core</code> is
+rejected, as are symlinks.</li>
+<li>Delete lists from <code>src/</code> and all expansions are combined.</li>
+<li><code>package.sh</code> reuses the selection stored in
+<code>build-selection.json</code> and refuses a different
+<code>EXPANSIONS</code> value; switching expansions needs a full build.</li>
+</ul>
+
+<h2>Static files, noinclude and delete lists</h2>
+<ul>
+<li>Everything under <code>src/static_files/</code> (configuration, fonts,
+certificates, the default <code>home/</code> tree, examples) is copied unchanged
+into every target's filesystem. <code>licenses</code> folders and
+<code>vendorcfg.json</code> files are skipped.</li>
+<li>Files staged under <code>noinclude/</code> (from
+<code>src/files/noinclude/</code> or <code>src/static_files/noinclude/</code>)
+appear in <code>dist/&lt;arch&gt;/filesystem/noinclude/</code> but are never
+put into a disk image.</li>
+<li><code>src/delete_list.txt</code> (or <code>deletion_list.txt</code>) lists
+staged paths to remove after installation, one per line, relative to
+<code>dist/&lt;arch&gt;/filesystem</code>. Matching is case-insensitive;
+<code>#</code> starts a comment; wildcards, <code>..</code> and absolute host
+paths are rejected; missing paths are ignored. The same list is applied
+again at packaging time.</li>
+</ul>
+
+<h2>License notices (LICENSES)</h2>
+<p>The build installs the license notices of every source and vendor library
+it used under <code>/SDOS/LICENSES/</code>. <code>LICENSES=0</code> skips them
+and prints a warning; it is meant for private test images only. Images built
+that way must not be redistributed. <code>package.sh</code> honours the same
+variable.</p>
+
+<h2>Environment of build.conf</h2>
+<p>Each package's <code>build.conf</code> is a shell fragment sourced with the
+full environment plus <code>ARCH</code>, <code>BOARD</code>,
+<code>SCRIPT_DIR</code>, <code>VENDOR_DIR</code> and
+<code>VENDOR_BUILD_DIR</code>, so packages can switch on any variable. For
+example, <code>SDOS_BROWSER_DEBUG=1 ./build.sh</code> builds the browser with
+its test-only DevTools console mirror.</p>
+
+<h3>build.conf keys</h3>
+<p>The complete list is the <code>KEYS</code> constant in <code>build.py</code>.
+How to use them in an app is in <a href="../appdev/project.html">App
+development: project layout</a>.</p>
+<table>
+<tr><th>Key</th><th>Purpose</th></tr>
+<tr><td><code>SDOS_ARCHS</code></td><td>Targets the package builds for (default <code>i686</code>).</td></tr>
+<tr><td><code>SDOS_BOARDS</code>, <code>SDOS_ARM_DISABLED</code></td><td>Restrict to ARM boards, or skip ARM.</td></tr>
+<tr><td><code>SDOS_MODE</code></td><td><code>app</code>, <code>library</code>, <code>flat</code> or <code>kernel</code>.</td></tr>
+<tr><td><code>SDOS_LINKER</code>, <code>SDOS_OUTPUT_FORMAT</code></td><td>i686 linker script and <code>elf</code>/<code>binary</code> output.</td></tr>
+<tr><td><code>SDOS_FIRST_OBJECT</code>, <code>SDOS_HEADER</code></td><td>Source placed first in the link (x86 KLIB export table).</td></tr>
+<tr><td><code>SDOS_ARM_EXPORTS</code></td><td>ARM library export table.</td></tr>
+<tr><td><code>SDOS_CFLAGS</code>, <code>SDOS_CXXFLAGS</code>, <code>SDOS_NASM_FLAGS</code>, <code>SDOS_LDFLAGS</code></td><td>Extra tool flags.</td></tr>
+<tr><td><code>SDOS_OPTIMIZE</code>, <code>SDOS_NO_SIMD</code></td><td>i686 size flags for kernel components; i686 no-SIMD flags.</td></tr>
+<tr><td><code>SDOS_EXTRA_CORE</code></td><td>Kernel core components compiled into the unit.</td></tr>
+<tr><td><code>SDOS_VENDOR</code></td><td>Vendor recipe (<code>vendor/&lt;name&gt;/build/recipe.py</code>).</td></tr>
+<tr><td><code>SDOS_EXTRA_INPUTS</code>, <code>SDOS_EXCLUDE_SOURCES</code></td><td>Extra cache dependencies; sources not to compile.</td></tr>
+<tr><td><code>SDOS_MAX_SIZE</code></td><td>Fail if the output is larger (bytes).</td></tr>
+<tr><td><code>SDOS_OUTPUT_ALIASES</code></td><td>Extra installed copies.</td></tr>
+<tr><td><code>SDOS_POSTLINK</code>, <code>SDOS_POSTLINK_INPUTS</code></td><td>Python post-link hook (ELF only).</td></tr>
+<tr><td><code>SDOS_GENERATOR</code></td><td>Generate extra files or artifacts (<code>src/build/unit_generators.py</code>).</td></tr>
+<tr><td><code>SDOS_RING</code>, <code>SDOS_CAN_RING_3_IMPORT</code>, <code>SDOS_I_LOVE_BSODS</code></td><td>Privilege level (0 or 3), ring 3 import of ring 0 libraries, halt-on-fault for ring 0 apps (x86).</td></tr>
+<tr><td><code>SDOS_USB_HOST_PROGIF</code>, <code>SDOS_USB_HOST_NAME</code></td><td>USB host controller drivers only.</td></tr>
+</table>
+
+<h2>Linux SDC tools (sdcutils_build.sh)</h2>
+<p><code>sdcutils_build.sh</code> builds the SDC compilers from
+<code>vendor/sdcutils</code> as Linux programs, so they can be tested without
+rebuilding SDOS. Both always produce SDOS x86_64 apps.</p>
+<pre>./sdcutils_build.sh             # dist/x86_64/sdcutils/linux/{sdcasm,sdcc,sdcrun}
+./sdcutils_build.sh test        # build, then run the test suite
+ARCH=i686 ./sdcutils_build.sh   # 32-bit sdcasm and sdcc (needs gcc-multilib)</pre>
+<p><code>sdcrun</code> runs an SDOS x86_64 app on Linux with a stand-in
+KernelApi. <code>test</code> compiles each C test in
+<code>vendor/sdcutils/tests</code> with both gcc and <code>sdcc</code> and
+compares the output, runs each <code>.asm</code> test against its
+<code>.expected</code> file, and builds and runs the SDCUTILS examples
+(<code>C/HELLO.C</code>, <code>C/API.C</code>, <code>ASM/HELLO.ASM</code> from
+<code>src/static_files/SDOS/PROGRAMS/SDCUTILS/EXAMPLES</code>). It prints
+<code>PASS</code>/<code>FAIL</code> per test and needs <code>ARCH=x86_64</code>.
+Compiling on SDOS itself is covered in
+<a href="../appdev/compilers.html">App development: compilers</a>.</p>
+
+<p class="sources">Source: build.sh, sdcutils_build.sh, src/build/build.py
+(KEYS, Builder, kernel, bootloaders, unit, install, main),
+src/build/source_tree.py, src/build/build_paths.py, src/build/sdc_compile.py,
+src/build/licenses.py, src/build/volume_layout.py (include_path),
+src/build/targets.json, src/bootldr/mbr/boot2/video16.inc, src/delete_list.txt,
+src/files/SDOS/GUI/APPS/BROWSER.BIN/build.conf.</p>
+</div>
+</div>
+</body>
+</html>

@@ -418,6 +418,48 @@ static inline void gui_draw_char(struct GuiCanvas* c, int x, int y, u8 color, u3
     }
 }
 
+/* Screen-pixel text at an integer scale, for 1:1 canvases on high-resolution
+   displays. Scale 1 is gui_draw_char (anti-aliased when text_aa is set).
+   Larger scales first enlarge the 8x8 glyph to 16x16 with the scale2x/EPX
+   rule (smooth diagonals), then sample that mask to 8*scale pixels. */
+static inline void gui_draw_char_scaled(struct GuiCanvas* c, int x, int y, u8 color, u32 ch, int scale) {
+    if (scale <= 1) { gui_draw_char(c, x, y, color, ch); return; }
+    if (!c || !c->api || sdos_font_ignorable(ch)) return;
+    usize font_size = 0U;
+    const u8* font = c->api->font_get_data ? (const u8*)c->api->font_get_data(FONT_KIND_GUI, &font_size) : 0;
+    struct SdosFontMask scratch;
+    const struct SdosFontMask* glyph = sdos_font_mask(c->font, ch, font, (unsigned)font_size, 8, &scratch);
+    u8 big[16][16];
+    #define GUI_EPX_BIT(cx, cy) ((cx) >= 0 && (cx) < 8 && (cy) >= 0 && (cy) < 8 && (glyph->rows[cy] & (1U << (cx))))
+    for (int row = 0; row < 8; row++) for (int col = 0; col < 8; col++) {
+        int p = GUI_EPX_BIT(col, row) ? 1 : 0;
+        int a = GUI_EPX_BIT(col, row - 1) ? 1 : 0, b = GUI_EPX_BIT(col + 1, row) ? 1 : 0;
+        int d = GUI_EPX_BIT(col - 1, row) ? 1 : 0, e = GUI_EPX_BIT(col, row + 1) ? 1 : 0;
+        big[row*2][col*2]     = (d == a && d != e && a != b) ? (u8)a : (u8)p;
+        big[row*2][col*2+1]   = (a == b && a != d && b != e) ? (u8)b : (u8)p;
+        big[row*2+1][col*2]   = (e == d && e != b && d != a) ? (u8)d : (u8)p;
+        big[row*2+1][col*2+1] = (b == e && b != a && e != d) ? (u8)e : (u8)p;
+    }
+    #undef GUI_EPX_BIT
+    int size = 8 * scale;
+    for (int py = 0; py < size; py++) for (int px = 0; px < size; px++)
+        if (big[py * 16 / size][px * 16 / size]) gui_put_pixel_abs(c, x + px, y + py, color);
+}
+static inline void gui_draw_text_scaled(struct GuiCanvas* c, int x, int y, u8 color, const char* text, int scale) {
+    if (!text) return;
+    if (scale < 1) scale = 1;
+    int cx = x;
+    const char* end = text;
+    while (*end) end++;
+    while (text < end) {
+        u32 ch = sdos_utf8_next(&text, end);
+        if (sdos_font_ignorable(ch)) continue;
+        if (ch == '\n') { cx = x; y += 9 * scale; continue; }
+        gui_draw_char_scaled(c, cx, y, color, ch, scale);
+        cx += 8 * scale;
+    }
+}
+
 static inline void gui_draw_text(struct GuiCanvas* c, int x, int y, u8 color, const char* text) {
     int cx = x;
     int cy = y;

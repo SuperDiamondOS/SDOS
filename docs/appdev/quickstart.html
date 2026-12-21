@@ -4,84 +4,71 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SDOS App Development - Hello world</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="../style.css">
 </head>
 <body>
 <div class="layout">
 <div class="nav">
-<h2>SDOS App Dev</h2>
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>App development</h2>
 <ul>
-<li><a href="index.html">1. Overview</a></li>
-<li><a href="build.html">2. Project layout &amp; build</a></li>
-<li><a class="current" href="quickstart.html">3. Hello world (terminal + GUI)</a></li>
-<li><a href="api.html">4. KernelApi reference</a></li>
-<li><a href="storage.html">5. Files &amp; storage</a></li>
-<li><a href="gui.html">6. GUI apps &amp; desktop</a></li>
-<li><a href="libraries.html">7. Libraries (.LIB)</a></li>
-<li><a href="debugging.html">8. Debugging &amp; testing</a></li>
-<li><a href="compilers.html">9. Compiling on SDOS (SDCUTILS)</a></li>
+<li><a href="index.html">Overview</a></li>
+<li><a class="current" href="quickstart.html">Hello world</a></li>
+<li><a href="project.html">Project layout and build.conf</a></li>
+<li><a href="api.html">KernelApi reference</a></li>
+<li><a href="rings.html">Ring 3 and ring 0 apps</a></li>
+<li><a href="storage.html">Files and storage</a></li>
+<li><a href="gui.html">GUI apps</a></li>
+<li><a href="libraries.html">Libraries and networking</a></li>
+<li><a href="compilers.html">Compilers</a></li>
+<li><a href="debugging.html">Debugging and crash reports</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
 </ul>
 </div>
 <div class="content">
-<h1>Hello world: a terminal tool and a desktop window</h1>
+<h1>Hello world</h1>
 
-<h2>How an app is started</h2>
-<ul>
-<li>The only entry point is
-<code>void app_main(const struct KernelApi* api)</code>. Every app in
-<code>src/files</code> uses this exact signature. The pointer is passed in by
-the kernel through the entry stub (it is <i>not</i> obtained from
-KERNEL.LIB; that library is a small KLIB container with stub exports).</li>
-<li>Include <code>"user_api.h"</code> (from
-<code>src/files/SDOS/LIBS/KERNEL.LIB/</code>); the build puts it on the include
-path automatically.</li>
-<li>Arguments: <code>api-&gt;get_command_line()</code> returns the argument
-string only (the program name is not included). The terminal passes the text
-after the command name.</li>
-<li>Return from <code>app_main</code> to exit. All your heap allocations,
-library instances, sockets and desktop windows are released by the kernel.</li>
-</ul>
+<p>Three ways to write a first program: a terminal tool built with the
+source tree, a desktop window app, and programs compiled on SDOS itself in C
+and assembly.</p>
 
-<div class="warn"><b>There are no app exit codes.</b> <code>app_main</code>
-returns <code>void</code>. On x86 the kernel stores the loader result in
-<code>ProcessInfo.exit_code</code> (0 = loaded and returned, -1 = could not
-load) and 1 for a killed process; on ARM <code>run_bin</code> returns the
-stored result (-1 after a kill). Exited processes disappear from
-<code>proc_list</code> almost immediately, so a parent cannot reliably read the
-code. Report failure by printing, or by writing a file.</div>
-
-<h2>1. Terminal tool: HELLO.BIN</h2>
-<p>Create <code>src/files/SDOS/TERM/TOOLS/HELLO.BIN/</code> with three files.
-It then installs as <code>/SDOS/TERM/TOOLS/HELLO.BIN</code>, which is the
-first directory the terminal searches, so typing <code>hello</code> or
-<code>hello world</code> runs it (the terminal appends <code>.BIN</code> and
-searches <code>/SDOS/TERM/TOOLS/</code>, <code>/SDOS/TERM/GAMES/</code>,
-<code>/SDOS/TERM/CORE/</code>, <code>/SDOS/TERM/</code>,
-<code>/SDOS/GUI/APPS/</code>, <code>/SDOS/GUI/GAMES/</code>,
-<code>/SDOS/GUI/TEST/</code>, <code>/SDOS/GUI/CORE/</code>,
-<code>/SDOS/GUI/</code>, <code>/SDOS/</code> in that order; absolute or
-<code>~</code> paths are used as given).</p>
+<h2>1. A terminal tool in C</h2>
+<p>Create the folder <code>src/files/SDOS/TERM/TOOLS/HELLO.BIN/</code>. The
+folder path is the install path, so it becomes
+<code>/SDOS/TERM/TOOLS/HELLO.BIN</code>. Add three files.</p>
 
 <h3>build.conf</h3>
-<pre><code>SDOS_ARCHS="i686 x86_64 arm32"</code></pre>
+<pre><code>SDOS_ARCHS="i686 x86_64 arm32"
+SDOS_RING=3</code></pre>
+<p><code>SDOS_RING=3</code> runs the app in user mode on x86, where a bad
+pointer stops only the app. See <a href="rings.html">Ring 3 and ring 0
+apps</a>.</p>
 
-<h3>user_bin.ld (used on i686 only)</h3>
+<h3>user_bin.ld</h3>
+<p>The i686 build links each app with the package's own
+<code>user_bin.ld</code>; x86_64 and arm32 ignore it. Every package in the
+tree uses this file. It links at address 0 because the kernel relocates the
+app when it loads it. The entry stub uses <code>__bss_start</code> and
+<code>__bss_end</code> to clear <code>.bss</code>.</p>
 <pre><code>ENTRY(_start)
 SECTIONS {
-    . = 0x140000;
+    . = 0;   /* relocatable: the kernel picks the address */
     .text : ALIGN(4) { *(.text*) }
     .rodata : ALIGN(4) { *(.rodata*) }
     .data : ALIGN(4) { *(.data*) }
     __bss_start = .;
     .bss : ALIGN(4) { *(COMMON) *(.bss*) }
     __bss_end = .;
-    ASSERT(__bss_end &lt;= 0x180000, "Application exceeds i686 slot")
 }</code></pre>
 
 <h3>main.c</h3>
-<p>Built from the patterns in <code>TERM/TEXT.BIN</code>,
-<code>TERM/TOOLS/MEMTEST.BIN</code> and <code>TERM/GAMES/SNAKE.BIN</code>.
-Number formatting is done by hand because there is no libc.</p>
 <pre><code>#include "user_api.h"
 
 static void print_uint(const struct KernelApi* api, u32 value) {
@@ -92,7 +79,7 @@ static void print_uint(const struct KernelApi* api, u32 value) {
 }
 
 void app_main(const struct KernelApi* api) {
-    const char* args = api-&gt;get_command_line ? api-&gt;get_command_line() : "";
+    const char* args = api-&gt;get_command_line();
 
     api-&gt;print("Hello from SDOS!\n");
     if (args &amp;&amp; args[0]) {
@@ -103,57 +90,71 @@ void app_main(const struct KernelApi* api) {
     api-&gt;print("PID ");
     print_uint(api, (u32)api-&gt;proc_getpid());
     api-&gt;print(", uptime ");
-    print_uint(api, api-&gt;uptime_ms ? api-&gt;uptime_ms() : 0U);
-    api-&gt;print(" ms\n");
+    print_uint(api, api-&gt;uptime_ms());
+    api-&gt;print(" ms\nPress keys, Esc quits.\n");
 
-    /* Optional: echo keys until Esc. read_char_nonblock() yields first and
-       returns 0 when no key is waiting. Arrow keys arrive as KEY_UP (1),
-       KEY_DOWN (2), KEY_LEFT (3), KEY_RIGHT (4). Inside the desktop it also
-       returns 27 (Esc) while the desktop is closing. */
-    api-&gt;print("Type keys, Esc to quit.\n");
     for (;;) {
-        char c = api-&gt;read_char_nonblock();
-        if (!c) continue;            /* already yielded inside the call */
+        char c = api-&gt;read_char_nonblock();   /* yields, then returns 0 or a key */
+        if (!c) continue;
         if (c == 27) break;
         if (c == KEY_UP) { api-&gt;print("[up]"); continue; }
         api-&gt;put_char(c);
     }
     api-&gt;print("\nBye.\n");
 }</code></pre>
-<p>Use <code>api-&gt;read_char()</code> instead if you just want to block until
-a key arrives (it loops over <code>read_char_nonblock</code>).</p>
+<p>The build puts every source folder that holds a header on the include
+path, so <code>#include "user_api.h"</code> needs no flags. There is no
+<code>printf</code>: print text with <code>api-&gt;print</code> and format
+numbers yourself, or use <a href="libraries.html#libc">LIBC.LIB</a>.</p>
 
-<h3>Build and run</h3>
-<pre><code>ARCH=i686 ./build.sh &amp;&amp; ARCH=i686 ./package.sh --mbr-img &amp;&amp; ARCH=i686 ./qemu.sh</code></pre>
-<p>In the SDOS terminal: <code>hello some args</code>. The same command
-works in the GUI terminal, where output goes to the terminal window.</p>
-<p>From another app, <code>api-&gt;run_bin_with_args("/SDOS/TERM/TOOLS/HELLO.BIN", "x")</code>
-starts it and waits (yielding) until it exits;
-<code>api-&gt;proc_spawn(path, args, 1)</code> starts it and returns its PID
-immediately; <code>api-&gt;term_exec_capture("hello", buf, size, &amp;len)</code>
-runs a terminal command line and collects its printed output.</p>
+<h3>Build, package and run</h3>
+<pre><code>ARCH=x86_64 ./build.sh
+ARCH=x86_64 ./package.sh --mbr-img
+ARCH=x86_64 ./qemu.sh</code></pre>
+<p>Sign in, open a terminal and type <code>hello one two</code>. The
+terminal adds <code>.BIN</code> and searches
+<code>/SDOS/TERM/TOOLS/</code> first (the full search order is in
+<a href="../reference/tools.html">Programs and commands</a>), then the
+current folder. See <a href="../build/index.html">Building and testing</a>
+for the other targets.</p>
 
-<h2>2. Desktop window app: HELLOWIN.BIN</h2>
-<p>This is a trimmed version of <code>src/files/SDOS/GUI/TEST/WINTEST.BIN/main.c</code>
-(the smallest real windowed app). It uses the shared header-only helpers in
-<code>GUI/CORE/GUI.BIN/gui_common.h</code>. Create
+<h3>How the app is started and stopped</h3>
+<ul>
+<li>The kernel loads the image, runs the entry stub, and the stub calls
+<code>app_main</code> with the <code>KernelApi</code> pointer.</li>
+<li><code>get_command_line()</code> returns only the arguments, not the
+program name.</li>
+<li>When <code>app_main</code> returns, the kernel frees everything the app
+owned: memory from <code>mem_alloc</code>, open libraries, sockets, USB
+handles, threads and its desktop window.</li>
+<li><code>app_main</code> returns <code>void</code>; there is no exit code.
+Report failure by printing a message.</li>
+</ul>
+<p>Other apps start yours with
+<code>api-&gt;run_bin_with_args("/SDOS/TERM/TOOLS/HELLO.BIN", "x")</code>
+(waits until it exits), <code>api-&gt;proc_spawn(path, args, 1)</code>
+(returns its PID at once) or
+<code>api-&gt;term_exec_capture("hello x", buf, size, &amp;len)</code> (runs a
+terminal command line and collects its output).</p>
+
+<h2>2. A desktop window app</h2>
+<p>This is a trimmed copy of <code>src/files/SDOS/GUI/TEST/WINTEST.BIN</code>.
+It uses the header-only helpers in <code>gui_common.h</code>. Create
 <code>src/files/SDOS/GUI/APPS/HELLOWIN.BIN/</code> with the same
-<code>build.conf</code> and <code>user_bin.ld</code> as above and this
+<code>build.conf</code> and <code>user_bin.ld</code> as above, and this
 <code>main.c</code>:</p>
 <pre><code>#include "gui_common.h"
 #include "desktop_api.h"
 
 void app_main(const struct KernelApi* a) {
-    /* Join the desktop. CONNECT returns 1 while WM.BIN is starting,
-       0 when connected and -1 on failure. */
+    /* CONNECT returns 1 while the window manager starts, 0 when connected, -1 on failure. */
     int rc;
     do { rc = a-&gt;desktop_start(DESKTOP_CONNECT); if (rc &gt; 0) gui_idle(a); } while (rc &gt; 0);
-    if (rc &lt; 0) { a-&gt;print("HELLOWIN: desktop unavailable.\n"); return; }
-    /* Give keyboard input back to the terminal that launched us. */
-    a-&gt;desktop_control(DESK_DETACH_CONSOLE, 0, 0);
+    if (rc &lt; 0) { a-&gt;print("HELLOWIN: no desktop.\n"); return; }
+    a-&gt;desktop_control(DESK_DETACH_CONSOLE, 0, 0);   /* leave the terminal's keyboard alone */
 
     struct GuiCanvas c;
-    gui_canvas_init(&amp;c, a, 300, 120);    /* gets a private window surface */
+    gui_canvas_init(&amp;c, a, 300, 120);              /* gets this app's window surface */
     int w = c.view_w &lt; 300 ? c.view_w : 300;
     int h = c.view_h &lt; 120 ? c.view_h : 120;
     u8 previous = 0;
@@ -161,7 +162,7 @@ void app_main(const struct KernelApi* a) {
 
     while (a-&gt;desktop_start(DESKTOP_EXIT_PENDING) &lt;= 0) {
         char key = a-&gt;read_char_nonblock();
-        if (key == 27 || key == 'q' || key == 'Q') break;   /* Esc also = WM close */
+        if (key == 27 || key == 'q' || key == 'Q') break;   /* the close box also sends Esc */
 
         struct GuiMouseInput m;
         if (!gui_mouse_sample(&amp;c, a, previous, &amp;m)) {
@@ -170,56 +171,91 @@ void app_main(const struct KernelApi* a) {
         }
 
         u32 now = a-&gt;uptime_ms();
-        if (!last || now - last &gt;= 250U) {      /* redraw 4 times a second */
+        if (!last || now - last &gt;= 250U) {
             last = now;
             gui_clear(&amp;c, 236);
             gui_window_draw_standard(&amp;c, 0, 0, w, h, "HELLOWIN", 232, 60);
             gui_draw_text(&amp;c, 12, 30, 231, "Hello, desktop!");
             gui_draw_text(&amp;c, 12, 50, 231, "Esc, Q or X closes.");
-            gui_present(&amp;c);                   /* window_region + window_present */
+            gui_present(&amp;c);
         }
-        gui_idle(a);                             /* api-&gt;yield() */
+        gui_idle(a);                                    /* api-&gt;yield() */
     }
     gui_canvas_close(&amp;c);
     a-&gt;desktop_start(DESKTOP_DISCONNECT);
 }</code></pre>
-<p>Run it from the GUI terminal (<code>hellowin</code>; the terminal also
-searches <code>/SDOS/GUI/APPS/</code>) or from the text terminal, in which case
-<code>DESKTOP_CONNECT</code> starts <code>/SDOS/GUI/CORE/WM.BIN</code> first.
-The kernel also queues Esc (27) to your window when the user clicks the
-top-right 16 pixels of its title bar, so honouring Esc is how "close" works.
-See <a href="gui.html">GUI apps</a> for the protocol details.</p>
+<p>Run it with <code>hellowin</code> from the desktop terminal. Started from
+the text terminal, <code>DESKTOP_CONNECT</code> first starts the window
+manager. Colours are 8-bit palette indices: 231 is white, 232 and 236 dark
+greys, 60 the title blue. <a href="gui.html">GUI apps</a> explains the
+window protocol and the palette.</p>
 
-<div class="note">Colours are 8-bit palette indices. The examples use the
-values from WINTEST/<code>gui_draw_window</code>: 231 is white, 232 and 236
-are dark greys, 60 the title-bar blue, 124 red. The palette layout is described
-in <a href="gui.html#palette">GUI apps</a>.</div>
+<h2>3. Programs compiled on SDOS (C and assembly)</h2>
+<p>x86_64 images ship compilers in <code>/SDOS/PROGRAMS/SDCUTILS</code>.
+Their output is a ring 3 app you can run straight away. These are the
+shipped examples (<code>/SDOS/PROGRAMS/SDCUTILS/EXAMPLES</code>); the
+SDCUTILS self-test builds and runs the same files.</p>
 
-<h2>Smaller references in the tree</h2>
+<h3>C (TCC or SDCC)</h3>
+<pre><code>#include &lt;stdio.h&gt;
+#include &lt;sdos.h&gt;
+
+int main(void) {
+    sdos_api-&gt;print("KernelApi from a C app\n");
+    unsigned int ms = sdos_api-&gt;uptime_ms();
+    printf("uptime: %u.%03u s\n", ms / 1000, ms % 1000);
+    printf("process id: %d\n", sdos_api-&gt;proc_getpid());
+    sdos_api-&gt;print(sdos_api-&gt;fs_is_file("/SDOS/KERNEXT.BIN") ? "kernel file found\n" : "kernel file missing\n");
+    return 0;
+}</code></pre>
+<pre><code>SDCC /SDOS/PROGRAMS/SDCUTILS/EXAMPLES/C/API.C      (or TCC ...)
+API</code></pre>
+
+<h3>Assembly (NASM or SDCASM)</h3>
+<pre><code>%include "SDOSAPI.INC"
+bits 64
+default rel
+
+section .text
+global _start
+_start:
+    push rbx                    ; keep rsp 16-byte aligned for calls
+    mov rbx, rdi                ; rbx = KernelApi*
+    lea rdi, [message]
+    call [rbx + API_print]
+    pop rbx
+    ret
+
+section .data
+message: db "Hello from assembly on SDOS!", 10, 0</code></pre>
+<pre><code>SDCASM HELLO.ASM            (or NASM HELLO.ASM)
+HELLO</code></pre>
+<p>The kernel calls <code>_start</code> with the <code>KernelApi</code>
+pointer in <code>rdi</code>; <code>API_&lt;name&gt;</code> is the byte offset
+of each member. Without <code>-o</code> the output is
+<code>NAME.BIN</code> in the current folder. The full example
+(<code>EXAMPLES/ASM/HELLO.ASM</code>) also prints a countdown with a
+<code>loop</code>. See <a href="compilers.html">Compilers</a>.</p>
+
+<h2>Small apps worth reading</h2>
 <table>
 <tr><th>Package</th><th>Shows</th></tr>
-<tr><td><code>TERM/TEXT.BIN</code></td><td>11-line app; desktop text-mode request.</td></tr>
-<tr><td><code>TERM/TOOLS/OPEN.BIN</code></td><td>Command line + file associations.</td></tr>
+<tr><td><code>TERM/TEXT.BIN</code></td><td>An 11-line app: leaving the desktop for text mode.</td></tr>
+<tr><td><code>TERM/TOOLS/OPEN.BIN</code></td><td>Command line arguments and file associations.</td></tr>
 <tr><td><code>TERM/TOOLS/MEMTEST.BIN</code></td><td>Writing a file, rebooting.</td></tr>
-<tr><td><code>TERM/TEST/PREEMPT.BIN</code></td><td><code>proc_spawn</code>, shared memory via a heap pointer passed as an argument, <code>proc_list</code> reaping.</td></tr>
-<tr><td><code>GUI/TEST/WINTEST.BIN</code></td><td>Window, spawning/killing worker windows.</td></tr>
-<tr><td><code>GUI/TEST/TRAYTEST.BIN</code></td><td>Tray icon + popup through <code>desktop_control</code>.</td></tr>
+<tr><td><code>TERM/TEST/PREEMPT.BIN</code></td><td><code>proc_spawn</code>, shared heap memory, waiting for children.</td></tr>
+<tr><td><code>TERM/TEST/R3TEST.BIN</code></td><td>What a ring 3 app may and may not do.</td></tr>
+<tr><td><code>GUI/TEST/WINTEST.BIN</code></td><td>A window that spawns and kills worker windows.</td></tr>
+<tr><td><code>GUI/TEST/TRAYTEST.BIN</code></td><td>A tray icon and popup.</td></tr>
 </table>
 
-<p class="sources">Source references: <code>src/files/SDOS/TERM/TEXT.BIN/main.c</code>,
-<code>src/files/SDOS/TERM/TOOLS/OPEN.BIN/</code>,
-<code>src/files/SDOS/TERM/TOOLS/MEMTEST.BIN/main.c</code>,
-<code>src/files/SDOS/TERM/TEST/PREEMPT.BIN/main.c</code>,
+<p class="sources">Source: <code>src/files/SDOS/TERM/TOOLS/OPEN.BIN/user_bin.ld</code>,
 <code>src/files/SDOS/GUI/TEST/WINTEST.BIN/main.c</code>,
-<code>src/files/SDOS/GUI/TEST/TRAYTEST.BIN/main.c</code>,
 <code>src/files/SDOS/GUI/CORE/GUI.BIN/gui_common.h</code>,
-<code>src/files/SDOS/TERM/CORE/TERMINAL.BIN/main.c</code> (<code>resolve_launch_path</code>),
-<code>src/files/SDOS/LIBS/KERNEL.LIB/user_api.h</code>,
-<code>src/kernel/core/kernel_api/kernel_api.c</code> (<code>process_entry</code>,
-<code>launch_binary_internal</code>, <code>task_terminate_cleanup</code>,
-<code>kernel_api_read_char_nonblock</code>),
-<code>src/kernel/arch_specific/arm32/process.c</code>,
-<code>src/kernel/core/desktop/desktop.c</code>.</p>
+<code>src/static_files/SDOS/PROGRAMS/SDCUTILS/EXAMPLES/</code>,
+<code>src/runtime/bin_entry.asm</code>,
+<code>src/files/SDOS/TERM/CORE/TERMINAL.BIN/main.c</code>,
+<code>src/kernel/core/kernel_api/kernel_api.c</code>.</p>
 </div>
 </div>
 </body>

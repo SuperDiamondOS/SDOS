@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Drivers - Keyboard, mouse, input</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Drivers</h2>
+<ul>
+<li><a href="index.html">Driver model</a></li>
+<li><a href="disk.html">Disks, partitions, file systems</a></li>
+<li><a href="usb.html">USB</a></li>
+<li><a href="display.html">Display, GPU, text display</a></li>
+<li><a href="network.html">Network and Wi-Fi</a></li>
+<li><a href="audio.html">Audio</a></li>
+<li><a class="current" href="input.html">Keyboard, mouse, input</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Keyboard, mouse, input</h1>
+
+<p>On x86 the keyboard and PS/2 mouse drivers are built into the kernel, and
+USB mice arrive through the xHCI driver. On ARM one board-specific library from
+<code>/SDOS/DRIVERS/INPUT</code> provides all input. Both paths feed the same
+<code>KernelApi</code> calls.</p>
+
+<table>
+<tr><th>Target</th><th>Keyboard</th><th>Mouse</th></tr>
+<tr><td>i686, x86_64</td><td>PS/2 (i8042), built in</td><td>PS/2 (built in) plus USB mice on xHCI</td></tr>
+<tr><td>arm32 <code>virt</code></td><td><code>INPUT/VIRTIO.LIB</code>: VirtIO keyboard</td><td><code>INPUT/VIRTIO.LIB</code>: VirtIO tablet (absolute)</td></tr>
+<tr><td>arm32 <code>rpi1b+</code></td><td><code>INPUT/USBHID.LIB</code>: USB keyboards through DWC2</td><td><code>INPUT/USBHID.LIB</code>: USB mice through DWC2</td></tr>
+</table>
+
+<h2>x86</h2>
+
+<h3>i8042 router</h3>
+<p><code>kernel/arch_specific/x86/mouse.c</code> is the only reader of the
+i8042 data port. For each byte it checks status bit 0x20: set means the byte
+came from the mouse, clear means it is a keyboard byte, which is passed to the
+keyboard parser. There is no second reader competing for the port.</p>
+
+<h3>PS/2 mouse</h3>
+<p>The driver enables the auxiliary port, sets defaults (0xF6) and enables
+streaming (0xF4). It uses the standard three-byte packet: buttons and X/Y
+motion, with no wheel. Initialization is tried up to three times. If it fails
+and a USB mouse is available, the system continues with USB only.</p>
+
+<h3>USB mice</h3>
+<p><code>kernel/arch_specific/x86/usb_input.c</code> keeps up to four
+<code>UsbHidHost</code> tables (see <a href="usb.html">USB</a>). Each poll reads
+up to 32 reports per host. Mouse reports (<code>USB_HID_MOUSE</code>, and
+<code>USB_HID_MOUSE_RELATIVE</code> with 32-bit deltas) update the buttons for
+that device; <code>USB_HID_REMOVED</code> clears them. The movement and the OR
+of all held buttons go to <code>mouse_driver_usb_event</code>, which merges them
+with PS/2 input into one pointer. Keyboard reports are ignored on x86.</p>
+<p>XHCI.LIB delivers root-port USB 2 mice (low, full and high speed), up to four
+devices. Hubs and SuperSpeed HID devices are not supported. EHCI, UHCI and
+OHCI provide no HID.</p>
+
+<h3>Keyboard parser</h3>
+<p><code>kernel/arch_specific/x86/keyboard.c</code> turns Set-1 scan codes into
+USB HID scancodes. The parser keeps:</p>
+<ul>
+<li>a held-key array of 512 scancodes,</li>
+<li>a queue of 128 events (on overflow the oldest events are dropped; held
+state is never lost),</li>
+<li>left and right Shift, Ctrl and Alt separately, Caps Lock, and key repeat.</li>
+</ul>
+<p>Pause is reported as a down/up pair. The fake Shift bytes that come with
+Print Screen are ignored. Typed text uses the US layout.</p>
+
+<h2>ARM <span class="arm">ARM</span></h2>
+<p>The board file names the input library. <code>arm_display_init</code>
+(<code>kernel/arch_specific/arm32/runtime.c</code>) opens it after the text
+display is up and looks up these exports:</p>
+<table>
+<tr><th>Export</th><th>Purpose</th></tr>
+<tr><td><code>int input_init(u32 mmio)</code></td><td>Start one device. Called for each VirtIO input device the device tree lists (up to 8). At least one must return 0 or boot stops with <q>Board input initialization failed.</q></td></tr>
+<tr><td><code>char input_read_char(void)</code></td><td>Next typed character, or 0.</td></tr>
+<tr><td><code>int input_mouse_state(struct MouseState*)</code></td><td>Pointer position and buttons.</td></tr>
+<tr><td><code>void input_set_bounds(int x, int y)</code></td><td>Pointer limits.</td></tr>
+<tr><td><code>input_capture</code>, <code>input_read_event</code>, <code>input_get_state</code></td><td>Raw keyboard capture, events and held-key state; same meaning as the x86 <code>keyboard_*</code> calls below.</td></tr>
+<tr><td><code>int input_bind_usb(const struct UsbHidHost*)</code></td><td>USBHID.LIB only: receives the HID host from <code>USB/DWC2.LIB</code> before <code>input_init</code>. Failure stops boot with <q>USB input driver binding failed.</q></td></tr>
+</table>
+<p><code>USBHID.LIB</code> receives keyboard and mouse reports from DWC2, which
+handles up to 16 USB devices, 8 HID endpoints and hubs with up to 8 ports.
+Mice are parsed from their report descriptors (with boot-protocol fallback);
+wheel and pan data are read but not exposed by <code>MouseState</code>. Details:
+<a href="../../src/files/SDOS/DRIVERS/INPUT/USBHID.LIB/README.md">USBHID.LIB README</a>.
+<code>INPUT/PL011.LIB</code> (serial-port keyboard input) is kept as source but
+is not built.</p>
+
+<h2>Application API</h2>
+<table>
+<tr><th>KernelApi call</th><th>Use</th></tr>
+<tr><td><code>read_char</code>, <code>read_char_nonblock</code></td><td>Typed characters for text programs.</td></tr>
+<tr><td class="sig"><code>int keyboard_capture(int enabled)</code></td><td>Take raw keyboard input for the calling process. Capture is exclusive to one process; it is released by <code>keyboard_capture(0)</code> or when the process exits. While captured, key presses do not also produce terminal characters.</td></tr>
+<tr><td class="sig"><code>int keyboard_read_event(struct KeyboardEvent*)</code></td><td>Next key event: <code>type</code> (<code>SD_KEY_DOWN</code>/<code>SD_KEY_UP</code>), <code>scancode</code> (USB HID), <code>key</code> (SDL2-style keycode), <code>modifiers</code>, <code>repeat</code>, <code>text</code>.</td></tr>
+<tr><td class="sig"><code>int keyboard_get_state(u8* held, usize size, u32* modifiers)</code></td><td>Copy the held-key array and current modifiers.</td></tr>
+<tr><td class="sig"><code>int mouse_get_state(struct MouseState*)</code></td><td>Pointer <code>x</code>, <code>y</code>, motion <code>dx</code>, <code>dy</code>, and <code>buttons</code> (<code>MOUSE_BTN_LEFT</code> 1, <code>RIGHT</code> 2, <code>MIDDLE</code> 4).</td></tr>
+<tr><td class="sig"><code>void mouse_set_bounds(int max_x, int max_y)</code></td><td>Limit the pointer to a screen size.</td></tr>
+</table>
+<p><code>keyboard_event.h</code> in <code>LIBS/KERNEL.LIB</code> defines the
+event structure and the <code>sd_keycode</code>/<code>sd_key_scancode</code>
+helpers. See <a href="../appdev/api.html">KernelApi reference</a>.</p>
+
+<p class="sources">Source: src/kernel/arch_specific/x86/mouse.c, keyboard.c, usb_input.c; src/kernel/core/keyboard/README.md, keyboard.h; src/kernel/arch_specific/x86_64/usb.c; src/kernel/arch_specific/arm32/runtime.c, devices.c; src/files/SDOS/DRIVERS/INPUT/*; src/files/SDOS/DRIVERS/USB/DWC2.LIB/usb_hid_host.h; src/files/SDOS/LIBS/KERNEL.LIB/user_api.h, keyboard_event.h</p>
+</div>
+</div>
+</body>
+</html>

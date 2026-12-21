@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Drivers - Disks, partitions, file systems</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Drivers</h2>
+<ul>
+<li><a href="index.html">Driver model</a></li>
+<li><a class="current" href="disk.html">Disks, partitions, file systems</a></li>
+<li><a href="usb.html">USB</a></li>
+<li><a href="display.html">Display, GPU, text display</a></li>
+<li><a href="network.html">Network and Wi-Fi</a></li>
+<li><a href="audio.html">Audio</a></li>
+<li><a href="input.html">Keyboard, mouse, input</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Disks, partitions, file systems</h1>
+
+<p>Storage has three driver layers. Each layer has its own directory and ABI
+header in <code>src/kernel/core/disk/</code>:</p>
+<table>
+<tr><th>Layer</th><th>Directory</th><th>ABI header</th><th>Entry export</th><th>Loaded by</th></tr>
+<tr><td>Disk (block device)</td><td><code>/SDOS/DRIVERS/DISK</code></td><td><code>disk_driver.h</code></td><td><code>disk_driver</code></td><td><code>disk_drivers_load</code> in <code>drivers.c</code></td></tr>
+<tr><td>Partition table</td><td><code>/SDOS/DRIVERS/PARTITION</code></td><td><code>partition_driver.h</code></td><td><code>partition_driver</code></td><td><code>storage_init</code> in <code>fs_dispatch.c</code></td></tr>
+<tr><td>File system</td><td><code>/SDOS/DRIVERS/FS</code></td><td><code>fs_driver.h</code></td><td><code>storage_fs_driver</code></td><td><code>storage_init</code> in <code>fs_dispatch.c</code></td></tr>
+</table>
+<p>FAT32 itself is not a loadable driver: it is part of the kernel
+(<code>kernel/core/fat32</code>) because the kernel needs it to read the
+driver directories. The <a href="../internals/filesystems.html">file systems
+page</a> covers FAT32, mounts and permissions.</p>
+
+<h2>The disk registry</h2>
+<p><code>kernel/core/disk/disk.c</code> keeps up to 16 disks
+(<code>DISK_MAX_DEVICES</code>). A disk is a name plus a <code>DiskOps</code>
+record of 512-byte sector callbacks:</p>
+<pre><code>struct DiskOps {
+    disk_read_fn read;            /* one sector */
+    disk_write_fn write;          /* one sector, may be null (read-only) */
+    disk_read_many_fn read_many;  /* up to DISK_BATCH_SECTORS (64) sectors */
+    disk_write_many_fn write_many;
+    void* context;
+};</code></pre>
+<p>Every disk also has an identity: a bus number and a bus-specific
+location. Drivers use the bus to claim disks.</p>
+<table>
+<tr><th>Bus</th><th>Value</th><th>Location means</th></tr>
+<tr><td><code>DISK_BUS_VIRTIO</code></td><td>1</td><td>MMIO base address</td></tr>
+<tr><td><code>DISK_BUS_ATA</code></td><td>2</td><td>Index 0..7 in the ATA channel table</td></tr>
+<tr><td><code>DISK_BUS_USB</code></td><td>3</td><td>Host index; RTS5129 readers use <code>0x10000 | USB location</code></td></tr>
+<tr><td><code>DISK_BUS_BCM2835_SD</code></td><td>4</td><td>Controller base address</td></tr>
+<tr><td><code>DISK_BUS_ATAPI</code></td><td>5</td><td>Optical drive location chosen by ATAPI.LIB</td></tr>
+</table>
+
+<h3>Bootstrap disks</h3>
+<p>The kernel must read FAT32 before it can load any <code>DISK</code> driver,
+so the first disks are registered by built-in code:</p>
+<ul>
+<li><b>x86</b>: the disk BOOT2 booted from becomes disk 0, <code>BOOT-DISK</code>,
+using BOOT2's own sector functions. IDE disks are then registered by the ATA
+code compiled into the kernel (<code>kernel/arch_specific/x86/ata_disk.c</code>
+includes <code>DISK/ATA.LIB/ata.c</code>) as <code>ATA0-MASTER</code> and so on.
+USB disks come from the boot USB modules: <code>USB-STACK</code> on i686,
+<code>USB64-XHCI</code>, <code>USB64-EHCI</code> or <code>USB64-UHCI</code> on x86_64
+(see <a href="usb.html">USB</a>).</li>
+<li><span class="arm">ARM</span> <code>virt</code> compiles
+<code>DISK/VIRTIO.LIB/block.c</code> into the kernel (<code>VIRTIO-BLK</code>);
+<code>rpi1b+</code> compiles <code>DISK/BCMSD.LIB/sd.c</code> (<code>BCM2835-SD</code>).</li>
+</ul>
+
+<h3>Loading DISK drivers</h3>
+<p><code>disk_drivers_load</code> runs once. On x86 it runs after the display,
+GPU, network and audio drivers; on ARM right after the display and input
+drivers. For each file in <code>/SDOS/DRIVERS/DISK</code> it:</p>
+<ol>
+<li>opens the library and calls <code>disk_driver()</code>. The returned
+<code>DiskDriver</code> must have <code>version == 1</code>, a bus, a printable
+name, and either an <code>attach</code> callback or a <code>disk_enumerate</code>
+export. Other libraries are closed and skipped.</li>
+<li>pins the library (it is never closed, because a failed start can still own DMA).</li>
+<li>if the driver exports <code>disk_usb_bind</code>, offers it every USB
+device host the kernel has. A driver that accepts no host is skipped.</li>
+<li>calls <code>attach</code> for each registered disk on the driver's bus. On
+success the disk's callbacks are replaced by the driver's
+(<code>disk_replace</code>). This is how bootstrap disks move from the built-in
+code to the library.</li>
+<li>calls <code>disk_enumerate(index, ...)</code> with increasing indexes until
+it returns 0, and registers each new device it reports.</li>
+</ol>
+<p>Optional exports a disk driver may provide:</p>
+<table>
+<tr><th>Export</th><th>Purpose</th></tr>
+<tr><td class="sig"><code>int disk_enumerate(u32 index, struct DiskBinding* out, struct DiskMedia* media, char name[24])</code></td><td>Report devices the driver found itself. Returns 1 for a device, 0 at the end, negative on error.</td></tr>
+<tr><td class="sig"><code>int disk_usb_bind(const struct UsbDeviceHost* host)</code></td><td>Accept (1) or decline (0) a USB host for a USB class driver.</td></tr>
+<tr><td class="sig"><code>int disk_media(u32 location, struct DiskMedia* out)</code></td><td>Refresh media presence and capacity on rescan.</td></tr>
+<tr><td class="sig"><code>disk_media_state</code></td><td>Report a media epoch so the kernel can detect a card or disc change.</td></tr>
+<tr><td class="sig"><code>disk_media_present</code></td><td>Cheap presence check without issuing device commands.</td></tr>
+<tr><td class="sig"><code>int disk_flush(u32 location)</code></td><td>Flush the device write cache. Returning <code>DISK_FLUSH_UNSUPPORTED</code> (-95) means the device rejected the flush.</td></tr>
+<tr><td class="sig"><code>int disk_wraps_transport(const struct DiskBinding* previous, const struct DiskOps* replacement)</code></td><td>Return 1 when the replacement forwards every write to the previous callbacks unchanged, so the kernel keeps the existing flush callback.</td></tr>
+<tr><td class="sig"><code>rtsx_info</code></td><td>Card-reader diagnostics used by <code>DISKCLI READER</code>.</td></tr>
+</table>
+
+<h2>Disk drivers</h2>
+
+<h3>ATA.LIB</h3>
+<p>Polled PIO driver for IDE disks. It checks eight positions: master and slave
+on the I/O bases 0x1F0, 0x170, 0x1E8 and 0x168. It uses IDENTIFY, READ SECTORS
+and WRITE SECTORS with 28-bit LBA (disks up to 2^28 sectors are addressed), and
+issues FLUSH CACHE after every completed write batch. As a library it
+re-attaches the bootstrap ATA disks (<code>DISK_BUS_ATA</code>) and exports
+<code>disk_flush</code>. Targets: i686, x86_64.</p>
+
+<h3>ATAPI.LIB</h3>
+<p>Read-only CD/DVD driver with native IDE PIO and AHCI PACKET transports. It
+finds drives through <code>disk_enumerate</code> on legacy IDE channels, PCI
+IDE native BARs and AHCI ports with an ATAPI signature (AHCI hard-disk ports
+are left alone). It reads 2048-byte sectors and exposes them as 512-byte logical
+sectors. Empty drives stay registered with <code>STORAGE_NO_MEDIA</code>, and
+<code>disk_media</code> refreshes media state on <code>MOUNT RESCAN</code>. It
+never writes, ejects or resets a channel. Tested on QEMU <code>ide-cd</code>
+with legacy IDE and ICH9 AHCI. Targets: i686, x86_64.
+Details: <a href="../../src/files/SDOS/DRIVERS/DISK/ATAPI.LIB/README.md">ATAPI.LIB README</a>.</p>
+
+<h3>USB.LIB</h3>
+<p>Disk-class adapter for USB mass storage. The USB host drivers do the
+transfers (bulk-only transport and SCSI); this library attaches to disks on
+<code>DISK_BUS_USB</code>, adds multi-sector read and write over the host's
+callbacks, and keeps the already running controller as is. It exports
+<code>disk_wraps_transport</code> so the host's flush callback stays in place.
+Targets: i686, x86_64.</p>
+
+<h3>RTS5129.LIB</h3>
+<p>Driver for the Realtek RTS5129 USB SD card reader (VID 0bda, PID 0129),
+found in the Lenovo G510. It speaks the reader's vendor protocol, not USB mass
+storage, so it needs raw USB access: it exports <code>disk_usb_bind</code> and
+receives the xHCI <code>UsbDeviceHost</code>. It has no <code>attach</code>;
+readers are found with <code>disk_enumerate</code> (up to four). An empty reader
+is registered as removable SD with no media.</p>
+<ul>
+<li>Cards: SD standard capacity and SDHC/SDXC, 512-byte sectors, 3.3 V,
+one-bit bus at 25 MHz. Single-sector PIO and multi-block DMA up to 64 sectors.</li>
+<li>Card presence, the reader's change latch and write protection are checked
+before I/O; the card ID is verified before every write. A card swap inside
+the same reader is detected and old mounts are retired.</li>
+<li>Writes are never retried automatically. An ambiguous USB failure
+quarantines the reader until reboot.</li>
+<li><code>rtsx_info</code> reports cached diagnostics (CID, CSD, capacity,
+write-protect reasons, last error) for <code>DISKCLI READER</code>.</li>
+</ul>
+<p>Targets: i686, x86_64. The driver was developed against a protocol model and
+the README states it has not been run on a physical RTS5129. Details:
+<a href="../../src/files/SDOS/DRIVERS/DISK/RTS5129.LIB/README.md">RTS5129.LIB README</a>.</p>
+
+<h3>VIRTIO.LIB <span class="arm">ARM</span></h3>
+<p>VirtIO MMIO block driver for the QEMU <code>virt</code> board. Up to four
+devices, transfers of up to 64 sectors through a bounce buffer, and a 10-second
+timeout. After a timeout it resets only that device and retries the request
+once. Target: arm32 <code>virt</code>.</p>
+
+<h3>BCMSD.LIB <span class="arm">ARM</span></h3>
+<p>SD card driver for the BCM2835 EMMC controller on the Raspberry Pi 1 B+.
+It switches GPIO 48-53 to the EMMC function, initializes the card at 400 kHz
+(CMD0, CMD8, ACMD41, CMD2, CMD3, CMD9, CMD7, CMD16 for standard-capacity cards)
+and then runs at 25 MHz. Transfers are single 512-byte sectors in PIO mode;
+writes wait for the card to return to the transfer state. Target: arm32
+<code>rpi1b+</code>.</p>
+
+<h2>Partition drivers</h2>
+<p>A partition driver exports <code>partition_driver()</code>, returning:</p>
+<pre><code>struct PartitionDriver {
+    u32 version;              /* PARTITION_DRIVER_ABI = 1 */
+    const char* name;
+    int (*probe)(const struct PartitionProbe*, struct PartitionResult*);
+};</code></pre>
+<p><code>probe</code> returns 0 for a valid table, 1 for "not my format", or
+a negative error for a damaged table. A result is used only when the whole
+table validates. <code>storage_init</code> loads up to 16 partition drivers
+and tries them in directory order on every disk; the first one that does not
+return 1 owns the disk. If none matches, the whole disk is probed as one volume.
+Partitions that reach past 2^32 sectors are listed but flagged
+<code>STORAGE_UNSUPPORTED_LBA</code> and not mounted.</p>
+<table>
+<tr><th>Driver</th><th>Behaviour</th></tr>
+<tr><td><code>MBR.LIB</code></td><td>Reads the four primary entries and follows one extended partition chain with loop, overlap and range checks. Declines disks with a protective 0xEE entry (GPT) and disks whose sector 0 is a FAT32 boot sector rather than a partition table. Partition IDs are the disk signature plus partition number.</td></tr>
+<tr><td><code>GPT.LIB</code></td><td>Checks the header and entry-array CRC32s, usable ranges and the backup header. Falls back to the backup header when the primary is damaged and the disk capacity is known. Partition IDs are the GPT GUIDs.</td></tr>
+</table>
+<p>New partitions can only be created in MBR tables, through
+<code>storage_control</code>; GPT is read-only.</p>
+
+<h2>File-system drivers</h2>
+<p>For each partition the kernel first tries its built-in FAT32 code. If the
+partition is not FAT32, each loaded file-system driver's <code>probe</code> is
+called. A driver exports <code>storage_fs_driver()</code>:</p>
+<pre><code>struct StorageFsDriver {
+    u32 version;            /* STORAGE_FS_ABI = 1, read-only */
+    const char* name;
+    int (*probe)(const struct PartitionProbe*, unsigned long long first,
+                 unsigned long long sectors, struct StorageFsVolume*);
+    void (*close)(void*);
+    int (*stat)(void*, const char* path, usize* bytes, int* directory);
+    int (*list)(void*, const char* path, usize index, struct FsDirEntry*);
+    int (*read)(void*, const char* path, usize offset, void*, usize length, usize* read);
+};</code></pre>
+<p>ABI version 1 is read-only. A successful probe fills a context pointer,
+flags, label and UUID; the kernel passes volume-local paths to the callbacks.
+Volumes found this way are mounted read-only under <code>/mnt/&lt;label&gt;</code>.</p>
+
+<h3>ISO9660.LIB</h3>
+<p>Read-only ISO9660 driver for all three targets. Supports the primary volume
+descriptor, labels, directories, case-insensitive names (the <code>;1</code>
+version suffix is removed) and byte-range reads. Only 2048-byte logical blocks
+and single-extent files are supported; Joliet, Rock Ridge and UDF metadata are
+not read. Directories are capped at 16 MiB, path depth at 32, and one library
+instance holds 32 mounted volumes. Details:
+<a href="../../src/files/SDOS/DRIVERS/FS/ISO9660.LIB/README.md">ISO9660.LIB README</a>.</p>
+
+<h3>FAT32.LIB</h3>
+<p>A small KLIB whose exports jump into the FAT32 and disk core it is linked
+with (<code>fat32_init</code>, <code>fat32_read_file</code>, <code>disk_register</code>
+and others). BOOT2 and the i686 EFI loader load it from
+<code>/SDOS/DRIVERS/FS/FAT32.LIB</code> and pass it in the boot module table.
+It does not export <code>storage_fs_driver</code>, so the FS manager skips it;
+the running kernel uses its own built-in FAT32 code.</p>
+
+<h2>Tools</h2>
+<table>
+<tr><th>Command</th><th>Does</th></tr>
+<tr><td><code>MOUNT DISKS</code> / <code>PARTITIONS</code> / <code>VOLUMES</code></td><td>List disks (with driver and media state), validated partitions and recognized volumes.</td></tr>
+<tr><td><code>MOUNT ADD &lt;id&gt; [/mnt/name] [RO]</code>, <code>MOUNT REMOVE &lt;id&gt;</code></td><td>Mount or unmount a volume (superadmin). <code>/</code> and <code>/data</code> cannot be changed.</td></tr>
+<tr><td><code>MOUNT RESCAN</code></td><td>Find new disks and media, calling each driver's <code>disk_media</code>.</td></tr>
+<tr><td><code>DISKCLI LIST</code>, <code>SPACE</code>, <code>REFRESH</code>, <code>MOUNT</code>, <code>UNMOUNT</code></td><td>The same storage operations, plus free-space reports.</td></tr>
+<tr><td><code>DISKCLI READER [-o file]</code></td><td>Print cached card-reader diagnostics from <code>rtsx_info</code>.</td></tr>
+</table>
+<p>Both tools use <code>KernelApi.storage_control</code>
+(<code>LIBS/KERNEL.LIB/storage_api.h</code>). The registries hold 16 disks,
+256 partitions and 64 volumes. Mount changes are not saved across reboots.
+See <a href="../../src/files/SDOS/TERM/TOOLS/MOUNT.BIN/README.md">MOUNT README</a>.</p>
+
+<p class="sources">Source: src/kernel/core/disk/drivers.c, disk.c, disk.h, disk_driver.h, partition_driver.h, fs_driver.h, fs_dispatch.c; src/kernel/core/boot/services.c; src/files/SDOS/DRIVERS/DISK/*, PARTITION/*, FS/*; src/kernel/arch_specific/arm32/devices.c, boards/rpi1.c; src/files/SDOS/TERM/TOOLS/MOUNT.BIN, DISKCLI.BIN</p>
+</div>
+</div>
+</body>
+</html>

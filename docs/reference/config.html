@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Reference - Configuration files</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Reference</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="filesystem.html">File system layout</a></li>
+<li><a href="config.html" class="current">Configuration files</a></li>
+<li><a href="tools.html">Programs and commands</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Configuration files</h1>
+
+<table>
+<tr><th>File</th><th>Read by</th><th>Format</th></tr>
+<tr><td><a href="#kernel-ini"><code>/SDOS/CONFIG/KERNEL.INI</code></a></td><td>Kernel at boot</td><td>key=value text</td></tr>
+<tr><td><a href="#ezboot"><code>/home/_system/AppData/ezboot/config.json</code></a></td><td>EZBOOT</td><td>flat JSON, string values</td></tr>
+<tr><td><a href="#service"><code>/home/_system/services/&lt;name&gt;/service.json</code></a></td><td>SVCMNGR</td><td>flat JSON, string values</td></tr>
+<tr><td><a href="#desktop-cfg"><code>~/.AppData/SDOS/settings/DESKTOP.CFG</code></a></td><td>Desktop, Settings</td><td>binary</td></tr>
+<tr><td><a href="#assoc"><code>/SDOS/CONFIG/ASSOC.INI</code>, <code>~/.AppData/SDOS/settings/ASSOC.INI</code></a></td><td>OPEN (terminal and GUI)</td><td>key=value text</td></tr>
+<tr><td><a href="#displays"><code>/home/_system/.AppData/SDOS/settings/DISPLAYS.CFG</code></a></td><td>GUI display settings</td><td>binary</td></tr>
+<tr><td><a href="#users"><code>/home/_system/users.json</code></a></td><td>Kernel</td><td>JSON</td></tr>
+<tr><td><a href="#volume"><code>/__sdos_vol__/</code>, <code>/data/__sdos_vol__/</code></a></td><td>Kernel</td><td>one JSON file per rule or link</td></tr>
+<tr><td><a href="#shortcut"><code>~/desktop/*.shortcut</code></a></td><td>Desktop</td><td>key=value text</td></tr>
+<tr><td><a href="#ca"><code>/SDOS/CONFIG/CA/</code></a></td><td>BEARSSL.LIB, CURL, NET</td><td>DER certificates, bundle index</td></tr>
+<tr><td><a href="#other">Other files</a></td><td>various</td><td></td></tr>
+</table>
+
+<h2 id="kernel-ini">KERNEL.INI</h2>
+<p><b>Path:</b> <code>/SDOS/CONFIG/KERNEL.INI</code> on SDOS_SYS. <b>Read by:</b> the kernel at boot,
+in two places: <code>kernel_boot.c</code> (startup and recovery programs) and <code>volume.c</code>
+(permissions).</p>
+<p>One <code>key=value</code> per line. Spaces around keys and values are ignored. Lines that
+start with <code>#</code> or <code>;</code> are comments. The file must be smaller than 4096 bytes.</p>
+<table>
+<tr><th>Key</th><th>Default</th><th>Effect</th></tr>
+<tr><td><code>startup</code></td><td><code>/SDOS/EZBOOT/EZBOOT.BIN</code></td><td>First program the kernel runs after the volumes and accounts are ready. It runs as <code>_system</code> (UID 0). The value is an absolute path under 128 characters, optionally in double quotes, without control characters, <code>\</code> or <code>:</code>. An invalid value prints <q>Invalid KERNEL.INI startup; using EZBOOT.</q> A missing file falls back to EZBOOT too. When the startup program returns successfully, the kernel restarts EZBOOT.</td></tr>
+<tr><td><code>recovery_bin</code></td><td>empty (recovery off)</td><td>Program for recovery mode, which the kernel enters when the data volume, the volume metadata or the account database cannot be initialized. Same path rules as <code>startup</code>; it must be a file on SDOS_SYS. It runs with the argument <code>--recovery</code>, without accounts, services or <code>/data</code>. An empty value disables recovery; an invalid value disables it and prints a warning.</td></tr>
+<tr><td><code>VIRT_PERMS</code></td><td><code>1</code></td><td>Virtual permissions on top of the volume metadata. When on, a non-administrator cannot write under <code>/SDOS</code> and can reach only its own home among the account homes. <code>0</code> or <code>false</code> turns it off, <code>1</code> or <code>true</code> turns it on. Any other value makes volume setup fail, which sends the boot into recovery mode. Lines longer than 127 characters are skipped by this parser.</td></tr>
+</table>
+<p>Key names are case-insensitive. The shipped file:</p>
+<pre>
+# SDOS kernel configuration
+startup=/SDOS/EZBOOT/EZBOOT.BIN
+# Privileged local recovery if DATA/accounts cannot initialize. Blank disables it.
+RECOVERY_BIN=/SDOS/TERM/CORE/TERMINAL.BIN
+usb_order=XHCI,EHCI,UHCI,OHCI
+VIRT_PERMS=1
+</pre>
+<p class="note">The shipped file also contains <code>usb_order=</code>. No code reads this key.</p>
+<p>See <a href="../internals/boot.html">Boot</a> for the full startup sequence.</p>
+
+<h2 id="ezboot">EZBOOT config.json</h2>
+<p><b>Path:</b> <code>/home/_system/AppData/ezboot/config.json</code> (on SDOS_DATA).
+<b>Read by:</b> EZBOOT each time it shows the setup or sign-in screen.</p>
+<p>A flat JSON object whose values are all strings: at most 16 keys, no duplicate keys,
+under 1024 bytes in total.</p>
+<table>
+<tr><th>Key</th><th>Shipped value</th><th>Effect</th></tr>
+<tr><td><code>oobe_display</code></td><td><code>"gui"</code></td><td>Screen for first-time setup (create a user and the root password).</td></tr>
+<tr><td><code>login_screen_display</code></td><td><code>"gui"</code></td><td>Screen for sign-in.</td></tr>
+</table>
+<table>
+<tr><th>Situation</th><th>Result</th></tr>
+<tr><td>File missing</td><td>Graphical screen</td></tr>
+<tr><td>Key missing</td><td>Graphical screen</td></tr>
+<tr><td>Value <code>"gui"</code></td><td>Graphical screen</td></tr>
+<tr><td>Any other value, unreadable file or invalid JSON</td><td>Text screen</td></tr>
+</table>
+<p>The same folder holds <code>oobe_completed.bool</code>. EZBOOT writes <code>true</code> to it after
+the first successful sign-in. First-time setup runs only when this flag is not <code>true</code> and the root account is still locked.</p>
+
+<h2 id="service">service.json</h2>
+<p><b>Path:</b> <code>/home/_system/services/&lt;folder&gt;/service.json</code>.
+<b>Read by:</b> SVCMNGR (<code>/SDOS/EZBOOT/SVCMNGR.BIN</code>), which EZBOOT starts as
+<code>_system</code> with <code>--boot</code> before the first sign-in.</p>
+<p>SVCMNGR scans <code>/home/_system/services</code> once at boot (creating it if missing) and
+starts one process per sub-folder. It does not restart services that exit. Folder names
+may contain letters, digits, <code>-</code> and <code>_</code>. The file is a flat JSON object with
+string values, under 2047 bytes.</p>
+<table>
+<tr><th>Key</th><th>Required</th><th>Effect</th></tr>
+<tr><td><code>BIN_PATH</code></td><td>yes</td><td>Absolute path of an existing program to run.</td></tr>
+<tr><td><code>RUN_AS</code></td><td>no</td><td>Name of an existing account to run as. Without it, SVCMNGR creates (or reuses) a service account named <code>service_&lt;folder&gt;</code> (folder lower-cased, at most 23 characters) with home <code>/data/svchome/service_&lt;folder&gt;</code>, locked, with no groups and no login.</td></tr>
+<tr><td><code>ARGS</code></td><td>no</td><td>Command line passed to the program.</td></tr>
+</table>
+<pre>
+{
+  "BIN_PATH": "/programs/MYSVC/MYSVC.BIN",
+  "ARGS": "--quiet"
+}
+</pre>
+<p>A failed start prints <q>Service failed: &lt;folder&gt; (check service.json, account and BIN_PATH)</q>.
+<code>SVCMNGR status</code> lists the running manager and its service processes.</p>
+
+<h2 id="desktop-cfg">DESKTOP.CFG</h2>
+<p><b>Path:</b> <code>~/.AppData/SDOS/settings/DESKTOP.CFG</code>. When the user has no file,
+<code>desk_load()</code> reads <code>/SDOS/CONFIG/DESKTOP.CFG</code> instead (no such file ships).
+<b>Read and written by:</b> the desktop shell (DESKTOP.BIN) and Settings (Desktop settings), through
+<code>desk_load()</code> and <code>desk_save()</code> in <code>desktop_config.h</code>. A save notifies the desktop with <code>DESK_CHANGED</code>.</p>
+<p>A binary <code>struct DesktopConfig</code> with magic <code>0x44534B32</code>, version 2, its own size
+and an FNV-1a checksum. A file that fails any check is ignored and the defaults are used;
+deleting the file restores the defaults. Version 1 files are upgraded on load.</p>
+<table>
+<tr><th>Field</th><th>Values</th><th>Default</th></tr>
+<tr><td><code>all_displays</code></td><td>1 = taskbar on every display, 0 = one primary display (<code>primary_key</code>)</td><td>1</td></tr>
+<tr><td><code>app_style</code></td><td>taskbar buttons: 0 icons, 1 names, 2 icons and names</td><td>2</td></tr>
+<tr><td><code>clock_seconds</code>, <code>clock_12hour</code>, <code>clock_date</code></td><td>0 or 1</td><td>0</td></tr>
+<tr><td><code>monitors[]</code></td><td>per display: <code>edge</code> (0 bottom, 1 top, 2 left, 3 right) and <code>local_apps</code></td><td>bottom, 0</td></tr>
+<tr><td><code>trays[]</code></td><td>tray icon order and hidden flag, by icon key</td><td>empty</td></tr>
+<tr><td><code>wm_theme</code></td><td>path of a WM theme library; empty = built-in style</td><td><code>/SDOS/THEMES/WM/MODERN.LIB</code></td></tr>
+<tr><td><code>desktop_theme</code></td><td>path of a desktop theme library; empty = built-in style</td><td><code>/SDOS/THEMES/DESKTOP/MODERN.LIB</code></td></tr>
+<tr><td><code>wallpaper</code></td><td>absolute path of a PNG or JPEG; empty = theme background</td><td>empty</td></tr>
+<tr><td><code>wallpaper_mode</code></td><td>0 Fit, 1 Fill / crop, 2 Stretch</td><td>0</td></tr>
+<tr><td><code>text_aa</code></td><td>1 smooth (anti-aliased) desktop text, 0 sharp</td><td>1</td></tr>
+</table>
+<p>The installed themes are <code>AERO.LIB</code>, <code>NORMAL.LIB</code> and <code>MODERN.LIB</code> in both
+<code>/SDOS/THEMES/WM</code> and <code>/SDOS/THEMES/DESKTOP</code>. See
+<a href="../appdev/gui.html">GUI apps</a> for the theme API.</p>
+
+<h2 id="assoc">ASSOC.INI (file associations)</h2>
+<p><b>Paths:</b> system defaults in <code>/SDOS/CONFIG/ASSOC.INI</code>, per-user overrides in
+<code>~/.AppData/SDOS/settings/ASSOC.INI</code>. <b>Read by:</b> <code>file_associations.h</code>
+(<code>assoc_get()</code>), used by <code>/SDOS/TERM/TOOLS/OPEN.BIN</code> and <code>/SDOS/GUI/APPS/OPEN.BIN</code>.
+<b>Written by:</b> <code>assoc_set()</code>, for example when the GUI OPEN dialog has
+<q>Always open this file type</q> checked. It writes only the user file.</p>
+<p>One <code>key=handler</code> per line. The system file is read first, then the user file; the
+last matching line wins. Each file is read only if it is at most 16384 bytes.</p>
+<table>
+<tr><th>Part</th><th>Rule</th></tr>
+<tr><td>Key</td><td><code>text.&lt;ext&gt;</code> for opening from the terminal, <code>gui.&lt;ext&gt;</code> for opening from the GUI. The extension is the text after the last dot, lower-cased, letters and digits only, at most 31 characters. Keys match case-insensitively.</td></tr>
+<tr><td>Handler</td><td>Absolute path (or <code>~/...</code>) of the program. The file path is passed as the argument, in quotes.</td></tr>
+<tr><td><code>terminal:</code> prefix</td><td>Marks a text-mode program. From the GUI it runs inside a terminal window (<code>GUI_TERM.BIN -c</code>).</td></tr>
+<tr><td><code>BROWSER.BIN</code></td><td>Receives a <code>file://</code> URL instead of a plain path.</td></tr>
+</table>
+<p>Shipped defaults:</p>
+<table>
+<tr><th>Extensions</th><th>Terminal (<code>text.</code>)</th><th>GUI (<code>gui.</code>)</th></tr>
+<tr><td>txt, log, ini, cfg, json, py</td><td><code>/SDOS/TERM/TOOLS/TEXTEDIT.BIN</code></td><td><code>terminal:/SDOS/TERM/TOOLS/TEXTEDIT.BIN</code></td></tr>
+<tr><td>html, htm</td><td><code>/SDOS/TERM/TOOLS/TEXTEDIT.BIN</code></td><td><code>/SDOS/GUI/APPS/BROWSER.BIN</code></td></tr>
+<tr><td>png, jpg, jpeg, webp, mov, mp4</td><td><code>/SDOS/GUI/APPS/MEDIAVIEW.BIN</code></td><td><code>/SDOS/GUI/APPS/MEDIAVIEW.BIN</code></td></tr>
+</table>
+
+<h2 id="displays">DISPLAYS.CFG</h2>
+<p><b>Path:</b> <code>/home/_system/.AppData/SDOS/settings/DISPLAYS.CFG</code>. <b>Written by:</b>
+Settings (Displays). <b>Read by:</b> the GUI display-settings code (<code>display_settings.h</code> in
+GUI.BIN). Binary: magic <code>0x53444953</code>, version 1, then the monitor layout. Saved outputs
+are matched to connected ones by their monitor key. If the file does not exist and the
+caller is a superadmin, the legacy <code>/SDOS/CONFIG/DISPLAYS.CFG</code> is read instead.</p>
+
+<h2 id="users">users.json</h2>
+<p><b>Path:</b> <code>/home/_system/users.json</code>, with <code>users.bak</code> (previous version) and
+<code>users.tmp</code> (used while saving). <b>Read and written by:</b> the kernel only; apps use
+the user API. Saves write the temporary file, move the old database to <code>users.bak</code>,
+then rename.</p>
+<p>The current format is version 3, a JSON object with <code>version</code>, <code>next_uid</code>,
+<code>salt_sequence</code>, <code>used_group_ids</code>, <code>groups</code> (an array of names; the first
+must be <code>superadmin</code>) and <code>users</code>. Each user has <code>uid</code>, <code>name</code>,
+<code>groups</code> (bit mask into the group array), <code>locked</code>, <code>home</code>, <code>service</code>,
+<code>salt</code> (16 bytes in hex) and <code>password_hash</code> (32 bytes in hex). The database must
+contain <code>_system</code> (UID 0) and <code>root</code> (UID 1), both in <code>superadmin</code>. Versions 1
+and 2 are read and upgraded. A database that fails validation stops the boot; it is never
+reset automatically. Details: <a href="../internals/users.html">Users and permissions</a>.</p>
+
+<h2 id="volume">Volume metadata (permissions and links)</h2>
+<p><b>Paths:</b> <code>/__sdos_vol__/</code> on SDOS_SYS and <code>/data/__sdos_vol__/</code> on SDOS_DATA.
+<b>Read by:</b> the kernel. Normal file API calls on paths inside the metadata folders fail. To ship custom metadata, stage it under
+<code>__sdos_vol__/</code> (system) or <code>data/__sdos_vol__/</code> (data) in the build tree; the
+packager validates every file.</p>
+
+<h3>perms/</h3>
+<p>The file location names the path it governs: <code>perms/&lt;dir&gt;/.json</code> is a folder rule,
+<code>perms/&lt;dir&gt;/&lt;file&gt;.json</code> is a file rule. <code>perms/.json</code> is the volume root.</p>
+<pre>
+{
+  "everyone": {"read": true, "write": false},
+  "uid":  {"1000": {"read": true, "write": true}},
+  "guid": {"3":    {"read": true, "write": null}}
+}
+</pre>
+<table>
+<tr><th>Key</th><th>Meaning</th></tr>
+<tr><td><code>path</code></td><td>Optional. If present it must equal the path implied by the file location.</td></tr>
+<tr><td><code>everyone</code></td><td>Rights for every user.</td></tr>
+<tr><td><code>uid</code></td><td>Rights per user ID (decimal string keys).</td></tr>
+<tr><td><code>guid</code> (alias <code>gid</code>)</td><td>Rights per group index (decimal string keys). Use one of the two names, not both.</td></tr>
+</table>
+<p>Each right is <code>true</code>, <code>false</code> or <code>null</code> (no decision here). Evaluation:</p>
+<ol>
+<li>Members of <code>superadmin</code> are always allowed.</li>
+<li>Within one record, a matching <code>uid</code> rule decides. Otherwise matching group rules decide (any <code>false</code> denies). Otherwise <code>everyone</code> decides.</li>
+<li>Among all records covering the path, the most specific one with a non-null decision wins.</li>
+<li>With no decision at all, access is denied.</li>
+</ol>
+<p>Unknown keys, duplicate keys or malformed JSON make the whole volume's metadata fail,
+which denies access rather than broadening it. Limits per volume: 1024 records, 1024
+permission folders, 64 rules per record, 16 KiB per file, 1024-byte paths.</p>
+
+<h3>links/</h3>
+<p>One file per link, directly in <code>links/</code>:</p>
+<pre>
+{"path": "/home", "target": "/data/home"}
+</pre>
+<p><code>path</code> is the link location on that volume (not <code>/</code>). <code>target</code> is an absolute
+path, or a path relative to the link's parent folder. Resolution follows at most 32 links.
+The <code>LINK</code> tool creates and removes links at run time.</p>
+
+<h3>Defaults written by the packager</h3>
+<table>
+<tr><th>Volume</th><th>File</th><th>Content</th></tr>
+<tr><td>SDOS_SYS</td><td><code>links/home.json</code></td><td><code>/home</code> &rarr; <code>/data/home</code></td></tr>
+<tr><td>SDOS_SYS</td><td><code>links/programs.json</code></td><td><code>/programs</code> &rarr; <code>/data/programs</code></td></tr>
+<tr><td>SDOS_SYS</td><td><code>perms/.json</code></td><td>everyone: read, no write</td></tr>
+<tr><td>SDOS_DATA</td><td><code>perms/.json</code>, <code>perms/home/.json</code></td><td>everyone: read, no write</td></tr>
+<tr><td>SDOS_DATA</td><td><code>perms/home/_system/.json</code></td><td>everyone: nothing; UID 0: read and write</td></tr>
+<tr><td>SDOS_DATA</td><td><code>perms/home/root/.json</code></td><td>everyone: nothing; UID 1: read and write</td></tr>
+</table>
+<p>At boot the kernel also creates <code>perms/.json</code> (everyone read-only) on each SDOS volume
+where it is missing. The kernel still accepts a legacy <code>sdos_vol</code> folder; the packager
+rejects it.</p>
+
+<h2 id="shortcut">Desktop shortcuts (.shortcut)</h2>
+<p><b>Path:</b> any <code>*.shortcut</code> file in <code>~/desktop</code>. <b>Read by:</b> DESKTOP.BIN.
+<code>key=value</code> lines; blank lines and lines starting with <code>#</code>, <code>;</code> or
+<code>[</code> are skipped.</p>
+<table>
+<tr><th>Key</th><th>Meaning</th></tr>
+<tr><td><code>command</code></td><td>Program to start (required).</td></tr>
+<tr><td><code>icon</code></td><td>Optional image file for the icon (8 bytes to 4 MiB); empty uses the built-in icon.</td></tr>
+</table>
+<p>The icon label is the file name without <code>.shortcut</code>. Example
+(<code>/home/root/desktop/01 Terminal.shortcut</code>):</p>
+<pre>
+command=/SDOS/GUI/CORE/GUI_TERM.BIN
+icon=
+</pre>
+
+<h2 id="ca">Certificate store</h2>
+<table>
+<tr><th>Path</th><th>Contents</th></tr>
+<tr><td><code>/SDOS/CONFIG/CA/TLS/BUNDLE.BIN</code></td><td>Index of the full Mozilla CA bundle, used by BEARSSL.LIB.</td></tr>
+<tr><td><code>/SDOS/CONFIG/CA/TLS/CA000.DER</code> ...</td><td>The same roots as individual DER files.</td></tr>
+<tr><td><code>/SDOS/CONFIG/CA/ISRGROOTX1.DER</code>, <code>GTSR1.DER</code>, <code>GLSIGN.DER</code></td><td>Fallback roots.</td></tr>
+</table>
+<p>The TLS folder is generated at build time from <code>cacert.pem</code>.</p>
+
+<h2 id="other">Other files</h2>
+<table>
+<tr><th>Path</th><th>Used by</th><th>Purpose</th></tr>
+<tr><td><code>~/.AppData/SDOS/settings/files-columns.ini</code></td><td>Files (GUI)</td><td>Column order, visibility and widths.</td></tr>
+<tr><td><code>~/.AppData/SDOS/browser/COOKIES.JSN</code>, <code>EXTENS.CFG</code>, <code>storage/</code></td><td>Browser</td><td>Cookies, extensions, web storage.</td></tr>
+<tr><td><code>/home/_system/AppData/routerspot/</code></td><td>ROUTERSPOT</td><td>Saved router settings; <code>stock_settings.json</code> holds the build-generated factory defaults.</td></tr>
+<tr><td><code>/SDOS/BOOTFLAG</code></td><td>MEMTEST tools, kernel</td><td>Contains <code>MEMTEST</code> to run the memory test on the next boot. The kernel deletes it when it acts on it.</td></tr>
+<tr><td><code>/SDOS/DRIVERS/WIFI/FIRMWARE/*.FW</code></td><td>BCM4313.LIB</td><td>Wi-Fi firmware.</td></tr>
+</table>
+
+<p class="sources">Source: src/static_files/SDOS/CONFIG/, src/static_files/home/, src/kernel/core/boot/kernel_boot.c, src/kernel/core/boot/kernel_boot.h, src/kernel/core/volume/volume.c, src/kernel/core/users/users.c, src/build/volume_layout.py, src/files/SDOS/EZBOOT/EZBOOT.BIN/{main.c,config.c,ezboot.h,services.c}, src/files/SDOS/EZBOOT/SVCMNGR.BIN/main.c, src/files/SDOS/LIBS/KERNEL.LIB/{desktop_config.h,file_associations.h,user_home.h}, src/files/SDOS/GUI/CORE/GUI.BIN/display_settings.h, src/files/SDOS/GUI/CORE/DESKTOP.BIN/desktop_files.h, src/files/SDOS/GUI/APPS/SETTINGS.BIN/appearance.h, src/files/SDOS/GUI/APPS/FILES.BIN/columns.h, src/files/SDOS/PROGRAMS/ROUTERSPOT/ROUTERSPOT.BIN/, src/kernel/core/boot/services.c.</p>
+</div>
+</div>
+</body>
+</html>

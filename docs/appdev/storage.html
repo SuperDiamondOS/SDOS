@@ -4,82 +4,73 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SDOS App Development - Files and storage</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="../style.css">
 </head>
 <body>
 <div class="layout">
 <div class="nav">
-<h2>SDOS App Dev</h2>
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>App development</h2>
 <ul>
-<li><a href="index.html">1. Overview</a></li>
-<li><a href="build.html">2. Project layout &amp; build</a></li>
-<li><a href="quickstart.html">3. Hello world (terminal + GUI)</a></li>
-<li><a href="api.html">4. KernelApi reference</a></li>
-<li><a class="current" href="storage.html">5. Files &amp; storage</a></li>
-<li><a href="gui.html">6. GUI apps &amp; desktop</a></li>
-<li><a href="libraries.html">7. Libraries (.LIB)</a></li>
-<li><a href="debugging.html">8. Debugging &amp; testing</a></li>
-<li><a href="compilers.html">9. Compiling on SDOS (SDCUTILS)</a></li>
+<li><a href="index.html">Overview</a></li>
+<li><a href="quickstart.html">Hello world</a></li>
+<li><a href="project.html">Project layout and build.conf</a></li>
+<li><a href="api.html">KernelApi reference</a></li>
+<li><a href="rings.html">Ring 3 and ring 0 apps</a></li>
+<li><a class="current" href="storage.html">Files and storage</a></li>
+<li><a href="gui.html">GUI apps</a></li>
+<li><a href="libraries.html">Libraries and networking</a></li>
+<li><a href="compilers.html">Compilers</a></li>
+<li><a href="debugging.html">Debugging and crash reports</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
 </ul>
 </div>
 <div class="content">
 <h1>Files and storage</h1>
 
-<h2>Volumes and mount points</h2>
-<p>A packaged image has two partitions (<code>volume_layout.py</code>,
-<code>LABELS</code>):</p>
+<h2>Where things are</h2>
 <table>
-<tr><th>Volume</th><th>Filesystem</th><th>Seen at</th><th>Contents</th></tr>
-<tr><td><code>SDOS_SYS</code></td><td>Always FAT32</td><td><code>/</code></td><td><code>/SDOS/...</code>: kernel, drivers, libraries, apps, <code>/SDOS/CONFIG</code>, fonts.</td></tr>
-<tr><td><code>SDOS_DATA</code></td><td>FAT32 (default) or SDFS (<code>SDOS_DATA_FS=sdfs</code>, experimental; optional RLE compression and AES-256-GCM encryption)</td><td><code>/data</code></td><td><code>home/</code> and <code>programs/</code>.</td></tr>
+<tr><th>Path</th><th>What</th><th>Who can write</th></tr>
+<tr><td><code>/SDOS/...</code></td><td>System volume (FAT32): programs, libraries, drivers, <code>/SDOS/CONFIG</code>, fonts.</td><td>Superadmins only.</td></tr>
+<tr><td><code>/home/&lt;user&gt;/</code></td><td>Each user's home, on the data volume. <code>~</code> means your home.</td><td>Its owner.</td></tr>
+<tr><td><code>/programs/</code></td><td>Installed programs on the data volume.</td><td>As set by the volume permissions.</td></tr>
+<tr><td><code>/data/</code></td><td>The data volume itself; <code>/home</code> and <code>/programs</code> are links into it.</td><td>-</td></tr>
 </table>
-<p>At packaging time any staged path beginning with <code>home/</code>,
-<code>programs/</code> or <code>data/</code> is placed on the data volume.
-At run time apps use <code>/home/...</code>; the kernel's permission code
-explicitly treats <code>/home</code> and <code>/data/home</code> as the same
-storage ("so /home and /data/home aliases enforce identical isolation").
-Enumerate mounts with <code>fs_get_mount_count</code> /
-<code>fs_get_mount_info</code> (mount path, partition UUID, disk name).
-Unknown children of <code>/mnt/</code> deliberately do not resolve to the
-system partition.</p>
+<p>Use <code>/home/...</code> or <code>~</code> paths, as the shipped apps
+do. <code>fs_get_mount_count</code> and <code>fs_get_mount_info</code> list
+the mounts.</p>
 
-<div class="unsure">The exact mechanism that maps <code>/home</code> onto the
-<code>/data</code> mount (a volume link record vs. special-casing) was not
-traced. Use <code>/home/...</code> or <code>~</code> paths as the existing
-apps do, and do not hard-code <code>/data/home</code>.</div>
-
-<h2>Path rules</h2>
+<h2>Paths</h2>
 <ul>
-<li>Paths are absolute and use <code>/</code>. The kernel normalizes
-<code>.</code>, <code>..</code> and duplicate slashes
-(<code>users_normalize_path</code>).</li>
-<li>A leading <code>~</code> or <code>~/</code> is expanded <b>by the kernel</b>
-to the current user's home (<code>/home/&lt;name&gt;</code>). <code>~user</code>
-forms are rejected. <code>user_home.h</code> also offers
-<code>sdos_expand_home_for(api, path, out, cap)</code> for building paths in
-your app.</li>
-<li>Rejected: components ending in a space or <code>.</code>, backslashes,
-control characters and <code>:</code>.</li>
-<li>Matching is case-insensitive (FAT).</li>
-<li>The FAT32 driver reads and creates long file names (it decodes LFN
-entries and generates 8.3 short aliases; short aliases are resolved to the
-long name before permission checks).</li>
-<li>Special read-only files: <code>/dev/zero</code> and <code>/dev/urandom</code>.
-<b><code>/dev/urandom</code> is a xorshift generator, not a cryptographic
-source.</b></li>
+<li>Use <code>/</code> as the separator. Names are matched without regard
+to case. Long file names are supported.</li>
+<li>A path is absolute (<code>/home/me/A.TXT</code>), starts in your home
+(<code>~/A.TXT</code>), or is relative to the process' current folder
+(<code>A.TXT</code>, <code>SUB/B.TXT</code>, <code>../C</code>). The kernel
+resolves <code>~</code>, <code>.</code> and <code>..</code> for every file
+call, <code>run_bin</code> and <code>proc_spawn</code>.</li>
+<li>The current folder starts as the parent's folder (a new sign-in starts
+in the home). Change it with <code>cwd_set</code>; threads share it,
+children inherit it. The terminal's <code>CD</code> uses it.</li>
+<li>Not allowed: backslashes, <code>:</code>, control characters, and name
+parts that end in a space or a dot. <code>~user</code> is not supported.</li>
+<li><code>/dev/zero</code> and <code>/dev/urandom</code> can be read.
+<code>/dev/urandom</code> is a fast pseudo-random generator, not a source
+for keys.</li>
 </ul>
-<div class="unsure">The terminal source still says "FAT32 lookup is still
-8.3-only" while <code>fat32.c</code> implements LFN read/create. Long names
-appear to work for data files; for installed executables and libraries keep
-8.3 names like every package in the tree does.</div>
 
-<h2>The file API is whole-file oriented</h2>
-<p>There are no file handles. Read a whole file with <code>fs_read_file</code>,
-or a range with <code>fs_read_area</code> after
-<code>fs_get_file_size</code>; write with <code>fs_write_file</code> (create or
-replace) or <code>fs_append_file</code>. Pattern used by MEMTEST/TEXTEDIT:</p>
+<h2>Reading and writing</h2>
+<p>The file API works on whole files and byte ranges; there are no file
+handles. Read a small file in one call:</p>
 <pre><code>usize size = 0;
-if (api-&gt;fs_get_file_size(path, &amp;size) != 0) { /* missing or denied */ }
+if (api-&gt;fs_get_file_size(path, &amp;size) != 0) { /* missing or no access */ }
 char* data = api-&gt;mem_alloc(size + 1);
 usize got = 0;
 if (data &amp;&amp; api-&gt;fs_read_file(path, data, size, &amp;got) == 0) {
@@ -87,85 +78,59 @@ if (data &amp;&amp; api-&gt;fs_read_file(path, data, size, &amp;got) == 0) {
     /* ... */
 }
 api-&gt;mem_free(data);</code></pre>
-<p>Directory listing (FILES.BIN pattern):</p>
+<p>For a large file, read it in pieces with <code>fs_read_area</code> and
+call <code>api-&gt;yield()</code> between them. Write with
+<code>fs_write_file</code> (create or replace) or
+<code>fs_append_file</code>.</p>
+<p>List a folder:</p>
 <pre><code>struct FsDirEntry e;
 for (usize i = 0; api-&gt;fs_list_dir("/SDOS/TERM/TOOLS", i, &amp;e); i++) {
     api-&gt;print(e.name);
     api-&gt;print(e.is_directory ? "/\n" : "\n");
 }</code></pre>
-<p><code>fs_list_dir</code> returns 0 both at the end and on error; use
+<p><code>fs_list_dir</code> returns 0 both at the end and on an error. When
+you need to tell them apart, use
 <code>storage_control(STORAGE_FS_READ_DIR, ...)</code> from
-<code>fs_metadata.h</code> when you must distinguish them. Timestamps and
-FAT attributes are available through <code>STORAGE_FS_METADATA_GET/SET</code>,
-an exclusive create through <code>STORAGE_FS_CREATE</code>, and free space
-through <code>STORAGE_VOLUME_SPACE</code> (<code>storage_space.h</code>).</p>
+<code>fs_metadata.h</code>. The same header has file times and attributes
+(<code>STORAGE_FS_METADATA_GET/SET</code>) and an exclusive create
+(<code>STORAGE_FS_CREATE</code>); <code>storage_space.h</code> gives free
+space.</p>
 
-<h2>Users, homes and app data</h2>
-<p>Accounts live in <code>/home/_system/users.json</code>. The default image
-contains <code>root</code> and the service account <code>_system</code>.
-<code>users.c</code> creates this skeleton for every home:</p>
-<pre><code>/home/&lt;name&gt;/
-/home/&lt;name&gt;/desktop/                     (desktop shortcuts)
-/home/&lt;name&gt;/.AppData/
-/home/&lt;name&gt;/.AppData/SDOS/
-/home/&lt;name&gt;/.AppData/SDOS/settings/      (e.g. ASSOC.INI file associations)
-/home/&lt;name&gt;/.AppData/SDOS/browser/</code></pre>
-<p>Constants for these are in <code>user_home.h</code>:
-<code>SDOS_HOME</code> (<code>"~"</code>), <code>SDOS_DESKTOP</code>,
-<code>SDOS_USER_SETTINGS</code>, <code>SDOS_BROWSER_DATA</code>.</p>
-<p><b>Recommended app-private location:</b>
-<code>~/.AppData/&lt;Vendor&gt;/&lt;App&gt;/</code>, mirroring
-<code>~/.AppData/SDOS/...</code>. Create missing directories with
-<code>fs_is_dir</code>/<code>fs_mkdir</code> one level at a time (as
-<code>sdos_ensure_home</code> does). This is a convention, not an enforced
-sandbox: any code running as the same user (and all code, given ring 0) can
-read it.</p>
+<h2>Where to keep app data</h2>
+<p>Every home has this layout (created by the kernel; constants in
+<code>user_home.h</code>):</p>
+<pre><code>~/desktop/                    desktop shortcuts          SDOS_DESKTOP
+~/.AppData/SDOS/settings/     system settings            SDOS_USER_SETTINGS
+~/.AppData/SDOS/browser/      browser data               SDOS_BROWSER_DATA</code></pre>
+<p>Keep your app's settings in <code>~/.AppData/&lt;Vendor&gt;/&lt;App&gt;/</code>.
+Create missing folders one level at a time with <code>fs_is_dir</code> and
+<code>fs_mkdir</code>. Write output to the user's home, never to
+<code>/SDOS/CONFIG</code>, which normal users cannot write.
+<code>sdos_expand_home_for(api, path, out, cap)</code> in
+<code>user_home.h</code> turns a <code>~</code> path into an absolute one if
+you need to show it.</p>
 
-<h2>Permissions an app must respect</h2>
-<p>Every API path goes through <code>users_fs_prepare_mode</code> and
-<code>volume_check</code>. What that means in practice:</p>
+<h2>Permissions</h2>
 <ul>
-<li>Processes run with a user identity (uid + group bits). Members of the
-<code>superadmin</code> group (group bit 0) bypass the ACL checks.</li>
+<li>Each process runs as a user. Members of the <code>superadmin</code>
+group may access everything.</li>
 <li>With <code>VIRT_PERMS=1</code> in <code>/SDOS/CONFIG/KERNEL.INI</code>
-(the default), a non-admin process <b>cannot write anywhere under
-<code>/SDOS</code></b>, and each user's home is <b>private to its owner</b> (other
-users can neither read nor write it; the owner may not replace the home
-directory entry itself).</li>
-<li>Per-volume ACLs are JSON records under the hidden metadata directory
-<code>/__sdos_vol__/perms/</code> (legacy <code>/sdos_vol</code>). Each record
-has <code>everyone</code>, <code>uid</code> and <code>gid</code> rules with
-tri-state <code>read</code>/<code>write</code> (true/false/null). The most
-specific matching non-null decision wins; with no matching rule access is
-denied. The default root record is
-<code>{"path":"/","everyone":{"read":true,"write":false}}</code>, and each home
-gets an owner read/write rule, so <b>a normal user can effectively write only
-inside their home</b> unless an admin adds a rule.</li>
-<li>The metadata directories themselves are never accessible through the API.</li>
-<li>Writes to read-only media fail with <code>STORAGE_MEDIA_READ_ONLY</code>.</li>
-<li><code>fs_is_file</code>/<code>fs_is_dir</code> return 0 for paths you may
-not read, so "not found" and "denied" look the same there.</li>
+(the default), normal users cannot write under <code>/SDOS</code>, and each
+home is private to its owner.</li>
+<li>Further rules are stored per volume (read and write for everyone, a user
+or a group). With no matching rule, access is denied.</li>
+<li><code>fs_is_file</code> and <code>fs_is_dir</code> return 0 for paths
+you may not read, so "missing" and "no access" look the same there.</li>
 </ul>
-<div class="warn">Write settings and output to <code>~/...</code>, not to
-<code>/SDOS/CONFIG</code>. Config written by the build into
-<code>src/static_files/SDOS/CONFIG</code> is effectively read-only for normal
-users at run time.</div>
-<p>Volume links (<code>fs_symlink</code>/<code>fs_readlink</code>) are stored as
-JSON records in <code>/__sdos_vol__/links/</code>; resolving a link requires
-read access to it, up to 32 hops.</p>
+<p>How the checks work is in
+<a href="../internals/users.html">Users, EZBOOT, services</a> and
+<a href="../internals/filesystems.html">File systems and volumes</a>.</p>
 
-<p class="sources">Source references:
-<code>src/build/volume_layout.py</code> (<code>route_path</code>, <code>collect</code>),
-<code>src/kernel/core/users/users.c</code> (<code>users_normalize_path</code>,
-<code>users_fs_prepare_mode</code>, home creation),
-<code>src/kernel/core/volume/volume.c</code> (<code>volume_check</code>,
-<code>volume_init</code>, <code>volume_protect_home_path</code>, <code>volume_resolve</code>),
-<code>src/kernel/core/fat32/fat32.c</code> (LFN, <code>resolve_mount_from_path</code>),
-<code>src/kernel/core/kernel_api/kernel_api.c</code> (<code>/dev/*</code>),
+<p class="sources">Source: <code>src/kernel/core/users/users.c</code>,
+<code>src/kernel/core/volume/volume.c</code>,
+<code>src/kernel/core/kernel_api/kernel_api.c</code>,
 <code>src/files/SDOS/LIBS/KERNEL.LIB/user_home.h</code>, <code>fs_metadata.h</code>,
-<code>storage_space.h</code>, <code>users_api.h</code>,
-<code>src/static_files/SDOS/CONFIG/KERNEL.INI</code>,
-<code>src/static_files/home/</code>, <code>package.sh</code> (usage text).</p>
+<code>storage_space.h</code>, <code>src/build/volume_layout.py</code>.</p>
 </div>
 </div>
 </body>

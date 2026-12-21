@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Internals - Crash handling</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Kernel internals</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="boot.html">Boot flow</a></li>
+<li><a href="memory.html">Memory and paging</a></li>
+<li><a href="tasks.html">Tasks, scheduler, threads</a></li>
+<li><a href="ring3.html">Ring 3 and system calls</a></li>
+<li><a href="loader.html">Loading apps and libraries</a></li>
+<li><a href="users.html">Users, EZBOOT, services</a></li>
+<li><a href="filesystems.html">File systems and volumes</a></li>
+<li><a href="desktop.html">Desktop compositor</a></li>
+<li><a class="current" href="crashes.html">Crash handling</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Crash handling</h1>
+
+<p>A CPU exception has one of three outcomes:</p>
+<table>
+<tr><th>Where it happened</th><th>Outcome</th></tr>
+<tr><td>Ring 3 app or thread</td><td>Only that app or thread stops; a crash report is shown</td></tr>
+<tr><td>Ring 0 app code (not BSOD-marked)</td><td>Only that app stops; a crash report is shown</td></tr>
+<tr><td>Kernel, driver, ring 0 library, or a BSOD-marked app</td><td>Blue screen, machine halts</td></tr>
+</table>
+<p>Reading crash reports as an app developer is covered in
+<a href="../appdev/debugging.html">Debugging</a>.</p>
+
+<h2>Fault entry (x86)</h2>
+<h3>x86_64</h3>
+<p><code>arch_specific/x86_64/faults.asm</code> has 32 stubs, all running on IST1 (a
+16 KiB stack in the TSS), so even a kernel stack overflow can be reported. They push a
+uniform frame and call <code>panic64</code>:</p>
+<pre>
+panic64(frame):
+    frame CS has CPL 3     -&gt; ring3_fault()       (app stops)
+    ring0_fault_check()    -&gt; ring 0 app stops
+    otherwise              -&gt; blue screen "SDOS_CPU_EXCEPTION x86_64",
+                              registers and CR2, "x86_64 kernel halted."
+</pre>
+
+<h3>i686</h3>
+<p><code>ring3_init</code> replaces IDT vectors 0-31 with stubs that check the saved CPL.
+CPL 3 goes to <code>ring3_fault</code>. Otherwise <code>ring0_fault_check</code> runs, and if it
+does not claim the fault, the stub jumps to the previous handler (from BOOT2 or the UEFI
+loader). BOOT2's handler shows <code>SDOS_CPU_EXCEPTION</code> with vector, error code,
+CR2, EIP, CS, EFLAGS and stack, then <code>Boot stage halted.</code></p>
+
+<h3>ARM <span class="arm">ARM</span></h3>
+<p>The kernel installs only an IRQ vector. On virt every other vector is an endless
+loop (<code>b .</code>). On the Raspberry Pi, SDOSLDR's vectors stay in place and print
+<code>SDOS_CPU_EXCEPTION</code> with vector, LR and SPSR, then halt.</p>
+
+<h2>ring3_fault</h2>
+<p>Fills a <code>Ring3Fault</code> record: vector, instruction pointer, error code, CR2,
+stack pointer, general registers and up to 48 stack words (only from inside the user
+stack). It resets x87/SSE state and leaves ring 3 through <code>ring3_leave</code> with
+the return value -(100 + vector). <code>launch_binary_internal</code> sees a value of -100
+or lower and calls <code>crash_report</code>.</p>
+
+<h2>ring0_fault_check</h2>
+<p>Each ring 0 app call pushes a RING0 frame with the app's code range. If the faulting
+instruction pointer is inside that range, the fault is treated as an app crash and the
+task unwinds to <code>ring0_run</code>. Faults on a stack guard page are handled here
+too. A fault anywhere else (kernel, library, driver) is not claimed.</p>
+
+<h2>Crash report</h2>
+<p><code>kernel_api/crash_report.h</code> builds a text report of at most 3072 bytes:</p>
+<pre>
+*** /PATH/APP.BIN (pid N) crashed: page fault (#PF) ***
+ring 3 app: only this app/thread was stopped
+ip, fault address (read/write, protection/not present, instruction fetch)
+in APP.BIN+offset   or   in /SDOS/LIBS/X.LIB+offset
+image base, stack pointer, registers
+return candidates   (up to 10 code addresses found on the stack)
+stack               (16 words)
+resolve: SYMLOOK /SDOS/SYMBOLS/....SDSYM &lt;offset&gt;
+</pre>
+<p>The report is printed to the app's console. If the desktop is running and the app
+had no console or capture, the kernel also starts
+<code>/SDOS/GUI/APPS/CRASH.BIN</code> with the report as its argument (shortened to fit
+the argument limit).</p>
+
+<h2>Symbols</h2>
+<p>Build with <code>SYMBOLS</code> rules to get symbol files:</p>
+<pre>SYMBOLS="/SDOS/KERNEXT.BIN:ON;/PROGRAMS/*:ON;/PROGRAMS/BIG:NONE"</pre>
+<p>Matching units are compiled with DWARF. <code>src/build/sdsym.py</code> converts the
+DWARF into <code>/SDOS/SYMBOLS/&lt;path&gt;.SDSYM</code> (for example
+<code>/SDOS/PROGRAMS/X.BIN</code> becomes <code>/SDOS/SYMBOLS/PROGRAMS/X.BIN.SDSYM</code>),
+and the installed image is stripped. The crash report names the file if it exists, or
+tells you which <code>SYMBOLS</code> rule to add.</p>
+<p>SDSYM is a tab-separated UTF-8 text format that starts with <code>SDSYM 1</code>.
+It has sections for source files, types, symbols, functions (with parameters, locals and
+inlined calls), globals and line numbers. <code>SYMLOOK.BIN</code>
+(<code>/SDOS/TERM/TOOLS/</code>) resolves offsets on SDOS itself. The full format is in the
+header comment of <code>sdsym.py</code>.</p>
+<p><code>SOURCE_INCLUDE</code> rules (default <code>/SDOS/*:H</code>) install unit sources
+under <code>/SDOS/SOURCE/</code>: <code>ALL</code> for every file, <code>H</code> for headers,
+<code>NONE</code> for nothing. See <a href="../build/building.html">Building</a>.</p>
+
+<h2>Testing crashes</h2>
+<p><code>/SDOS/TERM/TEST/</code> contains <code>CRASHAPP.BIN</code>, <code>CRASHKRN.BIN</code>
+and <code>CRASHBSD.BIN</code>, the crash test apps. Two fixtures exist for them: on
+i686 the page at 0x13F000 is never mapped, so touching it causes a real page fault;
+the x86_64 GDT has a not-present ring 3 data segment (selector 0x50), and the i686 ring 3
+GDT has two (0x30 and 0x38), for segment-not-present faults.</p>
+
+<p class="sources">Source: src/kernel/arch_specific/x86_64/faults.asm, src/kernel/arch_specific/x86_64/main.c, src/kernel/core/ring3/ring3.c, src/kernel/core/kernel_api/crash_report.h, src/kernel/core/kernel_api/kernel_api.c, src/bootldr/mbr/boot2/main.c, src/build/build.py, src/build/sdsym.py</p>
+</div>
+</div>
+</body>
+</html>

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Internals - Tasks, scheduler, threads</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Kernel internals</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="boot.html">Boot flow</a></li>
+<li><a href="memory.html">Memory and paging</a></li>
+<li><a class="current" href="tasks.html">Tasks, scheduler, threads</a></li>
+<li><a href="ring3.html">Ring 3 and system calls</a></li>
+<li><a href="loader.html">Loading apps and libraries</a></li>
+<li><a href="users.html">Users, EZBOOT, services</a></li>
+<li><a href="filesystems.html">File systems and volumes</a></li>
+<li><a href="desktop.html">Desktop compositor</a></li>
+<li><a href="crashes.html">Crash handling</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Tasks, scheduler, threads</h1>
+
+<p>A <b>task</b> is the kernel's unit of execution: a stack, saved registers and
+FPU state. A <b>process</b> is a task that runs an app. A <b>thread</b> is an extra
+task that shares its owner's pid. All three live in <code>src/kernel/core/task/task.c</code>
+and <code>kernel_api.c</code>.</p>
+
+<h2>The task table</h2>
+<p>Tasks are stored in blocks of 32 and the table grows with <code>task_reserve()</code>.
+Task 0 is the boot task. It runs <code>kernel_boot</code> and later supervises
+missing media.</p>
+<table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>sp</code></td><td>Saved stack pointer</td></tr>
+<tr><td><code>live</code></td><td>Slot in use</td></tr>
+<tr><td><code>kernel_depth</code></td><td>Greater than 0 while the task runs kernel code</td></tr>
+<tr><td><code>preempt_pending</code></td><td>A timer tick arrived during a kernel section</td></tr>
+<tr><td><code>terminate_requested</code>, <code>termination_point</code></td><td>Kill request, and whether the task is at a safe point to die</td></tr>
+<tr><td><code>uid</code></td><td>Account the task runs as (see <a href="users.html">Users</a>)</td></tr>
+<tr><td><code>parent</code>, <code>generation</code></td><td>Parent task, and a counter that detects reused slots</td></tr>
+<tr><td><code>cpu_ticks</code>, call statistics</td><td>Accounting for task managers</td></tr>
+<tr><td><code>data[]</code></td><td>Per-task pointers: PROCESS, PAGING, DESKTOP, CAPTURE, RING3, RING0</td></tr>
+<tr><td><code>fx[512]</code></td><td>x86 <code>fxsave</code> area (FPU and SSE state)</td></tr>
+</table>
+
+<h2>Scheduling</h2>
+<p>The scheduler is round-robin and preemptive. <code>task_yield()</code> picks the
+next live task, saves FPU/SSE state with <code>fxsave</code>, switches stacks and
+restores state with <code>fxrstor</code>. After a switch it reaps tasks whose
+termination finished.</p>
+
+<h3>Timer (x86)</h3>
+<p><code>task_preemption_start()</code>:</p>
+<ol>
+<li>enables FPU/SSE (<code>CR0.MP</code>, <code>CR4.OSFXSR|OSXMMEXCPT</code>);</li>
+<li>copies the IDT into a 256-entry runtime IDT and installs vectors 32-47;</li>
+<li>remaps the PIC to 0x20/0x28 and unmasks only IRQ 0;</li>
+<li>programs the PIT with divisor 11932 (about 100 Hz) and enables interrupts.</li>
+</ol>
+<p>Only the timer interrupt is used. Disks, keyboard, mouse and USB are polled.
+The timer handler sends EOI first, then calls <code>task_timer_tick()</code>.</p>
+
+<h3>Timer (ARM) <span class="arm">ARM</span></h3>
+<p>virt uses the generic timer (IRQ 30) through the GIC; the Raspberry Pi uses the
+BCM2835 system timer every 10000 µs. The IRQ frame stays on the interrupted task's
+SVC stack. <code>task_arch.S</code> saves r4-r12 and lr on a switch. No VFP state is
+saved.</p>
+
+<h2>Kernel sections instead of locks</h2>
+<p>Kernel code is not reentrant, so a task must not be switched out in the middle
+of it. Each task has a <code>kernel_depth</code> counter:</p>
+<pre>
+task_timer_tick():
+    ticks++
+    if current task kernel_depth &gt; 0:  preempt_pending = 1   (switch later)
+    else:                             task_yield()             (switch now)
+
+task_kernel_leave():
+    kernel_depth--
+    while kernel_depth == 0 and media missing: task_yield()
+    if kernel_depth == 0 and preempt_pending:  task_yield()
+    while kernel_depth == 0 and terminate_requested: task_yield()
+                                               (the task is reaped here)
+</pre>
+<p>While an app runs, its depth is 0 (<code>task_app_enter</code>). Every app API call
+enters a kernel section through a generated gate, so the API itself never needs
+locks:</p>
+<pre>
+api_gate_&lt;name&gt;(args):
+    task_kernel_enter_named("&lt;name&gt;")
+    result = kernel_api_&lt;name&gt;(args)
+    task_kernel_leave()
+</pre>
+<p><code>src/runtime/generate_api_gates.py</code> writes these gates into
+<code>generated/api_gates.h</code> from every entry of <code>struct KernelApi</code> in
+<code>src/files/SDOS/LIBS/KERNEL.LIB/user_api.h</code>. It fails the build if an entry
+has a form it cannot wrap. Special cases:</p>
+<ul>
+<li><code>yield</code> marks the task as at a termination point while it waits;</li>
+<li><code>lib_open</code> records the calling task as the library's owner;</li>
+<li><code>mem_alloc</code> and <code>mem_realloc</code> use the user heap with an owner pid.</li>
+</ul>
+<p>The app's <code>yield</code> (<code>kernel_api_yield</code>) also polls the network and
+pumps the desktop before and after switching.</p>
+
+<h2>Media wait</h2>
+<p>If the system or data volume disappears, <code>media_wait</code> pauses apps: while
+media is missing, <code>task_yield</code> only runs task 0 and tasks that are inside
+the kernel and not at a termination point. Task 0 polls every 50 ticks and the
+desktop shows an overlay until the media returns.</p>
+
+<h2>Processes</h2>
+<p>Process records (<code>struct KernelProcess</code>) hang off the task's PROCESS slot.
+They hold the pid, parent pid, path, arguments, image range, ring, stacks and
+working directory.</p>
+
+<h3>Spawn</h3>
+<p><code>kernel_api_proc_spawn(path, args, ...)</code>:</p>
+<ol>
+<li>resolves relative paths against the caller's working directory;</li>
+<li>allocates a guarded 128 KiB stack;</li>
+<li>inherits the caller's desktop window and working directory
+(<code>WM.BIN</code> is detached: parent 0, no output capture);</li>
+<li>creates the task with <code>process_entry</code> as its entry point.</li>
+</ol>
+<p><code>process_entry</code> loads and runs the binary (see
+<a href="loader.html">Loading apps</a>), then releases, in order: keyboard state,
+desktop window, output capture, network sockets, USB claims, libraries, and all
+heap blocks owned by the pid. Children are moved to the grandparent (or to
+parent 0 if the grandparent is gone), and the process is marked exited. EZBOOT relies
+on this to find a session's leftover children.</p>
+<p><code>kernel_api_run_bin_with_args</code> is spawn plus wait. The boot sequence uses
+it to run EZBOOT.</p>
+
+<h3>Kill</h3>
+<p><code>kernel_api_proc_kill(pid)</code> selects the process and all its descendants.
+It refuses unless the desktop allows it and the caller may control every selected
+process (<code>users_can_control</code>). It then sets
+<code>terminate_requested</code>; each task ends at its next termination point.
+<code>task_terminate_cleanup</code> frees the image, stacks and ring 3 state.</p>
+
+<h3>Run as another user</h3>
+<p><code>users_spawn_as</code> (used by <code>USER_RUN_AS</code>) is for superadmin callers
+only. It spawns inside a kernel section, sets the child's uid before it can run, and
+clears the working directory. See <a href="users.html">Users</a>.</p>
+
+<h2>Threads</h2>
+<p><code>kernel_api_thread_create(entry, arg, stack_size)</code> creates a task with:</p>
+<ul>
+<li>its own pid, but <code>owner_pid</code> set to the creating process. When a thread
+runs, the current pid for heap ownership is the owner's pid, so its allocations are
+freed with the process;</li>
+<li>a stack of 128 KiB by default (16 KiB to 8 MiB). Ring 3 threads get a 64 KiB kernel
+stack and a user stack of the requested size;</li>
+<li>the owner's console window and output capture.</li>
+</ul>
+<p>When the owning app returns, <code>threads_stop</code> requests termination of all its
+threads and yields until they are gone. <code>thread_join</code> only works for the
+owner. The app-side API is described in <a href="../appdev/api.html">App API</a>.</p>
+
+<h2>ARM processes <span class="arm">ARM</span></h2>
+<p><code>arm32/process.c</code> implements <code>arm_spawn</code>, <code>arm_run</code> and
+<code>arm_kill</code> on the same task core. Its exit cleanup releases input, the desktop
+window, network sockets, libraries and heap blocks for the pid, then frees the image.</p>
+
+<p class="sources">Source: src/kernel/core/task/task.c, src/kernel/core/task/task.h, src/kernel/core/kernel_api/kernel_api.c, src/runtime/generate_api_gates.py, src/kernel/core/media_wait/media_wait.h, src/kernel/arch_specific/arm32/process.c, src/kernel/arch_specific/arm32/task_arch.S</p>
+</div>
+</div>
+</body>
+</html>

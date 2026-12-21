@@ -3,131 +3,128 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SDOS App Development - Compiling on SDOS</title>
-<link rel="stylesheet" href="style.css">
+<title>SDOS App Development - Compilers</title>
+<link rel="stylesheet" href="../style.css">
 </head>
 <body>
 <div class="layout">
 <div class="nav">
-<h2>SDOS App Dev</h2>
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>App development</h2>
 <ul>
-<li><a href="index.html">1. Overview</a></li>
-<li><a href="build.html">2. Project layout &amp; build</a></li>
-<li><a href="quickstart.html">3. Hello world (terminal + GUI)</a></li>
-<li><a href="api.html">4. KernelApi reference</a></li>
-<li><a href="storage.html">5. Files &amp; storage</a></li>
-<li><a href="gui.html">6. GUI apps &amp; desktop</a></li>
-<li><a href="libraries.html">7. Libraries (.LIB)</a></li>
-<li><a href="debugging.html">8. Debugging &amp; testing</a></li>
-<li><a class="current" href="compilers.html">9. Compiling on SDOS (SDCUTILS)</a></li>
+<li><a href="index.html">Overview</a></li>
+<li><a href="quickstart.html">Hello world</a></li>
+<li><a href="project.html">Project layout and build.conf</a></li>
+<li><a href="api.html">KernelApi reference</a></li>
+<li><a href="rings.html">Ring 3 and ring 0 apps</a></li>
+<li><a href="storage.html">Files and storage</a></li>
+<li><a href="gui.html">GUI apps</a></li>
+<li><a href="libraries.html">Libraries and networking</a></li>
+<li><a class="current" href="compilers.html">Compilers</a></li>
+<li><a href="debugging.html">Debugging and crash reports</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
 </ul>
 </div>
 <div class="content">
-<h1>Compiling on SDOS: SDCUTILS</h1>
+<h1>Compilers</h1>
 
-<p>x86_64 images ship compilers in <code>/SDOS/PROGRAMS/SDCUTILS</code>, so
-programs can be written and built on SDOS itself. The terminal finds them by
-name. All four produce the same kind of program: an <b>ELF64 relocatable
-object with a global <code>_start</code></b>, which the x86_64 kernel links at
-load time (<code>src/kernel/arch_specific/x86_64/elf.c</code>,
-<code>load_rel64</code>) and always runs at ring 3 with
-<code>struct KernelApi*</code> in <code>rdi</code>.</p>
+<p>There are two ways to compile an SDOS app:</p>
+<ul>
+<li><b>In the source tree</b> with GCC and NASM (clang for arm32), through
+<code>build.sh</code>. This builds every shipped program, for all three
+targets. See <a href="project.html">Project layout</a>.</li>
+<li><b>On SDOS itself</b> with the compilers in
+<code>/SDOS/PROGRAMS/SDCUTILS</code> (x86_64 images only).</li>
+</ul>
 
+<h2>Compilers that run on SDOS</h2>
 <table>
 <tr><th>Command</th><th>What</th><th>Source</th></tr>
-<tr><td><code>TCC</code></td><td>TinyCC 0.9.28rc, C99, with a small libc (<code>TCC/lib/sdcrt.c</code>)</td><td><code>vendor/tinycc</code></td></tr>
-<tr><td><code>SDCC</code></td><td>SDC_C_COMPILER: SDOS's own small C compiler</td><td><code>vendor/sdcutils</code></td></tr>
-<tr><td><code>NASM</code></td><td>The Netwide Assembler 2.16.03 (<code>-f elf64</code> by default)</td><td><code>vendor/nasm</code></td></tr>
-<tr><td><code>SDCASM</code></td><td>SDC_ASM_COMPILER: SDOS's own x86_64 assembler</td><td><code>vendor/sdcutils</code></td></tr>
+<tr><td><code>TCC</code></td><td>TinyCC 0.9.28rc, a C99 compiler, with a small C library</td><td><code>vendor/tinycc</code></td></tr>
+<tr><td><code>SDCC</code></td><td>SDC_C_COMPILER, SDOS's own C compiler</td><td><code>vendor/sdcutils</code></td></tr>
+<tr><td><code>NASM</code></td><td>The Netwide Assembler 2.16.03</td><td><code>vendor/nasm</code></td></tr>
+<tr><td><code>SDCASM</code></td><td>SDC_ASM_COMPILER, SDOS's own x86_64 assembler</td><td><code>vendor/sdcutils</code></td></tr>
 </table>
-
-<p>The examples are shared by every compiler of a language, so each new
-compiler is tested against the same programs:</p>
-<pre>/SDOS/PROGRAMS/SDCUTILS/EXAMPLES/C/     HELLO.C  API.C  CRASH.C      (TCC, SDCC)
-/SDOS/PROGRAMS/SDCUTILS/EXAMPLES/ASM/   HELLO.ASM                    (NASM, SDCASM)</pre>
-<p>Without <code>-o</code> every tool writes <code>NAME.BIN</code> into the
-current folder, so this works from any folder you can write (your home, for
-example):</p>
-<pre>SDCC /SDOS/PROGRAMS/SDCUTILS/EXAMPLES/C/HELLO.C
+<p>All four are ring 3 apps and the terminal finds them by name. Each
+produces an ELF64 relocatable object with a global <code>_start</code>. The
+x86_64 kernel links such an object when it loads it and always runs it in
+ring 3, with the <code>KernelApi</code> pointer in <code>rdi</code>. Without
+<code>-o</code>, output goes to <code>NAME.BIN</code> in the current
+folder.</p>
+<p>Shared examples (also used by the SDCUTILS self-test):</p>
+<pre><code>/SDOS/PROGRAMS/SDCUTILS/EXAMPLES/C/     HELLO.C  API.C  CRASH.C   (TCC, SDCC)
+/SDOS/PROGRAMS/SDCUTILS/EXAMPLES/ASM/   HELLO.ASM                 (NASM, SDCASM)</code></pre>
+<pre><code>CD ~
+SDCC /SDOS/PROGRAMS/SDCUTILS/EXAMPLES/C/HELLO.C
 HELLO world
 SDCASM /SDOS/PROGRAMS/SDCUTILS/EXAMPLES/ASM/HELLO.ASM
-HELLO</pre>
-<p>The sources of the examples are in
-<code>src/static_files/SDOS/PROGRAMS/SDCUTILS/EXAMPLES</code>; the full user
-guide is <code>/SDOS/PROGRAMS/SDCUTILS/README.TXT</code>.</p>
+HELLO</code></pre>
+<p>The on-image guide is <code>/SDOS/PROGRAMS/SDCUTILS/README.TXT</code>.</p>
 
-<h2>SDC_C_COMPILER (SDCC)</h2>
-<p>A single-file compiler for a subset of C: <code>char</code>,
-<code>short</code>, <code>int</code>, <code>long</code>, signed/unsigned,
-pointers, arrays, <code>struct</code>, <code>union</code>, <code>enum</code>,
-<code>typedef</code>, all statements except <code>goto</code>, all integer
-operators, up to 16 arguments. Not supported: floating point, function
-pointers, struct values as arguments or results, bit fields, macros with
-parameters; <code>#include</code> is ignored because the runtime is built
-in: <code>printf</code>, <code>puts</code>, <code>malloc</code>/<code>free</code>,
-string and memory functions, <code>atoi</code>, <code>exit</code>, and
-<code>main(argc, argv)</code> from the command line.</p>
-<p>The KernelApi is the built-in pointer <code>api</code> (also
-<code>sdos_api</code>, the name TCC's <code>&lt;sdos.h&gt;</code> uses, so
-programs can build with both):</p>
-<pre>int main(void) {
-    printf("uptime %u ms\n", api-&gt;uptime_ms());
-    api-&gt;print(api-&gt;fs_is_file("/SDOS/KERNEXT.BIN") ? "found\n" : "missing\n");
-    return 0;
-}</pre>
-<p>Argument values are passed as they are; the result is sign- or
-zero-extended according to the function's return type in
-<code>user_api.h</code>. Structures that KernelApi functions fill in
-(<code>struct RtcDateTime</code> and friends) are not predeclared: declare the
-fields you need yourself, or use TCC.</p>
-<p><code>SDCC -S A.C</code> writes the generated assembly
-(<code>A.ASM</code>), which SDCASM (or NASM) can assemble.</p>
+<h3>TCC</h3>
+<pre><code>TCC main.c                       -&gt; MAIN.BIN
+TCC -o ~/APP.BIN main.c util.c   choose the output
+TCC -c util.c -o UTIL.O          object only</code></pre>
+<p>A program is either a normal C program with <code>main(argc, argv)</code>
+or an SDOS app with <code>app_main(const struct KernelApi* api)</code>
+(<code>#include &lt;user_api.h&gt;</code>). The bundled C library has
+<code>&lt;stdio.h&gt;</code> (printf family, whole-file <code>FILE</code> I/O),
+<code>&lt;stdlib.h&gt;</code>, <code>&lt;string.h&gt;</code> and
+<code>&lt;setjmp.h&gt;</code>; <code>&lt;sdos.h&gt;</code> gives the
+<code>KernelApi</code> pointer as <code>sdos_api</code>.</p>
 
-<h2>SDC_ASM_COMPILER (SDCASM)</h2>
-<p>NASM-style Intel syntax for SDOS apps: <code>.text</code>,
-<code>.data</code>, <code>.rodata</code>, <code>.bss</code>;
-<code>db</code>/<code>dw</code>/<code>dd</code>/<code>dq</code>,
-<code>resb</code>..<code>resq</code>, <code>times</code>, <code>align</code>,
-<code>equ</code>, <code>%define</code>, <code>%include</code>, local
-<code>.labels</code>, <code>$</code>/<code>$$</code>, <code>default rel</code>,
-and the integer instruction set. <code>API_&lt;function&gt;</code> offsets
-into KernelApi are built in, so <code>%include "SDOSAPI.INC"</code> (needed by
-NASM) is accepted without the file. Code and data are placed in one image and
-every label reference is resolved by the assembler; only absolute addresses
-(<code>dq label</code>, <code>mov r64, label</code>) become
-<code>R_X86_64_64</code> relocations. No SSE/AVX/x87 instructions, no macros
-with parameters, no <code>extern</code>.</p>
+<h3>SDCC</h3>
+<pre><code>SDCC A.C                -&gt; A.BIN
+SDCC A.C -o ~/A.BIN
+SDCC -S A.C             write the generated assembly (A.ASM)</code></pre>
+<p>SDCC compiles one C file into an app. Its runtime is built in
+(<code>printf</code>, <code>puts</code>, <code>malloc</code> family, string
+and memory functions, <code>atoi</code>, <code>exit</code>), so
+<code>main(argc, argv)</code> programs need no headers. The
+<code>KernelApi</code> pointer is the built-in name <code>api</code> (also
+<code>sdos_api</code>, so the same file builds with TCC). SDCC has no
+floating point.</p>
 
-<h2>Working on the SDC tools from Linux</h2>
-<p>The SDC tools are freestanding C in <code>vendor/sdcutils</code>:</p>
-<pre>vendor/sdcutils/src/          sdc_asm.c  sdc_cc.c  sdc_util.c  sdc_tools.c   (shared)
-vendor/sdcutils/hosts/sdos/   KernelApi host layer, linked into SDCASM.BIN / SDCC.BIN
-vendor/sdcutils/hosts/linux/  stdio host layer, sdcasm/sdcc main(), sdcrun
-src/files/SDOS/PROGRAMS/SDCUTILS/{SDCASM,SDCC}.BIN/main.c   tiny wrappers: app_main -&gt; sdc_*_main</pre>
-<p>So the code that runs on SDOS is exactly the code that runs on Linux.
-<code>./sdcutils_build.sh</code> builds the Linux programs without building
-SDOS:</p>
-<pre>./sdcutils_build.sh                          # dist/x86_64/sdcutils/linux/{sdcasm,sdcc,sdcrun}
-./sdcutils_build.sh test                     # + tests and examples
+<h3>NASM and SDCASM</h3>
+<p>Both read NASM syntax. A program defines <code>global _start</code>; it is
+called with the <code>KernelApi</code> pointer in <code>rdi</code>, and
+returning from <code>_start</code> ends it. <code>%include "SDOSAPI.INC"</code>
+defines <code>API_&lt;name&gt;</code>, the byte offset of each member
+(<code>call [rbx + API_print]</code>). SDCASM knows these offsets without the
+file. NASM defaults to <code>-f elf64</code> on SDOS.</p>
+
+<h2>The SDC tools on Linux</h2>
+<p>SDCC and SDCASM are portable C. The same code runs on SDOS (through a
+<code>KernelApi</code> host layer) and on Linux (through stdio):</p>
+<pre><code>vendor/sdcutils/src/            sdc_asm.c sdc_cc.c sdc_cpp.c sdc_util.c sdc_tools.c
+vendor/sdcutils/hosts/sdos/     KernelApi host layer (SDCASM.BIN, SDCC.BIN)
+vendor/sdcutils/hosts/linux/    stdio host layer, sdcasm/sdcc main(), sdcrun</code></pre>
+<pre><code>./sdcutils_build.sh                 # dist/x86_64/sdcutils/linux/{sdcasm,sdcc,sdcrun}
+./sdcutils_build.sh test            # also run the tests and the SDCUTILS examples
 dist/x86_64/sdcutils/linux/sdcc hello.c -o hello.bin
-dist/x86_64/sdcutils/linux/sdcrun hello.bin world</pre>
+dist/x86_64/sdcutils/linux/sdcrun hello.bin world</code></pre>
 <p><code>sdcrun</code> loads an SDOS app object the way the kernel does and
-calls <code>_start</code> with a stand-in KernelApi (console, files, memory,
-time, command line; any other function stops the program with a message).
-It also runs NASM and TCC <code>-r</code> output. The test suite compiles
-<code>vendor/sdcutils/tests/features.c</code> with gcc and with sdcc and
-compares the output, and checks an assembler test against its expected
-output.</p>
-<div class="note">The KernelApi table both tools use (names, offsets, return
-types) is generated from <code>user_api.h</code> by
-<code>vendor/sdcutils/tools/gen_api_table.py</code> on every build, so new
-KernelApi functions are available to <code>api-&gt;name()</code> and
-<code>API_name</code> automatically.</div>
+runs it with a stand-in <code>KernelApi</code> (console, files, memory, time,
+command line). The test suite builds each C test with gcc and with sdcc and
+compares the output.</p>
+<p>The KernelApi table both tools use is generated from
+<code>user_api.h</code> on every build
+(<code>vendor/sdcutils/tools/gen_api_table.py</code>), so new KernelApi
+members are available at once.</p>
+<p>The SDC tools can also build SDOS itself (<code>TOOLCHAIN=sdc</code>); see
+<a href="../build/building.html">Building</a>.</p>
 
-<p class="sources">Source references: <code>vendor/sdcutils/</code>,
-<code>sdcutils_build.sh</code>, <code>vendor/sdcutils/build/recipe.py</code>,
+<p class="sources">Source: <code>src/static_files/SDOS/PROGRAMS/SDCUTILS/README.TXT</code>,
+<code>src/static_files/SDOS/PROGRAMS/SDCUTILS/EXAMPLES/</code>,
+<code>vendor/sdcutils/</code>, <code>sdcutils_build.sh</code>,
 <code>src/files/SDOS/PROGRAMS/SDCUTILS/</code>,
-<code>src/static_files/SDOS/PROGRAMS/SDCUTILS/</code>,
 <code>src/kernel/arch_specific/x86_64/elf.c</code>.</p>
 </div>
 </div>

@@ -3,45 +3,44 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SDOS App Development - Debugging and testing</title>
-<link rel="stylesheet" href="style.css">
+<title>SDOS App Development - Debugging and crash reports</title>
+<link rel="stylesheet" href="../style.css">
 </head>
 <body>
 <div class="layout">
 <div class="nav">
-<h2>SDOS App Dev</h2>
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>App development</h2>
 <ul>
-<li><a href="index.html">1. Overview</a></li>
-<li><a href="build.html">2. Project layout &amp; build</a></li>
-<li><a href="quickstart.html">3. Hello world (terminal + GUI)</a></li>
-<li><a href="api.html">4. KernelApi reference</a></li>
-<li><a href="storage.html">5. Files &amp; storage</a></li>
-<li><a href="gui.html">6. GUI apps &amp; desktop</a></li>
-<li><a href="libraries.html">7. Libraries (.LIB)</a></li>
-<li><a class="current" href="debugging.html">8. Debugging &amp; testing</a></li>
-<li><a href="compilers.html">9. Compiling on SDOS (SDCUTILS)</a></li>
+<li><a href="index.html">Overview</a></li>
+<li><a href="quickstart.html">Hello world</a></li>
+<li><a href="project.html">Project layout and build.conf</a></li>
+<li><a href="api.html">KernelApi reference</a></li>
+<li><a href="rings.html">Ring 3 and ring 0 apps</a></li>
+<li><a href="storage.html">Files and storage</a></li>
+<li><a href="gui.html">GUI apps</a></li>
+<li><a href="libraries.html">Libraries and networking</a></li>
+<li><a href="compilers.html">Compilers</a></li>
+<li><a class="current" href="debugging.html">Debugging and crash reports</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
 </ul>
 </div>
 <div class="content">
-<h1>Debugging and testing</h1>
-
-<h2>On-target tools</h2>
-<table>
-<tr><th>Command</th><th>What it does</th></tr>
-<tr><td><code>KERNELDBG [-o /path/report.txt]</code></td><td>Runs <code>/SDOS/TERM/TOOLS/KERNDBG.BIN</code> (the terminal maps the long name to the 8.3 file). Prints a report (up to about 60 KB): current PID, presence of every KernelApi member, processes, mounts, RTC, network and video/input state. With <code>-o</code> the report is written to a file instead, e.g. <code>KERNELDBG -o ~/kdbg.txt</code>, which you can copy off the image.</td></tr>
-<tr><td><code>ANALYZE &lt;path-to-bin&gt;</code></td><td>Heuristic static scan of an executable (files up to 16 MiB) that classifies instructions and KernelApi slot usage. On ARM it requires an ARM32 ELF. ARCHITECTURES.md: "a heuristic instruction/API scan, not a complete x86 or x86_64 disassembler".</td></tr>
-<tr><td><code>HTOP</code>, <code>TASKCLI</code></td><td>Process lists and usage (built on <code>proc_list</code>, <code>proc_usage</code>, <code>system_usage</code>); <code>GUI/APPS/TASKMGR.BIN</code> is the desktop version.</td></tr>
-<tr><td><code>/SDOS/TERM/TEST/PREEMPT.BIN</code></td><td>Self-test: two non-yielding workers must both progress and keep SIMD/register state across context switches. Prints <code>PREEMPT PASS</code> or <code>PREEMPT FAIL</code>.</td></tr>
-<tr><td><code>/SDOS/GUI/TEST/WINTEST.BIN</code>, <code>TRAYTEST.BIN</code></td><td>Desktop stress/sample clients.</td></tr>
-<tr><td><code>SYMLOOK &lt;program|file.SDSYM&gt; &lt;addr&gt; [addr...]</code></td><td>Resolves crash addresses with a <code>.SDSYM</code> symbol file: function + offset, source file:line:column, inline call chain, nearest ELF symbol, and the parameters/locals visible at that address with their locations (register, frame offset, address). <code>SYMLOOK /SDOS/TERM/TEST/CRASHAPP.BIN 0xe</code> reads <code>/SDOS/SYMBOLS/TERM/TEST/CRASHAPP.BIN.SDSYM</code>.</td></tr>
-<tr><td><code>CRASHAPP</code>, <code>CRASHAPPKERNEL</code>, <code>CRASHBSOD</code> <code>[mode]</code></td><td>Crash on purpose (<code>/SDOS/TERM/TEST/CRASHAPP.BIN</code>, <code>CRASHKRN.BIN</code>, <code>CRASHBSD.BIN</code>; x86): the same modes as a ring 3 app, a ring 0 app, and a ring 0 app built with <code>SDOS_I_LOVE_BSODS=1</code>. Without a mode they list all modes: one per CPU exception vector 0-31 (<code>de db nmi bp of br ud nm df cso ts np ss gp pf mf ac mc xm ve cp hv vc sx</code> and reserved vectors), plus <code>null</code>, <code>stack</code> (overflow onto the guard page) and <code>thread</code>; <code>int N</code> executes <code>int N</code> for any vector. Each mode says when it is not available (some need ring 0 or ring 3, some only exist on one architecture). Vectors the CPU cannot raise on purpose (NMI, machine check, #VE, #CP, ...) are entered with <code>int N</code>.</td></tr>
-</table>
+<h1>Debugging and crash reports</h1>
 
 <h2 id="crash">Crash reports</h2>
-<p>When a CPU fault stops a ring 3 app or thread (page fault, general
-protection, divide error, invalid opcode, ...), only that app stops and the
-kernel prints a report to the app's own output (its terminal, desktop console
-or capture, like <code>api-&gt;print</code>):</p>
+<p>When an app hits a CPU fault on x86 (page fault, general protection,
+divide error, invalid opcode, ...), only that app stops. The kernel prints a
+report to the app's own output: its terminal, desktop console or capture
+buffer. A GUI app without a terminal gets a popup window
+(<code>/SDOS/GUI/APPS/CRASH.BIN</code>) with the same text.</p>
 <pre>*** /SDOS/TERM/TEST/CRASHAPP.BIN (pid 9) crashed: page fault (#PF) ***
   ring 3 app: only this app was stopped
   ip 0x435900e  address 0x8 (write, not present)
@@ -52,216 +51,134 @@ or capture, like <code>api-&gt;print</code>):</p>
   return candidates:
     /SDOS/TERM/TEST/CRASHAPP.BIN+0x4b          (stack words pointing into code)
   stack:
-    0x435904b 0x42d8120 ...                   (raw top of the user stack)
+    0x435904b 0x42d8120 ...                   (top of the stack)
   symbols: /SDOS/SYMBOLS/TERM/TEST/CRASHAPP.BIN.SDSYM
   resolve: SYMLOOK /SDOS/SYMBOLS/TERM/TEST/CRASHAPP.BIN.SDSYM 0xe</pre>
-<p>Addresses are printed as <em>image offsets</em> (<code>path+0x..</code>) for
-x86_64 images (loaded anywhere) and as absolute addresses for i686 apps (fixed
-at 0x140000); a fault inside a library names the library and its offset. A
-GUI app that has no terminal also gets a popup window
-(<code>/SDOS/GUI/APPS/CRASH.BIN</code>) showing the same raw report; threads
-print into their process' terminal like the process itself.</p>
-<p><strong>Ring 0 apps</strong> get the same treatment when the faulting
-instruction lies in the app's own image: the kernel unwinds to where it
-called the app and prints the report (marked <code>ring 0 app</code>). A
-fault inside kernel code the app called (a bad pointer passed to an API, for
-example) still halts the machine, since that code may hold locks. Ring 0 code
-can still overwrite any memory, so prefer <code>SDOS_RING=3</code>. To get the
-old behaviour, where any fault in the app halts the machine with the kernel
-exception screen, build it with <code>SDOS_I_LOVE_BSODS=1</code>.</p>
-<p><strong>Stack guard pages (x86_64):</strong> ring 3 user stacks and the
-kernel stacks of processes and threads have a not-present page below them,
-so a stack overflow is a page fault (and a crash report) instead of silently
-overwriting whatever heap block lies below. i686 has no guard pages yet.</p>
-<p><strong>Kernel memory protection (x86_64):</strong> the heap is split in
-two. The kernel heap (drivers, file systems, tasks, the USB and disk state) is
-supervisor-only; the user heap holds what apps use (their images, stacks,
-<code>mem_alloc</code> blocks, window surfaces). A ring 3 app that writes
-through a wild pointer into kernel memory gets a page fault and a crash
-report instead of corrupting the kernel. Ring 3 apps can still overwrite each
-other's memory (there is one shared address space), and ring 0 apps can
-still write anywhere.</p>
-
-<h2 id="symbols">Symbols and sources on the image (SYMBOLS, SOURCE_INCLUDE)</h2>
-<p>Two build variables control debug data. Both take <code>;</code>-separated
-<code>PATH:MODE</code> rules; paths are image paths (the <code>/SDOS</code>
-prefix is optional), <code>*</code>/<code>?</code> wildcards match like
-shell globs, a plain directory matches everything below it, and the last
-matching rule wins.</p>
-<pre>export SYMBOLS="/SDOS/KERNEXT.BIN:ON;/PROGRAMS/*:ON;/PROGRAMS/VERYBIGSYMBOLS:NONE"
-export SOURCE_INCLUDE="/SDOS/*:ALL;/PROGRAMS/*:H"
-ARCH=x86_64 ./build.sh</pre>
-<table>
-<tr><th>Variable</th><th>Modes</th><th>Effect</th></tr>
-<tr><td><code>SYMBOLS</code> (default: none)</td><td><code>ON</code>, <code>NONE</code></td><td>Matching units (and the kernel, <code>/SDOS/KERNEXT.BIN</code>) are compiled with <code>-g</code> (NASM: <code>-g -F dwarf</code>) and get <code>/SDOS/SYMBOLS/&lt;path&gt;.SDSYM</code>, e.g. <code>/SDOS/SYMBOLS/PROGRAMS/SDPYTHON/BIN/PYTHON.BIN.SDSYM</code>. The image itself keeps only loadable sections (debug info is stripped), so running code is unchanged.</td></tr>
-<tr><td><code>SOURCE_INCLUDE</code> (default: <code>/SDOS/*:H</code>)</td><td><code>ALL</code>, <code>H</code>, <code>NONE</code></td><td>Copies each matching unit's sources to <code>/SDOS/SOURCE/&lt;path&gt;/</code>: <code>ALL</code> = C/C++/assembly sources and headers, <code>H</code> = headers only, <code>NONE</code> = nothing. The kernel's sources go to <code>/SDOS/SOURCE/KERNEXT.BIN/</code>.</td></tr>
-</table>
-<p><code>.SDSYM</code> is a line-oriented text format (generator:
-<code>src/build/sdsym.py</code>, which documents every record) so it is as easy
-to read on SDOS as on a host: <code>[files]</code>, <code>[types]</code>
-(structs with member offsets, enums, arrays, typedefs), <code>[symbols]</code>
-(the ELF symbol table), <code>[functions]</code> (address ranges, parameters,
-locals with DWARF locations and per-address location lists, lexical blocks,
-inlined calls), <code>[globals]</code> and <code>[lines]</code> (every line
-table row: address, file, line, column). Addresses are image offsets when the
-header says <code>relocatable 1</code>.</p>
-<p>Without SYMBOLS, kernel symbols for the last build are still in
-<code>build/obj/&lt;arch&gt;/symbols.txt</code> (output of <code>nm</code> on the
-kernel ELF), useful when a fault handler prints an address. Printing with
-<code>api-&gt;print</code> remains the primary debugging technique; for
-post-mortem logs append to a file in your home with
-<code>fs_append_file</code>.</p>
-
-<h2>Tests in <code>tests/</code></h2>
-<p>The folder holds two kinds of tests:</p>
 <ul>
-<li><b>Host unit tests</b> (<code>*.sh</code> + <code>*.c</code>): compile
-kernel or library sources with the host GCC, usually with
-<code>-fsanitize=address,undefined</code>, and run them on Linux/WSL. Examples:
-<code>sh tests/desktop_test.sh</code> (compositor),
-<code>sh tests/net_transport_test.sh</code>, <code>sh tests/http_stream_test.sh</code>,
-<code>sh tests/library_test.sh</code> (relocating loader; expects
-<code>build/dist/i686/...</code> libraries to exist, so build i686 first),
-<code>tests/volume_test.sh</code>, <code>tests/users_test.sh</code>,
-<code>tests/task_test.c</code> / <code>task_tools_test.sh</code>.
-Python build checks: <code>tests/unified_build_test.py</code>,
-<code>build_cache_test.py</code>, <code>build_modularity_test.py</code>.</li>
-<li><b>QEMU smoke tests</b> (<code>*.ps1</code>, run from Windows PowerShell):
-they boot a built image, drive it with the QEMU monitor
-(<code>sendkey</code>) and read the text screen back with <code>pmemsave</code>
-(text buffer at <code>0x3000</code>, falling back to VGA <code>0xb8000</code>).
-Examples: <code>tests/desktop_smoke.ps1 -Arch i686</code> or
-<code>-Arch x86_64</code> (optional <code>-Storage ide|usb|ehci|uhci</code>,
-<code>-Qemu &lt;path&gt;</code>, <code>-ImagePath</code>),
-<code>tests/preempt_smoke.ps1</code>, <code>tests/x64_smoke.ps1</code>,
-<code>tests/arm32_smoke.ps1</code>, <code>tests/arm32_display.ps1 -Gui</code>,
-<code>tests/window_manager_smoke.ps1</code>. They default to a QEMU path under
-<code>D:\Programs\Qemu</code>; pass <code>-Qemu</code> otherwise. QEMU tests
-use snapshots, not a physical disk.</li>
+<li>Addresses are given as offsets into the image
+(<code>path+0x..</code>), because apps load at a different address each
+time. A fault inside a library names the library and its offset.</li>
+<li>Threads report into their process' console.</li>
+<li><b>Ring 0 apps</b> get the same report (marked <code>ring 0 app</code>)
+when the faulting instruction is in the app's own image. A fault inside
+kernel code still halts the machine. Building with
+<code>SDOS_I_LOVE_BSODS=1</code> makes any fault in a ring 0 app halt the
+machine with the kernel exception screen.</li>
+<li><b>Stack overflow:</b> on x86_64, stacks have an unmapped guard page
+below them, so an overflow is a page fault and a crash report. i686 and
+arm32 have no guard pages.</li>
 </ul>
-<p>To test a new app the same way: build and package an image, then copy the
-<code>SendText</code>/<code>TextScreen</code> helpers from
-<code>desktop_smoke.ps1</code>, type your command and match the expected
-output. For logic that does not need hardware, factor it into a header or
-<code>.c</code> file you can compile on the host as the existing
-<code>*_test.c</code> files do.</p>
-<p>Board-level ARM tests live in <code>src/build/tests/</code>
-(<code>rpi_smoke.ps1</code>, <code>rpi_loader_test.py</code>, ...).</p>
+
+<h2 id="symbols">Symbols and SYMLOOK</h2>
+<p>Build with debug symbols for the programs you want to debug:</p>
+<pre><code>export SYMBOLS="/SDOS/TERM/TOOLS/HELLO.BIN:ON"
+ARCH=x86_64 ./build.sh</code></pre>
+<p>Matching programs are compiled with <code>-g</code> and get a symbol file
+<code>/SDOS/SYMBOLS/&lt;path&gt;.SDSYM</code>. The installed program keeps
+only its loadable sections, so it runs the same as without symbols.
+<code>SOURCE_INCLUDE</code> copies sources to <code>/SDOS/SOURCE/</code>
+(default: headers only). Rule syntax is in
+<a href="../build/building.html">Building</a>.</p>
+<p>On SDOS, resolve an address from a crash report:</p>
+<pre><code>SYMLOOK /SDOS/TERM/TEST/CRASHAPP.BIN 0xe</code></pre>
+<p>SYMLOOK prints the function and offset, file:line:column, inlined calls,
+the nearest symbol, and the parameters and locals visible at that address
+with where they live. <code>.SDSYM</code> is a text format, documented in
+<code>src/build/sdsym.py</code>.</p>
+
+<h2>Tools on the target</h2>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>KERNELDBG [-o file]</code></td><td>A system report: your PID, which KernelApi members exist, processes, mounts, clock, network, video and input. <code>-o ~/kdbg.txt</code> writes it to a file.</td></tr>
+<tr><td><code>HTOP</code>, <code>TASKCLI</code>, Task Manager</td><td>Processes, CPU and memory use.</td></tr>
+<tr><td><code>ANALYZE &lt;file&gt;</code></td><td>A quick scan of an executable's instructions and KernelApi use.</td></tr>
+<tr><td><code>PREEMPT</code></td><td>Self-test: two workers that never yield must both make progress. Prints <code>PREEMPT PASS</code> or <code>PREEMPT FAIL</code>.</td></tr>
+<tr><td><code>R3TEST</code></td><td>Self-test of the ring 3 rules.</td></tr>
+<tr><td><code>CRASHAPP</code>, <code>CRASHAPPKERNEL</code>, <code>CRASHBSOD</code> <code>[mode]</code></td><td>Crash on purpose as a ring 3 app, a ring 0 app, and a ring 0 app with <code>SDOS_I_LOVE_BSODS=1</code>. Without a mode they list the modes: one per CPU exception, plus <code>null</code>, <code>stack</code>, <code>thread</code> and <code>int N</code>.</td></tr>
+</table>
+<p>Printing with <code>api-&gt;print</code> is the everyday debugging tool.
+For a log that survives a crash, append to a file in your home with
+<code>fs_append_file</code>. To test an app automatically in QEMU, see
+<a href="../build/qemu.html">Testing in QEMU</a>.</p>
 
 <h2 id="pitfalls">Common pitfalls</h2>
 
-<h3>Size limits</h3>
+<h3>Sizes</h3>
 <ul>
-<li><b>Stack:</b> 128 KiB (i686, x86_64) or 256 KiB (ARM), no guard page.
-Never put large arrays on the stack.</li>
-<li><b>i686 image:</b> code + data + bss must fit in 256 KiB
-(<code>0x140000..0x180000</code>). So on i686 large buffers must come from
-<code>mem_alloc</code>, not <code>static</code>. BROWSER.BIN builds with
-<code>-Os -ffunction-sections ... --gc-sections</code> on i686 to fit.</li>
-<li><code>proc_spawn</code> paths are limited to 95 characters
-(<code>PROC_PATH_MAX</code> 96) and arguments to 1023.</li>
-<li>Libraries: at most 4 MiB per image and 64 loaded instances
-system-wide.</li>
+<li><b>Stacks:</b> 128 KiB for a ring 0 app (256 KiB on arm32), 512 KiB for
+a ring 3 app, 128 KiB by default for a thread. Put large buffers in
+<code>static</code> storage or allocate them with <code>mem_alloc</code>.</li>
+<li><b>Image size:</b> the x86_64 and arm32 linker scripts stop the build
+when an app or library passes 4 MiB. i686 has no build-time limit. In
+memory, each image gets its own block from the heap.</li>
+<li><code>proc_spawn</code> paths are limited to 95 characters and arguments
+to 1023.</li>
 </ul>
 
-<h3>No libc</h3>
-<p>Apps are freestanding. There is no <code>printf</code>,
-<code>strlen</code>, <code>malloc</code> (use <code>api-&gt;mem_alloc</code>),
-<code>memcpy</code> or file streams. In-tree apps carry tiny private helpers;
-a typical set to copy:</p>
+<h3>No C library by default</h3>
+<p>Apps are freestanding: there is no <code>printf</code>,
+<code>strlen</code> or <code>malloc</code> unless you use
+<a href="libraries.html#libc">LIBC.LIB</a>. Use
+<code>api-&gt;mem_alloc</code> for memory. Shipped apps carry small helpers
+like these:</p>
 <pre><code>static usize str_len(const char* s) { usize n = 0; while (s[n]) n++; return n; }
 static int str_eq(const char* a, const char* b) { while (*a &amp;&amp; *a == *b) { a++; b++; } return *a == *b; }
 static void str_copy(char* d, const char* s, usize cap) {
     usize i = 0; if (!cap) return;
     while (s[i] &amp;&amp; i + 1 &lt; cap) { d[i] = s[i]; i++; }
     d[i] = 0;
-}
-static void u32_to_dec(u32 v, char out[11]) {
-    char r[10]; int n = 0, j = 0;
-    do { r[n++] = (char)('0' + v % 10U); v /= 10U; } while (v);
-    while (n) out[j++] = r[--n];
-    out[j] = 0;
 }</code></pre>
-<p>What the build does provide:</p>
 <ul>
-<li><b>arm32:</b> every unit links <code>src/runtime/arm32/memory.c</code>
-(weak <code>memcpy</code>, <code>memset</code>, <code>memmove</code>, the
-<code>__aeabi_mem*</code> helpers, <code>__fpclassifyd/f</code>),
-<code>context.S</code> (<code>sdos_context_save/restore</code>, see
-<code>app_cpu.h</code>) and libgcc (integer division, soft-float). Newlib
-headers are on the include path, but no newlib library is linked.</li>
-<li><b>x86_64:</b> libgcc is linked (<code>gcc -m64 -print-libgcc-file-name</code>).</li>
-<li><b>i686:</b> libgcc is <i>not</i> linked for apps. Avoid 64-bit
-<code>/</code> and <code>%</code> (they need <code>__udivdi3</code> etc.);
-<code>gui_common.h</code> implements its own bounded division "without an i686
-libgcc ABI" for this reason.</li>
-<li><b>x86 (both):</b> the compiler may emit <code>memcpy</code>/<code>memset</code>
-calls for structure copies and large initializers; define them yourself if
-linking fails (see <code>NET/TCP.LIB/memory.c</code>).</li>
-<li><code>app_cpu.h</code> offers <code>sdos_cycles()</code> (TSC / ARM
-counter), <code>sdos_cpu_relax()</code> and setjmp-like
+<li><b>i686:</b> libgcc is not linked into apps, so avoid 64-bit
+<code>/</code> and <code>%</code> (they need <code>__udivdi3</code>).</li>
+<li><b>x86_64 and arm32:</b> libgcc is linked. arm32 also links weak
+<code>memcpy</code>, <code>memset</code> and <code>memmove</code>.</li>
+<li><b>x86:</b> the compiler can call <code>memcpy</code>/<code>memset</code>
+for structure copies; if linking fails, define them (see
+<code>NET/TCP.LIB/memory.c</code>).</li>
+<li><code>app_cpu.h</code> has <code>sdos_cycles()</code>,
+<code>sdos_cpu_relax()</code> and setjmp-like
 <code>sdos_context_save/restore</code>.</li>
 </ul>
 
-<h3>Floating point and SIMD</h3>
+<h3>Floating point</h3>
 <table>
-<tr><th>Target</th><th>Default</th><th>What in-tree code does</th></tr>
-<tr><td>i686</td><td>No SIMD restrictions in the base flags; x87 code is fine. <code>SDOS_NO_SIMD=1</code> adds <code>-mno-mmx -mno-sse -mno-sse2 -msoft-float</code>.</td><td>BROWSER, QUICKJS, H264 use <code>-mno-sse -mno-sse2 -mno-mmx -mfpmath=387</code> on i686.</td></tr>
-<tr><td>x86_64</td><td><code>-mno-sse -mno-sse2 -mno-mmx</code>: float/double code generally will not compile as-is.</td><td>H264.LIB and QUICKJS.LIB add <code>-msse2 -mfpmath=sse</code> on x86_64. The scheduler saves x87/MMX/SSE state per task.</td></tr>
-<tr><td>arm32</td><td><code>-mfloat-abi=soft</code>, no FPU instructions.</td><td>Floating point works through libgcc soft-float (slow).</td></tr>
+<tr><th>Target</th><th>Default</th><th>What shipped code does</th></tr>
+<tr><td>i686</td><td>x87 floating point works.</td><td>Large packages add <code>-mno-sse -mno-sse2 -mno-mmx -mfpmath=387</code>.</td></tr>
+<tr><td>x86_64</td><td>Built with <code>-mno-sse -mno-sse2 -mno-mmx</code>: <code>float</code>/<code>double</code> code does not compile as is.</td><td>Add <code>SDOS_CFLAGS="-msse -msse2 -mfpmath=sse"</code> (LIBC.LIB, QUICKJS.LIB and H264.LIB do). The scheduler saves SSE state per task.</td></tr>
+<tr><td>arm32</td><td>Soft float.</td><td>Works through libgcc, slowly.</td></tr>
 </table>
-<p>i686 apps get no <code>-O</code> level from the target flags (libraries do
-get <code>-Os</code>); add <code>SDOS_CFLAGS="-Os"</code> if size matters.</p>
 
-<h3>Scheduling and responsiveness</h3>
+<h3>Responsiveness</h3>
 <ul>
-<li>Kernel calls are not preempted. A single huge <code>fs_read_file</code> or
-blocking network call stalls everything else; read in chunks with
-<code>fs_read_area</code> and <code>yield()</code> between them.</li>
+<li>Kernel calls are not interrupted by the scheduler, so one huge file read
+holds the CPU. Read in pieces and <code>yield()</code> between them.</li>
 <li>In GUI loops call <code>yield()</code> (or <code>gui_idle</code>) every
-iteration; the compositor and network are pumped from yields.</li>
-<li>Handle Esc and <code>DESKTOP_EXIT_PENDING</code>, or the return to text
-mode waits for you.</li>
+iteration; the desktop and network run from it.</li>
+<li>Handle Esc and <code>DESKTOP_EXIT_PENDING</code>, or the desktop waits
+for your app when it closes.</li>
 </ul>
 
-<h3>Memory and addresses</h3>
+<h3>Memory</h3>
 <ul>
-<li>On x86_64, ring 3 apps cannot touch kernel memory: a bad pointer into it
-is a page fault in the app. Ring 0 apps and all i686 apps can still corrupt
-the kernel with a bad pointer.</li>
-<li><code>mem_alloc</code> pointers are valid in every process (PREEMPT.BIN passes a heap address
-to its workers as a command-line argument), but on i686 each process's app
-image at <code>0x140000</code> is private, so never pass a pointer to your
-<code>static</code> data to another process. <code>term_exec_capture</code>
-copies output into a heap buffer for exactly this reason.</li>
-<li>Do not keep using memory or library pointers after the owning process
-exits: the kernel frees them.</li>
+<li>All apps share one address space. A pointer from <code>mem_alloc</code>
+is valid in every process, but it is freed when the owning process
+exits.</li>
+<li>Do not use memory or library pointers of a process after it
+exits.</li>
+<li>Check optional <code>KernelApi</code> members for <code>NULL</code>.</li>
 </ul>
 
-<h3>Other gotchas</h3>
-<ul>
-<li>Check optional KernelApi members for <code>NULL</code> before use.</li>
-<li><code>app_main</code> has no exit code; see the <a href="quickstart.html">quick start</a>.</li>
-<li><code>/dev/urandom</code> is not cryptographically secure.</li>
-<li>Normal users can only write under their home; see
-<a href="storage.html">Files &amp; storage</a>.</li>
-<li>Keep package names 8.3.</li>
-</ul>
+<p>The kernel side of crash handling is in
+<a href="../internals/crashes.html">Crash handling</a>.</p>
 
-<p class="sources">Source references:
-<code>src/files/SDOS/TERM/TOOLS/KERNDBG.BIN/main.c</code>,
-<code>src/files/SDOS/TERM/TOOLS/ANALYZE.BIN/main.c</code>,
-<code>src/files/SDOS/TERM/CORE/TERMINAL.BIN/main.c</code> (<code>binary_alias</code>),
-<code>src/files/SDOS/TERM/TEST/PREEMPT.BIN/main.c</code>,
-<code>tests/desktop_smoke.ps1</code>, <code>tests/desktop_test.sh</code>,
-<code>tests/library_test.sh</code>, <code>src/ARCHITECTURES.md</code>,
-<code>src/build/targets.json</code>, <code>src/build/build.py</code>
-(<code>link</code>, <code>unit</code>, <code>NO_SIMD</code>, <code>OPT</code>),
-<code>src/runtime/arm32/memory.c</code>, <code>src/files/SDOS/LIBS/KERNEL.LIB/app_cpu.h</code>,
-<code>src/files/SDOS/GUI/CORE/GUI.BIN/gui_common.h</code>,
-<code>src/files/SDOS/LIBS/NET/TCP.LIB/memory.c</code>,
-package build.conf files of BROWSER.BIN, H264.LIB, QUICKJS.LIB,
-<code>src/kernel/core/kernel_api/kernel_api.c</code> (<code>kernel_api_term_exec_capture</code>).</p>
+<p class="sources">Source: <code>src/kernel/core/kernel_api/crash_report.h</code>,
+<code>src/kernel/core/ring3/ring3.c</code>, <code>src/kernel/core/kernel_api/kernel_api.c</code>,
+<code>src/build/build.py</code>, <code>src/build/sdsym.py</code>,
+<code>src/build/targets.json</code>,
+<code>src/kernel/arch_specific/x86_64/module64.ld</code>, <code>src/runtime/arm32/module.ld</code>,
+<code>src/files/SDOS/TERM/TOOLS/SYMLOOK.BIN</code>, <code>KERNDBG.BIN</code>,
+<code>src/files/SDOS/TERM/TEST/</code>.</p>
 </div>
 </div>
 </body>

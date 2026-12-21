@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Drivers - Network and Wi-Fi</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Drivers</h2>
+<ul>
+<li><a href="index.html">Driver model</a></li>
+<li><a href="disk.html">Disks, partitions, file systems</a></li>
+<li><a href="usb.html">USB</a></li>
+<li><a href="display.html">Display, GPU, text display</a></li>
+<li><a class="current" href="network.html">Network and Wi-Fi</a></li>
+<li><a href="audio.html">Audio</a></li>
+<li><a href="input.html">Keyboard, mouse, input</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Network and Wi-Fi</h1>
+
+<p>This page covers the network drivers and how the kernel connects them.
+To use TCP, UDP or HTTP from an application, see
+<a href="../appdev/libraries.html#network">network libraries</a>.</p>
+
+<h2>Structure</h2>
+<p>An SDOS network driver is more than a NIC driver: each Ethernet library
+links its own copy of the shared protocol stack,
+<code>src/kernel/core/net/net.c</code> (ARP, IPv4, ICMP echo, DHCP, DNS, UDP and
+TCP). The library exports that stack through a table of functions. The kernel
+side, <code>src/kernel/core/net_dispatch/</code>, chooses which driver is the
+active uplink, owns application socket handles, and runs the Wi-Fi hotspot
+router.</p>
+<table>
+<tr><th>Piece</th><th>Where</th><th>Job</th></tr>
+<tr><td>Protocol stack</td><td><code>kernel/core/net/net.c</code></td><td>Compiled into every Ethernet and Wi-Fi library. Contains the RTL8139 hardware code; other NICs supply the functions in <code>net_device.h</code> (<code>ethernet_init</code>, <code>ethernet_send</code>, <code>ethernet_receive</code>, <code>ethernet_link</code>, <code>ethernet_debug</code>).</td></tr>
+<tr><td>Port registry</td><td><code>net_dispatch/net_ports.inc</code></td><td>Up to 8 ports (<code>NET_PORT_MAX</code>), each one driver library owning one NIC.</td></tr>
+<tr><td>Dispatcher</td><td><code>net_dispatch/net_dispatch.c</code></td><td>Holds the bound driver tables, switches between wired and Wi-Fi, implements <code>KernelApi.net_transport</code> and <code>wifi_control</code>.</td></tr>
+<tr><td>Router</td><td><code>net_dispatch/hotspot_router.c</code></td><td>DHCP, NAT and policies for the Wi-Fi hotspot and LAN ports.</td></tr>
+</table>
+
+<h2>Ethernet drivers</h2>
+<table>
+<tr><th>Library</th><th>Hardware</th><th>Targets</th></tr>
+<tr><td><code>ETHERNET/RTL8139.LIB</code></td><td>Realtek RTL8139, PCI 10ec:8139</td><td>i686, x86_64</td></tr>
+<tr><td><code>ETHERNET/QCA8172.LIB</code></td><td>Qualcomm Atheros QCA8172 Fast Ethernet, PCI 1969:10a0. Hardware set-up comes from the vendored Linux <code>alx</code> code; SDOS adds 32-entry TX/RX queues and reports 10/100 Mbps link state.</td><td>i686, x86_64</td></tr>
+<tr><td><code>ETHERNET/VIRTIO.LIB</code> <span class="arm">ARM</span></td><td>VirtIO network device (MMIO), found through the device tree</td><td>arm32 <code>virt</code></td></tr>
+</table>
+
+<h3>Driver ABI</h3>
+<p>A driver exports the 15 functions of <code>NetDriverApi</code>
+(<code>net_dispatch/net_dispatch.h</code>) by name:</p>
+<p><code>net_init</code>, <code>net_poll</code>, <code>net_is_ready</code>,
+<code>net_get_mac</code>, <code>net_get_rx_count</code>, <code>net_get_tx_count</code>,
+<code>net_send_test_frame</code>, <code>net_resolve_host</code>, <code>net_ping_host</code>,
+<code>net_get_debug</code>, <code>net_http_get</code>, <code>net_tcp_connect</code>,
+<code>net_tcp_send</code>, <code>net_tcp_recv</code>, <code>net_tcp_close</code>.</p>
+<p>Optional exports extend it without changing that layout:</p>
+<table>
+<tr><th>Export</th><th>Adds</th></tr>
+<tr><td><code>net_udp_open</code>, <code>net_udp_send</code>, <code>net_udp_recv</code>, <code>net_udp_close</code></td><td>UDP sockets (<code>NetUdpDriverApi</code>).</td></tr>
+<tr><td><code>net_tcp_api</code></td><td>Multi-socket TCP engine (<code>NetTcpDriverApi</code>, versions 1 to 3).</td></tr>
+<tr><td><code>net_route_api</code></td><td>Raw IPv4 send/receive used by the router (<code>net_route.h</code>).</td></tr>
+<tr><td><code>net_port_api</code></td><td>Port modes DISABLED, WAN, LAN, BRIDGE and raw Ethernet frames (<code>net_port_driver.h</code>, version 1).</td></tr>
+</table>
+
+<h3>Loading</h3>
+<p>On x86, <code>driver_try_init_ethernet</code> (<code>kernel/core/boot/services.c</code>)
+opens every file in <code>/SDOS/DRIVERS/ETHERNET</code>. A library missing any
+of the 15 required exports is reported as <q>driver exports are incomplete</q>
+and closed. Otherwise <code>net_port_register</code> probes it. The first
+working port becomes the WAN (the host's uplink); additional ports stay
+disabled until they are explicitly assigned a role. A driver whose probe
+failed is closed, unless it reports ready, because its DMA may still be live.
+Boot prints <q>NET port N: &lt;driver&gt; ready, MAC ... [WAN]</q> or
+<q>NET: no supported Ethernet adapter found.</q></p>
+<p><span class="arm">ARM</span> On the <code>virt</code> board
+<code>arm_display_init</code> opens <code>ETHERNET/VIRTIO.LIB</code>, calls
+<code>net_device_bind(mmio)</code> and registers the table returned by
+<code>net_driver()</code>. The Raspberry Pi target has no network driver.</p>
+
+<h2>Wi-Fi: BCM4313.LIB</h2>
+<p>Driver for the Broadcom BCM4313 (PCI 14e4:4727, 2.4 GHz 802.11b/g/n),
+the Lenovo G510 card. Targets: i686, x86_64. It reads and verifies the
+card's calibration data (never writes OTP) and loads firmware from
+<code>/SDOS/DRIVERS/WIFI/FIRMWARE/</code>. The driver embeds the shared network
+stack, so a connected radio behaves like another NIC.</p>
+<ul>
+<li><b>Station mode</b>: scan, open and WPA2-PSK/CCMP networks, DHCP. It tries
+WMM and HT20 (MCS0-7) when the access point supports them and falls back to
+legacy rates once on failure. The README records that scanning, association,
+WPA2, DHCP and disconnect have worked on the Lenovo.</li>
+<li><b>Hotspot mode</b>: up to 64 clients with OPEN, PASSWORD or one-time
+password (OTP) modes. The kernel router gives clients DHCP on
+<code>192.168.137.0/24</code> by default (gateway <code>192.168.137.1</code>,
+pool .100 to .163) and forwards their traffic through a wired uplink with NAT
+(up to 1024 mappings). A transparent bridge mode without NAT is also available.
+While the hotspot runs, station commands return busy.</li>
+</ul>
+<p>The library is not loaded at boot. <code>net_dispatch.c</code> opens
+<code>/SDOS/DRIVERS/WIFI/BCM4313.LIB</code> when it is needed:</p>
+<table>
+<tr><th>Action</th><th>Exports used</th><th>Lifetime</th></tr>
+<tr><td>Scan</td><td><code>wifi_scan</code></td><td>Closed after the scan. Scanning fails with -2 while connected.</td></tr>
+<tr><td>Connect</td><td><code>wifi_connect</code>, <code>wifi_disconnect</code>, <code>wifi_status</code>, <code>wifi_net_api</code>, <code>wifi_udp_api</code>, <code>net_tcp_api</code></td><td>Kept open for the whole connection, then the radio's network table is bound and DHCP runs.</td></tr>
+<tr><td>Hotspot</td><td><code>wifi_hotspot_api</code></td><td>Kept open while the hotspot runs.</td></tr>
+</table>
+<p>If a connection or scan ends with error -19 (DMA shutdown could not be
+confirmed), the library stays loaded until reboot.</p>
+<p>While Wi-Fi is connected the dispatcher prefers a live wired link: between
+transactions, with no open sockets, it switches the active uplink to Ethernet
+when the cable has link, and back to Wi-Fi when it does not. The Wi-Fi
+association is kept as a fallback.</p>
+<p>Details on rates, queues and diagnostics:
+<a href="../../src/files/SDOS/DRIVERS/WIFI/BCM4313.LIB/README.md">BCM4313.LIB README</a>.</p>
+
+<h3>WIFI.LIB</h3>
+<p><code>/SDOS/LIBS/NET/WIFI.LIB</code> is the application wrapper over
+<code>KernelApi.wifi_control</code>. It exports <code>wifi_connect</code>,
+<code>wifi_status</code>, <code>wifi_disconnect</code>, <code>wifi_scan</code>, the
+<code>wifi_hotspot_*</code> calls, virtual hotspot devices
+(<code>wifi_vdev_*</code>) and router reservations and device policies. The
+kernel owns the radio; the library keeps no state. Changing the hotspot
+requires the superadmin group. See
+<a href="../../src/files/SDOS/LIBS/NET/WIFI.LIB/README.md">WIFI.LIB README</a> and
+<a href="../appdev/libraries.html#network">network libraries</a>.</p>
+
+<h2>Application access</h2>
+<p>Applications do not call network drivers directly:</p>
+<ul>
+<li><code>KernelApi.net_transport</code> gives process-owned TCP and UDP
+handles (16 TCP, 8 UDP). Handles are closed when the process exits. TCP.LIB,
+UDP.LIB and HTTP/CLIENT.LIB wrap it.</li>
+<li><code>net_get_info</code>, <code>net_get_debug</code>, <code>net_resolve_host</code>,
+<code>net_ping_host</code> and <code>net_poll</code> report and drive the active
+driver.</li>
+<li><code>wifi_control</code> scans, connects and manages the hotspot.</li>
+</ul>
+
+<h2>Tools</h2>
+<table>
+<tr><th>Command</th><th>Does</th></tr>
+<tr><td><code>NET</code></td><td>Shows driver, link, MAC, IPv4 settings and packet counts.</td></tr>
+<tr><td><code>NET PING [-n count] [-w ms] &lt;host&gt;</code>, <code>NET DNS &lt;host&gt;</code></td><td>ICMP echo and name lookup.</td></tr>
+<tr><td><code>NET SETDNS &lt;IPv4 | AUTO&gt;</code></td><td>Override or restore the DHCP DNS server.</td></tr>
+<tr><td><code>NET DEBUG</code>, <code>NET SENDTEST</code>, <code>NET CURL</code></td><td>Driver diagnostics, a raw test frame, an HTTP(S) fetch.</td></tr>
+<tr><td><code>WIFI INFO</code>, <code>DRIVERS</code>, <code>FIRMWARE</code>, <code>TEST</code></td><td>Radio and firmware diagnostics.</td></tr>
+<tr><td><code>WIFI SCAN</code>, <code>WIFI CONNECT "SSID" "PASSWORD" [--legacy]</code>, <code>WIFI CONNECT "SSID" --open</code>, <code>WIFI STATUS</code>, <code>WIFI DISCONNECT</code></td><td>Station mode.</td></tr>
+<tr><td><code>WIFI HOTSPOT ENABLE|DISABLE|STATUS|SETPASSWD|OTP|MODE</code></td><td>Hotspot mode.</td></tr>
+</table>
+<p><code>WIFI CONNECT</code> and <code>WIFI HOTSPOT STATUS</code> accept
+<code>-o /file.txt</code> to write a report.</p>
+
+<p class="sources">Source: src/kernel/core/net/net.c, net_device.h; src/kernel/core/net_dispatch/net_dispatch.c, net_dispatch.h, net_port_driver.h, hotspot_service.inc; src/kernel/core/boot/services.c; src/kernel/arch_specific/arm32/runtime.c; src/files/SDOS/DRIVERS/ETHERNET/*, WIFI/BCM4313.LIB; src/files/SDOS/LIBS/NET/README.md, NET/WIFI.LIB/README.md; src/files/SDOS/TERM/TOOLS/NET.BIN, WIFI.BIN</p>
+</div>
+</div>
+</body>
+</html>

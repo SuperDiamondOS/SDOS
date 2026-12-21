@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Build - Running on hardware</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Building and testing</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="building.html">Building (build.sh)</a></li>
+<li><a href="packaging.html">Disk images (package.sh)</a></li>
+<li><a href="qemu.html">Testing in QEMU</a></li>
+<li><a class="current" href="hardware.html">Running on hardware</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Running on hardware</h1>
+
+<p>A packaged image is a complete raw disk: MBR, the SDOS_SYS and SDOS_DATA
+partitions and, for BIOS images, the BOOT2 loader. To run SDOS on a real
+machine, write the image byte for byte to a USB stick, disk or SD card. The
+build and packaging scripts never do this themselves; they never format,
+mount or write a physical drive.</p>
+
+<h2>Choosing the image</h2>
+<table>
+<tr><th>Machine</th><th>Build and package</th><th>Image</th></tr>
+<tr><td>x86 PC, BIOS or UEFI with legacy/CSM boot, 32-bit kernel</td><td><code>ARCH=i686 ./build.sh</code><br><code>ARCH=i686 ./package.sh --mbr-img</code></td><td><code>dist/i686/os.img</code></td></tr>
+<tr><td>x86 PC, BIOS or legacy/CSM boot, 64-bit kernel</td><td><code>ARCH=x86_64 ./build.sh</code><br><code>ARCH=x86_64 ./package.sh --mbr-img</code></td><td><code>dist/x86_64/os.img</code></td></tr>
+<tr><td>PC with 32-bit (IA32) UEFI firmware</td><td><code>ARCH=i686 ./build.sh</code><br><code>ARCH=i686 ./package.sh --efi-img</code></td><td><code>dist/i686/os-efi.img</code></td></tr>
+<tr><td>Raspberry Pi 1 Model B+</td><td><code>ARCH=arm32 BOARD=rpi1b+ ./build.sh</code><br><code>ARCH=arm32 BOARD=rpi1b+ ./package.sh --rpi-img</code></td><td><code>dist/arm32/rpi1b+/os.img</code></td></tr>
+</table>
+<p>The ARM <code>virt</code> image is a QEMU storage disk only and cannot boot
+on hardware.</p>
+
+<h3>Image size</h3>
+<p>By default the image holds a 64 MiB system volume and a 64 MiB data volume.
+Writing it to a larger drive leaves the rest of the drive unused. To use more
+of the drive, package with larger sizes, for example
+<code>SDOS_FS_SIZE_MB=512 SDOS_DATA_SIZE_MB=2048</code> (see
+<a href="packaging.html">Disk images</a>). The image must not be larger than
+the drive.</p>
+
+<h2>Writing the image</h2>
+<div class="warn">Writing an image replaces everything on the target drive,
+including its partition table. Check the device name twice.</div>
+
+<h3>Linux</h3>
+<pre>lsblk                                   # find the stick, for example /dev/sdX
+sudo dd if=dist/i686/os.img of=/dev/sdX bs=4M conv=fsync status=progress
+sync</pre>
+<p>Use the whole-disk device (<code>/dev/sdX</code>, <code>/dev/mmcblk0</code>),
+not a partition (<code>/dev/sdX1</code>). Unmount any of its partitions first.</p>
+
+<h3>Windows</h3>
+<p>Use a raw image writer, for example Rufus in "DD Image" mode,
+balenaEtcher or Win32 Disk Imager, and select the <code>.img</code> file from
+<code>dist\&lt;arch&gt;\</code>. Tools that copy files to an existing
+partition do not work, because the image carries its own partition table and
+boot code.</p>
+
+<h2>x86 boot</h2>
+<ul>
+<li><b>BIOS/MBR (<code>os.img</code>).</b> The MBR loads BOOT2 from the
+sectors right after it. The i686 BOOT2 reads the kernel and its modules
+through BIOS INT 13h from the drive the BIOS booted. The
+x86_64 BOOT2 reads the boot disk with its own ATA and USB (xHCI, EHCI, UHCI)
+drivers. On a UEFI PC, enable legacy or CSM boot for these images.</li>
+<li><b>IA32 UEFI (<code>os-efi.img</code>).</b> The loader is
+<code>\EFI\BOOT\BOOTIA32.EFI</code> on the FAT32 system volume. Only 32-bit
+UEFI firmware runs it; 64-bit UEFI firmware looks for
+<code>BOOTX64.EFI</code>, which SDOS does not provide. x86_64 has no EFI
+loader.</li>
+</ul>
+<p>After the kernel starts, it brings up its own disk and USB drivers. See <a href="../drivers/usb.html">USB
+drivers</a>, <a href="../drivers/disk.html">disk drivers</a> and
+<a href="../internals/boot.html">the boot sequence</a>.</p>
+<p>Boot-time graphics on x86 are chosen when building, with
+<code>BOOT_VIDEO</code> (see <a href="building.html">Building</a>): by default
+BOOT2 switches to a VBE framebuffer only on the Intel Haswell mobile graphics
+device and stays in VGA text mode elsewhere.</p>
+
+<h2>Raspberry Pi 1 Model B+</h2>
+<p>Write <code>dist/arm32/rpi1b+/os.img</code> to a microSD card. The image
+size is rounded up to a power of two. The system volume root holds the Pi
+firmware (<code>bootcode.bin</code>, <code>start.elf</code>,
+<code>fixup.dat</code>, <code>bcm2708-rpi-b-plus.dtb</code>), the SDOS ARMv6
+loader <code>kernel.img</code> and <code>config.txt</code>. The firmware loads
+the loader at <code>0x8000</code> and the kernel <code>SDOS/KERNEL.ELF</code>
+as an initramfs at <code>0x02000000</code>, and sets up a 640x480, 32-bit
+framebuffer:</p>
+<pre>arm_64bit=0
+kernel=kernel.img
+kernel_address=0x8000
+device_tree=bcm2708-rpi-b-plus.dtb
+initramfs SDOS/KERNEL.ELF 0x02000000
+gpu_mem=64
+enable_uart=1
+framebuffer_width=640
+framebuffer_height=480
+framebuffer_depth=32</pre>
+<p>The firmware files come from the <code>raspberrypi/firmware</code> commit
+pinned in <code>vendor/rpi-firmware/vendor.json</code> and are checked against
+the SHA256 values there. <code>PI_FIRMWARE_VERSION</code> selects another
+upstream commit or tag (downloaded once into
+<code>build/vendor/rpi-firmware/</code>), and <code>PI_FIRMWARE_PATH</code>
+uses a local firmware folder. Output is HDMI; keyboard and mouse are USB
+devices handled by <code>DWC2.LIB</code> and <code>USBHID.LIB</code>.</p>
+
+<h2>First boot</h2>
+<p>The kernel starts the program named by <code>startup=</code> in
+<code>/SDOS/CONFIG/KERNEL.INI</code>, which is
+<code>/SDOS/EZBOOT/EZBOOT.BIN</code>.</p>
+<ul>
+<li>On a fresh image there are no accounts, so EZBOOT runs first-time setup:
+create a normal account (user name and password) and a separate root
+password. The graphical setup guide can create up to 16 accounts.</li>
+<li>When setup succeeds, EZBOOT writes
+<code>/home/_system/AppData/ezboot/oobe_completed.bool</code> on the data
+volume. Later boots show the sign-in screen instead.</li>
+<li>After sign-in, EZBOOT starts the user's session: the desktop, or the
+text terminal.</li>
+<li><code>/home/_system/AppData/ezboot/config.json</code> chooses graphical
+or text screens: <code>oobe_display</code> for setup and
+<code>login_screen_display</code> for sign-in. <code>"gui"</code> (the
+shipped value) selects the graphical screen; any other value selects the
+text form.</li>
+<li>If the data volume or the account database cannot be initialized, the
+kernel runs <code>RECOVERY_BIN</code> from <code>KERNEL.INI</code> (the
+terminal) as a privileged local recovery shell.</li>
+</ul>
+<p>Accounts, groups and password storage are described in
+<a href="../internals/users.html">Kernel internals: users</a>; the files above
+are listed in <a href="../reference/config.html">Reference: configuration
+files</a>.</p>
+
+<h2>Hardware reports</h2>
+<p><code>hardware-reports/</code> holds logs collected on real machines:</p>
+<ul>
+<li><code>lenovo-g510/</code>: a Lenovo G510 laptop (Intel Haswell, xHCI and
+EHCI USB, HD Audio, BCM4313 Wi-Fi). It contains the PCI device listing, Wi-Fi
+scan, connection and performance logs, GPU and HDMI reports, an SD card reader
+report, an SDFS snapshot, and a USB flush probe. The flush probe records that
+the tested USB stick rejected both SYNCHRONIZE CACHE commands, which matters
+for writable journaled SDFS volumes (see <a href="packaging.html">Disk
+images</a>).</li>
+<li><code>hotspot/</code>: hotspot and router throughput logs and analyses.</li>
+<li><code>flash-verification-20260912-104913/</code>: a read-only comparison
+of a <code>KERNEXT.BIN</code> on a USB stick against the build, which found a
+corrupted kernel file on the stick while the image itself was correct.</li>
+</ul>
+
+<p class="sources">Source: package.sh, src/build/volume_layout.py,
+src/bootldr/{mbr,efi,rpi1}/package.json, src/bootldr/rpi1/config.txt,
+src/build/build.py (bootloaders), src/bootldr/mbr/boot2/video16.inc,
+vendor/rpi-firmware/build/firmware.py, vendor/rpi-firmware/vendor.json,
+src/static_files/SDOS/CONFIG/KERNEL.INI,
+src/static_files/home/_system/AppData/ezboot/config.json,
+src/files/SDOS/EZBOOT/EZBOOT.BIN/{main.c,ezboot.h,screens.h}, src/README.md,
+hardware-reports/.</p>
+</div>
+</div>
+</body>
+</html>

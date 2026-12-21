@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS documentation</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a class="current" href="index.html">SDOS documentation</a></p>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="appdev/index.html">App development</a></li>
+<li><a href="internals/index.html">Kernel internals</a></li>
+<li><a href="drivers/index.html">Drivers</a></li>
+<li><a href="build/index.html">Building and testing</a></li>
+<li><a href="reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>SDOS documentation</h1>
+
+<p>SDOS is a hobby operating system with one kernel source tree for three
+CPU targets. It boots from its own loaders, mounts a FAT32 system volume and
+a data volume, signs users in through EZBOOT, and runs a terminal and a
+windowed desktop. The shell, desktop, tools, drivers and libraries are all
+ordinary packages built from <code>src/files/</code>.</p>
+
+<h2>Supported targets</h2>
+<table>
+<tr><th>Target</th><th>Boot</th><th>Image</th></tr>
+<tr><td><code>i686</code></td><td>BIOS/MBR, or 32-bit (IA32) UEFI</td><td><code>package.sh --mbr-img</code> or <code>--efi-img</code></td></tr>
+<tr><td><code>x86_64</code></td><td>BIOS/MBR</td><td><code>package.sh --mbr-img</code></td></tr>
+<tr><td><code>arm32</code>, board <code>virt</code></td><td>QEMU <code>virt</code> loads the kernel directly</td><td><code>package.sh --virt-img</code> (storage disk)</td></tr>
+<tr><td><code>arm32</code>, board <code>rpi1b+</code></td><td>Raspberry Pi 1 Model B+ firmware</td><td><code>package.sh --rpi-img</code> (SD card)</td></tr>
+</table>
+
+<h2>Key features</h2>
+<ul>
+<li>Preemptive multitasking with processes and threads (single CPU).</li>
+<li>Apps in user mode (ring 3) or kernel mode (ring 0) on x86, with crash
+reports that stop only the faulting app.</li>
+<li>Relocatable app and library images loaded anywhere in memory.</li>
+<li>User accounts with passwords, per-user homes and file permissions.</li>
+<li>An in-kernel window compositor with themes (Modern, Normal, Aero),
+multiple monitors, a tray and a clipboard.</li>
+<li>Networking (Ethernet and Wi-Fi), TLS, an HTTP client and a web
+browser.</li>
+<li>Compilers that run on SDOS: TinyCC, NASM and SDOS's own SDCC and
+SDCASM.</li>
+</ul>
+
+<h2>Sections</h2>
+<div class="cards">
+<a class="card" href="appdev/index.html"><b>App development</b><span>Write terminal tools, desktop apps and libraries: hello world, the KernelApi, GUI, files, networking, compilers and debugging.</span></a>
+<a class="card" href="internals/index.html"><b>Kernel internals</b><span>How SDOS works inside: boot flow, memory and paging, scheduler, ring 3 and system calls, loader, users and EZBOOT, file systems, compositor, crash handling.</span></a>
+<a class="card" href="drivers/index.html"><b>Drivers</b><span>The driver model and each driver family: disks, USB, display and GPU, network and Wi-Fi, audio, input.</span></a>
+<a class="card" href="build/index.html"><b>Building and testing</b><span>build.sh, package.sh and disk images, the SDC toolchain, QEMU, tests, and running on real hardware.</span></a>
+<a class="card" href="reference/index.html"><b>Reference</b><span>The installed file system layout, configuration files, and the programs and commands that ship with SDOS.</span></a>
+</div>
+
+<h2>Quick start</h2>
+<pre><code>ARCH=x86_64 ./build.sh
+ARCH=x86_64 ./package.sh --mbr-img
+ARCH=x86_64 ./qemu.sh</code></pre>
+<p>Run these from Linux or Debian WSL in the repository root. Details are in
+<a href="build/index.html">Building and testing</a>.</p>
+
+<p class="sources">Component READMEs in <code>src/</code> (drivers, libraries,
+apps) hold further details; these pages link to them where useful.</p>
+</div>
+</div>
+</body>
+</html>

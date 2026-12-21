@@ -129,6 +129,30 @@ static void cursor_pixel(int x,int y,u8 color) {
 static void compose(void) {
     if(!dirty || !frame)return;
     struct Window* background=window_find(shell>=0?shell:owner);
+    /* Close-box hover: the topmost window under the pointer, if the pointer
+       is inside its title band and over (or right next to) a 124 pixel. */
+    int hover_id=-1,hover_x0=0,hover_x1=-1,hover_y0=0,hover_y1=-1;
+    if((chrome.enabled&DESK_CHROME_HOVER)&&!(shell>=0&&shell_hit(mouse.x,mouse.y)))
+        for(struct Window* w=order_last;w;w=w->below){
+            if(w->id==owner||w->id==shell||!hit(w,mouse.x,mouse.y))continue;
+            int title_h=max(12,16*w->h/w->sh);
+            if(mouse.y<w->y+title_h&&w->front){
+                /* Source-space bounding box of the 124 pixels within 12
+                   source pixels of the pointer, in the 16-row title band. */
+                int sx=w->sx+(mouse.x-w->x)*w->sw/w->w,band=w->sy+16;
+                if(band>w->height)band=w->height;
+                int x0=w->width,x1=-1,y0=w->height,y1=-1;
+                for(int yy=w->sy;yy<band;yy++)for(int xx=max(0,sx-12);xx<min(w->width,sx+13);xx++)
+                    if(w->front[yy*w->width+xx]==124){x0=min(x0,xx);x1=max(x1,xx);y0=min(y0,yy);y1=max(y1,yy);}
+                /* The pointer must be on the box itself (2 px slack); the
+                   cross glyph may extend two pixels past its right edge. */
+                int sy=w->sy+(mouse.y-w->y)*w->sh/w->h;
+                if(x1>=0&&sx>=x0-2&&sx<=x1+2&&sy>=y0-2&&sy<=y1+2){
+                    hover_id=w->id;hover_x0=x0;hover_x1=x1+2;hover_y0=y0;hover_y1=y1;
+                }
+            }
+            break;
+        }
     for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++){
         frame[y*width+x]=background&&background->front&&x<background->width&&y<background->height?
             background->front[y*background->width+x]:17;
@@ -148,7 +172,9 @@ static void compose(void) {
                 u8 pixel=w->front[src_y*w->width+src_x];
                 if(chrome.enabled&&y-w->y<title_h){
                     int ink=pixel==231||pixel==15||pixel==0;
-                    if(chrome.enabled&DESK_CHROME_TEXT)
+                    if(id==hover_id&&src_x>=hover_x0&&src_x<=hover_x1&&src_y>=hover_y0&&src_y<=hover_y1)
+                        pixel=ink?231:196;   /* hovered close box: red, white cross */
+                    else if(chrome.enabled&DESK_CHROME_TEXT)
                         /* Light title bar: recolor the app's title text; its
                            red close box becomes part of the bar. */
                         pixel=ink?(focused?chrome.text:chrome.inactive_text):
@@ -479,6 +505,8 @@ void desktop_pump(void) {
             desktop_debug[4]++;
             invalidate(mouse.x-1,mouse.y-1,12,18);
             invalidate(state.x-1,state.y-1,12,18);
+            /* A close box under the old or new pointer may change color. */
+            if(chrome.enabled&DESK_CHROME_HOVER){invalidate(mouse.x-48,mouse.y-48,96,96);invalidate(state.x-48,state.y-48,96,96);}
             if((state.buttons&3) & ~(mouse.buttons&3)) {
                 int id=shell>=0?shell:owner;
                 int on_bar=shell>=0&&shell_hit(state.x,state.y);

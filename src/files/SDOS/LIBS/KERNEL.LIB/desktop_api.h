@@ -43,6 +43,10 @@ struct DeskWindow {int task,pid,x,y,w,h;};
    focused, inactive_border otherwise) instead of only left and right. */
 #define DESK_CHROME_TEXT  0x0002U
 #define DESK_CHROME_FRAME 0x0004U
+/* DESK_CHROME_HOVER: while the pointer is over a window's close box (the
+   app's red 124 pixels in the title band), that box is shown red with a
+   white cross; otherwise DESK_CHROME_TEXT folds it into the bar. */
+#define DESK_CHROME_HOVER 0x0008U
 struct DeskChrome {u32 enabled;u8 top,bottom,border,inactive,text,inactive_text,inactive_border,reserved;};
 /* enabled bit 0 selects a theme; bits 8..15 give opacity (zero = opaque).
    Glass shell pixels use index 255 only inside these registered rectangles.

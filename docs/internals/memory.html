@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Internals - Memory and paging</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Kernel internals</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="boot.html">Boot flow</a></li>
+<li><a class="current" href="memory.html">Memory and paging</a></li>
+<li><a href="tasks.html">Tasks, scheduler, threads</a></li>
+<li><a href="ring3.html">Ring 3 and system calls</a></li>
+<li><a href="loader.html">Loading apps and libraries</a></li>
+<li><a href="users.html">Users, EZBOOT, services</a></li>
+<li><a href="filesystems.html">File systems and volumes</a></li>
+<li><a href="desktop.html">Desktop compositor</a></li>
+<li><a href="crashes.html">Crash handling</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Memory and paging</h1>
+
+<p>SDOS uses one address space for everything. On x86, physical memory below
+4 GiB is identity-mapped: a virtual address equals its physical address. Paging is
+used for protection (user/supervisor bits and guard pages), not for separate
+process address spaces.</p>
+
+<h2>Physical layout (x86)</h2>
+<table>
+<tr><th>Address</th><th>Use</th></tr>
+<tr><td>0x0500</td><td>BIOS boot drive (MBR)</td></tr>
+<tr><td>0x05F0-0x0900</td><td>E820 count, <code>'SMAP'</code> magic and map from the MBR</td></tr>
+<tr><td>0x7000, 0x7400</td><td>x86_64: copied E820 map; BOOT2's argument</td></tr>
+<tr><td>0x10000</td><td>BOOT2</td></tr>
+<tr><td>0x90000</td><td>Boot stack top; x86_64 kernel stack (<code>rsp0</code>)</td></tr>
+<tr><td>0x1A0000</td><td>i686: preloaded <code>FAT32.LIB</code></td></tr>
+<tr><td>0x200000</td><td>Kernel image (<code>KERNEXT.BIN</code>)</td></tr>
+<tr><td>0x280000-0x350000</td><td>i686: preloaded USB modules</td></tr>
+<tr><td>0x350000-0x400000</td><td>i686: kernel BSS</td></tr>
+<tr><td>0x800000-0x807FFF</td><td>x86_64: page tables</td></tr>
+<tr><td>0xA00000-0xABFFFF</td><td>x86_64: preloaded ELF64 USB host drivers</td></tr>
+<tr><td>0x01000000</td><td>App memory block passed by the loader (0x900000 bytes)</td></tr>
+<tr><td>0x04000000 and up</td><td>Heaps (largest free E820 region)</td></tr>
+</table>
+
+<h2>Heaps</h2>
+<p><code>heap_choose_region()</code> (<code>kernel_api/heap_region.h</code>) picks the
+largest usable E820 region, clipped to 0x04000000-0xF0000000, outside reserved
+entries and the app memory block. It must be at least 32 MiB. Without a usable map
+the heap is 0x02000000 bytes at 0x02000000.</p>
+
+<p>The region is then split in two:</p>
+<pre>
+ region start                                              region end
+ |-- kernel heap (size/4, 16..512 MiB) --|------ user heap ------|
+          supervisor-only on x86_64         user accessible
+</pre>
+<p>The split happens only if the user part keeps at least 16 MiB and
+<code>paging_kernel_only()</code> succeeds. That function exists only on x86_64. On
+i686 and ARM there is one shared heap.</p>
+
+<table>
+<tr><th>Function</th><th>Heap</th></tr>
+<tr><td><code>kernel_api_mem_alloc</code></td><td>Kernel heap, falls back to the user heap</td></tr>
+<tr><td><code>kernel_api_user_mem_alloc</code></td><td>User heap</td></tr>
+<tr><td><code>kernel_api_user_alloc</code></td><td>User heap, tagged with the calling process's pid (this is the app's <code>mem_alloc</code>)</td></tr>
+<tr><td><code>kernel_api_mem_release_owner(pid)</code></td><td>Frees every block a pid owns, in both heaps, when the process exits</td></tr>
+</table>
+
+<h3>Allocator</h3>
+<p><code>kernel_api/heap_core.h</code> is shared by both heaps. Every block has a
+16-byte-aligned header <code>{magic 0x53444850, used, size, owner_pid, next, prev}</code>.
+Blocks form an address-ordered list for merging, and free blocks are also kept in
+40 size bins (bin <i>k</i> holds sizes in [16&lt;&lt;<i>k</i>, 32&lt;&lt;<i>k</i>)) with
+a bitmap of non-empty bins.</p>
+<ul>
+<li><b>Allocate:</b> check up to 48 blocks in the exact bin, then take any block
+from a larger non-empty bin, then search the rest of the exact bin.</li>
+<li><b>Free:</b> O(1), merges with free neighbours.</li>
+<li><b>Validate:</b> <code>heap_find_pointer</code> checks a pointer in O(1) using the header magic.</li>
+</ul>
+
+<h3>ARM heap <span class="arm">ARM</span></h3>
+<p><code>arm32/runtime.c</code> has its own first-fit list allocator: 16-byte rounding,
+merge on free, an owner pid per block, and at most 0x20000000 bytes per allocation.
+The virt heap starts at 0x42000000; the Raspberry Pi heap starts at 0x04000000.
+There is no MMU setup on ARM.</p>
+
+<h2>Page tables</h2>
+<h3>i686</h3>
+<p><code>arch_specific/x86/paging.c</code> builds one page directory of 1024 4 MiB
+pages, all present, writable and user. The first 4 MiB uses a 4 KiB table instead:</p>
+<ul>
+<li>page 0 is supervisor-only (null pointer guard for ring 3);</li>
+<li>the other low pages are user read-only;</li>
+<li>page 0x13F000 is not mapped. The fault tests use it.</li>
+</ul>
+<p><code>paging_init</code> first turns off paging and PAE (UEFI can leave PAE paging on).
+<code>CR0.WP</code> is clear, so ring 0 can write read-only pages. Paging contexts are
+bookkeeping only; every task uses the same directory.</p>
+
+<h3>x86_64</h3>
+<p><code>start.asm</code> maps 0-4 GiB with 2 MiB pages (present, writable, user):
+PML4 at 0x800000, PDPT at 0x801000, four page directories at 0x802000-0x805FFF.
+Then it tightens a few entries:</p>
+<table>
+<tr><th>Range</th><th>Mapping</th></tr>
+<tr><td>0-2 MiB</td><td>4 KiB table at 0x806000. Page 0 supervisor-only; the rest user read-only.</td></tr>
+<tr><td>2-4 MiB</td><td>Kernel image, user read-only</td></tr>
+<tr><td>8-10 MiB</td><td>Page tables, user read-only</td></tr>
+<tr><td>4 GiB virtual</td><td>Maps to physical 16 MiB through a test PD at 0x807000 (64-bit pointer test)</td></tr>
+</table>
+<p>The kernel does not rebuild these tables (<code>paging_init</code> is empty on x86_64).
+The x86_64 half of <code>arch_specific/x86/paging.c</code> adds two runtime operations:</p>
+<ul>
+<li><code>paging_kernel_only(start, end)</code> clears the user bit on 2 MiB entries.
+It is used for the kernel heap.</li>
+<li><code>paging_guard_page(addr, on)</code> splits a 2 MiB entry into a 4 KiB table and
+marks one page not present. It refuses addresses in the first 16 MiB.</li>
+</ul>
+
+<h2>Stacks</h2>
+<table>
+<tr><th>Stack</th><th>Size</th><th>Allocated by</th></tr>
+<tr><td>Process task stack (kernel code and ring 0 apps)</td><td>128 KiB</td><td><code>guarded_stack_alloc</code> in <code>kernel_api_proc_spawn</code></td></tr>
+<tr><td>Ring 3 user stack</td><td>512 KiB + 1024 bytes for the command line</td><td><code>ring3_run_arg</code>, in the user heap</td></tr>
+<tr><td>Thread stack</td><td>128 KiB default, 16 KiB to 8 MiB allowed</td><td><code>kernel_api_thread_create</code></td></tr>
+<tr><td>Ring 3 thread kernel stack</td><td>64 KiB</td><td><code>kernel_api_thread_create</code></td></tr>
+<tr><td>ARM process stack <span class="arm">ARM</span></td><td>256 KiB</td><td><code>arm32/process.c</code></td></tr>
+<tr><td>x86_64 fault stack</td><td>16 KiB</td><td>TSS IST1, static</td></tr>
+</table>
+<p><code>guarded_stack_alloc</code> adds two pages and makes the lowest one a guard page
+on x86_64. An overflow then faults instead of corrupting the heap
+(see <a href="crashes.html">Crash handling</a>). On i686 and ARM the stack is a plain
+allocation with no guard.</p>
+
+<p class="sources">Source: src/kernel/core/kernel_api/heap_region.h, src/kernel/core/kernel_api/heap_core.h, src/kernel/core/kernel_api/kernel_api.c, src/kernel/arch_specific/x86/paging.c,src/kernel/arch_specific/x86_64/start.asm, src/kernel/arch_specific/arm32/runtime.c, src/kernel/core/ring3/ring3.c</p>
+</div>
+</div>
+</body>
+</html>

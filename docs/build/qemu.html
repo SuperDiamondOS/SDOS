@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Build - Testing in QEMU</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Building and testing</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="building.html">Building (build.sh)</a></li>
+<li><a href="packaging.html">Disk images (package.sh)</a></li>
+<li><a class="current" href="qemu.html">Testing in QEMU</a></li>
+<li><a href="hardware.html">Running on hardware</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Testing in QEMU</h1>
+
+<p>Two launchers boot a packaged image: <code>qemu.sh</code> for Linux/WSL and
+<code>qemu.bat</code> for Windows (Windows QEMU, Windows audio). Both boot
+<code>dist/&lt;arch&gt;/os.img</code> (or <code>os-efi.img</code>) directly, so
+changes made inside the VM are written to the image.</p>
+
+<h2>Running an image</h2>
+<pre>ARCH=i686 ./qemu.sh            # USB storage (default)
+ARCH=i686 ./qemu.sh ide        # IDE disk
+ARCH=x86_64 ./qemu.sh
+BOOT_MODE=efi ARCH=i686 ./qemu.sh
+ARCH=arm32 ./qemu.sh           # QEMU virt
+./qemu.sh rpi1b+               # a board name selects ARCH=arm32</pre>
+<p>Windows Command Prompt and PowerShell:</p>
+<pre>set ARCH=x86_64
+qemu.bat usb
+
+$env:ARCH='x86_64'; .\qemu.bat ide
+.\qemu.bat virt
+.\qemu.bat rpi1b+</pre>
+
+<h3>x86 settings</h3>
+<table>
+<tr><th>Variable</th><th>Default</th><th>Meaning</th></tr>
+<tr><td>first argument</td><td><code>usb</code></td><td><code>usb</code>: the image is a USB stick on a <code>qemu-xhci</code> controller. <code>ide</code>: the image is the first IDE disk.</td></tr>
+<tr><td><code>ARCH</code></td><td><code>i686</code></td><td><code>i686</code>, <code>x86_64</code> or <code>arm32</code>.</td></tr>
+<tr><td><code>BOOT_MODE</code></td><td><code>mbr</code></td><td><code>mbr</code> boots <code>os.img</code>; <code>efi</code> boots <code>os-efi.img</code> with IA32 OVMF firmware (i686 only).</td></tr>
+<tr><td><code>RAM</code></td><td><code>4G</code></td><td>Guest memory.</td></tr>
+<tr><td><code>ACCEL</code></td><td><code>tcg</code></td><td>QEMU accelerator (for example <code>whpx</code> or <code>kvm</code>).</td></tr>
+<tr><td><code>CPU</code></td><td>QEMU default; <code>max</code> for x86_64 with TCG</td><td>Passed as <code>-cpu</code>.</td></tr>
+<tr><td><code>AUDIO</code></td><td><code>sdl</code> (qemu.sh), <code>dsound</code> (qemu.bat)</td><td>QEMU audio backend.</td></tr>
+<tr><td><code>AUDIO_DEVICE</code></td><td><code>hda</code> on x86_64, <code>sb16</code> on i686</td><td>Emulated sound card: <code>hda</code> or <code>sb16</code>.</td></tr>
+<tr><td><code>MONITORS</code></td><td>1</td><td>1 to 4 displays; each extra one adds a <code>secondary-vga</code> device.</td></tr>
+<tr><td><code>QEMU_GL</code></td><td><code>off</code></td><td>OpenGL for the GTK display.</td></tr>
+<tr><td><code>QEMU_SYSTEM</code></td><td><code>qemu-system-i386</code> / <code>qemu-system-x86_64</code></td><td>qemu.sh: QEMU binary.</td></tr>
+<tr><td><code>SDOS_QEMU_EXE</code></td><td>a local QEMU install, else <code>qemu-system-x86_64.exe</code> on <code>PATH</code></td><td>qemu.bat: QEMU executable (used for both x86 targets).</td></tr>
+<tr><td><code>IRQCHIP</code></td><td>unset</td><td>qemu.bat: adds <code>kernel-irqchip=&lt;value&gt;</code> to the machine.</td></tr>
+<tr><td><code>EFI_FIRMWARE</code>, <code>EFI_VARS_TEMPLATE</code></td><td>searched</td><td>IA32 UEFI code and variable files. qemu.sh looks in <code>/usr/share/ovmf-ia32</code> and <code>/usr/share/qemu</code> (install <code>ovmf-ia32</code>). A writable copy of the variables lives in <code>build/obj/&lt;arch&gt;/edk2-i386-vars.fd</code>.</td></tr>
+</table>
+<p>The x86 VM is a <code>pc</code> machine with a PS/2 controller, USB, the
+standard VGA adapter, an RTL8139 network card on QEMU user networking, and a
+GTK window. x86_64 supports only <code>BOOT_MODE=mbr</code>.</p>
+
+<h3>ARM settings</h3>
+<p><code>ARCH=arm32</code> hands over to
+<code>src/kernel/arch_specific/arm32/qemu.sh</code> (or <code>qemu.bat</code>
+in the same folder). <code>BOARD</code> is <code>virt</code> (default) or
+<code>rpi1b+</code>; the first argument <code>virt</code> or
+<code>rpi1b+</code> sets both <code>ARCH</code> and <code>BOARD</code>.</p>
+<table>
+<tr><th>Board</th><th>QEMU setup</th><th>Settings</th></tr>
+<tr><td><code>virt</code></td><td><code>-M virt,highmem=off -cpu cortex-a15</code>, kernel from <code>bootldr/virt/kernel.elf</code>, virtio GPU, keyboard, tablet, network, sound and block device for <code>os.img</code>.</td><td><code>RAM</code> (default <code>512M</code>), <code>AUDIO_DRIVER</code> (<code>sdl</code>; <code>dsound</code> on Windows), <code>QEMU_SYSTEM</code> / <code>SDOS_QEMU_EXE</code>.</td></tr>
+<tr><td><code>rpi1b+</code></td><td><code>-M raspi1ap -m 512M</code> (same BCM2835 SoC, not an exact B+ model), loader <code>bootldr/rpi1/kernel.uimg</code>, <code>SDOS/KERNEL.ELF</code> as initrd, <code>os.img</code> as SD card, USB keyboard and mouse behind a USB hub, serial disabled.</td><td><code>QEMU_SNAPSHOT</code> (default 1: disk writes are discarded on exit; 0 keeps them), <code>QEMU_START_PAUSED=1</code>, <code>QEMU_DISPLAY</code> (<code>gtk</code>), <code>QEMU_MONITOR</code> (<code>none</code>).</td></tr>
+</table>
+
+<h3>Images from another cache</h3>
+<p>The launchers always use <code>dist/</code>. To boot an image from
+<code>build_sdc/out/&lt;arch&gt;/</code> or another <code>BUILD_CACHE</code>,
+pass its path to a test script that accepts one (for example
+<code>desktop_smoke.ps1 -ImagePath</code>, or <code>IMG=</code> for
+<code>boot_keys.sh</code> below).</p>
+
+<h2>Test suites in tests/</h2>
+<p>All tests write their output under <code>build/tests/</code>.</p>
+
+<h3>Host unit tests (*.sh + *.c)</h3>
+<p>Each <code>*_test.sh</code> compiles kernel or library sources together with
+a <code>*_test.c</code> driver using the host gcc, most with
+<code>-fsanitize=address,undefined</code>, and runs it on Linux/WSL. They need
+no image and no QEMU.</p>
+<pre>sh tests/desktop_test.sh        # compositor
+sh tests/volume_test.sh         # volumes, FAT32, users and passwords
+sh tests/users_test.sh
+sh tests/net_transport_test.sh
+sh tests/http_stream_test.sh
+sh tests/task_tools_test.sh
+sh tests/library_test.sh        # relocating library loader; needs an i686 build first</pre>
+<p><code>library_test.sh</code> builds a 32-bit host program and loads real
+libraries from <code>build/dist/i686/</code>, so it needs gcc-multilib and a
+finished i686 build.</p>
+
+<h3>Python build and packaging tests</h3>
+<table>
+<tr><th>Test</th><th>Checks</th></tr>
+<tr><td><code>tests/unified_build_test.py</code></td><td>Shared source graph, package discovery and the incremental installer.</td></tr>
+<tr><td><code>tests/build_modularity_test.py</code></td><td>Source overlays, filesystem filtering, firmware selection and compile regressions.</td></tr>
+<tr><td><code>tests/build_cache_test.py</code></td><td>Runs <code>build.sh</code> for all three targets and fails unless each reports <code>0 rebuilt steps</code>. Run it after a full build.</td></tr>
+<tr><td><code>tests/boot_image_test.py</code></td><td>Kernel ELF class and machine per target, MBR and BOOT2 sizes, and the PE headers of the IA32 EFI loader. Needs a complete build of all targets.</td></tr>
+<tr><td><code>tests/volume_package_test.py</code></td><td>Packages real FAT images in temporary folders and inspects routing, metadata and layout.</td></tr>
+<tr><td><code>tests/sdfs_package_test.py</code></td><td>SDFS packaging, including compression, encryption and password handling, in disposable images.</td></tr>
+</table>
+<pre>python3 tests/unified_build_test.py
+python3 tests/volume_package_test.py</pre>
+
+<h3>Board and loader tests in src/build/tests/</h3>
+<table>
+<tr><th>Test</th><th>Checks</th></tr>
+<tr><td><code>rpi_loader_test.py</code></td><td>Pi loader with malformed images and board selection, on the host.</td></tr>
+<tr><td><code>rpi_package_test.py</code></td><td>The finished Pi SD image against the build outputs and pinned firmware.</td></tr>
+<tr><td><code>usb_hid_test.py</code></td><td>The real USB HID decoder against a fake host.</td></tr>
+<tr><td><code>test_licenses.py</code></td><td>License collection and installation, without a toolchain or image.</td></tr>
+<tr><td><code>test_factory_settings.py</code></td><td>Factory settings generator and installer.</td></tr>
+<tr><td><code>board_io_build.py</code></td><td>Installs a data-integrity probe into a disposable copy of the image.</td></tr>
+<tr><td><code>rpi_smoke.ps1</code></td><td>Boots <code>dist/arm32/rpi1b+/os.img</code> in QEMU <code>raspi1ap</code>; switches such as <code>-Gui</code>, <code>-Programs</code>, <code>-Preempt</code>, <code>-Sdhc</code>, <code>-Hotplug</code>.</td></tr>
+</table>
+
+<h3>QEMU smoke tests (*.ps1)</h3>
+<p>These boot an image headless with <code>-snapshot</code> (the image is never
+modified), type commands through the QEMU monitor (<code>sendkey</code>) and
+read the text screen back with <code>pmemsave</code>. Most use
+<code>ProcessStartInfo.ArgumentList</code>, so run them with PowerShell 7
+(<code>pwsh</code>), not Windows PowerShell 5.1. They default to the QEMU
+install under <code>D:\Programs\Qemu</code>; most accept
+<code>-Qemu &lt;path&gt;</code>.</p>
+<pre>pwsh -File tests\desktop_smoke.ps1 -Arch x86_64 -Storage usb
+pwsh -File tests\x64_smoke.ps1
+pwsh -File tests\arm32_display.ps1 -Gui</pre>
+<table>
+<tr><th>Script</th><th>Parameters</th><th>What it does</th></tr>
+<tr><td><code>desktop_smoke.ps1</code></td><td class="sig"><code>-Arch i686|x86_64</code>, <code>-Storage ide|usb|ehci|uhci</code>, <code>-Qemu</code>, <code>-BootOnly</code>, <code>-DiskOnly</code>, <code>-ImagePath</code>, <code>-SymbolsPath</code></td><td>Boots <code>dist/&lt;arch&gt;/os.img</code> and exercises the terminal and desktop. Uses <code>build/obj/&lt;arch&gt;/symbols.txt</code>.</td></tr>
+<tr><td><code>x64_smoke.ps1</code></td><td class="sig"><code>-Qemu</code>, <code>-Storage all|ide|usb|ehci|uhci</code></td><td>Runs <code>desktop_smoke.ps1 -Arch x86_64</code> for IDE and USB.</td></tr>
+<tr><td><code>usb_boot_smoke.ps1</code></td><td class="sig"><code>-Qemu</code>, <code>-Image</code>, <code>-Ram</code></td><td>Boots the i686 image from USB 2 and USB 3 ports on xHCI and from IDE.</td></tr>
+<tr><td><code>preempt_smoke.ps1</code></td><td class="sig"><code>-Arch</code>, <code>-Storage ide|usb</code>, <code>-BootMode mbr|efi</code>, <code>-ImagePath</code></td><td>Runs the preemption self-test <code>/SDOS/TERM/TEST/PREEMPT.BIN</code>. The QEMU path is built in.</td></tr>
+<tr><td><code>users_smoke.ps1</code></td><td class="sig"><code>-Arch x86_64|i686</code>, <code>-ReuseImage</code></td><td>Volume APIs, 256 concurrent apps and cleanup, password reset, login and permission checks on a guest image under <code>build/tests/users/</code>.</td></tr>
+<tr><td><code>ezboot_smoke.ps1</code></td><td class="sig"><code>-Qemu</code>, <code>-Storage ide|usb</code>, <code>-Image</code></td><td>EZBOOT first-boot setup in text mode (creates a user and root password, then checks login as root). Prepare the image with <code>tests/ezboot_prepare_test.py</code> first.</td></tr>
+<tr><td><code>window_manager_smoke.ps1</code></td><td class="sig"><code>-Arch arm32|i686|x86_64</code></td><td>Window manager with Tk and Pygame clients: callbacks, dragging, closing, held keys, return to text mode.</td></tr>
+<tr><td><code>arm32_display.ps1</code> / <code>arm32_smoke.ps1</code></td><td class="sig"><code>-Qemu</code>, <code>-Gui</code>, <code>-GuiOnly</code>, <code>-Programs</code>, <code>-Image</code>, <code>-Kernel</code> and more</td><td>ARM virt display, terminal and GUI. <code>arm32_smoke.ps1</code> runs <code>arm32_display.ps1</code>.</td></tr>
+<tr><td><code>qemu_args.ps1</code>, <code>qemu_launcher_test.ps1</code></td><td>none</td><td>Check the command line <code>qemu.bat</code> builds (CPU and audio defaults) with a capture stub instead of QEMU.</td></tr>
+</table>
+<p>To test a new app the same way, copy the <code>SendText</code> and
+<code>TextScreen</code> helpers from <code>desktop_smoke.ps1</code>. See also
+<a href="../appdev/debugging.html">App development: debugging</a>.</p>
+
+<h2>Scratch scripts in build/qemu-tests</h2>
+<p>Ad-hoc QEMU images, overlays, logs and screenshots belong in
+<code>build/qemu-tests/</code> inside the workspace, not on the system drive.
+These scripts there are general-purpose; they assume the checkout is at
+<code>/mnt/e/SDCodexOS</code> and run inside WSL.</p>
+<table>
+<tr><th>Script</th><th>Purpose</th></tr>
+<tr><td><code>boot_keys.sh OUT ARCH DELAY "line" ...</code></td><td>Boots <code>dist/&lt;arch&gt;/os.img</code> headless as an IDE disk with a snapshot overlay, waits <code>DELAY</code> seconds, types each argument followed by Enter, then saves <code>OUT.ppm</code> and <code>OUT.png</code>. Special arguments: <code>@esc</code>, <code>@key K</code>, <code>@wait N</code>, <code>@shot NAME</code>, <code>@mouse DX DY</code>, <code>@click</code>. Environment: <code>IMG</code> (other image), <code>QDRIVE</code> (replace the disk arguments, for example a USB stick on xHCI), <code>QEXTRA</code>, <code>QTIMEOUT</code> (default 1000 s), <code>QTMP</code> (overlay folder, default <code>build/qemu-tests/tmp</code>).</td></tr>
+<tr><td><code>release_build.sh</code></td><td>Builds i686 and x86_64 without browser debug output and packages SDFS-data images; logs go to <code>build/qemu-tests/</code>.</td></tr>
+<tr><td><code>run_all.sh</code></td><td>Runs the browser and WEB.JS host suites and prints <code>PASS</code>/<code>FAIL</code> per script.</td></tr>
+<tr><td><code>baseline_tests.sh NAME ...</code></td><td>Runs the named <code>tests/NAME.sh</code> scripts in a clean worktree of <code>HEAD</code> (<code>build/qemu-tests/base</code>) to tell new failures from existing ones.</td></tr>
+</table>
+<pre>sh build/qemu-tests/boot_keys.sh build/qemu-tests/gui x86_64 40 "GUI" "@wait 10"</pre>
+
+<p class="sources">Source: qemu.sh, qemu.bat, src/kernel/arch_specific/arm32/qemu.sh,
+src/kernel/arch_specific/arm32/qemu.bat, tests/desktop_smoke.ps1, tests/x64_smoke.ps1,
+tests/usb_boot_smoke.ps1, tests/preempt_smoke.ps1, tests/users_smoke.ps1,
+tests/ezboot_smoke.ps1, tests/window_manager_smoke.ps1, tests/arm32_display.ps1,
+tests/qemu_args.ps1, tests/qemu_launcher_test.ps1, tests/*_test.sh,
+tests/unified_build_test.py, tests/build_cache_test.py, tests/boot_image_test.py,
+tests/volume_package_test.py, tests/sdfs_package_test.py, src/build/tests/,
+build/qemu-tests/boot_keys.sh, release_build.sh, run_all.sh, baseline_tests.sh.</p>
+</div>
+</div>
+</body>
+</html>

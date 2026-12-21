@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Internals - Boot flow</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Kernel internals</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a class="current" href="boot.html">Boot flow</a></li>
+<li><a href="memory.html">Memory and paging</a></li>
+<li><a href="tasks.html">Tasks, scheduler, threads</a></li>
+<li><a href="ring3.html">Ring 3 and system calls</a></li>
+<li><a href="loader.html">Loading apps and libraries</a></li>
+<li><a href="users.html">Users, EZBOOT, services</a></li>
+<li><a href="filesystems.html">File systems and volumes</a></li>
+<li><a href="desktop.html">Desktop compositor</a></li>
+<li><a href="crashes.html">Crash handling</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Boot flow</h1>
+
+<p>Each target has its own loader, but they all end in the same function:
+<code>kernel_boot()</code> in <code>src/kernel/core/boot/kernel_boot.c</code>.</p>
+
+<pre>
+ x86 BIOS:  MBR -&gt; BOOT2 (FAT32, modules) -&gt; KERNEXT.BIN -&gt; kext_main -&gt; kernel_boot
+ x86 UEFI:  BOOTIA32.EFI (i686 only)      -&gt; KERNEXT.BIN -&gt; kext_main -&gt; kernel_boot
+ ARM virt:  QEMU loads kernel.elf         -&gt; start.S     -&gt; arm_main  -&gt; kernel_boot
+ ARM RPi1:  GPU firmware -&gt; kernel.img (SDOSLDR) -&gt; KERNEL.ELF -&gt; arm_main -&gt; kernel_boot
+</pre>
+
+<h2>Stage 1: MBR (x86)</h2>
+<p><code>src/bootldr/mbr/mbr_boot_rec.asm</code> runs in real mode at 0x7C00. It:</p>
+<ol>
+<li>saves the BIOS boot drive at 0x0500;</li>
+<li>reads the E820 memory map (up to 32 entries of 24 bytes) to 0x600, with the
+entry count at 0x5F0 and the magic <code>'SMAP'</code> at 0x5F4;</li>
+<li>loads BOOT2 from LBA 1 to segment 0x1000 with INT 13h extended reads;</li>
+<li>jumps to BOOT2, still in real mode. It prints <code>SDOSBootLDR Stage-1</code>.</li>
+</ol>
+<p>The packager writes the disk signature at byte 440. BOOT2 and the kernel use it
+to find the right system partition.</p>
+
+<h2>Stage 2: BOOT2 (x86)</h2>
+<p>BOOT2 (<code>src/bootldr/mbr/boot2/</code>) is a small 32-bit C program. Its
+<code>build.conf</code> links the kernel's own terminal, disk, ATA and FAT32 code
+into it. <code>entry.asm</code> sets up boot video, enables A20 (BIOS call, fast A20,
+then the keyboard controller), enters protected mode with the stack at 0x90000
+and calls <code>kmain</code>.</p>
+<p><code>kmain</code> installs a temporary IDT, keeps the E820 map, prints
+<code>SDOSBootLDR Stage-2</code>, registers a boot disk, mounts FAT32 and loads
+files. BOOT2 is built twice:</p>
+
+<table>
+<tr><th></th><th>i686 image</th><th>x86_64 image</th></tr>
+<tr><td>Boot disk</td><td>BIOS INT 13h through a real-mode thunk (bounce buffer at 0x2000, 32 sectors, retries with a reset)</td><td>Native xHCI, EHCI and UHCI USB storage, then ATA (<code>BOOT2_NATIVE_DISKS</code>)</td></tr>
+<tr><td>Modules loaded</td><td>KLIB modules: <code>USBSTACK.LIB</code> 0x280000, <code>XHCI</code> 0x290000, <code>EHCI</code> 0x310000, <code>UHCI</code> 0x320000, <code>OHCI</code> 0x340000, <code>/SDOS/DRIVERS/FS/FAT32.LIB</code> 0x1A0000</td><td>ELF64 USB host drivers: XHCI 0xA00000, EHCI 0xA40000, UHCI 0xA80000 (at most 0x40000 bytes each)</td></tr>
+<tr><td>Disk handed to the kernel</td><td>None. The kernel finds its own disks.</td><td>Disk callbacks, a USB HID host, and <code>KERNEL_BOOT_DISK_USB</code> if the disk is USB</td></tr>
+</table>
+
+<p>Both builds then load <code>/SDOS/KERNEXT.BIN</code> (at most 524288 bytes) to
+0x200000 and call it with a <code>KernelExtApi</code> pointer. BOOT2 stops with a
+blue screen if it cannot mount FAT32, cannot load the kernel, or if the kernel
+returns.</p>
+
+<h3>KernelExtApi</h3>
+<p>Defined in <code>src/kernel/core/boot/kernel_ext_api.h</code>. It is the only
+contract between a loader and the kernel.</p>
+<table>
+<tr><th>Group</th><th>Fields</th></tr>
+<tr><td>Console</td><td><code>print</code>, <code>put_char</code>, <code>clear</code>, <code>set_color</code>, <code>power_shutdown</code></td></tr>
+<tr><td>Boot disk</td><td><code>disk_read_sector</code>, <code>disk_write_sector</code>, <code>disk_read_sectors</code>, <code>disk_write_sectors</code>, <code>boot_disk_bus</code>, <code>boot_disk_location</code>, <code>host_disk_recovery</code></td></tr>
+<tr><td>Memory</td><td><code>memory_map</code>, <code>memory_map_count</code>, <code>app_memory_base</code>, <code>app_memory_size</code></td></tr>
+<tr><td>Modules</td><td><code>boot_modules</code>, <code>boot_module_count</code> (each <code>{path, address, size}</code>)</td></tr>
+<tr><td>Flags</td><td><code>boot_disk_flags</code>: DISK_USB 1, USB_HID 2, USB_DEVICE_HOST 4, DISK_RECOVERY 8</td></tr>
+<tr><td>USB</td><td><code>usb_hid_host</code>, <code>usb_device_host</code></td></tr>
+</table>
+
+<h2>IA32 UEFI (i686 only)</h2>
+<p><code>src/bootldr/efi/i686/boot.c</code> builds <code>EFI/BOOT/BOOTIA32.EFI</code>.
+It allocates the kernel area at 0x200000, the BSS area 0x350000-0x400000 and a
+0x900000-byte app memory block, reads <code>\SDOS\KERNEXT.BIN</code> and the same six
+modules BOOT2 loads, exits boot services, switches to VGA text mode, installs an IDT
+and jumps to 0x200000. There is no x86_64 UEFI loader; <code>package.sh</code>
+refuses <code>--efi-img</code> for x86_64.</p>
+
+<h2>Kernel entry (x86)</h2>
+<h3>i686</h3>
+<p><code>arch_specific/i686/entry.asm</code> zeroes BSS and calls <code>kext_main(api)</code>.
+The linker script places code at 0x200000 and fails the build if it reaches
+0x280000 (the first preloaded USB module). BSS starts at 0x350000 and must end by
+0x400000.</p>
+
+<h3>x86_64</h3>
+<p>BOOT2 is 32-bit, so <code>arch_specific/x86_64/start.asm</code> begins in
+protected mode. It saves BOOT2's argument at 0x7400, copies the E820 map to
+0x7000, checks for long mode, builds page tables at 0x800000, enables PAE and
+<code>EFER.LME</code>, loads a 64-bit GDT and calls <code>kmain64</code>.
+<code>kmain64</code> (<code>main.c</code>) installs the IDT and TSS, prints
+<code>SDOS x86_64: shared kernel, long mode active</code>, builds a new
+<code>KernelExtApi</code> from the saved E820 map, and calls <code>kext_main</code>.
+BOOT2's 32-bit disk callbacks cannot be called from long mode, so the x86_64 kernel
+reads the USB host modules directly and runs its own USB disk stack
+(<code>usb_disks_init64</code>).</p>
+
+<h3>kext_main (services.c)</h3>
+<p><code>kext_main</code> fills a <code>KernelBootOps</code> table and calls
+<code>kernel_boot</code>. The x86 steps are:</p>
+<table>
+<tr><th>Op</th><th>What it does</th></tr>
+<tr><td><code>prepare</code></td><td>Sets up paging and the heaps, resets the disk table, registers the BOOT2 disk if one was passed, registers ATA disks, starts USB storage (x86_64: built-in USB64 stack; i686: <code>USBSTACK.LIB</code> with the host modules).</td></tr>
+<tr><td><code>ready</code></td><td>Loads fonts, scans <code>/SDOS/DRIVERS/{FS,DISPLAY,GPU,USB,ETH}</code>, starts display, GPU, network and audio, loads disk drivers, runs the memory test if <code>BOOT_FLAG=MEMTEST</code>, and restores hibernation state.</td></tr>
+<tr><td><code>schedule</code></td><td>Starts preemption and prints <code>Scheduler: preemptive, 100 Hz; kernel critical sections protected.</code></td></tr>
+<tr><td><code>run</code></td><td><code>kernel_api_run_bin_with_args</code>: spawn a process and wait for it.</td></tr>
+<tr><td><code>failed</code></td><td>Prints <code>Startup or recovery stopped. Shutting down.</code> and powers off.</td></tr>
+</table>
+
+<h2>ARM entry <span class="arm">ARM</span></h2>
+<p><b>virt:</b> <code>start.S</code> sets the stack to 0x40800000 and calls
+<code>arm_main(dtb)</code>. The kernel is linked at 0x40200000. The board code needs at
+least 128 MiB of RAM, uses the GIC at 0x08000000 and the generic timer at 100 Hz, and
+loads <code>VIRTIO.LIB</code> for display and input.</p>
+<p><b>Raspberry Pi 1 B+:</b> the firmware reads <code>config.txt</code>, loads
+<code>kernel.img</code> (SDOSLDR, <code>src/bootldr/rpi1/</code>) at 0x8000 and
+<code>SDOS/KERNEL.ELF</code> as an initramfs at 0x02000000. SDOSLDR prints
+<code>SDOSLDR ARM32 / Raspberry Pi 1 B+</code>, copies the ELF segments and enters
+the kernel with a <code>RpiBootInfo</code> block (magic 0x53445049). The kernel is
+linked at 0x00200000 and uses the BCM2835 system timer, a built-in SD host driver,
+<code>BCM2835.LIB</code> for display, <code>DWC2.LIB</code> for USB and
+<code>USBHID.LIB</code> for input.</p>
+<p>ARM uses the same <code>kernel_boot</code> with its own ops. Its
+<code>failed</code> op idles forever instead of powering off.</p>
+
+<h2>Shared startup: kernel_boot()</h2>
+<pre>
+prepare                      fail or no FAT32 -&gt; "FAT32 init failed in kernel EXT."
+read /SDOS/CONFIG/KERNEL.INI
+ready
+sdfs_mount_boot              fail -&gt; recovery
+storage_init                 partition and FS drivers, /mnt volumes
+volume_init                  fail -&gt; recovery
+users_init                   fail -&gt; recovery ("accounts were NOT reset")
+current task uid = 0 (_system)
+start scheduler
+run startup app (EZBOOT)
+</pre>
+
+<h3>KERNEL.INI</h3>
+<p><code>kernel_boot.c</code> reads two keys (case-insensitive, quotes allowed).
+<code>volume.c</code> reads <code>VIRT_PERMS</code>; see
+<a href="users.html">Users</a>. Full list: <a href="../reference/config.html">Configuration files</a>.</p>
+<table>
+<tr><th>Key</th><th>Default</th><th>Rules</th></tr>
+<tr><td><code>startup</code></td><td><code>/SDOS/EZBOOT/EZBOOT.BIN</code></td><td>Absolute path, under 128 characters, no control characters, <code>\</code> or <code>:</code>. An invalid value falls back to EZBOOT. A missing file also falls back to EZBOOT.</td></tr>
+<tr><td><code>RECOVERY_BIN</code></td><td>none</td><td>Same rules. An invalid value disables recovery. The shipped file sets <code>/SDOS/TERM/CORE/TERMINAL.BIN</code>.</td></tr>
+</table>
+
+<h3>When the startup app returns</h3>
+<p>On x86 the <code>restart_terminal</code> flag is 0, so the machine shuts down
+when the startup app exits. On ARM the flag is 1: a zero exit status restarts
+EZBOOT; a non-zero status calls <code>failed</code>.</p>
+
+<h3>Recovery mode</h3>
+<p>If SDFS, volumes or users fail, <code>kernel_boot</code> enters recovery when
+<code>RECOVERY_BIN</code> is set, the file is on the system volume, and the system
+volume is not blocked by I/O errors. It switches to the <code>_recovery</code>
+identity, prints</p>
+<pre>RECOVERY MODE: privileged local console; normal login and services are disabled.
+DATA and home directories are unavailable. Accounts were NOT reset.</pre>
+<p>and runs the recovery app with <code>--recovery</code>. When it exits, the boot
+fails. What the recovery identity may do is described in
+<a href="users.html">Users</a>.</p>
+
+<p>Building and packaging images is covered in <a href="../build/packaging.html">Packaging</a>.</p>
+
+<p class="sources">Source: src/bootldr/mbr/mbr_boot_rec.asm, src/bootldr/mbr/boot2/main.c, src/bootldr/efi/i686/boot.c, src/bootldr/rpi1/main.c, src/kernel/core/boot/kernel_ext_api.h, src/kernel/core/boot/kernel_boot.c, src/kernel/core/boot/services.c, src/kernel/arch_specific/x86_64/start.asm, src/kernel/arch_specific/x86_64/main.c, src/kernel/arch_specific/arm32/main.c, src/kernel/arch_specific/arm32/boards/virt.c, src/kernel/arch_specific/arm32/boards/rpi1.c</p>
+</div>
+</div>
+</body>
+</html>

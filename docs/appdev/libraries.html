@@ -3,124 +3,165 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SDOS App Development - Libraries</title>
-<link rel="stylesheet" href="style.css">
+<title>SDOS App Development - Libraries and networking</title>
+<link rel="stylesheet" href="../style.css">
 </head>
 <body>
 <div class="layout">
 <div class="nav">
-<h2>SDOS App Dev</h2>
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>App development</h2>
 <ul>
-<li><a href="index.html">1. Overview</a></li>
-<li><a href="build.html">2. Project layout &amp; build</a></li>
-<li><a href="quickstart.html">3. Hello world (terminal + GUI)</a></li>
-<li><a href="api.html">4. KernelApi reference</a></li>
-<li><a href="storage.html">5. Files &amp; storage</a></li>
-<li><a href="gui.html">6. GUI apps &amp; desktop</a></li>
-<li><a class="current" href="libraries.html">7. Libraries (.LIB)</a></li>
-<li><a href="debugging.html">8. Debugging &amp; testing</a></li>
-<li><a href="compilers.html">9. Compiling on SDOS (SDCUTILS)</a></li>
+<li><a href="index.html">Overview</a></li>
+<li><a href="quickstart.html">Hello world</a></li>
+<li><a href="project.html">Project layout and build.conf</a></li>
+<li><a href="api.html">KernelApi reference</a></li>
+<li><a href="rings.html">Ring 3 and ring 0 apps</a></li>
+<li><a href="storage.html">Files and storage</a></li>
+<li><a href="gui.html">GUI apps</a></li>
+<li><a class="current" href="libraries.html">Libraries and networking</a></li>
+<li><a href="compilers.html">Compilers</a></li>
+<li><a href="debugging.html">Debugging and crash reports</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
 </ul>
 </div>
 <div class="content">
-<h1>Libraries (.LIB)</h1>
+<h1>Libraries and networking</h1>
 
-<h2>The KLIB export table</h2>
-<p>Every loadable library starts with a KLIB v2 table at offset 0 of its
-loaded image (format documented in <code>KERNEL.LIB/main.asm</code> and
-checked by <code>validate_exports</code> in <code>library.c</code>):</p>
-<pre><code>offset 0   char  magic[4]   = "KLIB"
-offset 4   u16   version    = 2
-offset 6   u16   count      = number of exports (must be &gt; 0)
-offset 8   count entries of 32 bytes:
-           u16   id
-           u16   flags      (reserved, 0)
-           u32   code_off   offset of the export from the image base
-           char  name[24]   NUL-terminated, 1..23 characters</code></pre>
-<p><code>lib_get_export(handle, "name")</code> returns
-<code>base + code_off</code>. There are no imports: a library reaches the
-kernel only through a <code>KernelApi</code> pointer that its caller passes in.
-The loader does <b>not</b> call any initialization function; if you need one,
-export it (e.g. <code>KERNEL.LIB</code> exports <code>lib_init</code>) or take
-the API pointer as an argument on every call, as TCP/UDP/HTTP do.</p>
+<p>A library (<code>.LIB</code>) is a loadable image with a table of named
+exports. An app opens it at run time, looks up functions by name, and calls
+them. There is no static linking against shared libraries and no automatic
+initialisation: a library gets the <code>KernelApi</code> pointer as a
+function argument.</p>
 
-<h3>Container formats per target</h3>
-<table>
-<tr><th>Target</th><th>Accepted file</th><th>Notes</th></tr>
-<tr><td>i686</td><td>Raw KLIB (<code>SDOS_MODE=flat</code>, one <code>.asm</code>) or ELF32 linked with <code>--emit-relocs</code></td><td>ELF is relocated (R_386_32/PC32) to a page-aligned heap block. Set <code>SDOS_OUTPUT_FORMAT=elf</code> for C libraries.</td></tr>
-<tr><td>x86_64</td><td>ELF64 (<code>module64.ld</code>)</td><td>Loaded by <code>arch_specific/x86_64/elf.c</code>.</td></tr>
-<tr><td>arm32</td><td>ELF32 only</td><td>Raw KLIB is rejected ("never execute x86 bytes on ARM"). The export table is generated from <code>SDOS_ARM_EXPORTS</code>.</td></tr>
-</table>
-<p>Limits: image at most 4 MiB, 64 loaded library instances system-wide,
-path up to 255 characters.</p>
-
-<h2>Instances, lifetime and sharing</h2>
+<h2>Using a library</h2>
+<pre><code>int h = api-&gt;lib_open("/SDOS/LIBS/USER.LIB");
+if (h &lt;= 0) { api-&gt;print("USER.LIB missing\n"); return; }
+typedef int (*add2_fn)(int, int);
+add2_fn add2 = (add2_fn)api-&gt;lib_get_export(h, "user_add2");
+if (add2) { /* ... add2(1, 2) ... */ }
+api-&gt;lib_close(h);</code></pre>
 <ul>
-<li><b>Per-task instances.</b> <code>lib_open</code> is gated to
-<code>kernel_api_lib_open_owned(path, owner)</code>: owner is the task id on
-x86 and the PID on ARM. Each process gets its <b>own copy</b> of the
-library's code and data. Opening the same path again from the same process
-returns a new reference to the same instance.</li>
-<li>When a process exits or is killed, all its library instances are freed
-(<code>kernel_api_lib_release_owner</code>), after its sockets are closed.</li>
-<li>Never hand a pointer into a library (function or data) to another
-process: it disappears when the owning process exits. The desktop API makes
-the same point ("A copied style, never a function pointer into an unloadable
-application").</li>
-<li>Kernel-owned driver libraries are loaded by the kernel itself and stay
-resident; that is a different path from app <code>lib_open</code>.</li>
+<li><b>Each process gets its own copy</b> of a library's code and data, so
+global variables in a library are not shared between apps. Opening the same
+path again in the same process returns another reference to the same
+copy.</li>
+<li>When your process exits, its library copies are freed (after its sockets
+are closed). Never give a pointer into a library to another process.</li>
+<li>A ring 3 app can open ring 3 libraries and ring 0 libraries built with
+<code>SDOS_CAN_RING_3_IMPORT=1</code>; see <a href="rings.html">Ring 3 and
+ring 0 apps</a>.</li>
+<li>At most 64 library copies can be loaded at once (system-wide); paths are
+up to 255 characters.</li>
 </ul>
 
-<h2>Using a library from an app</h2>
-<p>Pattern from <code>TERM/TOOLS/CURL.BIN/main.c</code>, applied to
-<code>TCP.LIB</code> (prototypes in <code>NET/TCP.LIB/tcp.h</code>):</p>
-<pre><code>#include "user_api.h"
-#include "tcp.h"
-
-typedef int (*tcp_connect_fn)(const struct KernelApi*, struct TcpSocket*, const char*, u16, u32);
-typedef int (*tcp_send_fn)(struct TcpSocket*, const void*, usize);
-typedef int (*tcp_recv_fn)(struct TcpSocket*, void*, usize, usize*, u32);
-typedef int (*tcp_close_fn)(struct TcpSocket*);
+<h2 id="libc">LIBC.LIB: a shared C library</h2>
+<p><code>/SDOS/LIBS/LIBC.LIB</code> (i686, x86_64; ring 3, so every app can
+use it) provides <code>memcpy</code>, <code>memmove</code>,
+<code>memset</code>, <code>memcmp</code>, <code>strlen</code>,
+<code>strcmp</code>, <code>strncmp</code>, <code>strcpy</code>,
+<code>strchr</code>, <code>strstr</code>, <code>strtol</code>,
+<code>malloc</code>, <code>free</code>, <code>realloc</code>,
+<code>snprintf</code>, <code>vsnprintf</code>, <code>printf</code> and
+<code>qsort</code>. <code>libc.h</code> binds all of them in one call:</p>
+<pre><code>#include "libc.h"
 
 void app_main(const struct KernelApi* api) {
-    int h = api-&gt;lib_open(SDOS_TCP_LIBRARY);          /* "/SDOS/LIBS/NET/TCP.LIB" */
-    if (h &lt;= 0) { api-&gt;print("TCP.LIB not available\n"); return; }
-    tcp_connect_fn connect = (tcp_connect_fn)api-&gt;lib_get_export(h, "tcp_connect");
-    tcp_send_fn    send    = (tcp_send_fn)api-&gt;lib_get_export(h, "tcp_send");
-    tcp_recv_fn    recv    = (tcp_recv_fn)api-&gt;lib_get_export(h, "tcp_recv");
-    tcp_close_fn   close   = (tcp_close_fn)api-&gt;lib_get_export(h, "tcp_close");
-    if (!connect || !send || !recv || !close) { api-&gt;lib_close(h); return; }
+    int h = api-&gt;lib_open(SDOS_LIBC_PATH);
+    struct SdosLibc c;
+    if (h &gt; 0 &amp;&amp; !sdos_libc_bind(api, h, &amp;c))
+        c.printf("%d apples\n", 42);
+    if (h &gt; 0) api-&gt;lib_close(h);
+}</code></pre>
 
-    struct TcpSocket s = {0};                        /* must start zeroed */
-    if (connect(api, &amp;s, "example.com", 80, 5000) == 0) {
-        static const char req[] = "GET / HTTP/1.0\r\nHost: example.com\r\n\r\n";
-        send(&amp;s, req, sizeof(req) - 1);
-        char buf[512];
-        for (;;) {
-            usize got = 0;
-            int rc = recv(&amp;s, buf, sizeof(buf) - 1, &amp;got, 5000);
-            if (rc != 0) break;                      /* 1 = EOF, 2 = timeout, &lt;0 = error */
-            buf[got] = 0;
-            api-&gt;print(buf);
+<h2 id="network">Networking</h2>
+<table>
+<tr><th>Library</th><th>Use</th></tr>
+<tr><td><code>/SDOS/LIBS/NET/TCP.LIB</code> (<code>tcp.h</code>)</td><td>TCP client: <code>tcp_connect</code>, <code>tcp_start</code>/<code>tcp_poll</code> (connect without waiting), <code>tcp_send</code>, <code>tcp_recv</code> (0 data, 1 end of stream, 2 timeout, negative error), <code>tcp_close</code>.</td></tr>
+<tr><td><code>/SDOS/LIBS/NET/UDP.LIB</code> (<code>udp.h</code>)</td><td>UDP: <code>udp_open</code>, <code>udp_send</code>, <code>udp_recv</code> (0 datagram, 2 timeout), <code>udp_close</code>. IPv4 unicast, up to 1472 bytes per datagram, four queued datagrams per socket, eight sockets. Ports below 1024, the DHCP ports and the DNS client range 40000-44095 cannot be bound.</td></tr>
+<tr><td><code>/SDOS/LIBS/NET/HTTP/CLIENT.LIB</code> (<code>http_client.h</code>)</td><td>HTTP and HTTPS: GET, POST, PUT, redirects, streaming (<code>http_request_alloc</code>, <code>http_request_body_alloc</code>, <code>http_request_ex_alloc</code>, <code>http_request_stream</code>, <code>http_response_free</code>), and non-blocking HTTP GET (<code>http_async_open/poll/close</code>). Trusted certificates are in <code>/SDOS/CONFIG/CA/TLS/</code>.</td></tr>
+<tr><td><code>/SDOS/LIBS/NET/HTTP.LIB</code></td><td>The same client under its older name, with the older <code>http_get</code> exports.</td></tr>
+<tr><td><code>/SDOS/LIBS/NET/TLS/SERVER.LIB</code></td><td>A TLS 1.2 server engine (see its README).</td></tr>
+<tr><td><code>/SDOS/LIBS/NET/WIFI.LIB</code></td><td>Wi-Fi connect, status, scan and hotspot (see its README).</td></tr>
+<tr><td><code>/SDOS/LIBS/USB/SERIAL.LIB</code></td><td>USB serial adapters (FTDI, CP210x, CH34x, PL2303, CDC-ACM); x86_64 and i686.</td></tr>
+</table>
+
+<h3>An HTTPS request</h3>
+<pre><code>#include "http_client.h"
+typedef int  (*http_request_alloc_fn)(const struct KernelApi*, const char*, int, struct HttpResponse*);
+typedef void (*http_response_free_fn)(const struct KernelApi*, struct HttpResponse*);
+
+int h = api-&gt;lib_open(SDOS_HTTP_CLIENT_LIBRARY);
+if (h &gt; 0) {
+    http_request_alloc_fn get = (http_request_alloc_fn)api-&gt;lib_get_export(h, "http_request_alloc");
+    http_response_free_fn release = (http_response_free_fn)api-&gt;lib_get_export(h, "http_response_free");
+    struct HttpResponse r = {0};
+    if (get &amp;&amp; release) {
+        if (get(api, "https://example.com/", 1, &amp;r) == 0 &amp;&amp; r.body) {
+            /* r.status, r.body, r.body_length */
         }
-        close(&amp;s);                                   /* close before lib_close */
+        release(api, &amp;r);                  /* also after an error */
     }
     api-&gt;lib_close(h);
 }</code></pre>
 
-<h2>Writing a C library</h2>
-<p>Model: <code>src/files/SDOS/LIBS/NET/UDP.LIB/</code>. For a library
-<code>/SDOS/LIBS/MYLIB.LIB</code> create these files in
-<code>src/files/SDOS/LIBS/MYLIB.LIB/</code>:</p>
+<h3>Rules for sockets</h3>
+<ul>
+<li>Zero a <code>TcpSocket</code>/<code>UdpSocket</code> before first use,
+keep the <code>KernelApi</code> alive until close, and close sockets before
+<code>lib_close</code>.</li>
+<li>Sockets belong to the process that opened them; never pass one to
+another process. They are closed automatically when the process exits.</li>
+<li>The kernel has 16 TCP sockets. With a network driver that supports only
+one connection, a second connection returns <code>NET_TRANSPORT_BUSY</code>
+(-21). Handle that error.</li>
+<li>There is no listen/accept, IPv6, broadcast or multicast.</li>
+</ul>
+<p>The network stack and drivers are described in
+<a href="../drivers/network.html">Network drivers</a>; more detail is in
+<code>src/files/SDOS/LIBS/NET/README.md</code>.</p>
+
+<h2>Other libraries</h2>
+<p>Under <code>/SDOS/LIBS/</code>: <code>GRAPHICS/FONT.LIB</code> (Unicode
+glyphs), <code>GRAPHICS/OPENGL.LIB</code>, <code>MEDIA/IMAGE/PNG.LIB</code>,
+<code>JPG.LIB</code>, <code>WEBP.LIB</code>, <code>MEDIA/AUDIO/MP3.LIB</code>,
+<code>AAC.LIB</code>, <code>MEDIA/VIDEO/MP4.LIB</code>,
+<code>MEDIA/VIDEO/CODEC/H264.LIB</code>, <code>LANG/QUICKJS.LIB</code>,
+<code>BEARSSL.LIB</code>, <code>BATTERY.LIB</code>, and the small example
+<code>USER.LIB</code> (<code>user_magic</code>, <code>user_add2</code>). Each
+package's header or README documents its exports.</p>
+
+<h2 id="writing">Writing a library</h2>
+<p>Model: <code>src/files/SDOS/LIBS/NET/UDP.LIB/</code>. For
+<code>/SDOS/LIBS/MYLIB.LIB</code> create
+<code>src/files/SDOS/LIBS/MYLIB.LIB/</code> with these files.</p>
+
 <h3>build.conf</h3>
 <pre><code>SDOS_MODE=library
 SDOS_ARCHS="i686 x86_64 arm32"
-SDOS_ARM_EXPORTS="mylib_add=mylib_add_impl mylib_hello=mylib_hello_impl"
+SDOS_RING=3
+SDOS_OUTPUT_FORMAT=elf
 SDOS_LINKER=mylib.ld
 SDOS_FIRST_OBJECT=header.asm
-SDOS_OUTPUT_FORMAT=elf
-SDOS_MAX_SIZE=262144</code></pre>
-<h3>header.asm (x86 export table; ignored on arm32)</h3>
+SDOS_ARM_EXPORTS="mylib_add=mylib_add_impl mylib_hello=mylib_hello_impl"</code></pre>
+<table>
+<tr><th>Key</th><th>Meaning</th></tr>
+<tr><td><code>SDOS_MODE=library</code></td><td>Default for <code>.LIB</code> folders; shown for clarity.</td></tr>
+<tr><td><code>SDOS_RING=3</code></td><td>The library runs in the ring of the app that opens it, so ring 0 and ring 3 apps can both use it. Use it unless the library needs ring 0.</td></tr>
+<tr><td><code>SDOS_CAN_RING_3_IMPORT=1</code></td><td>For a ring 0 library: let ring 3 apps call it (the calls run in ring 0).</td></tr>
+<tr><td><code>SDOS_OUTPUT_FORMAT=elf</code></td><td>i686: produce a relocatable ELF. Without it, an i686 library with a <code>build.conf</code> is linked as a flat binary. x86_64 and arm32 always produce ELF.</td></tr>
+<tr><td><code>SDOS_FIRST_OBJECT</code></td><td>x86: the export table source, linked first.</td></tr>
+<tr><td><code>SDOS_ARM_EXPORTS</code></td><td>arm32: the export table, as <code>name</code> or <code>name=implementation</code>. Names are 1-23 letters, digits or <code>_</code>. Required on arm32.</td></tr>
+</table>
+
+<h3>header.asm (the x86 export table)</h3>
 <pre><code>%ifndef SDOS_BITS
 %define SDOS_BITS 32
 %endif
@@ -129,14 +170,14 @@ section .text
 global _start
 extern mylib_add_impl, mylib_hello_impl
 %macro EXPORT 2
-    dw %1, 0
+    dw %1, 0                    ; id, flags (the build fills in the ring flags)
     dd (entry_%1 - $$)
 %%name:
     db %2, 0
     times 24 - ($ - %%name) db 0
 %endmacro
 db 'KLIB'
-dw 2, 2                     ; version 2, two exports
+dw 2, 2                         ; version 2, two exports
 EXPORT 1, 'mylib_add'
 EXPORT 2, 'mylib_hello'
 align 16, db 0
@@ -144,7 +185,8 @@ _start:
 entry_1: jmp mylib_add_impl
 entry_2: jmp mylib_hello_impl
 section .note.GNU-stack noalloc noexec nowrite progbits</code></pre>
-<h3>mylib.ld (i686 only; x86_64/arm32 use the shared module script)</h3>
+
+<h3>mylib.ld (i686 only)</h3>
 <pre><code>ENTRY(_start)
 SECTIONS {
     . = 0;
@@ -152,8 +194,8 @@ SECTIONS {
     .rodata : ALIGN(16) { *(.rodata*) }
     .data : ALIGN(16) { *(.data*) }
     .bss : ALIGN(16) { *(COMMON) *(.bss*) }
-    ASSERT(. &lt;= 0x40000, "MYLIB.LIB exceeds a library slot")
 }</code></pre>
+
 <h3>mylib.h and mylib.c</h3>
 <pre><code>/* mylib.h */
 #ifndef MYLIB_H
@@ -166,85 +208,29 @@ typedef void (*mylib_hello_fn)(const struct KernelApi* api);
 
 /* mylib.c */
 #include "mylib.h"
-static int calls;                    /* per-process: each task has its own copy */
+static int calls;                      /* one copy per process */
 int mylib_add_impl(int a, int b) { calls++; return a + b; }
-void mylib_hello_impl(const struct KernelApi* api) {
-    if (api &amp;&amp; api-&gt;print) api-&gt;print("hello from MYLIB.LIB\n");
-}</code></pre>
-<p>Export functions use the platform's normal C calling convention (cdecl on
-i686, SysV on x86_64, AAPCS on ARM). The in-tree libraries name the
-implementation <code>*_impl</code> and let the table entry jump to it; ARM
-does the same via <code>name=impl</code> pairs. On i686 libraries are compiled
+void mylib_hello_impl(const struct KernelApi* api) { api-&gt;print("hello from MYLIB.LIB\n"); }</code></pre>
+<p>Exports use the normal C calling convention of the target (cdecl on
+i686, System V on x86_64, AAPCS on arm32). On i686, libraries are compiled
 with <code>-Os -fno-builtin -ffunction-sections -fdata-sections</code> and
 linked with <code>--gc-sections</code>.</p>
-<div class="note">On x86 the compiler may emit calls to <code>memcpy</code>/<code>memset</code>
-for structure copies and initializers. NET libraries add
-<code>TCP.LIB/memory.c</code> (byte-loop versions, compiled only when
-<code>SDOS_ARM32</code> is not defined) for that reason; ARM gets weak versions
-from <code>src/runtime/arm32/memory.c</code> automatically.</div>
+<div class="note">On x86 the compiler can emit calls to <code>memcpy</code>
+and <code>memset</code> for structure copies. Provide them in the library;
+the network libraries share <code>NET/TCP.LIB/memory.c</code> for this
+(listed in <code>SDOS_EXTRA_INPUTS</code>). arm32 links weak versions
+automatically.</div>
+<p>The file format and loader are described in
+<a href="../internals/loader.html">Loading apps and libraries</a>.</p>
 
-<h2>Networking libraries</h2>
-<table>
-<tr><th>Library</th><th>Exports / purpose</th></tr>
-<tr><td><code>/SDOS/LIBS/NET/TCP.LIB</code></td><td><code>tcp_connect</code>, <code>tcp_start</code>/<code>tcp_poll</code> (non-blocking connect), <code>tcp_send</code>, <code>tcp_recv</code> (0 data, 1 EOF, 2 timeout/would-block, &lt;0 error), <code>tcp_close</code>, <code>tcp_facade</code>/<code>tcp_release</code> (a KernelApi copy whose TCP callbacks use this socket; used to feed BearSSL).</td></tr>
-<tr><td><code>/SDOS/LIBS/NET/UDP.LIB</code></td><td><code>udp_open</code>, <code>udp_send</code>, <code>udp_recv</code> (0 datagram, 2 timeout), <code>udp_close</code>. IPv4 unicast, at most 1472 bytes, four queued datagrams per socket, eight sockets; ports below 1024, DHCP and the DNS client range cannot be bound.</td></tr>
-<tr><td><code>/SDOS/LIBS/NET/HTTP/CLIENT.LIB</code></td><td>HTTP/HTTPS GET/POST/PUT: <code>http_request</code>, <code>http_request_alloc</code>, <code>http_request_body_alloc</code>, <code>http_request_ex_alloc</code>, <code>http_request_stream</code>, <code>http_async_open/poll/close</code> (HTTP only), <code>http_response_free</code>, policy variants. Uses TCP.LIB and BEARSSL.LIB; certificates from <code>/SDOS/CONFIG/CA/TLS/</code>.</td></tr>
-<tr><td><code>/SDOS/LIBS/NET/HTTP.LIB</code></td><td>Compatibility binary built from the same source (adds legacy <code>http_get</code>, <code>http_get_ex</code>).</td></tr>
-<tr><td><code>/SDOS/LIBS/BEARSSL.LIB</code></td><td>TLS client (BearSSL vendor build).</td></tr>
-<tr><td><code>/SDOS/LIBS/NET/TLS/SERVER.LIB</code></td><td><code>tls_server_api()</code>: non-blocking TLS 1.2 server engine (ECDHE-ECDSA AES-128-GCM), self-signed identity generation.</td></tr>
-<tr><td><code>/SDOS/LIBS/NET/WIFI.LIB</code></td><td><code>wifi_connect</code>, <code>wifi_status</code>, <code>wifi_disconnect</code>, <code>wifi_scan</code> and <code>wifi_hotspot_*</code>; every call takes a <code>const KernelApi*</code> and the kernel owns the radio (see <code>WIFI.LIB/README.md</code>, <code>wifi.h</code>).</td></tr>
-</table>
-<p>HTTP example (signatures from <code>http_client.h</code>):</p>
-<pre><code>#include "http_client.h"
-typedef int  (*http_request_alloc_fn)(const struct KernelApi*, const char*, int, struct HttpResponse*);
-typedef void (*http_response_free_fn)(const struct KernelApi*, struct HttpResponse*);
-
-int h = api-&gt;lib_open(SDOS_HTTP_CLIENT_LIBRARY);   /* "/SDOS/LIBS/NET/HTTP/CLIENT.LIB" */
-http_request_alloc_fn get = (http_request_alloc_fn)api-&gt;lib_get_export(h, "http_request_alloc");
-http_response_free_fn release = (http_response_free_fn)api-&gt;lib_get_export(h, "http_response_free");
-struct HttpResponse r = {0};
-if (get &amp;&amp; release) {
-    int rc = get(api, "https://example.com/", 1, &amp;r);   /* 1 = follow redirects */
-    if (rc == 0 &amp;&amp; r.body) { /* r.status, r.body, r.body_length */ }
-    release(api, &amp;r);                                   /* also after errors */
-}
-api-&gt;lib_close(h);</code></pre>
-<p>Rules from <code>NET/README.md</code>: zero-initialize sockets, keep the
-KernelApi alive until close, close sockets before unloading the library,
-never pass a socket to another process. HTTP callbacks must not start another
-network request. Sockets are closed automatically on exit/kill. There is no
-listen/accept, IPv6, broadcast or multicast, and no HTTP server library.</p>
-<div class="unsure"><code>NET/README.md</code> says there is "one active TCP
-connection system-wide" and a second connection fails with
-<code>NET_TRANSPORT_BUSY</code>, while <code>transport.h</code> defines
-<code>NET_TCP_SOCKETS 16</code> and <code>http_client.h</code> says each async
-request "owns an independent socket". The concurrency limit may have been
-raised after the README was written. Design for one connection at a time and
-handle <code>NET_TRANSPORT_BUSY</code> (-21).</div>
-
-<h2>Other reusable libraries</h2>
-<p>Present under <code>src/files/SDOS/LIBS/</code> (check each package's
-README/header for its ABI): <code>GRAPHICS/FONT.LIB</code> (Unicode glyphs),
-<code>GRAPHICS/OPENGL.LIB</code>, <code>MEDIA/IMAGE/PNG.LIB</code>,
-<code>JPG.LIB</code>, <code>WEBP.LIB</code>, <code>MEDIA/AUDIO/MP3.LIB</code>,
-<code>AAC.LIB</code>, <code>MEDIA/VIDEO/MP4.LIB</code>,
-<code>MEDIA/VIDEO/CODEC/H264.LIB</code>, <code>LANG/QUICKJS.LIB</code>,
-<code>BATTERY.LIB</code>, and the trivial example <code>USER.LIB</code>
-(<code>user_magic</code>, <code>user_add2</code>).</p>
-
-<p class="sources">Source references: <code>src/kernel/core/library/library.c</code>,
-<code>src/kernel/arch_specific/x86_64/elf.c</code>,
-<code>src/runtime/generate_api_gates.py</code>,
-<code>src/build/build.py</code> (<code>arm_entry</code>, <code>unit</code>),
-<code>src/files/SDOS/LIBS/KERNEL.LIB/main.asm</code>,
-<code>src/files/SDOS/LIBS/USER.LIB/</code>,
-<code>src/files/SDOS/LIBS/NET/README.md</code>,
-<code>src/files/SDOS/LIBS/NET/UDP.LIB/</code>, <code>NET/TCP.LIB/tcp.h</code>,
-<code>NET/TCP.LIB/transport.h</code>, <code>NET/TCP.LIB/memory.c</code>,
-<code>NET/HTTP/CLIENT.LIB/http_client.h</code>, <code>NET/HTTP.LIB/README.md</code>,
-<code>NET/TLS/SERVER.LIB/README.md</code>,
-<code>src/files/SDOS/TERM/TOOLS/CURL.BIN/main.c</code>,
-<code>src/runtime/arm32/memory.c</code>.</p>
+<p class="sources">Source: <code>src/kernel/core/library/library.c</code>,
+<code>src/kernel/arch_specific/x86_64/elf.c</code>, <code>src/build/build.py</code>,
+<code>src/files/SDOS/LIBS/LIBC.LIB/libc.h</code>,
+<code>src/files/SDOS/LIBS/NET/README.md</code>, <code>NET/TCP.LIB/tcp.h</code>,
+<code>NET/TCP.LIB/transport.h</code>, <code>NET/UDP.LIB/</code>,
+<code>NET/HTTP/CLIENT.LIB/http_client.h</code>,
+<code>src/kernel/core/net_dispatch/net_dispatch.c</code>,
+<code>src/kernel/core/net/udp_engine.h</code>.</p>
 </div>
 </div>
 </body>

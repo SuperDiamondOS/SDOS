@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Internals - Desktop compositor</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Kernel internals</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="boot.html">Boot flow</a></li>
+<li><a href="memory.html">Memory and paging</a></li>
+<li><a href="tasks.html">Tasks, scheduler, threads</a></li>
+<li><a href="ring3.html">Ring 3 and system calls</a></li>
+<li><a href="loader.html">Loading apps and libraries</a></li>
+<li><a href="users.html">Users, EZBOOT, services</a></li>
+<li><a href="filesystems.html">File systems and volumes</a></li>
+<li><a class="current" href="desktop.html">Desktop compositor</a></li>
+<li><a href="crashes.html">Crash handling</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Desktop compositor</h1>
+
+<p>The window compositor is part of the kernel (<code>src/kernel/core/desktop/desktop.c</code>).
+User-space programs supply the rest: <code>WM.BIN</code> owns the desktop,
+<code>DESKTOP.BIN</code> is the shell (wallpaper, taskbar, icons), and apps draw into
+their own windows. Building GUI apps is covered in <a href="../appdev/gui.html">GUI apps</a>.</p>
+
+<h2>Roles</h2>
+<table>
+<tr><th>Role</th><th>How it is set</th><th>Job</th></tr>
+<tr><td>Owner</td><td>The task that calls <code>desktop_start(DESKTOP_START)</code>, normally <code>/SDOS/GUI/CORE/WM.BIN</code></td><td>Runs <code>desktop_pump</code>: input, focus, window moves, monitor hotplug</td></tr>
+<tr><td>Shell</td><td><code>DESKTOP_SHELL</code></td><td>Full-screen background surface, shell regions, theme</td></tr>
+<tr><td>Client</td><td><code>DESKTOP_CONNECT</code></td><td>Any process that wants windows. If no desktop is running, CONNECT spawns <code>WM.BIN --session</code>.</td></tr>
+</table>
+<p>A desktop belongs to its session. EZBOOT connects, starts <code>DESKTOP.BIN</code>,
+and on logout requests text mode (<code>DESKTOP_REQUEST_TEXT</code>) and waits for the
+desktop to stop. See <a href="users.html">EZBOOT</a>.</p>
+
+<h2>Windows</h2>
+<p>Each task has at most one window, stored in its DESKTOP task slot. Threads and
+child processes can share their owner's console window. A window has:</p>
+<ul>
+<li>a front and a back 8-bit buffer (palette colors);</li>
+<li>position, size, and a scaled display size;</li>
+<li>a 128-entry key queue and a 16-entry click queue;</li>
+<li>optionally an 80x25 text console, used when a terminal program runs in a window.</li>
+</ul>
+<p><code>desktop_surface</code> allocates the buffers in the user heap. New app windows
+default to 520x380; the owner and the shell get the full screen.
+<code>desktop_present</code> compares the app's buffer with the front buffer, copies the
+changes and marks that rectangle dirty.</p>
+
+<h2>Composition</h2>
+<p><code>compose()</code> redraws only the dirty rectangle:</p>
+<ol>
+<li>the background from the shell's (or owner's) front buffer;</li>
+<li>windows in z-order, scaled if needed, with title bar, close box, border and
+resize grip drawn by the kernel. Chrome colors come from the theme the shell sets with
+<code>DESK_THEME</code>;</li>
+<li>shell regions (such as the taskbar) and glass effects on top;</li>
+<li>the mouse cursor.</li>
+</ol>
+<p>The result goes to <code>monitors_present()</code>.</p>
+
+<h2>Input: desktop_pump</h2>
+<p><code>desktop_pump</code> runs only in the owner task (the app API's <code>yield</code>
+calls it). It:</p>
+<ul>
+<li>polls monitor hotplug;</li>
+<li>hit-tests the mouse: click to focus and raise, drag the title bar to move, drag the
+bottom corners (12 px) to resize, click the close box to send key 27 (Esc) to the
+window;</li>
+<li>queues clicks and keys for the focused window.</li>
+</ul>
+
+<h2>Other services</h2>
+<table>
+<tr><th>Feature</th><th>Entry point</th></tr>
+<tr><td>Tray icons</td><td>Tray slots (up to 32)</td></tr>
+<tr><td>Clipboard</td><td><code>DESK_CLIPBOARD_SET/GET/CLEAR</code></td></tr>
+<tr><td>Screen capture</td><td><code>DESK_CAPTURE</code></td></tr>
+<tr><td>Window list and focus for task bars</td><td><code>DESK_WINDOW_LIST</code>, <code>DESK_WINDOW_FOCUS</code></td></tr>
+<tr><td>Leave the desktop</td><td><code>DESKTOP_REQUEST_TEXT</code> sets an exit-pending flag and sends key 27 to clients</td></tr>
+</table>
+<p>When the owner calls <code>desktop_start(0)</code>, the desktop ends only if no clients
+remain (otherwise it returns -2). It then releases the monitors.</p>
+
+<h2>Monitors</h2>
+<p><code>src/kernel/core/monitors/monitors.c</code> turns the 8-bit composed image into
+real pixels. It keeps a 256-color palette (16 basic colors, a 6x6x6 cube and a gray
+ramp by default), loads the display adapter
+<code>/SDOS/DRIVERS/DISPADAP/GPUDISP.LIB</code> and the GPU drivers in
+<code>/SDOS/DRIVERS/GPU</code>, and supports several outputs (mirrored or positioned) up
+to 8192x4320. <code>display_surface.h</code> describes a framebuffer as a
+<code>DisplaySurface</code> (XRGB8888, ABI version 1). Display
+drivers are described in <a href="../drivers/display.html">Display drivers</a>.</p>
+
+<p class="sources">Source: src/kernel/core/desktop/desktop.c, src/kernel/core/desktop/desktop.h, src/kernel/core/monitors/monitors.c, src/kernel/core/display_surface/display_surface.h, src/files/SDOS/LIBS/KERNEL.LIB/user_api.h, src/files/SDOS/LIBS/KERNEL.LIB/desktop_api.h</p>
+</div>
+</div>
+</body>
+</html>

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Build - Overview</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Building and testing</h2>
+<ul>
+<li><a class="current" href="index.html">Overview</a></li>
+<li><a href="building.html">Building (build.sh)</a></li>
+<li><a href="packaging.html">Disk images (package.sh)</a></li>
+<li><a href="qemu.html">Testing in QEMU</a></li>
+<li><a href="hardware.html">Running on hardware</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Building and testing SDOS</h1>
+
+<p>SDOS is built from one source tree for three targets: <code>i686</code>
+(the default), <code>x86_64</code> and <code>arm32</code>. ARM has two boards,
+<code>virt</code> (QEMU, the default) and <code>rpi1b+</code> (Raspberry Pi 1
+Model B+). Every target goes through the same three steps:</p>
+
+<pre>ARCH=x86_64 ./build.sh            # 1. compile kernel, loaders and packages
+ARCH=x86_64 ./package.sh --mbr-img # 2. make a bootable disk image
+ARCH=x86_64 ./qemu.sh              # 3. boot it in QEMU (or write it to a USB stick)</pre>
+
+<h2>Host requirements</h2>
+<p>The build and packaging scripts run on Linux or in Debian under WSL. On
+Windows, run them from the repository inside WSL, for example
+<code>wsl -d debian -- sh -c 'cd /mnt/e/SDCodexOS &amp;&amp; ARCH=i686 ./build.sh'</code>.</p>
+
+<table>
+<tr><th>Tool</th><th>Used for</th></tr>
+<tr><td><code>sh</code>, <code>python3</code></td><td>All scripts. <code>build.sh</code> and <code>package.sh</code> are thin wrappers around Python.</td></tr>
+<tr><td><code>gcc</code>, <code>nasm</code>, <code>ld</code>, <code>objcopy</code>, <code>nm</code></td><td>x86 kernel, loaders and packages (i686 uses <code>-m32</code> / <code>elf_i386</code>; the IA32 EFI loader is linked with <code>ld -mi386pe</code>).</td></tr>
+<tr><td><code>mkfs.fat</code> (dosfstools), <code>mcopy</code>, <code>mmd</code> (mtools)</td><td>Disk images (<code>package.sh</code> checks for them before it starts).</td></tr>
+<tr><td><code>cc</code> or <code>HOST_CC</code></td><td>Only for images with an SDFS data volume (builds a host-side SDFS tool).</td></tr>
+<tr><td><code>apt-get</code>, <code>dpkg-deb</code></td><td>ARM only: fetching and unpacking the cross toolchain (below).</td></tr>
+<tr><td><code>qemu-system-i386</code>, <code>qemu-system-x86_64</code>, <code>qemu-system-arm</code></td><td>Running images. <code>qemu.bat</code> runs the Windows QEMU instead.</td></tr>
+</table>
+
+<h3>ARM toolchain</h3>
+<p>The <code>arm32</code> target uses clang and ld.lld from LLVM 19 without
+installing anything system-wide. On first use
+<code>src/build/toolchain/llvm_toolchain.sh</code> downloads the Debian
+packages <code>llvm-19</code>, <code>libllvm19</code>, <code>clang-19</code>,
+<code>libclang-cpp19</code>, <code>libclang-common-19-dev</code>,
+<code>libclang1-19</code> (and <code>lld-19</code>) with
+<code>apt-get download</code> into <code>build/toolchains/llvm19/packages</code>
+and unpacks them to <code>/tmp/sdos-llvm19-&lt;uid&gt;</code>.
+<code>arm_toolchain.sh</code> does the same for <code>gcc-arm-none-eabi</code>
+and <code>libnewlib-dev</code> (newlib headers and <code>libgcc.a</code>) into
+<code>build/toolchains/arm</code> and <code>/tmp/sdos-arm-toolchain-&lt;uid&gt;</code>.
+The <code>.deb</code> files stay cached, so later builds work offline even after
+<code>/tmp</code> is cleared.</p>
+
+<h2>Where outputs go</h2>
+<table>
+<tr><th>Path</th><th>Contents</th></tr>
+<tr><td><code>build/obj/&lt;arch&gt;/</code></td><td>Objects, linked ELFs, <code>.sha256</code> cache stamps, kernel <code>symbols.txt</code>.</td></tr>
+<tr><td><code>build/dist/&lt;arch&gt;/</code></td><td>Finished package outputs (<code>KERNEXT.BIN</code>, every <code>.BIN</code>/<code>.LIB</code>) and loaders before installation.</td></tr>
+<tr><td><code>build/vendor/</code></td><td>Third-party library caches, separated per target.</td></tr>
+<tr><td><code>dist/&lt;arch&gt;/filesystem/</code></td><td>The staged filesystem that goes into the image.</td></tr>
+<tr><td><code>dist/&lt;arch&gt;/bootldr/</code></td><td>MBR, BOOT2, EFI loader, ARM kernel or Pi firmware files.</td></tr>
+<tr><td><code>dist/&lt;arch&gt;/os.img</code></td><td>The disk image from <code>package.sh</code> (<code>os-efi.img</code> for IA32 UEFI).</td></tr>
+</table>
+<p>For ARM, <code>&lt;arch&gt;</code> is <code>arm32/&lt;board&gt;</code>, for
+example <code>dist/arm32/rpi1b+/os.img</code>. Builds with
+<code>TOOLCHAIN=sdc</code> or a custom <code>BUILD_CACHE</code> use a separate
+cache folder and stage into <code>&lt;cache&gt;/out/&lt;arch&gt;</code> instead
+of <code>dist/</code>; see <a href="building.html#sdc">Building</a>.</p>
+
+<div class="note">The build never formats, mounts or writes a physical drive.
+Files you add yourself to <code>dist/&lt;arch&gt;/filesystem/</code> survive
+later builds.</div>
+
+<h2>Pages in this section</h2>
+<div class="cards">
+<a class="card" href="building.html"><b>Building (build.sh)</b><span>Targets, options, caching, the SDC toolchain, expansions, static files and debug data.</span></a>
+<a class="card" href="packaging.html"><b>Disk images (package.sh)</b><span>MBR, IA32 UEFI, ARM virt and Raspberry Pi images; the SDOS_SYS and SDOS_DATA volumes; SDFS options.</span></a>
+<a class="card" href="qemu.html"><b>Testing in QEMU</b><span>qemu.sh and qemu.bat settings, host unit tests, Python build tests and QEMU smoke tests.</span></a>
+<a class="card" href="hardware.html"><b>Running on hardware</b><span>Writing an image to a USB stick or SD card, BIOS vs UEFI, the Pi 1 B+, and first boot.</span></a>
+</div>
+
+<p>Writing an app? The app-author view of packages and <code>build.conf</code>
+is in <a href="../appdev/project.html">App development: project layout</a>.</p>
+
+<p class="sources">Source: build.sh, package.sh, qemu.sh, qemu.bat,
+src/build/build.py, src/build/build_paths.py, src/build/toolchain/llvm_toolchain.sh,
+src/build/toolchain/arm_toolchain.sh, src/README.md.</p>
+</div>
+</div>
+</body>
+</html>
