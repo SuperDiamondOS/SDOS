@@ -55,8 +55,10 @@ static void region(int x,int y,int w,int h){if(regions.count<DESK_REGION_MAX&&w>
 static void task_label(const struct KernelApi* a,int pid,char text[24],u8* color){
     struct ProcessInfo p;const char* name="Window";*color=67;
     for(usize i=0;a->proc_list(i,&p);i++)if(p.pid==pid){
-        for(int j=0;j<11;j++)if(icons[j].path&&desk_equal(p.path,icons[j].path))*color=icons[j].color;
-        name=p.path;for(const char* s=p.path;*s;s++)if(*s=='/')name=s+1;break;
+        name=p.path;for(const char* s=p.path;*s;s++)if(*s=='/')name=s+1;
+        /* Built-in apps show their start menu name ("Terminal", not GUI_TERM). */
+        for(int j=0;j<ICON_COUNT;j++)if(icons[j].path&&desk_equal(p.path,icons[j].path)){*color=icons[j].color;name=icons[j].label;}
+        break;
     }
     int i=0;while(name[i]&&name[i]!='.'&&i<22){text[i]=name[i];i++;}text[i]=0;
 }

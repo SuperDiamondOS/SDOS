@@ -177,31 +177,29 @@ static void paint_start_modern(struct GuiCanvas* c,struct DeskRect p){
         add_hit(x,yy,100*s,100*s,H_LAUNCH,i,popup_bar);
     }
 }
-/* Generated wallpaper: navy gradient with a soft blue light beam, ordered
-   dithering between neighbouring ramp entries for smooth 8-bit output. */
-static u8 beam_ramp[64];static int beam_ready;
-static void beam_init(void){
-    if(beam_ready)return;beam_ready=1;
-    for(int i=0;i<64;i++){
-        if(i<40)beam_ramp[i]=desk_blend(32,16,i*255/40);          /* black -> accent blue */
-        else beam_ramp[i]=desk_blend(159,32,(i-40)*255/24);       /* accent -> pale blue */
-    }
-}
+/* Generated wallpaper: deep blue background with a bright diagonal light
+   beam. Brightness picks a step on a ramp of pure blue palette entries
+   (no teal/grey cube colors), ordered dithering smooths between steps. */
+static const u8 beam_ramp[]={16,17,18,19,20,26,27,33,39,75,117,153,189,231};
+#define BEAM_STEPS ((int)sizeof(beam_ramp))
 static void paint_beam(struct GuiCanvas* c,const struct MonitorInfo* m){
     static const u8 bayer[4][4]={{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
-    beam_init();int w=m->width>0?m->width:1,h=m->height>0?m->height:1;
+    int w=m->width>0?m->width:1,h=m->height>0?m->height:1,top=(BEAM_STEPS-1)*16;
     for(int y=0;y<m->height;y++){
         int v=y*1024/h;
         for(int x=0;x<m->width;x++){
             int u=x*1024/w;
-            int base=40+v/8;                                      /* 40..168 */
-            int line=1024-u*55/100;                               /* beam centre */
-            int d=v-line;if(d<0)d=-d;
-            int glow=1024-d*4;if(glow<0)glow=0;
-            glow=glow*glow/1024*(1024-u*6/10)/1024;              /* fades to the right */
-            int level=base+glow*3/4;               /* 0..1023 = 64 ramp entries x 16 dither steps */
-            int i=level>>4,f=level&15;if(f>bayer[y&3][x&3])i++;
-            if(i>63)i=63;if(i<0)i=0;
+            /* Background: darker at the top left, deep blue lower right. */
+            int level=6+(v+u)*24/2048;                            /* steps 0.4..1.9 */
+            /* Beam: centre line from lower left rising to the right; a wide
+               soft glow plus a narrow bright core, fading to the right. */
+            int line=900-u*45/100,d=v-line;if(d<0)d=-d;
+            int fade=1024-u*7/10;
+            int glow=1024-d*5;if(glow<0)glow=0;glow=glow*glow/1024;
+            int core=1024-d*28;if(core<0)core=0;
+            level+=(glow*112+core*72)/1024*fade/1024;
+            if(level>top)level=top;
+            int i=level>>4,f=level&15;if(f>bayer[y&3][x&3]&&i<BEAM_STEPS-1)i++;
             gui_put_pixel_abs(c,m->x+x,m->y+y,beam_ramp[i]);
         }
     }
