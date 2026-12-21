@@ -256,6 +256,12 @@ static struct Val symbol_value(struct Expr* e, const char* name, sdc_size n) {
     full_name(a, name, n, full);
     struct Sym* s = find_sym(a, full);
     if (s && s->defined) {
+        /* A weak definition may be overridden at link time: reference it by
+           symbol, never section+offset, or the linker keeps the weak copy. */
+        if (s->weak && !s->is_const && a->opt.format != SDC_FMT_BIN) {
+            v.bk = B_EXT; v.bi = (int)(s - a->syms);
+            return v;
+        }
         return s->is_const ? s->cval : sec_val(a, s->section, s->value);
     }
     if (s && s->ext) {
