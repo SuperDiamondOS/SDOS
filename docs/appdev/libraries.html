@@ -119,9 +119,11 @@ keep the <code>KernelApi</code> alive until close, and close sockets before
 <code>lib_close</code>.</li>
 <li>Sockets belong to the process that opened them; never pass one to
 another process. They are closed automatically when the process exits.</li>
-<li>The kernel has 16 TCP sockets. With a network driver that supports only
-one connection, a second connection returns <code>NET_TRANSPORT_BUSY</code>
-(-21). Handle that error.</li>
+<li>The number of open TCP connections is limited only by memory (about
+25 KiB each) and by TCP itself: 16384 connections to the same remote address
+and port. <code>NET_TRANSPORT_LIMIT</code> (-25) means out of memory. With an old
+network driver that supports only one connection, a second one returns
+<code>NET_TRANSPORT_BUSY</code> (-21).</li>
 <li>There is no listen/accept, IPv6, broadcast or multicast.</li>
 </ul>
 <p>The network stack and drivers are described in

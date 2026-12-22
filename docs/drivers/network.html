@@ -142,7 +142,9 @@ requires the superadmin group. See
 <p>Applications do not call network drivers directly:</p>
 <ul>
 <li><code>KernelApi.net_transport</code> gives process-owned TCP and UDP
-handles (16 TCP, 8 UDP). Handles are closed when the process exits. TCP.LIB,
+handles. The number of TCP connections is limited by memory: a driver has 16
+built-in contexts and allocates more through <code>set_memory</code>. There are 8
+UDP handles. Handles are closed when the process exits. TCP.LIB,
 UDP.LIB and HTTP/CLIENT.LIB wrap it.</li>
 <li><code>net_get_info</code>, <code>net_get_debug</code>, <code>net_resolve_host</code>,
 <code>net_ping_host</code> and <code>net_poll</code> report and drive the active

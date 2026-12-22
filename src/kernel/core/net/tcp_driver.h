@@ -1,6 +1,8 @@
 #ifndef SDOS_TCP_DRIVER_H
 #define SDOS_TCP_DRIVER_H
 #include "net.h"
+/* Contexts built into each driver. More are allocated through set_memory. */
+#define NET_TCP_SOCKETS 16U
 /* Separate optional export: the original 15-pointer NetDriverApi never grows.
    Socket IDs are generation tagged and strictly positive. start returns an ID;
    poll/recv/send use 0=success, 2=pending/would-block, negative=error. */

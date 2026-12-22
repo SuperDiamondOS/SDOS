@@ -12,7 +12,6 @@
 #define NET_TRANSPORT_TRUNCATED -26
 #define NET_TRANSPORT_PERMISSION -27
 #define NET_UDP_MAX_PAYLOAD 1472U
-#define NET_TCP_SOCKETS 16U
 #define NET_TCP_SEND_MAX 1460U
 enum NetTransportOperation {
     NET_TCP_OPEN=1, NET_TCP_SEND, NET_TCP_RECV, NET_TCP_CLOSE,
@@ -28,6 +27,8 @@ enum NetTransportOperation {
 static inline int net_dns_address_valid(const u8 address[4]) {
     return address && address[0] && address[0] < 224 && address[0] != 127;
 }
+/* There is no fixed number of TCP connections: OPEN/START return
+   NET_TRANSPORT_LIMIT only when the system is out of memory. */
 /* All pointers are caller-owned for the duration of the call. No kernel-side
    operation retains an application buffer. TCP recv: 0=data, 1=EOF, 2=timeout.
    UDP recv: 0=datagram (including empty), 2=timeout; no implicit truncation. */

@@ -842,10 +842,7 @@ static int route_host_packet(const u8* ip, unsigned length) {
     const u8* l4 = ip + ihl;
     u16 destination = read_be16(l4 + 2);
     if (ip[9] == IP_PROTO_TCP) {
-        for (unsigned i = 0; i < NET_TCP_SOCKETS; i++) {
-            if ((tcp_contexts[i].state && tcp_contexts[i].local_port == destination) ||
-                (tcp_closed[i].used && tcp_closed[i].local_port == destination)) return 1;
-        }
+        if (tcp_host_port(destination)) return 1;
     } else if (ip[9] == IP_PROTO_UDP) {
         if (destination == 68 || (destination >= 40000 && destination < 44096)) return 1;
         if (udp_port_used(destination)) return 1;
@@ -1155,8 +1152,7 @@ static int port_set_mode(unsigned mode, NetRawReceive receive, void* context) {
         port_receive=0;port_context=0;port_mode=NET_PORT_DISABLED;
         return 0;
     }
-    for (unsigned i=0; i<NET_TCP_SOCKETS; i++)
-        if (tcp_contexts[i].state) return NET_ROUTE_BUSY;
+    if (tcp_any()) return NET_ROUTE_BUSY;
     for (unsigned i=0; i<UDP_SOCKETS; i++)
         if (udp_sockets[i].port) return NET_ROUTE_BUSY;
 #ifdef SDOS_ETHERNET_RAW_FILTER

@@ -25,6 +25,7 @@
 #include "../desktop/desktop.h"
 #include "../textdisp/textdisp.h"
 #include "../monitors/monitors.h"
+extern const struct KernelApi* kernel_api_user_table(void);
 extern int kernel_api_video_snapshot(const u8** pixels,int* stride,int* width,int* height) __attribute__((weak));
 #include "../../../files/SDOS/LIBS/NET/TCP.LIB/transport.h"
 
@@ -214,7 +215,10 @@ static void session(void){
     }
 }
 static void thread(void* arg){
-    (void)arg;api=kernel_api_get_table();
+    (void)arg;
+    /* The gated table, as apps use: the raw one runs driver code with preemption
+       enabled, and a task switch inside the TCP engine corrupts its timing. */
+    api=kernel_api_user_table();
     int reported=0;
     for(;;){
         const char* target=host;char found[16];

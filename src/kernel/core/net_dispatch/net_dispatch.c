@@ -28,8 +28,10 @@ static struct NetDriverApi wifi_driver;
 static int tcp_active,using_wifi;
 static int http_active,udp_count;
 static u32 handle_generation;
-struct TcpHandle {int owner,driver_socket,selected,async;u32 generation,handle;};
-static struct TcpHandle tcp_handles[NET_TCP_SOCKETS];
+/* One heap record per open connection, found by handle through a hash. */
+struct TcpHandle {struct TcpHandle* next;int owner,driver_socket,selected,async;u32 generation,handle;};
+#define TCP_HANDLE_HASH 256U
+static struct TcpHandle* tcp_handles[TCP_HANDLE_HASH];
 static u32 transport_clock(void){return task_ticks()*10U;}
 static u32 owner_generation(int id){u32 cpu=0,total=0,generation=0;task_usage(id,&cpu,&total,&generation);return generation;}
 static struct {int owner,driver_socket;u32 handle;} udp_handles[8];
@@ -297,22 +299,26 @@ int net_get_debug(struct NetDebugInfo* out_debug) {
 static u32 new_handle(void);
 static struct TcpHandle* tcp_owned(u32 handle) {
     int owner=task_current();u32 generation=owner_generation(owner);
-    for(unsigned i=0;i<NET_TCP_SOCKETS;i++)
-        if(handle&&tcp_handles[i].handle==handle&&tcp_handles[i].owner==owner&&
-           tcp_handles[i].generation==generation)return &tcp_handles[i];
+    if(handle)for(struct TcpHandle* t=tcp_handles[handle%TCP_HANDLE_HASH];t;t=t->next)
+        if(t->handle==handle&&t->owner==owner&&t->generation==generation)return t;
     return 0;
 }
 static struct TcpHandle* tcp_selected(void) {
     int owner=task_current();u32 generation=owner_generation(owner);
-    for(unsigned i=0;i<NET_TCP_SOCKETS;i++)
-        if(tcp_handles[i].handle&&tcp_handles[i].selected&&tcp_handles[i].owner==owner&&
-           tcp_handles[i].generation==generation)return &tcp_handles[i];
+    if(tcp_active)for(unsigned i=0;i<TCP_HANDLE_HASH;i++)for(struct TcpHandle* t=tcp_handles[i];t;t=t->next)
+        if(t->selected&&t->owner==owner&&t->generation==generation)return t;
     return 0;
+}
+static void tcp_forget(struct TcpHandle* t) {
+    struct TcpHandle** p=&tcp_handles[t->handle%TCP_HANDLE_HASH];
+    while(*p&&*p!=t)p=&(*p)->next;
+    if(*p)*p=t->next;
+    kernel_api_mem_free(t);tcp_active--;
 }
 static int tcp_drop(struct TcpHandle* t) {
     int rc=t->driver_socket?g_tcp_driver.close(t->driver_socket):
         g_driver.tcp_close?g_driver.tcp_close():NET_TRANSPORT_UNSUPPORTED;
-    *t=(struct TcpHandle){0};tcp_active--;prefer_wired();return rc;
+    tcp_forget(t);prefer_wired();return rc;
 }
 static int tcp_open_owned(const char* host,u16 port,u32 timeout,int async,u32* handle) {
     if(http_active)return NET_TRANSPORT_BUSY;
@@ -320,17 +326,17 @@ static int tcp_open_owned(const char* host,u16 port,u32 timeout,int async,u32* h
     if(dns_sync())return NET_TRANSPORT_UNSUPPORTED;
     if(!g_driver_bound)return NET_TRANSPORT_UNSUPPORTED;
     if(!g_tcp_driver.start&&(async||tcp_active))return async?NET_TRANSPORT_UNSUPPORTED:NET_TRANSPORT_BUSY;
-    struct TcpHandle* t=0;
-    for(unsigned i=0;i<NET_TCP_SOCKETS;i++)if(!tcp_handles[i].handle){t=&tcp_handles[i];break;}
-    if(!t)return NET_TRANSPORT_LIMIT;
     int selected=!async&&tcp_selected()==0;
+    struct TcpHandle* t=kernel_api_mem_alloc(sizeof(*t));
+    if(!t)return NET_TRANSPORT_LIMIT;
     *t=(struct TcpHandle){.owner=task_current(),.generation=owner_generation(task_current()),
         .handle=new_handle(),.async=async,.selected=selected};
+    struct TcpHandle** slot=&tcp_handles[t->handle%TCP_HANDLE_HASH];t->next=*slot;*slot=t;
     tcp_active++;
     int rc;
     if(g_tcp_driver.start) {
         int id=g_tcp_driver.start(host,port,timeout);
-        if(id<=0){*t=(struct TcpHandle){0};tcp_active--;return id?id:NET_TRANSPORT_IO;}
+        if(id<=0){tcp_forget(t);return id?id:NET_TRANSPORT_IO;}
         t->driver_socket=id;
         do {rc=g_tcp_driver.poll(id);if(!async&&rc==2)task_yield();}while(!async&&rc==2);
     } else rc=g_driver.tcp_connect?g_driver.tcp_connect(host,port,timeout):NET_TRANSPORT_UNSUPPORTED;
@@ -441,8 +447,8 @@ int net_transport(u32 operation,void* request,usize size) {
         struct TcpHandle* t=tcp_owned(r->handle);if(!t)return NET_TRANSPORT_OWNER;
         if(operation==NET_TCP_CLOSE)return tcp_drop(t);
         if(operation==NET_TCP_SELECT) {
-            for(unsigned i=0;i<NET_TCP_SOCKETS;i++)
-                if(tcp_handles[i].owner==t->owner)tcp_handles[i].selected=0;
+            for(unsigned i=0;i<TCP_HANDLE_HASH;i++)for(struct TcpHandle* o=tcp_handles[i];o;o=o->next)
+                if(o->owner==t->owner)o->selected=0;
             t->selected=1;return 0;
         }
         if(operation==NET_TCP_POLL)return t->driver_socket?g_tcp_driver.poll(t->driver_socket):0;
@@ -488,8 +494,8 @@ int net_transport(u32 operation,void* request,usize size) {
 }
 void net_transport_release_owner(int task_id) {
     /* Called before a task's libraries/buffers are released, including kill. */
-    for(unsigned i=0;i<NET_TCP_SOCKETS;i++)
-        if(tcp_handles[i].handle&&tcp_handles[i].owner==task_id)tcp_drop(&tcp_handles[i]);
+    if(tcp_active)for(unsigned i=0;i<TCP_HANDLE_HASH;i++)
+        for(struct TcpHandle *t=tcp_handles[i],*next;t;t=next){next=t->next;if(t->owner==task_id)tcp_drop(t);}
     for(int i=0;i<8;i++)if(udp_handles[i].handle&&udp_handles[i].owner==task_id) {
         if(g_udp_driver.udp_close)g_udp_driver.udp_close(udp_handles[i].driver_socket);
         udp_handles[i].handle=0;udp_count--;
