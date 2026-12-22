@@ -67,28 +67,35 @@ static int completed(struct Reader* r, int actual, u32 expected) {
     r->needs_clear=1;
     return RTS_IO;
 }
+/* EP0 register opcode lives in wValue bits 15:14 over a 14-bit address. All
+ * register addresses here are 0xFCxx-0xFFxx, so the address must be masked
+ * before ORing the opcode in; otherwise every request decodes as a write. */
 static int reg_write(struct Reader* r, u16 address, u8 mask, u8 value) {
     if(r->faulted) return RTS_IO;
-    u16 a=address|0xc000U;
+    u16 a=(u16)((address&0x3fffU)|0xc000U);
     int n=usb_host->control(r->usb.handle,0x40,0,
                            (u16)((a<<8)|(a>>8)),(u16)(mask|((u16)value<<8)),0,0);
     return completed(r,n,0);
 }
-static int reg_read(struct Reader* r, u16 address, u8* value) {
-    if(r->faulted) return RTS_IO;
-    /* EP0 preserves the full register address, unlike bulk command packing.
-     * Match Linux rtsx_usb_ep0_read_register: address | (2 << 14). */
-    u16 a=address|0x8000U;
-    r->control_value=0;
-    int n=usb_host->control(r->usb.handle,0xc0,0,
-                           (u16)((a<<8)|(a>>8)),0,&r->control_value,1);
-    if(completed(r,n,1)) return RTS_IO;
-    *value=r->control_value;
-    return 0;
-}
 static int bulk(struct Reader* r, u8 endpoint, void* data, u32 bytes) {
     if(r->faulted) return RTS_IO;
     return completed(r,usb_host->bulk(r->usb.handle,endpoint,data,bytes),bytes);
+}
+static int receive_response(struct Reader* r,u32 required);
+static int send(struct Reader* r, u32 response_bytes);
+static void batch(struct Reader* r);
+static int add(struct Reader* r, u8 type, u16 address, u8 mask, u8 value);
+static int reg_read(struct Reader* r, u16 address, u8* value) {
+    /* Linux rtsx_usb_read_register: one READ_REG command in a bulk packet
+     * (MODE_CR), result from bulk IN. The G510's RTS5129 returns no data
+     * for EP0 register reads (verified over remote debugging). */
+    if(r->faulted) return RTS_IO;
+    batch(r);
+    (void)add(r,0,address,0,0);
+    int e=send(r,1);
+    if(e) return e;
+    *value=r->response[0];
+    return 0;
 }
 static int receive_response(struct Reader* r,u32 required) {
     if(r->faulted||!required||required>sizeof(r->response))return RTS_IO;

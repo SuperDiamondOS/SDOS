@@ -79,6 +79,13 @@ python tools/sdos_remote_dbg.py shot shot.png     # screenshot
 python tools/sdos_remote_dbg.py log               # console output since the last call
 </pre>
 <p>The protocol is described at the top of <code>src/kernel/core/remote_dbg/remote_dbg.c</code>.</p>
+<h4>Updating files without reflashing</h4>
+<p>Serve the new files over HTTP from the debugging machine (for example <code>python -m http.server 8000</code> in a folder holding them), sign in as root, and type on the device:</p>
+<pre>
+FETCH http://HOST:8000/RTS5129.LIB /SDOS/DRIVERS/DISK/RTS5129.LIB
+FETCH http://HOST:8000/KERNEXT.BIN /SDOS/KERNEXT.BIN
+</pre>
+<p><code>FETCH</code> (<code>/SDOS/TERM/TOOLS/FETCH.BIN</code>) downloads a file of any size over plain HTTP; the response must carry <code>Content-Length</code>. Drivers and the kernel are read at boot, so reboot afterwards. An image built before FETCH existed can get it first with <code>CURL -o /SDOS/TERM/TOOLS/FETCH.BIN http://HOST:8000/FETCH.BIN</code>: CURL saves at most 8191 bytes, and FETCH is built to stay below that. A broken kernel or boot driver cannot be repaired remotely, so test it in QEMU first.</p>
 <p>See <a href="../internals/boot.html">Boot</a> for the full startup sequence.</p>
 
 <h2 id="ezboot">EZBOOT config.json</h2>

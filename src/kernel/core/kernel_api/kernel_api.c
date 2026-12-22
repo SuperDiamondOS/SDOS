@@ -1914,11 +1914,26 @@ void kernel_api_power_shutdown(void) {
 
 void kernel_api_power_reboot(void) {
     terminal_print("Rebooting...\n");
-
-    while (inb(0x64) & 0x02) {
+    __asm__ volatile ("cli");
+    /* 1. Keyboard-controller reset pulse (bounded wait: a wedged or absent
+          8042 must not hang the reboot). */
+    for (u32 i = 0; i < 100000U && (inb(0x64) & 0x02); i++) {
     }
-
     outb(0x64, 0xFE);
+    for (volatile u32 i = 0; i < 50000000U; i++) {
+    }
+    /* 2. PCI reset control register (Intel/AMD chipsets): full reset. */
+    outb(0xCF9, 0x02);
+    for (volatile u32 i = 0; i < 1000U; i++) {
+    }
+    outb(0xCF9, 0x0E);
+    for (volatile u32 i = 0; i < 50000000U; i++) {
+    }
+    /* 3. Triple fault: load an empty IDT and raise an exception. */
+    {
+        static const struct __attribute__((packed)) { u16 limit; usize base; } empty = {0, 0};
+        __asm__ volatile ("lidt %0; int3" : : "m"(empty));
+    }
     halt_forever();
 }
 
