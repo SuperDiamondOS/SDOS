@@ -179,12 +179,11 @@ and required SYS+DATA original-identity recovery. Busy/yield tests verify that
 recovery does not enter beneath an in-flight storage callback. Healthy required
 monitoring performs no sector reads. Both ELF modules also execute through SDOS's real
 32-bit/64-bit library loaders against an empty-reader mock. On a Lenovo G510
-(0bda:0129, SDHC card) detection, initialization, mounting and single-sector
-reads work. Two hardware facts found there are enforced by the test model:
+(0bda:0129, SDHC card) detection, initialization, mounting and reads work: a 7.8 MB
+file read twice gave identical checksums at about 1.6 MB/s. Two hardware facts found there are enforced by the test model:
 EP0 register reads return no data, so registers are read with bulk READ_REG
 commands; and after a data stage the reader only answers a final CHECK, so no
-READ may follow it in the same batch. Multi-sector reads with that fix, and all
-writes, are still unverified on hardware. Test with a backed-up card first.
+READ may follow it in the same batch. Writes are still unverified on hardware. Test with a backed-up card first.
 
 GPL-2.0-only derivative of the Linux v6.12 Realtek driver. See `licenses/` and
 `vendorcfg.json`; package-local notices are included by the normal license build.
