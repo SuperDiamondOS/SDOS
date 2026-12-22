@@ -18,6 +18,13 @@ static void hotspot_message(const char* s,int error){
     usize i=0;while(s[i]&&i+1<sizeof(hotspot_last.stage)){hotspot_last.stage[i]=s[i];i++;}
     hotspot_last.stage[i]=0;hotspot_last.error=error;hotspot_last.size=sizeof(hotspot_last);
 }
+/* The packet router is a kernel module, loaded when a hotspot first needs it. */
+extern int kernel_module_load(const char* name,void (*print)(const char*)) __attribute__((weak));
+static int hotspot_module(void){
+    if(!kernel_module_load||!kernel_module_load("ROUTER",0))return 0;
+    hotspot_message("/SDOS/MODULES/ROUTER.LIB is missing or belongs to another kernel build",WIFI_HOTSPOT_UNSUPPORTED);
+    return WIFI_HOTSPOT_UNSUPPORTED;
+}
 static int hotspot_same(const u8* a,const u8* b,usize n){while(n--)if(*a++!=*b++)return 0;return 1;}
 #include "router_ports.inc"
 #include "router_devices.inc"
@@ -249,6 +256,7 @@ static int hotspot_control(u32 op,const void* request,void* result,usize size){
     if(!config.ready){
         if(hotspot_config.mode!=WIFI_ROUTER_ROUTER&&!(hotspot_config.flags&(WIFI_ROUTER_SETUP_ONLY|WIFI_ROUTER_MANAGED))){rc=WIFI_HOTSPOT_NO_UPLINK;hotspot_message("Default uplink has no usable IPv4 configuration; connect Ethernet and acquire DHCP first",rc);goto done;}
     }
+    rc=hotspot_module();if(rc)goto done;
     hotspot_router=kernel_api_mem_alloc(sizeof(*hotspot_router));if(!hotspot_router){rc=-3;goto done;}
     hotspot_router_reset(hotspot_router);
     int h=kernel_api_lib_open("/SDOS/DRIVERS/WIFI/BCM4313.LIB");

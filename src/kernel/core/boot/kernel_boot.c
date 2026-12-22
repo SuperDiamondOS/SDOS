@@ -4,7 +4,9 @@
 #include "volume.h"
 #include "task.h"
 #include "fs_dispatch.h"
-/* Absent in BOOT2/minimal boot test targets. Only the full kernel links SDFS. */
+/* Absent in BOOT2/minimal boot test targets. Only the full kernel has modules. */
+extern int kernel_module_load(const char* name,void (*print)(const char*)) __attribute__((weak));
+extern int sdfs_module_prepare(void (*print)(const char*)) __attribute__((weak));
 extern int sdfs_mount_boot(void (*print)(const char*)) __attribute__((weak));
 extern const char* sdfs_mount_io_error(void) __attribute__((weak));
 extern const char* users_init_error(void) __attribute__((weak));
@@ -96,9 +98,12 @@ void kernel_boot(void* context,const struct KernelBootOps* ops) {
     if(ops->prepare(context)||!fat32_init()) {
         ops->print("FAT32 init failed in kernel EXT.\n");ops->failure(context);return;
     }
+    /* Without it the text console still works. */
+    if(kernel_module_load)(void)kernel_module_load("DESKTOP",ops->print);
     struct BootConfig config;boot_config(&config,ops->print);
     ops->devices_ready(context);
-    if(sdfs_mount_boot&&sdfs_mount_boot(ops->print)){
+    if((sdfs_module_prepare&&sdfs_module_prepare(ops->print))||
+       (sdfs_mount_boot&&sdfs_mount_boot(ops->print))){
         ops->print("Experimental data filesystem unavailable; normal startup stopped.\n");
         recovery_boot(context,ops,&config);return;
     }

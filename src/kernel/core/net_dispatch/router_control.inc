@@ -26,6 +26,7 @@ static int hotspot_wired_start(void){
         break;
     }
     if(!hotspot_mac_valid(hotspot_last.mac)){rc=WIFI_HOTSPOT_UNSUPPORTED;goto failed;}
+    rc=hotspot_module();if(rc)goto failed;
     hotspot_router=kernel_api_mem_alloc(sizeof(*hotspot_router));
     if(!hotspot_router){rc=-3;goto failed;}
     struct NetRouteConfig uplink={0};
@@ -117,6 +118,7 @@ static int hotspot_router_control(u32 op,const void* request,void* output,usize 
         /* Empty replacement is allowed in NODE so applications can clear old
            local policy; a bridge never allocates or reserves upstream IPs. */
         if(hotspot_config.mode!=WIFI_ROUTER_ROUTER&&table->count)return WIFI_HOTSPOT_INVALID;
+        rc=hotspot_module();if(rc)return rc;
         rc=hotspot_router_validate_reservations(hotspot_config.address,table->entries,table->count);
         if(rc)return rc;
         hotspot_busy=1;

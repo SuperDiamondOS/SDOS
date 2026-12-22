@@ -240,7 +240,9 @@ int kernel_api_lib_open_owned(const char* path,int owner) {
 #endif
     image_size=length;
     if(elf && !elf_size(staged,length,&image_size)){kernel_api_mem_free(staged);return -5;}
-    u8* allocation=kernel_api_user_mem_alloc(image_size+LIB_ALIGNMENT-1);
+    /* Kernel modules (LIB_OWNER_KERNEL) stay out of reach of ring 3 apps. */
+    u8* allocation=owner<0?kernel_api_mem_alloc(image_size+LIB_ALIGNMENT-1):
+        kernel_api_user_mem_alloc(image_size+LIB_ALIGNMENT-1);
     if(!allocation){kernel_api_mem_free(staged);return -4;}
     u8* base=(u8*)(((usize)allocation+LIB_ALIGNMENT-1)&~(LIB_ALIGNMENT-1));
     int valid;

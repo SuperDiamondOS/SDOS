@@ -29,7 +29,15 @@ static int tcp_active,using_wifi;
 static int http_active,udp_count;
 static u32 handle_generation;
 /* One heap record per open connection, found by handle through a hash. */
-struct TcpHandle {struct TcpHandle* next;int owner,driver_socket,selected,async;u32 generation,handle;};
+struct TcpHandle {
+    struct TcpHandle* next;int owner,driver_socket,selected,async;u32 generation,handle;
+    /* accepted: a connection from a listener; sends return once queued and
+       closing still delivers them. listener: port is what it is bound to; it is
+       not counted in tcp_active and driver_socket is 0 while no driver has it. */
+    int accepted,listener;u16 port;
+};
+static int tcp_listeners;
+static void tcp_detach_listeners(void);
 #define TCP_HANDLE_HASH 256U
 static struct TcpHandle* tcp_handles[TCP_HANDLE_HASH];
 static u32 transport_clock(void){return task_ticks()*10U;}
@@ -48,6 +56,7 @@ static void prefer_wired(void){
     struct NetDebugInfo debug={0};
     int wired=previous_bound&&previous_driver.get_debug&&
         !previous_driver.get_debug(&debug)&&debug.available&&debug.link_mbps;
+    if(wired==using_wifi)tcp_detach_listeners();
     if(wired&&using_wifi){g_driver=previous_driver;g_udp_driver=previous_udp_driver;g_tcp_driver=previous_tcp_driver;g_route=previous_route;g_driver_bound=1;using_wifi=0;}
     else if(!wired&&!using_wifi){g_driver=wifi_driver;g_udp_driver=wifi_udp_driver;g_tcp_driver=wifi_tcp_driver;g_route=(struct NetRouteApi){0};g_driver_bound=1;using_wifi=1;}
     (void)dns_sync();
@@ -55,6 +64,7 @@ static void prefer_wired(void){
 
 void net_bind_driver(const struct NetDriverApi* driver) {
     if(tcp_active||http_active||udp_count||hotspot_handle||hotspot_wired_active||ethernet_context)return;
+    tcp_detach_listeners();
     usize i;
     u8* dst = (u8*)&g_driver;
     const u8* src = (const u8*)driver;
@@ -86,17 +96,19 @@ int net_bind_udp_driver(const struct NetUdpDriverApi* driver) {
 
 int net_bind_tcp_driver(const struct NetTcpDriverApi* driver) {
     if(tcp_active||http_active||ethernet_context||hotspot_wired_active||hotspot_handle)return NET_TRANSPORT_BUSY;
+    tcp_detach_listeners();
     g_tcp_driver=(struct NetTcpDriverApi){0};
     if(!driver)return 0;
     if((driver->version<1||driver->version>3)||driver->size<NET_TCP_DRIVER_V1_SIZE||!driver->set_clock||
        !driver->start||!driver->poll||!driver->send||!driver->recv||!driver->close||!driver->drain)
         return NET_TRANSPORT_UNSUPPORTED;
     if(driver->version>=2&&driver->size<NET_TCP_DRIVER_V2_SIZE)return NET_TRANSPORT_UNSUPPORTED;
-    if(driver->version==3&&driver->size<sizeof(*driver))return NET_TRANSPORT_UNSUPPORTED;
+    if(driver->version==3&&driver->size<NET_TCP_DRIVER_V3_SIZE)return NET_TRANSPORT_UNSUPPORTED;
     /* Read only the declared version's prefix, including exact old allocations. */
     const u8* source=(const u8*)driver;u8* destination=(u8*)&g_tcp_driver;
     usize size=driver->version==1?NET_TCP_DRIVER_V1_SIZE:
-        driver->version==2?NET_TCP_DRIVER_V2_SIZE:sizeof(*driver);
+        driver->version==2?NET_TCP_DRIVER_V2_SIZE:
+        driver->size<sizeof(*driver)?NET_TCP_DRIVER_V3_SIZE:sizeof(*driver);
     for(usize i=0;i<size;i++)destination[i]=source[i];
     g_tcp_driver.set_clock(transport_clock);
     if(g_tcp_driver.set_memory)g_tcp_driver.set_memory(kernel_api_mem_alloc,kernel_api_mem_free);
@@ -216,6 +228,7 @@ int net_wifi_control(u32 operation,const void* request,void* status,usize size) 
 void net_init(void) {
     if(tcp_active||http_active||udp_count||hotspot_handle||hotspot_wired_active||ethernet_context)return;
     if (g_driver_bound && g_driver.init) {
+        tcp_detach_listeners();
         g_driver.init();
         (void)dns_sync();
     }
@@ -313,12 +326,75 @@ static void tcp_forget(struct TcpHandle* t) {
     struct TcpHandle** p=&tcp_handles[t->handle%TCP_HANDLE_HASH];
     while(*p&&*p!=t)p=&(*p)->next;
     if(*p)*p=t->next;
-    kernel_api_mem_free(t);tcp_active--;
+    if(t->listener)tcp_listeners--;else tcp_active--;
+    kernel_api_mem_free(t);
+}
+/* Before another driver takes over: accept binds the port again there. */
+static void tcp_detach_listeners(void) {
+    if(tcp_listeners)for(unsigned i=0;i<TCP_HANDLE_HASH;i++)for(struct TcpHandle* t=tcp_handles[i];t;t=t->next)
+        if(t->listener&&t->driver_socket){g_tcp_driver.close(t->driver_socket);t->driver_socket=0;}
 }
 static int tcp_drop(struct TcpHandle* t) {
+    if(t->listener) {
+        if(t->driver_socket)g_tcp_driver.close(t->driver_socket);
+        tcp_forget(t);return 0;
+    }
     int rc=t->driver_socket?g_tcp_driver.close(t->driver_socket):
         g_driver.tcp_close?g_driver.tcp_close():NET_TRANSPORT_UNSUPPORTED;
     tcp_forget(t);prefer_wired();return rc;
+}
+static struct TcpHandle* tcp_new_handle(int listener) {
+    struct TcpHandle* t=kernel_api_mem_alloc(sizeof(*t));
+    if(!t)return 0;
+    *t=(struct TcpHandle){.owner=task_current(),.generation=owner_generation(task_current()),
+        .handle=new_handle(),.listener=listener};
+    struct TcpHandle** slot=&tcp_handles[t->handle%TCP_HANDLE_HASH];t->next=*slot;*slot=t;
+    if(listener)tcp_listeners++;else tcp_active++;
+    return t;
+}
+/* Threads of the program that listens may all accept. */
+static struct TcpHandle* tcp_listening(u32 handle) {
+    int process=kernel_api_process_task(task_current());
+    if(handle)for(struct TcpHandle* t=tcp_handles[handle%TCP_HANDLE_HASH];t;t=t->next)
+        if(t->handle==handle&&t->listener&&t->generation==owner_generation(t->owner)&&
+           kernel_api_process_task(t->owner)==process)return t;
+    return 0;
+}
+static int tcp_listen_owned(struct NetTransportRequest* r) {
+    u32 uid=0,groups=0;
+    /* Well-known ports belong to the system: a user must not pose as its servers. */
+    if(r->port&&r->port<1024U&&(!users_identity(&uid,&groups)||(uid&&!(groups&1U))))return NET_TRANSPORT_PERMISSION;
+    prefer_wired();
+    if(!g_driver_bound||!g_tcp_driver.listen||!g_tcp_driver.accept)return NET_TRANSPORT_UNSUPPORTED;
+    /* A detached listener still owns its port. */
+    if(r->port)for(unsigned i=0;i<TCP_HANDLE_HASH;i++)for(struct TcpHandle* o=tcp_handles[i];o;o=o->next)
+        if(o->listener&&o->port==r->port)return NET_TRANSPORT_BUSY;
+    u16 port=r->port;int id=g_tcp_driver.listen(&port);
+    if(id<=0)return id?id:NET_TRANSPORT_IO;
+    struct TcpHandle* t=tcp_new_handle(1);
+    if(!t){g_tcp_driver.close(id);return NET_TRANSPORT_LIMIT;}
+    t->driver_socket=id;t->port=r->port=port;r->handle=t->handle;return 0;
+}
+static int tcp_accept_owned(struct NetTransportRequest* r) {
+    u32 listener=r->handle,started=transport_clock();
+    prefer_wired();
+    for(;;) {
+        /* Look it up again each time: another thread may have closed it. */
+        struct TcpHandle* t=tcp_listening(listener);if(!t)return NET_TRANSPORT_OWNER;
+        if(!t->driver_socket&&g_driver_bound&&g_tcp_driver.listen) {
+            u16 port=t->port;int id=g_tcp_driver.listen(&port);if(id>0)t->driver_socket=id;
+        }
+        int rc=2,socket=0;
+        if(t->driver_socket)rc=g_tcp_driver.accept(t->driver_socket,&socket,r->address,&r->port);
+        if(rc==NET_TRANSPORT_OWNER){t->driver_socket=0;rc=2;} /* the driver was restarted */
+        if(!rc) {
+            struct TcpHandle* c=tcp_new_handle(0);
+            if(!c){g_tcp_driver.close(socket);return NET_TRANSPORT_LIMIT;}
+            c->accepted=1;c->driver_socket=socket;r->handle=c->handle;return 0;
+        }
+        if(rc<0||!r->timeout_ms||(u32)(transport_clock()-started)>=r->timeout_ms)return rc;
+        task_yield();
+    }
 }
 static int tcp_open_owned(const char* host,u16 port,u32 timeout,int async,u32* handle) {
     if(http_active)return NET_TRANSPORT_BUSY;
@@ -327,12 +403,9 @@ static int tcp_open_owned(const char* host,u16 port,u32 timeout,int async,u32* h
     if(!g_driver_bound)return NET_TRANSPORT_UNSUPPORTED;
     if(!g_tcp_driver.start&&(async||tcp_active))return async?NET_TRANSPORT_UNSUPPORTED:NET_TRANSPORT_BUSY;
     int selected=!async&&tcp_selected()==0;
-    struct TcpHandle* t=kernel_api_mem_alloc(sizeof(*t));
+    struct TcpHandle* t=tcp_new_handle(0);
     if(!t)return NET_TRANSPORT_LIMIT;
-    *t=(struct TcpHandle){.owner=task_current(),.generation=owner_generation(task_current()),
-        .handle=new_handle(),.async=async,.selected=selected};
-    struct TcpHandle** slot=&tcp_handles[t->handle%TCP_HANDLE_HASH];t->next=*slot;*slot=t;
-    tcp_active++;
+    t->async=async;t->selected=selected;
     int rc;
     if(g_tcp_driver.start) {
         int id=g_tcp_driver.start(host,port,timeout);
@@ -352,7 +425,8 @@ static int tcp_send_owned(struct TcpHandle* t,const void* data,usize length,int 
         int rc=g_tcp_driver.send(t->driver_socket,bytes,n);
         if(rc<0)return rc;if(rc==2){task_yield();continue;}bytes+=n;length-=n;
     }
-    int rc;
+    int rc=0;
+    if(t->accepted)return 0;
     while((rc=g_tcp_driver.drain(t->driver_socket))==2)task_yield();
     return rc;
 }
@@ -371,7 +445,8 @@ static int tcp_recv_owned(struct TcpHandle* t,void* data,usize length,usize* got
     }
 }
 int net_http_get(const char* url,char* data,usize capacity,usize* length) {
-    if(tcp_active||http_active)return NET_TRANSPORT_BUSY;
+    /* Only drivers without independent sockets share one connection. */
+    if((tcp_active&&!g_tcp_driver.start)||http_active)return NET_TRANSPORT_BUSY;
     prefer_wired();
     if(dns_sync())return NET_TRANSPORT_UNSUPPORTED;
     http_active=1;
@@ -443,9 +518,12 @@ int net_transport(u32 operation,void* request,usize size) {
         r->handle=0;
         return tcp_open_owned(r->host,r->port,r->timeout_ms,operation==NET_TCP_START,&r->handle);
     }
+    if(operation==NET_TCP_LISTEN)return tcp_listen_owned(r);
+    if(operation==NET_TCP_ACCEPT)return tcp_accept_owned(r);
     if((operation>=NET_TCP_SEND&&operation<=NET_TCP_CLOSE)||operation==NET_TCP_POLL||operation==NET_TCP_SELECT) {
         struct TcpHandle* t=tcp_owned(r->handle);if(!t)return NET_TRANSPORT_OWNER;
         if(operation==NET_TCP_CLOSE)return tcp_drop(t);
+        if(t->listener)return NET_TRANSPORT_INVALID;
         if(operation==NET_TCP_SELECT) {
             for(unsigned i=0;i<TCP_HANDLE_HASH;i++)for(struct TcpHandle* o=tcp_handles[i];o;o=o->next)
                 if(o->owner==t->owner)o->selected=0;
@@ -494,7 +572,7 @@ int net_transport(u32 operation,void* request,usize size) {
 }
 void net_transport_release_owner(int task_id) {
     /* Called before a task's libraries/buffers are released, including kill. */
-    if(tcp_active)for(unsigned i=0;i<TCP_HANDLE_HASH;i++)
+    if(tcp_active||tcp_listeners)for(unsigned i=0;i<TCP_HANDLE_HASH;i++)
         for(struct TcpHandle *t=tcp_handles[i],*next;t;t=next){next=t->next;if(t->owner==task_id)tcp_drop(t);}
     for(int i=0;i<8;i++)if(udp_handles[i].handle&&udp_handles[i].owner==task_id) {
         if(g_udp_driver.udp_close)g_udp_driver.udp_close(udp_handles[i].driver_socket);

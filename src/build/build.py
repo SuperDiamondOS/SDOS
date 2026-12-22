@@ -529,28 +529,23 @@ class Builder:
                 continue
             self.installed[prefix + path.relative_to(root).as_posix()] = path
 
+    def kernel_flags(self, path, symbols):
+        cfg = configuration(path.parent / 'build.conf', self.env)
+        if 'arch_specific/x86/' in path.as_posix():
+            cfg = configuration(Path('src/kernel/core') / path.stem / 'build.conf', self.env)
+        flags = self.flags + (OPT if self.arch == 'i686' and cfg.get('SDOS_OPTIMIZE') == '1' else [])
+        return [*flags, *words(cfg.get('SDOS_CFLAGS')), *(['-g'] if symbols else [])]
+
     def kernel(self):
         objects = []
         kernel_image = '/SDOS/KERNEL.ELF' if self.board == 'rpi1b+' else '/SDOS/KERNEXT.BIN'
         kernel_symbols = self.symbols_enabled(kernel_image)
         for source in ['src/kernel/' + p for p in self.target['kernel_entry']] + self.kernel_sources():
             path = Path(source)
-            cfg = configuration(path.parent / 'build.conf', self.env)
-            if 'arch_specific/x86/' in path.as_posix():
-                cfg = configuration(Path('src/kernel/core') / path.stem / 'build.conf', self.env)
-            flags = self.flags + (OPT if self.arch == 'i686' and cfg.get('SDOS_OPTIMIZE') == '1' else [])
-            flags += words(cfg.get('SDOS_CFLAGS'))
-            if kernel_symbols: flags = [*flags, '-g']
             obj = self.out / 'kernel' / (path.relative_to('src/kernel').as_posix() + '.o')
-            objects.append(self.compile(path, obj, flags))
-        # The encrypted data-volume layer uses a small, audited primitive subset,
-        # not the whole TLS library or an app-address-dependent library export.
-        import importlib.util
-        recipe = Path('vendor/bearssl/build/sdfs.py')
-        spec = importlib.util.spec_from_file_location('sdfs_crypto_recipe', recipe)
-        crypto = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(crypto)
-        objects += crypto.kernel_objects(self)
+            objects.append(self.compile(path, obj, self.kernel_flags(path, kernel_symbols)))
+        import kernel_modules
+        objects.append(kernel_modules.build(self, objects, kernel_symbols))
         linker = 'src/kernel/' + self.target['kernel_linker']
         gc = ['--gc-sections'] if self.target['family'] == 'x86' else []
         try:

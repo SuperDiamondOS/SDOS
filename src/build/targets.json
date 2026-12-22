@@ -1,5 +1,13 @@
 {
-  "common_kernel": ["core/boot/kernel_boot.c", "core/disk/disk.c", "core/disk/drivers.c", "core/disk/fs_dispatch.c", "core/encryption/provider.c", "core/fat32/fat32.c", "core/sdfs/sdfs.c", "core/sdfs/sdfs_mount.c", "core/sdfs/read_cache.c", "core/sdfs/crypto.c", "core/sdfs/crypto_runtime.c", "core/sdfs/encrypted_io.c", "core/sdfs/encrypted_io_v2.c", "core/sdfs/secure_random.c", "core/sdfs/secure_mount.c", "core/volume/volume.c", "core/terminal/terminal.c", "core/textdisp/textdisp.c", "core/task/task.c", "core/media_wait/media_wait.c", "core/desktop/desktop.c", "core/monitors/monitors.c", "core/users/users.c", "core/users/password.c", "core/net_dispatch/hotspot_router.c"],
+  "common_kernel": ["core/boot/kernel_boot.c", "core/disk/disk.c", "core/disk/drivers.c", "core/disk/fs_dispatch.c", "core/encryption/provider.c", "core/fat32/fat32.c", "core/volume/volume.c", "core/terminal/terminal.c", "core/textdisp/textdisp.c", "core/task/task.c", "core/media_wait/media_wait.c", "core/users/users.c", "core/users/password.c", "core/modules/modules.c", "core/boot/data_module.c"],
+  "kernel_modules": {
+    "DESKTOP": {"sources": ["core/desktop/desktop.c", "core/monitors/monitors.c"],
+      "missing": {"desktop_start": -1, "desktop_control": -1, "desktop_surface": -1, "desktop_console_read": -1, "desktop_console_attach": -1, "desktop_can_terminate": 1, "monitor_control": -1}},
+    "SDFS": {"sources": ["core/sdfs/sdfs.c", "core/sdfs/sdfs_mount.c", "core/sdfs/read_cache.c", "core/sdfs/crypto.c", "core/sdfs/crypto_runtime.c", "core/sdfs/encrypted_io.c", "core/sdfs/encrypted_io_v2.c", "core/sdfs/secure_random.c", "core/sdfs/secure_mount.c"],
+      "bearssl": true, "missing": {"sdfs_data_security": -5}},
+    "ROUTER": {"sources": ["core/net_dispatch/hotspot_router.c"]},
+    "RDBG": {"sources": ["core/remote_dbg/remote_dbg_session.c"], "archs": ["i686", "x86_64"]}
+  },
   "x86_kernel": ["core/boot/services.c", "core/kernel_api/kernel_api.c", "core/net_dispatch/net_dispatch.c", "core/remote_dbg/remote_dbg.c", "core/audio/audio.c", "arch_specific/x86/ata_disk.c", "arch_specific/x86/keyboard.c", "arch_specific/x86/mouse.c", "arch_specific/x86/usb_input.c", "arch_specific/x86/paging.c", "arch_specific/x86/boot_hw.c", "core/ring3/ring3.c"],
   "targets": {
     "i686": {

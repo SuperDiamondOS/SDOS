@@ -95,7 +95,8 @@ int net_port_register(const char* path,const struct NetDriverApi* driver,
         udp->udp_send && udp->udp_recv)p->udp=*udp;
     if(tcp && tcp->version>=1 && tcp->version<=3 && tcp->size>=NET_TCP_DRIVER_V1_SIZE &&
        tcp->set_clock && tcp->start && tcp->poll && tcp->send && tcp->recv && tcp->close && tcp->drain) {
-        usize n=tcp->version==1?NET_TCP_DRIVER_V1_SIZE:tcp->version==2?NET_TCP_DRIVER_V2_SIZE:sizeof(*tcp);
+        usize n=tcp->version==1?NET_TCP_DRIVER_V1_SIZE:tcp->version==2?NET_TCP_DRIVER_V2_SIZE:
+            tcp->size<sizeof(*tcp)?NET_TCP_DRIVER_V3_SIZE:sizeof(*tcp); /* older v3: no listen/accept */
         if(tcp->size<n)return NET_ROUTE_INVALID;
         for(usize i=0;i<n;i++)((u8*)&p->tcp)[i]=((const u8*)tcp)[i];
         p->tcp.set_clock(transport_clock);

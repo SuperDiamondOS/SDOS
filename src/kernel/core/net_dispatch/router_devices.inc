@@ -117,6 +117,7 @@ static int hotspot_device_control(u32 op,const void* request,void* output,usize 
     int slot,rc=0;
     if(op==WIFI_ROUTER_DEVICE_POLICY){
         const struct WifiDevicePolicy* p=request;
+        if(hotspot_module())return WIFI_HOTSPOT_UNSUPPORTED;
         if(hotspot_router_validate_device_policy(p))return WIFI_HOTSPOT_INVALID;
         slot=hotspot_device_slot(p->mac);if(slot<0)return HOTSPOT_DEVICE_LIMIT;
         struct WifiDevicePolicy copy=*p;hotspot_busy=1;

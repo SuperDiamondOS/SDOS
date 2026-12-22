@@ -860,7 +860,6 @@ static void process_ipv4(const u8* eth, const u8* ipv4, usize ip_len) {
     u8 proto;
     u8 ttl;
 
-    (void)eth;
     if (ip_len < 20U || (ipv4[0] >> 4) != 4U) {
         return;
     }
@@ -900,6 +899,7 @@ static void process_ipv4(const u8* eth, const u8* ipv4, usize ip_len) {
     if (proto == IP_PROTO_ICMP) {
         process_icmp(ipv4, total_len, src_ip, dst_ip, ttl);
     } else if (proto == IP_PROTO_TCP) {
+        tcp_frame_mac = eth + 6;
         process_tcp(ipv4, total_len, src_ip, dst_ip);
     } else if (proto == IP_PROTO_UDP) {
 #ifdef SDOS_EXTERNAL_NIC

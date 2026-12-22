@@ -139,12 +139,16 @@ static int ata_wait_drq(const struct AtaDisk* disk) {
     return 0;
 }
 
-static int ata_wait_write_complete(const struct AtaDisk* disk) {
+/* Status reads take about a microsecond. */
+#define ATA_WAIT 1000000U
+/* FLUSH CACHE may legitimately take up to 30 seconds (ATA specification). */
+#define ATA_FLUSH_WAIT 30000000U
+static int ata_wait_idle(const struct AtaDisk* disk, usize limit) {
     usize i;
 
     /* A write may briefly leave DRQ set before asserting BSY. Do not issue
        CACHE FLUSH until both phases have completed. */
-    for (i = 0; i < 1000000U; i++) {
+    for (i = 0; i < limit; i++) {
         u8 status = inb((u16)(disk->io_base + 7U));
         if (status == 0x00U || status == 0xFFU ||
             (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) != 0U) {
@@ -155,6 +159,10 @@ static int ata_wait_write_complete(const struct AtaDisk* disk) {
         }
     }
     return 0;
+}
+
+static int ata_wait_write_complete(const struct AtaDisk* disk) {
+    return ata_wait_idle(disk, ATA_WAIT);
 }
 
 static int ata_read_many(void* context, u32 lba, u32 count, void* out_sector) {
@@ -190,7 +198,7 @@ static int ata_flush_cache(const struct AtaDisk* disk) {
     outb((u16)(disk->io_base + 7U), ATA_CMD_CACHE_FLUSH);
     ata_delay(disk->control_base);
     /* No data phase is valid for FLUSH CACHE. BSY clear alone is insufficient. */
-    return ata_wait_write_complete(disk);
+    return ata_wait_idle(disk, ATA_FLUSH_WAIT);
 }
 
 static int ata_write_many(void* context, u32 lba, u32 count, const void* in_sector) {

@@ -8,7 +8,18 @@
 #define TCP_PORT_GROUPS (TCP_PORT_COUNT / 8U)
 #define TCP_REUSE_DELAY 60000U
 #define TCP_TX_TIMEOUT 15000U
-enum { TCP_FREE, TCP_CONFIGURING, TCP_RESOLVING, TCP_ROUTING, TCP_SYN_SENT, TCP_ESTABLISHED, TCP_FAILED };
+#define TCP_TX_RING 65536U                    /* allocated when a sender gets ahead */
+#define TCP_TX_HEAP_MAX (4U * 1024U * 1024U)
+#define TCP_TX_BURST 16U                      /* segments per connection per service */
+#define TCP_SERVER_WINDOW 65536U
+#define TCP_HALF_OPEN_MAX 32U                 /* unanswered SYNs, all listeners */
+#define TCP_BACKLOG_MAX 32U                   /* connections waiting for accept */
+#define TCP_HANDSHAKE_TIMEOUT 15000U
+#define TCP_KEEPALIVE_IDLE 60000U
+#define TCP_KEEPALIVE_EVERY 15000U
+#define TCP_KEEPALIVE_LIMIT 180000U
+enum { TCP_FREE, TCP_CONFIGURING, TCP_RESOLVING, TCP_ROUTING, TCP_SYN_SENT, TCP_ESTABLISHED, TCP_FAILED,
+       TCP_LISTENING, TCP_SYN_RECEIVED };
 struct TcpContext {
     struct TcpContext *next, *port_next, *id_next;   /* next: heap contexts only */
     int id, state, error, eof, active, dns_token, ack_pending, syn_sent, fin_pending;
@@ -19,8 +30,17 @@ struct TcpContext {
     u32 advertised, advertised_edge, last_ack, peer_window, credit, window_seq, window_ack;
     u32 isn, una, seq, ack, started, timeout, last_tx, rto, tx_started;
     u32 route_retry, fin_seq;
+    /* Server side: parent is the listener. An orphan has no user any more: it
+       sends what is still queued, then its FIN, or is only waiting to be freed. */
+    int server, accepted, orphan, parent;
+    u32 heard;
+    /* Sender: tx_len bytes are queued from una on; flight of them were sent at
+       least once and sent (<= flight) since the last timeout. */
+    u32 cwnd, ssthresh, recover, rtt_seq, rtt_at, srtt, rttvar;
+    unsigned duplicates; int recovering, rtt_timing;
     usize rx_head, rx_used, rx_pending, rx_capacity, heap_bytes, tx_len, flight;
-    u8 *rx_data, *rx_map;
+    usize sent, tx_head, tx_capacity, tx_heap;
+    u8 *rx_data, *rx_map, *tx_data;
     void (*release)(void*);
     u8 rx[TCP_RX_CAPACITY], tx[NET_TCP_SEND_MAX];
 };
@@ -52,7 +72,10 @@ static int tcp_isn_keyed;
 static u32 (*tcp_clock)(void);
 static void* (*tcp_allocate)(usize);
 static void (*tcp_release)(void*);
-static usize tcp_heap_bytes;
+static usize tcp_heap_bytes, tcp_tx_heap_bytes;
+static int tcp_reap;                          /* some context is an orphan */
+static u8 tcp_scratch[NET_TCP_SEND_MAX];
+static const u8* tcp_frame_mac;               /* sender of the frame in process_tcp */
 static u32 tcp_grant_budget;
 static int tcp_legacy_socket;
 static u32 tcp_now(void) { return tcp_clock ? tcp_clock() : tcp_fallback_ms; }
@@ -116,7 +139,7 @@ static int tcp_host_port(u16 port) {
     for(struct TcpClosed* t=tcp_closed;t;t=tcp_closed_after(t))if(t->used&&t->local_port==port)return 1;
     return 0;
 }
-static int tcp_any(void) {TCP_EACH(c)if(c->state)return 1;return 0;}
+static int tcp_any(void) {TCP_EACH(c)if(c->state&&c->state!=TCP_LISTENING)return 1;return 0;}
 /* RFC 6528: 4 us clock plus a keyed hash of the tuple under a boot secret. */
 static u32 tcp_isn(const u8 local[4],u16 local_port,const u8 peer[4],u16 peer_port,u32 now) {
     if(!tcp_isn_keyed){tcp_isn_key[0]=net_random64();tcp_isn_key[1]=net_random64();tcp_isn_keyed=1;}
@@ -125,7 +148,7 @@ static u32 tcp_isn(const u8 local[4],u16 local_port,const u8 peer[4],u16 peer_po
 }
 static struct TcpContext* tcp_lookup(int id) {
     if(id>0)for(struct TcpContext* c=tcp_by_id[(u32)id%TCP_HASH];c;c=c->id_next)
-        if(c->id==id&&c->state)return c;
+        if(c->id==id&&c->state&&!c->orphan)return c;
     return 0;
 }
 static void tcp_release_dns(struct TcpContext* c) {
@@ -136,11 +159,14 @@ static void tcp_release_buffer(struct TcpContext* c) {
         c->release(c->rx_data);tcp_heap_bytes-=c->heap_bytes;c->heap_bytes=0;
     }
     c->rx_data=c->rx;c->rx_map=0;c->rx_capacity=sizeof(c->rx);
+    if(c->tx_heap){tcp_release(c->tx_data);tcp_tx_heap_bytes-=c->tx_heap;c->tx_heap=0;}
+    c->tx_data=c->tx;c->tx_capacity=sizeof(c->tx);c->tx_head=0;
 }
-static void tcp_prepare_buffer(struct TcpContext* c) {
+static void tcp_prepare_buffer(struct TcpContext* c,usize largest) {
+    c->tx_data=c->tx;c->tx_capacity=sizeof(c->tx);
     c->rx_data=c->rx;c->rx_capacity=sizeof(c->rx);
     if(!tcp_allocate||!tcp_release)return;
-    for(usize window=TCP_RECEIVE_WINDOW_MAX;window>=16384U;window/=4U) {
+    for(usize window=largest;window>=16384U;window/=4U) {
         usize capacity=window+8U,bytes=capacity+(capacity+7U)/8U;
         /* The budget only limits the generous sizes: every connection may
            have a 16 KiB buffer while there is memory. */
@@ -155,19 +181,19 @@ static void tcp_prepare_buffer(struct TcpContext* c) {
 struct TcpTotals {unsigned live,used,fallback_used;};
 static struct TcpTotals tcp_totals(void) {
     struct TcpTotals t={0,0,0};
-    TCP_EACH(c)if(c->state){t.live++;t.used+=c->credit;if(!c->heap_bytes)t.fallback_used+=c->credit;}
+    TCP_EACH(c)if(c->state&&c->state!=TCP_LISTENING){t.live++;t.used+=c->credit;if(!c->heap_bytes)t.fallback_used+=c->credit;}
     return t;
 }
 /* t is computed once per service pass, so a pass stays linear. */
 static void tcp_replenish_from(struct TcpContext* c,struct TcpTotals* t) {
-    if(c->state!=TCP_SYN_SENT&&c->state!=TCP_ESTABLISHED)return;
+    if(c->state!=TCP_SYN_SENT&&c->state!=TCP_ESTABLISHED&&c->state!=TCP_SYN_RECEIVED)return;
     unsigned live=t->live,used=t->used,fallback_used=t->fallback_used,before=c->credit;
     /* 1 MiB shared up to 256 connections, then at least 4 KiB each. */
     unsigned total=live>TCP_RECEIVE_POOL/4096U?live*4096U:TCP_RECEIVE_POOL;
     unsigned pool=c->heap_bytes?total:16384U;
     unsigned target=live?pool/live:0;
     if(target>TCP_RECEIVE_WINDOW_MAX)target=TCP_RECEIVE_WINDOW_MAX;
-    if((!c->active||c->state==TCP_SYN_SENT)&&target>TCP_RECEIVE_INITIAL)target=TCP_RECEIVE_INITIAL;
+    if((!c->active||c->state!=TCP_ESTABLISHED)&&target>TCP_RECEIVE_INITIAL)target=TCP_RECEIVE_INITIAL;
     if(c->state==TCP_ESTABLISHED&&!c->receive_scale&&target>65535U)target=65535U;
     unsigned free=tcp_receive_window(c->rx_capacity-(c->heap_bytes?7U:0U),c->rx_used);
     /* Leave a scale quantum of physical slack for monotonic wire rounding. */
@@ -229,7 +255,7 @@ static int tcp_segment(struct TcpContext* c,u32 seq,u8 flags,const u8* data,usiz
     if(flags&TCP_FLAG_ACK)c->ack_pending=1;
     int sent=tcp_emit(c->peer,c->local,c->mac,c->local_port,c->peer_port,
                      seq,ack,flags,(u16)window,data,size,
-                     c->heap_bytes?(int)TCP_RECEIVE_SCALE:-1);
+                     c->heap_bytes&&(!c->server||c->receive_scale)?(int)TCP_RECEIVE_SCALE:-1);
     if(sent) {
         c->advertised=window<<shift;
         if(flags&TCP_FLAG_ACK) {
@@ -243,6 +269,8 @@ static int tcp_segment(struct TcpContext* c,u32 seq,u8 flags,const u8* data,usiz
 }
 static void tcp_fail(struct TcpContext* c) {
     tcp_release_dns(c);c->state=TCP_FAILED;c->error=NET_TRANSPORT_IO;
+    if(c->server&&!c->accepted)c->orphan=1;
+    if(c->orphan)tcp_reap=1;
 }
 /* RFC 5961 section 7: bound challenge/duplicate ACKs to 10 per second globally. */
 static void tcp_challenge(struct TcpContext* c) {
@@ -281,8 +309,75 @@ static void tcp_setup(struct TcpContext* c,u32 now) {
     tcp_replenish(c);
     if(tcp_segment(c,c->isn,TCP_FLAG_SYN,0,0)){c->syn_sent=1;c->last_tx=now;}
 }
+static void tcp_opened(struct TcpContext* c) {
+    c->state=TCP_ESTABLISHED;c->rto=500;c->heard=tcp_now();
+    c->cwnd=10U*c->mss;c->ssthresh=TCP_TX_RING;
+}
+/* Sends queued bytes from offset on; the ring may wrap inside a segment. */
+static int tcp_send_at(struct TcpContext* c,usize offset,usize size) {
+    usize head=c->tx_head+offset;if(head>=c->tx_capacity)head-=c->tx_capacity;
+    tcp_ring_read(c->tx_data,c->tx_capacity,&head,c->tx_len-offset,tcp_scratch,size);
+    return tcp_segment(c,c->una+(u32)offset,
+        offset+size==c->tx_len?TCP_FLAG_ACK|TCP_FLAG_PSH:TCP_FLAG_ACK,tcp_scratch,size);
+}
+static int tcp_resend_first(struct TcpContext* c) {
+    c->rtt_timing=0; /* Karn: an ACK of resent data measures nothing */
+    return tcp_send_at(c,0,c->flight<c->mss?c->flight:c->mss);
+}
+static void tcp_lost(struct TcpContext* c) {
+    c->ssthresh=(u32)c->flight/2U;if(c->ssthresh<2U*c->mss)c->ssthresh=2U*c->mss;
+    c->recover=c->seq;c->recovering=1;c->duplicates=0;
+}
+static void tcp_output(struct TcpContext* c,u32 now) {
+    for(unsigned burst=0;burst<TCP_TX_BURST&&c->sent<c->tx_len;burst++) {
+        usize window=c->peer_window<c->cwnd?c->peer_window:c->cwnd;
+        if(window<=c->sent)return;
+        usize left=c->tx_len-c->sent,n=left<c->mss?left:c->mss;
+        if(n>window-c->sent) {
+            /* No tiny segments while earlier data will reopen the window. */
+            n=window-c->sent;if(c->sent)return;
+        }
+        if(!tcp_send_at(c,c->sent,n))return;
+        if(!c->sent)c->last_tx=now;
+        c->sent+=n;
+        if(c->sent>c->flight) {
+            c->seq+=(u32)(c->sent-c->flight);c->flight=c->sent;
+            if(!c->rtt_timing){c->rtt_timing=1;c->rtt_seq=c->seq;c->rtt_at=now;}
+        }
+    }
+}
+/* The peer acknowledged n more bytes. */
+static void tcp_acknowledged(struct TcpContext* c,usize n,u32 now) {
+    c->tx_head+=n;if(c->tx_head>=c->tx_capacity)c->tx_head-=c->tx_capacity;
+    c->tx_len-=n;c->flight-=n;c->sent=c->sent>n?c->sent-n:0;c->una+=(u32)n;
+    if(!c->tx_len)c->tx_head=0;
+    c->tx_started=now;c->last_tx=now;c->duplicates=0;
+    if(c->rtt_timing&&!tcp_before(c->una,c->rtt_seq)) {
+        u32 sample=tcp_since(now,c->rtt_at);c->rtt_timing=0;
+        if(!c->srtt){c->srtt=sample+1U;c->rttvar=sample/2U;}
+        else {
+            u32 error=sample>c->srtt?sample-c->srtt:c->srtt-sample;
+            c->rttvar=(3U*c->rttvar+error)/4U;c->srtt=(7U*c->srtt+sample)/8U+1U;
+        }
+    }
+    c->rto=c->srtt+4U*c->rttvar;if(c->rto<500U)c->rto=500U;if(c->rto>4000U)c->rto=4000U;
+    if(c->recovering&&!tcp_before(c->una,c->recover)) {
+        c->recovering=0;if(c->cwnd>c->ssthresh)c->cwnd=c->ssthresh;
+    }
+    if(c->recovering&&c->flight&&c->sent==c->flight) {
+        if(tcp_resend_first(c))c->last_tx=now; /* the next hole */
+    } else if(c->cwnd<c->ssthresh)c->cwnd+=n<2U*c->mss?(u32)n:2U*c->mss;
+    else if(c->cwnd<TCP_TX_RING)c->cwnd+=(u32)c->mss*c->mss/c->cwnd+1U;
+}
 static void tcp_service_one(struct TcpContext* c,u32 now,struct TcpTotals* totals) {
     if(!c->state)return;
+    if(c->state==TCP_LISTENING){(void)net_ensure_ipv4();return;} /* keeps DHCP going */
+    if(c->state==TCP_SYN_RECEIVED) {
+        if(tcp_since(now,c->started)>=TCP_HANDSHAKE_TIMEOUT){tcp_fail(c);return;}
+        if(tcp_since(now,c->last_tx)<c->rto)return;
+        if(tcp_segment(c,c->isn,TCP_FLAG_SYN|TCP_FLAG_ACK,0,0)){c->last_tx=now;if(c->rto<4000)c->rto*=2;}
+        return;
+    }
     if(c->state==TCP_CONFIGURING||c->state==TCP_RESOLVING||c->state==TCP_ROUTING)tcp_setup(c,now);
     tcp_replenish_from(c,totals);
     u32 remaining=tcp_before(c->ack,c->advertised_edge)?c->advertised_edge-c->ack:0;
@@ -302,20 +397,32 @@ static void tcp_service_one(struct TcpContext* c,u32 now,struct TcpTotals* total
             /* Tell the peer; otherwise it waits on a connection we dropped. */
             tcp_segment(c,c->seq,TCP_FLAG_RST|TCP_FLAG_ACK,0,0);tcp_fail(c);return;
         }
-        if(c->flight) {
-            if(tcp_since(now,c->last_tx)>=c->rto) {
-                if(tcp_segment(c,c->una,TCP_FLAG_ACK|TCP_FLAG_PSH,c->tx,c->flight)) {
-                    c->last_tx=now;if(c->rto<4000)c->rto*=2;
-                }
+        if(c->flight&&tcp_since(now,c->last_tx)>=c->rto) {
+            /* Timeout: resend the oldest segment, then the rest as ACKs come. */
+            if(tcp_resend_first(c)) {
+                tcp_lost(c);c->cwnd=c->mss;c->sent=c->flight<c->mss?c->flight:c->mss;
+                c->last_tx=now;if(c->rto<4000)c->rto*=2;
             }
-        } else if(c->peer_window) {
-            usize n=c->tx_len;if(n>c->mss)n=c->mss;if(n>c->peer_window)n=c->peer_window;
-            if(tcp_segment(c,c->seq,TCP_FLAG_ACK|TCP_FLAG_PSH,c->tx,n)) {
-                c->flight=n;c->seq+=(u32)n;c->last_tx=now;c->rto=500;
-            }
-        } else if(tcp_since(now,c->last_tx)>=1000U) {
-            if(tcp_segment(c,c->seq-1U,TCP_FLAG_ACK,0,0))c->last_tx=now;
-        }
+        } else if(!c->peer_window&&!c->flight) {
+            if(tcp_since(now,c->last_tx)>=1000U&&tcp_segment(c,c->seq-1U,TCP_FLAG_ACK,0,0))c->last_tx=now;
+        } else tcp_output(c,now);
+    } else if(c->state==TCP_ESTABLISHED&&c->server) {
+        /* A server must notice clients that vanished without a FIN. */
+        u32 idle=tcp_since(now,c->heard);
+        if(idle>=TCP_KEEPALIVE_LIMIT){tcp_segment(c,c->seq,TCP_FLAG_RST|TCP_FLAG_ACK,0,0);tcp_fail(c);return;}
+        if(idle>=TCP_KEEPALIVE_IDLE&&tcp_since(now,c->last_tx)>=TCP_KEEPALIVE_EVERY&&
+           tcp_segment(c,c->seq-1U,TCP_FLAG_ACK,0,0))c->last_tx=now;
+    }
+    if(c->orphan)tcp_reap=1;
+}
+static void tcp_finish(struct TcpContext* c,u32 now);
+static void tcp_reap_orphans(u32 now) {
+    tcp_reap=0;
+    for(struct TcpContext *c=tcp_contexts,*next;c;c=next) {
+        next=tcp_after(c);
+        if(!c->state||!c->orphan)continue;
+        if(c->state!=TCP_ESTABLISHED||!c->tx_len)tcp_finish(c,now);
+        else tcp_reap=1;
     }
 }
 /* Retransmits FINs and expires TIME-WAIT entries. Returns 0 when t is done. */
@@ -345,6 +452,7 @@ static void tcp_service(void) {
         c=next;
         if(c==first){tcp_cursor=tcp_after(c);break;}
     }
+    if(tcp_reap)tcp_reap_orphans(now);
     /* Built-in entries every poll, heap entries at least every 100 ms. */
     for(unsigned i=0;i<NET_TCP_SOCKETS;i++)(void)tcp_service_closed(&tcp_closed[i],now);
     if(tcp_closed_extra&&tcp_since(now,tcp_closed_service)>=100U) {
@@ -394,6 +502,51 @@ static void tcp_receive_data(struct TcpContext* c,u32 seq,const u8* data,usize b
         if(c->fin_pending&&c->ack==c->fin_seq)break;
     }
 }
+static struct TcpContext* tcp_listener(u16 port) {
+    for(struct TcpContext* c=tcp_port_first(port);c;c=tcp_port_more(c))if(c->state==TCP_LISTENING)return c;
+    return 0;
+}
+static void tcp_options(struct TcpContext* c,const u8* p,usize header) {
+    int scaling=0;c->mss=536;
+    for(usize n=20;n<header;) {
+        u8 kind=p[n];if(!kind)break;if(kind==1){n++;continue;}
+        if(n+1>=header||p[n+1]<2||n+p[n+1]>header)break;
+        if(kind==2&&p[n+1]==4){u16 mss=read_be16(p+n+2);if(mss)c->mss=mss>NET_TCP_SEND_MAX?NET_TCP_SEND_MAX:mss;}
+        if(kind==3&&p[n+1]==3&&c->heap_bytes){scaling=1;c->peer_scale=p[n+2]>14?14:p[n+2];}
+        n+=p[n+1];
+    }
+    if(!scaling)c->receive_scale=c->peer_scale=0;
+}
+static void tcp_adopt(struct TcpContext* c) {
+    if(c<tcp_contexts||c>=tcp_contexts+NET_TCP_SOCKETS){c->next=tcp_extra;tcp_extra=c;}
+    tcp_generation=(tcp_generation+1U)&0x7fffffffU;if(!tcp_generation)tcp_generation=1;
+    c->id=(int)tcp_generation;tcp_link(c);
+}
+static void tcp_incoming(struct TcpContext* listener,const u8 src[4],const u8 dst[4],const u8* p,usize header) {
+    u32 now=tcp_now();unsigned half=0,waiting=0;struct TcpContext* oldest=0;int parent=listener->id;
+    if(!tcp_frame_mac||!bytes_equal(dst,g_net.ip,4)||!src[0]||src[0]>=224)return;
+    TCP_EACH(c) {
+        if(c->state==TCP_SYN_RECEIVED) {
+            half++;if(!oldest||tcp_before(c->started,oldest->started))oldest=c;
+        } else if(c->server&&!c->accepted&&c->parent==parent)waiting++;
+    }
+    if(waiting>=TCP_BACKLOG_MAX)return;
+    /* A flood of fake SYNs only displaces other unanswered ones. */
+    if(half>=TCP_HALF_OPEN_MAX){tcp_release_buffer(oldest);tcp_free_context(oldest);}
+    struct TcpContext* c=tcp_new_context();if(!c)return;
+    memory_set(c,0,sizeof(*c));
+    c->state=TCP_SYN_RECEIVED;c->server=1;c->parent=parent;
+    c->local_port=read_be16(p+2);c->peer_port=read_be16(p);
+    memory_copy(c->peer,src,4);memory_copy(c->local,dst,4);memory_copy(c->mac,tcp_frame_mac,6);
+    tcp_adopt(c);tcp_prepare_buffer(c,TCP_SERVER_WINDOW);tcp_options(c,p,header);
+    c->started=c->last_tx=now;c->rto=1000;
+    c->isn=tcp_isn(c->local,c->local_port,c->peer,c->peer_port,now);
+    c->una=c->seq=c->isn+1U;
+    c->window_seq=read_be32(p+4);c->ack=c->last_ack=c->window_seq+1U;c->window_ack=c->seq;
+    c->peer_window=read_be16(p+14);
+    tcp_grant_budget=TCP_RECEIVE_INITIAL;tcp_replenish(c);
+    if(!tcp_segment(c,c->isn,TCP_FLAG_SYN|TCP_FLAG_ACK,0,0))c->last_tx=now-c->rto;
+}
 static void process_tcp(const u8* ipv4,usize ip_len,const u8 src[4],const u8 dst[4]) {
     usize ihl=(ipv4[0]&15U)*4U;
     if(ihl<20U||ip_len<ihl+20U||(read_be16(ipv4+6)&0x3fffU))return;
@@ -409,9 +562,13 @@ static void process_tcp(const u8* ipv4,usize ip_len,const u8 src[4],const u8 dst
            bytes_equal(candidate->peer,src,4)&&bytes_equal(candidate->local,dst,4)){c=candidate;break;}
     }
     if(!c) {
+        int opening=(flags&(TCP_FLAG_SYN|TCP_FLAG_ACK|TCP_FLAG_RST|TCP_FLAG_FIN))==TCP_FLAG_SYN;
+        struct TcpContext* listener=opening?tcp_listener(destination):0;
         for(struct TcpClosed* t=tcp_closed;t;t=tcp_closed_after(t)) {
             if(!t->used||t->local_port!=destination||t->peer_port!=source||
                !bytes_equal(t->peer,src,4)||!bytes_equal(t->local,dst,4))continue;
+            /* A client may reuse its port: its new sequence is past the old one. */
+            if(listener&&(t->aborted||tcp_before(t->ack-1U,seq))){t->used=0;break;}
             /* Only an exact RST ends quarantine early (RFC 5961 section 3). */
             if(flags&TCP_FLAG_RST) {
                 if((seq==t->ack&&(!t->aborted||t->ack))||
@@ -429,26 +586,28 @@ static void process_tcp(const u8* ipv4,usize ip_len,const u8 src[4],const u8 dst
             if((flags&TCP_FLAG_ACK)&&ack==t->seq)t->acknowledged=1;
             return;
         }
+        if(listener)tcp_incoming(listener,src,dst,p,header);
         return;
+    }
+    if(c->state==TCP_SYN_RECEIVED) {
+        if(flags&TCP_FLAG_RST){if(seq==c->ack)tcp_fail(c);return;}
+        if(flags&TCP_FLAG_SYN) { /* our SYN-ACK was lost */
+            if(seq+1U==c->ack&&tcp_segment(c,c->isn,TCP_FLAG_SYN|TCP_FLAG_ACK,0,0))c->last_tx=tcp_now();
+            return;
+        }
+        if(!(flags&TCP_FLAG_ACK)||ack!=c->seq||seq!=c->ack)return;
+        tcp_opened(c);
     }
     if(c->state!=TCP_SYN_SENT&&c->state!=TCP_ESTABLISHED)return;
     if(c->state==TCP_SYN_SENT) {
         if(!c->syn_sent)return;
         if((flags&TCP_FLAG_RST)&&(flags&TCP_FLAG_ACK)&&ack==c->seq){tcp_fail(c);return;}
         if((flags&(TCP_FLAG_SYN|TCP_FLAG_ACK|TCP_FLAG_RST))!=(TCP_FLAG_SYN|TCP_FLAG_ACK)||ack!=c->seq)return;
-        c->ack=seq+1U;c->una=ack;c->peer_window=read_be16(p+14);c->mss=536;
-        int scaling=0;
-        for(usize n=20;n<header;) {
-            u8 kind=p[n];if(!kind)break;if(kind==1){n++;continue;}
-            if(n+1>=header||p[n+1]<2||n+p[n+1]>header)break;
-            if(kind==2&&p[n+1]==4){u16 mss=read_be16(p+n+2);if(mss)c->mss=mss>NET_TCP_SEND_MAX?NET_TCP_SEND_MAX:mss;}
-            if(kind==3&&p[n+1]==3&&c->heap_bytes){scaling=1;c->peer_scale=p[n+2]>14?14:p[n+2];}
-            n+=p[n+1];
-        }
-        if(!scaling)c->receive_scale=c->peer_scale=0;
+        c->ack=seq+1U;c->una=ack;c->peer_window=read_be16(p+14);
+        tcp_options(c,p,header);
         c->advertised_edge=c->ack+c->advertised;c->last_ack=c->ack;
         c->window_seq=seq;c->window_ack=ack;
-        c->state=TCP_ESTABLISHED;c->rto=500;
+        tcp_opened(c);
         tcp_segment(c,c->seq,TCP_FLAG_ACK,0,0);return;
     }
     if(flags&TCP_FLAG_RST) {
@@ -466,15 +625,21 @@ static void process_tcp(const u8* ipv4,usize ip_len,const u8 src[4],const u8 dst
          (!tcp_before(seq+segment_length-1U,c->ack)&&tcp_before(seq+segment_length-1U,c->ack+window))));
     if(!acceptable){tcp_challenge(c);return;}
     if(tcp_before(c->seq,ack)){tcp_challenge(c);return;}
+    u32 now=tcp_now(),old_window=c->peer_window;c->heard=now;
     if(!tcp_before(ack,c->una)&&(tcp_before(c->window_seq,seq)||
        (c->window_seq==seq&&!tcp_before(ack,c->window_ack)))) {
         c->peer_window=(u32)read_be16(p+14)<<c->peer_scale;c->window_seq=seq;c->window_ack=ack;
     }
-    if(tcp_before(c->una,ack)&&!tcp_before(c->seq,ack)) {
+    if(tcp_before(c->una,ack)) {
         usize n=(u32)(ack-c->una);
-        if(n<=c->flight&&n<=c->tx_len) {
-            memory_move(c->tx,c->tx+n,c->tx_len-n);c->tx_len-=n;c->flight-=n;c->una=ack;
-            c->tx_started=tcp_now();c->last_tx=tcp_now();c->rto=500;
+        if(n<=c->flight)tcp_acknowledged(c,n,now);
+    } else if(ack==c->una&&c->tx_len) {
+        /* A peer that answers while its window is closed is only busy. */
+        if(!c->peer_window)c->tx_started=now;
+        else if(c->flight&&!segment_length&&c->peer_window==old_window&&
+                ++c->duplicates==3U&&!c->recovering) {
+            tcp_lost(c);c->cwnd=c->ssthresh;
+            if(tcp_resend_first(c))c->last_tx=now;
         }
     }
     if(c->eof){if(bytes||(flags&TCP_FLAG_FIN))tcp_segment(c,c->seq,TCP_FLAG_ACK,0,0);return;}
@@ -483,6 +648,10 @@ static void process_tcp(const u8* ipv4,usize ip_len,const u8 src[4],const u8 dst
         if(!c->fin_pending||tcp_before(end,c->fin_seq)){c->fin_seq=end;c->fin_pending=1;}
     }
     if(bytes)tcp_receive_data(c,seq,data,bytes);
+    if(c->orphan&&c->rx_used) { /* nobody will read it */
+        c->rx_head+=c->rx_used;if(c->rx_head>=c->rx_capacity)c->rx_head-=c->rx_capacity;
+        c->rx_used=0;tcp_replenish(c);
+    }
     if(c->fin_pending&&c->fin_seq==c->ack) {
         c->ack++;if(c->credit)c->credit--;c->eof=1;c->fin_pending=0;
     }
@@ -529,13 +698,11 @@ static int tcp_socket_start(const char* host,u16 port,u32 timeout) {
     if(!c)return NET_TRANSPORT_LIMIT; /* out of memory */
     u32 now=tcp_now();int source=tcp_allocate_port(now);
     memory_set(c,0,sizeof(*c));
-    if(c<tcp_contexts||c>=tcp_contexts+NET_TCP_SOCKETS){c->next=tcp_extra;tcp_extra=c;}
-    tcp_generation=(tcp_generation+1U)&0x7fffffffU;if(!tcp_generation)tcp_generation=1;
-    c->id=(int)tcp_generation;c->state=TCP_CONFIGURING;c->local_port=(u16)source;c->peer_port=port;
+    c->state=TCP_CONFIGURING;c->local_port=(u16)source;c->peer_port=port;
     memory_copy(c->host,host,host_length+1U);c->started=now;
     c->timeout=timeout?timeout:8000U;if(c->timeout>60000U)c->timeout=60000U;
-    tcp_link(c);
-    tcp_prepare_buffer(c);tcp_grant_budget=TCP_RECEIVE_INITIAL;
+    tcp_adopt(c);
+    tcp_prepare_buffer(c,TCP_RECEIVE_WINDOW_MAX);tcp_grant_budget=TCP_RECEIVE_INITIAL;
     tcp_setup(c,now);
     if(c->state==TCP_FAILED&&(c->error==NET_TRANSPORT_BUSY||c->error==NET_TRANSPORT_INVALID)) {
         int error=c->error;tcp_release_buffer(c);tcp_free_context(c);return error;
@@ -544,16 +711,29 @@ static int tcp_socket_start(const char* host,u16 port,u32 timeout) {
 }
 static int tcp_socket_poll(int id) {
     net_poll();struct TcpContext* c=tcp_lookup(id);if(!c)return NET_TRANSPORT_OWNER;
-    return c->state==TCP_ESTABLISHED?0:c->state==TCP_FAILED?c->error:2;
+    return c->state==TCP_ESTABLISHED||c->state==TCP_LISTENING?0:c->state==TCP_FAILED?c->error:2;
 }
 static int tcp_socket_send(int id,const void* data,usize size) {
     if(!data||!size||size>NET_TCP_SEND_MAX)return NET_TRANSPORT_INVALID;
     net_poll();struct TcpContext* c=tcp_lookup(id);if(!c)return NET_TRANSPORT_OWNER;
     if(c->state==TCP_FAILED)return c->error;
-    if(c->state!=TCP_ESTABLISHED||c->tx_len)return 2;
-    if(c->eof)return NET_TRANSPORT_IO;
-    memory_copy(c->tx,data,size);c->tx_len=size;c->tx_started=tcp_now();c->active=1;
-    tcp_service();return 0;
+    if(c->state==TCP_LISTENING)return NET_TRANSPORT_INVALID;
+    if(c->state!=TCP_ESTABLISHED)return 2;
+    if(c->eof&&!c->server)return NET_TRANSPORT_IO;
+    if(c->tx_len&&!c->tx_heap) {
+        /* The built-in buffer holds one segment; streams get a ring. */
+        u8* ring=tcp_allocate&&tcp_release&&tcp_tx_heap_bytes+TCP_TX_RING<=TCP_TX_HEAP_MAX?
+            tcp_allocate(TCP_TX_RING):0;
+        if(!ring)return 2;
+        memory_copy(ring,c->tx+c->tx_head,c->tx_len);
+        c->tx_data=ring;c->tx_head=0;c->tx_capacity=c->tx_heap=TCP_TX_RING;tcp_tx_heap_bytes+=TCP_TX_RING;
+    }
+    if(size>c->tx_capacity-c->tx_len)return 2;
+    u32 now=tcp_now();if(!c->tx_len)c->tx_started=now;
+    tcp_ring_write(c->tx_data,c->tx_capacity,c->tx_head,c->tx_len,data,size);
+    c->tx_len+=size;c->active=1;
+    if(c->peer_window)tcp_output(c,now);
+    return 0;
 }
 static int tcp_socket_recv(int id,void* data,usize capacity,usize* size,u32 timeout) {
     if(size)*size=0;
@@ -578,28 +758,65 @@ static int tcp_socket_recv(int id,void* data,usize capacity,usize* size,u32 time
         tcp_delay();
     }
 }
+static void tcp_remember(const struct TcpContext* c,u32 now,int aborted) {
+    struct TcpClosed* t=tcp_new_closed();
+    tcp_clear_closed(t);t->used=1;t->aborted=aborted;
+    memory_copy(t->peer,c->peer,4);memory_copy(t->local,c->local,4);memory_copy(t->mac,c->mac,6);
+    t->local_port=c->local_port;t->peer_port=c->peer_port;t->seq=c->seq+(aborted?0U:1U);t->ack=c->ack;
+    t->closed=t->last_tx=now;
+    if(!aborted&&!tcp_emit(t->peer,t->local,t->mac,t->local_port,t->peer_port,c->seq,t->ack,TCP_FLAG_FIN|TCP_FLAG_ACK,0,0,0,-1))
+        t->last_tx=now-1000U;
+}
+/* Ends a connection and frees c: FIN when everything was sent and read. */
+static void tcp_finish(struct TcpContext* c,u32 now) {
+    if(c->local_port>=49152U) {
+        unsigned group=(c->local_port-49152U)/8U;
+        tcp_port_used[group/8U]|=(u8)(1U<<(group%8U));tcp_port_closed[group]=now;
+    }
+    if(c->state==TCP_ESTABLISHED&&!c->tx_len&&!c->rx_used)tcp_remember(c,now,0);
+    else if(c->state==TCP_ESTABLISHED||c->syn_sent) {
+        if(c->state==TCP_ESTABLISHED)tcp_segment(c,c->seq,TCP_FLAG_RST|TCP_FLAG_ACK,0,0);
+        tcp_remember(c,now,1);
+    }
+    /* Cancelled SYNs need no wait. Their port is quarantined against late SYN-ACKs. */
+    tcp_release_buffer(c);tcp_free_context(c);
+}
 static int tcp_socket_close(int id) {
     struct TcpContext* c=tcp_lookup(id);if(!c)return NET_TRANSPORT_OWNER;
     tcp_release_dns(c);
-    u32 now=tcp_now();unsigned group=(c->local_port-49152U)/8U;
-    tcp_port_used[group/8U]|=(u8)(1U<<(group%8U));tcp_port_closed[group]=now;
-    if(c->state==TCP_ESTABLISHED&&!c->tx_len&&!c->rx_used) {
-        struct TcpClosed* t=tcp_new_closed();
-        tcp_clear_closed(t);t->used=1;
-        memory_copy(t->peer,c->peer,4);memory_copy(t->local,c->local,4);memory_copy(t->mac,c->mac,6);
-        t->local_port=c->local_port;t->peer_port=c->peer_port;t->seq=c->seq+1U;t->ack=c->ack;
-        t->closed=t->last_tx=now;
-        if(!tcp_emit(t->peer,t->local,t->mac,t->local_port,t->peer_port,c->seq,t->ack,TCP_FLAG_FIN|TCP_FLAG_ACK,0,0,0,-1))
-            t->last_tx=now-1000U;
-    } else if(c->state==TCP_ESTABLISHED||c->syn_sent) {
-        if(c->state==TCP_ESTABLISHED)tcp_segment(c,c->seq,TCP_FLAG_RST|TCP_FLAG_ACK,0,0);
-        struct TcpClosed* t=tcp_new_closed();
-        tcp_clear_closed(t);t->used=t->aborted=1;
-        memory_copy(t->peer,c->peer,4);memory_copy(t->local,c->local,4);memory_copy(t->mac,c->mac,6);
-        t->local_port=c->local_port;t->peer_port=c->peer_port;t->seq=c->seq;t->ack=c->ack;t->closed=now;
+    u32 now=tcp_now();
+    if(c->state==TCP_LISTENING) {
+        /* Reset the clients that were never accepted. */
+        TCP_EACH(o)if(o->server&&!o->accepted&&o->parent==id) {
+            if(o->state==TCP_ESTABLISHED)tcp_segment(o,o->seq,TCP_FLAG_RST|TCP_FLAG_ACK,0,0);
+            tcp_fail(o);
+        }
+        tcp_free_context(c);tcp_reap_orphans(now);return 0;
     }
-    /* Cancelled SYNs need no wait. Their port is quarantined against late SYN-ACKs. */
-    tcp_release_buffer(c);tcp_free_context(c);return 0;
+    if(c->server&&c->state==TCP_ESTABLISHED) {
+        c->rx_used=0;c->rx_pending=0;
+        if(c->rx_map)memory_set(c->rx_map,0,(c->rx_capacity+7U)/8U);
+        if(c->tx_len){c->orphan=1;tcp_reap=1;return 0;} /* delivered in the background */
+    }
+    tcp_finish(c,now);return 0;
+}
+/* port 0 picks a free port. *port returns the port that was bound. */
+static int tcp_socket_listen(u16* port) {
+    if(!port_host_mode()||!g_net.ready||!port)return NET_TRANSPORT_INVALID;
+    if(*port&&(tcp_listener(*port)||(*port>=49152U&&tcp_port_first(*port))))return NET_TRANSPORT_BUSY;
+    struct TcpContext* c=tcp_new_context();if(!c)return NET_TRANSPORT_LIMIT;
+    if(!*port)*port=(u16)tcp_allocate_port(tcp_now());
+    memory_set(c,0,sizeof(*c));c->state=TCP_LISTENING;c->local_port=*port;c->accepted=1;
+    tcp_adopt(c);tcp_release_buffer(c);(void)net_ensure_ipv4();return c->id;
+}
+static int tcp_socket_accept(int id,int* socket,u8 address[4],u16* port) {
+    net_poll();struct TcpContext *l=tcp_lookup(id),*first=0;
+    if(!l)return NET_TRANSPORT_OWNER;
+    if(l->state!=TCP_LISTENING||!socket||!address||!port)return NET_TRANSPORT_INVALID;
+    TCP_EACH(c)if(c->server&&!c->accepted&&c->parent==id&&c->state==TCP_ESTABLISHED&&
+        (!first||tcp_before(c->started,first->started)))first=c;
+    if(!first)return 2;
+    first->accepted=1;*socket=first->id;memory_copy(address,first->peer,4);*port=first->peer_port;return 0;
 }
 static void tcp_set_clock(u32 (*clock)(void)){tcp_clock=clock;}
 static void tcp_set_memory(void* (*allocate)(usize),void (*release)(void*)) {
@@ -609,7 +826,7 @@ static void tcp_reset(void) {
     TCP_EACH(c){tcp_release_dns(c);tcp_release_buffer(c);}
     while(tcp_extra){struct TcpContext* c=tcp_extra;tcp_extra=c->next;tcp_release(c);}
     while(tcp_closed_extra){struct TcpClosed* t=tcp_closed_extra;tcp_closed_extra=t->next;tcp_release(t);}
-    tcp_closed_extras=0;tcp_cursor=0;
+    tcp_closed_extras=0;tcp_cursor=0;tcp_reap=0;
     memory_set(tcp_by_port,0,sizeof(tcp_by_port));memory_set(tcp_by_id,0,sizeof(tcp_by_id));
     memory_set(tcp_contexts,0,sizeof(tcp_contexts));
     memory_set(tcp_closed,0,sizeof(tcp_closed));tcp_legacy_socket=0;
@@ -620,7 +837,8 @@ static int tcp_socket_drain(int id) {
 }
 const struct NetTcpDriverApi* net_tcp_api(void) {
     static const struct NetTcpDriverApi api={3,sizeof(api),tcp_set_clock,tcp_socket_start,
-        tcp_socket_poll,tcp_socket_send,tcp_socket_recv,tcp_socket_close,tcp_socket_drain,tcp_set_memory,dns_config};
+        tcp_socket_poll,tcp_socket_send,tcp_socket_recv,tcp_socket_close,tcp_socket_drain,tcp_set_memory,dns_config,
+        tcp_socket_listen,tcp_socket_accept};
     return &api;
 }
 #endif

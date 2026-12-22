@@ -20,8 +20,15 @@ struct NetTcpDriverApi {
     /* v3 only. NET_DNS_GET/SET/AUTO; returns mode or a negative error.
        Copies the effective resolver to address on success. */
     int (*dns_config)(u32 operation,u8 address[4]);
+    /* Present when size covers them (the version stays 3, so older kernels keep
+       accepting the driver). listen returns a listener ID; *port 0 picks a free
+       port. accept returns 0 with a connection, 2 while none is waiting.
+       Closing an accepted connection still delivers the data queued on it. */
+    int (*listen)(u16* port);
+    int (*accept)(int listener,int* socket,u8 address[4],u16* port);
 };
 #define NET_TCP_DRIVER_V1_SIZE (8U + 7U * sizeof(void*))
 #define NET_TCP_DRIVER_V2_SIZE (8U + 8U * sizeof(void*))
+#define NET_TCP_DRIVER_V3_SIZE (8U + 9U * sizeof(void*))
 const struct NetTcpDriverApi* net_tcp_api(void);
 #endif

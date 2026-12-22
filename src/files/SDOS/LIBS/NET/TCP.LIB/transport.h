@@ -17,8 +17,16 @@ enum NetTransportOperation {
     NET_TCP_OPEN=1, NET_TCP_SEND, NET_TCP_RECV, NET_TCP_CLOSE,
     NET_UDP_OPEN, NET_UDP_SEND, NET_UDP_RECV, NET_UDP_CLOSE,
     NET_TCP_START, NET_TCP_POLL, NET_TCP_SELECT,
-    NET_DNS_GET, NET_DNS_SET, NET_DNS_AUTO
+    NET_DNS_GET, NET_DNS_SET, NET_DNS_AUTO,
+    NET_TCP_LISTEN, NET_TCP_ACCEPT
 };
+/* Servers. LISTEN takes port (0 picks a free one, returned in port) and returns
+   a listener in handle; ports below 1024 need an administrator or the system.
+   ACCEPT waits up to timeout_ms and returns 2 when nobody called. On 0, handle
+   is replaced by the new connection, owned by the calling task, and address and
+   port are the client's. Every thread of the listening program may accept.
+   SEND on an accepted connection returns once the data is queued, and CLOSE
+   still delivers it. CLOSE also ends a listener. */
 #define NET_DNS_AUTOMATIC 0U
 #define NET_DNS_MANUAL 1U
 /* DNS controls reuse address for the resolver and return its mode in handle.

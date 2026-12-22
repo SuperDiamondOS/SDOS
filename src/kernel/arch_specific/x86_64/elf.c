@@ -148,7 +148,8 @@ int image_from_memory64(const void* data,usize length,struct Image64* out,int li
         if(s->sh_addralign>alignment)alignment=s->sh_addralign;
     }
     if(!size || h->e_entry>=size)goto invalid;
-    out->allocation=kernel_api_user_mem_alloc(size+alignment-1);if(!out->allocation)goto invalid;
+    /* library 2: a kernel module, out of reach of ring 3 apps. */
+    out->allocation=library==2?kernel_api_mem_alloc(size+alignment-1):kernel_api_user_mem_alloc(size+alignment-1);if(!out->allocation)goto invalid;
     out->base=(u8*)(((usize)out->allocation+alignment-1)&~(alignment-1));out->size=size;
     memset(out->base,0,size);
     for(unsigned i=0;i<h->e_shnum;i++) {
@@ -222,7 +223,7 @@ int kernel_api_lib_open_owned(const char* path,int owner) {
     usize n=0;while(path[n] && n<255)n++;if(!n || n==255)return -1;
     for(unsigned i=0;i<64;i++)if(libs[i].refs && libs[i].owner==owner && equal(libs[i].path,path)){libs[i].refs++;return (int)(libs[i].generation*128+i+1);}
     for(unsigned i=0;i<64;i++)if(!libs[i].refs) {
-        int rc=image_load64(path,&libs[i].image,1);if(rc)return rc;
+        int rc=image_load64(path,&libs[i].image,owner<0?2:1);if(rc)return rc;
         memcpy(libs[i].path,path,n+1);libs[i].refs=1;libs[i].owner=owner;libs[i].generation=(libs[i].generation+1)&0xffffff;
         return (int)(libs[i].generation*128+i+1);
     }
