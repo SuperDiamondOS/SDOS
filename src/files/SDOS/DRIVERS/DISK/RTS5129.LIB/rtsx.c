@@ -38,7 +38,6 @@ struct Reader {
     u8 response[32] __attribute__((aligned(16)));
     u8 sector[512] __attribute__((aligned(16)));
     u8 dma[1024] __attribute__((aligned(16)));
-    u8 control_value;
     u32 commands;
 };
 static const struct UsbDeviceHost* usb_host;
@@ -558,7 +557,9 @@ static int multi_transfer(struct Reader* r, u32 lba, u32 count, void* data, int 
     wr(r,SD_CFG2,255,write?0x84:0);
     wr(r,SD_TRANSFER,255,SD_TRANSFER_START|(write?SD_TM_AUTO_WRITE_3:SD_TM_AUTO_READ_3));
     (void)add(r,2,SD_TRANSFER,SD_TRANSFER_END,SD_TRANSFER_END);
-    (void)add(r,0,SD_STAT1,0,0); /* Executed after the CHECK completes. */
+    /* CHECK must be the last command: with a data stage the reader answers
+     * only that one byte (as Linux expects). A READ queued behind it made
+     * the G510's reader never send the response at all. */
     r->packet[5]=(u8)(r->commands>>8); r->packet[6]=(u8)r->commands;
     r->packet[7]=write?5:3; /* Command, data OUT/IN, then response. */
     e=bulk(r,r->usb.bulk_out,r->packet,8+4*r->commands);
@@ -572,9 +573,11 @@ static int multi_transfer(struct Reader* r, u32 lba, u32 count, void* data, int 
         e=bulk(r,write?r->usb.bulk_out:r->usb.bulk_in,r->dma,n);
         if(!e&&!write) copy((u8*)data+offset,r->dma,n);
     }
-    if(!e) e=receive_response(r,2);
+    if(!e) e=receive_response(r,1);
     if(!e&&((r->response[0]&SD_TRANSFER_ERR)||!(r->response[0]&SD_TRANSFER_END))) e=RTS_CARD;
-    if(!e&&(r->response[1]&(SD_DATA_ERRORS|SD_CRC7_ERR))) e=RTS_CARD;
+    u8 data_status=0;
+    if(!e) e=reg_read(r,SD_STAT1,&data_status);
+    if(!e&&(data_status&(SD_DATA_ERRORS|SD_CRC7_ERR))) e=RTS_CARD;
     /* Never retry an ambiguous write. The caller offlines failed media and
      * clears the reader FSM; only completed DMA requests get a normal stop. */
     if(!e) e=r1(r,12,0,SD_RSP_R1B,0);
