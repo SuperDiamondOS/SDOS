@@ -21,7 +21,9 @@ static int command_is(const char* text, const char* wanted) {
 }
 
 static void usage(const struct KernelApi* api) {
-    api->print("Usage: POWER REBOOT|SHUTDOWN|SUSPEND|HIBERNATE\n");
+    api->print("Usage: POWER REBOOT|SEMIREBOOT|SHUTDOWN|SUSPEND|HIBERNATE\n"
+               "SEMIREBOOT clears memory and starts SDOS again from the boot sector without\n"
+               "resetting the hardware. SEMIREBOOT FORCE skips the kernel/module check.\n");
 }
 
 void app_main(const struct KernelApi* api) {
@@ -31,6 +33,9 @@ void app_main(const struct KernelApi* api) {
     if (command_is(command, "REBOOT")) {
         if (api->power_reboot) api->power_reboot();
         else api->print("POWER REBOOT unavailable.\n");
+    } else if (command_is(command, "SEMIREBOOT") || command_is(command, "SEMIREBOOT FORCE")) {
+        if (!api->power_semireboot) api->print("POWER SEMIREBOOT unavailable.\n");
+        else (void)api->power_semireboot(command_is(command, "SEMIREBOOT") ? 0U : SEMIREBOOT_ANY_BUILD);
     } else if (command_is(command, "SHUTDOWN")) {
         if (api->power_shutdown) api->power_shutdown();
         else api->print("POWER SHUTDOWN unavailable.\n");

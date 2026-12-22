@@ -7,6 +7,7 @@
 #include "usb_host.h"
 #include "terminal.h"
 #include "types.h"
+#include "soft_boot.h"
 #include "usb_hid_host.h"
 #ifdef SDOS_BOOT_X64
 /* x86_64 BOOT2 reads the boot disk with its own USB/ATA drivers; the 64-bit
@@ -697,6 +698,41 @@ static void register_bios_boot_disk(void) {
 }
 #endif
 
+/* After a SEMIREBOOT every file is already in memory; the disk is not needed. */
+static const struct SoftImage* g_soft_image;
+static int soft_file(const char* path, void* address, usize max_size, usize* size) {
+    const struct SoftImage* image = g_soft_image;
+    for (u32 i = 0; i < image->count; i++) {
+        const struct SoftFile* file = &image->files[i];
+        usize n = 0;
+        while (path[n] && path[n] == file->path[n]) n++;
+        if (path[n] || file->path[n]) continue;
+        if (file->size > max_size) return 0;
+        const u8* from = (const u8*)image + file->offset;
+        for (n = 0; n < file->size; n++) ((u8*)address)[n] = from[n];
+        if (size) *size = file->size;
+        return 1;
+    }
+    return 0;
+}
+static int soft_image_find(void) {
+    const struct SoftImage* image = (const struct SoftImage*)(usize)SOFT_IMAGE_ADDRESS;
+    if (*(const volatile u32*)(usize)SOFT_RESUMED_ADDRESS != 1U) return 0;
+    if (image->magic != SOFT_RESTART_MAGIC || image->size < sizeof(*image) ||
+        image->size > SOFT_IMAGE_MAX || image->count > SOFT_IMAGE_FILES ||
+        soft_checksum(image) != image->checksum) {
+        terminal_print("SEMIREBOOT: files in memory are damaged; reading the disk.\n");
+        return 0;
+    }
+    g_soft_image = image;
+    terminal_print("SEMIREBOOT: boot files are already in memory.\n");
+    return 1;
+}
+static int load_file(const char* path, void* address, usize max_size, usize* size) {
+    return g_soft_image ? soft_file(path, address, max_size, size) :
+                          fat32_load_file(path, address, max_size, size);
+}
+
 static int load_boot_module(const char* path,
                             void* address,
                             usize max_size,
@@ -709,7 +745,7 @@ static int load_boot_module(const char* path,
     }
     out_module->address = 0;
     out_module->size = 0;
-    if (!fat32_load_file(path, address, max_size, &size)) {
+    if (!load_file(path, address, max_size, &size)) {
         return 0;
     }
 #ifdef SDOS_BOOT_X64
@@ -980,6 +1016,7 @@ void kmain(void) {
     terminal_print("SDOSBootLDR Stage-2\n");
     terminal_print("Init: FAT32 KERNEXT loader\n");
 
+    if (!soft_image_find()) {
     disk_reset();
     apply_stage1_boot_disk_hint();
 #ifdef BOOT2_NATIVE_DISKS
@@ -1026,17 +1063,22 @@ void kmain(void) {
     terminal_print(boot_mount.disk_name);
     terminal_print("\n");
 #endif
+    }
 
     load_boot_modules();
 
     terminal_print("Loading ");
     terminal_print(KEXT_FILESYSTEM_PATH);
     terminal_print(" from FAT32...\n");
-    if (!fat32_load_file(KEXT_FILESYSTEM_PATH, KEXT_LOAD_ADDRESS,
-                         KEXT_MAX_SIZE, &kext_size)) {
+    if (!load_file(KEXT_FILESYSTEM_PATH, KEXT_LOAD_ADDRESS,
+                   KEXT_MAX_SIZE, &kext_size)) {
         bootstrap_bsod("Can not load /SDOS/KERNEXT.BIN from FAT32.");
     }
 
+    if (g_soft_image) {
+        u32* word = (u32*)(usize)SOFT_IMAGE_ADDRESS;
+        for (u32 n = (g_soft_image->size + 3U) / 4U; n; n--) *word++ = 0U;
+    }
     terminal_print("Jumping to kernel extension...\n");
     kext_entry = (kernel_ext_entry_t)KEXT_LOAD_ADDRESS;
     kext_entry(&g_kext_api);

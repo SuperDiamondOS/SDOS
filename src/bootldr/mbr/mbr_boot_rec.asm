@@ -7,7 +7,6 @@
 
 KERNEL_SEG equ 0x1000
 KERNEL_OFFSET equ 0x0000
-KERNEL_ADDR equ 0x10000
 E820_COUNT equ 0x05F0
 E820_MAGIC equ 0x05F4
 E820_BUFFER equ 0x0600
@@ -22,6 +21,11 @@ start:
     mov ss, ax
     mov sp, 0x7C00
     sti
+
+    ; SEMIREBOOT: the kernel already put BOOT2 in memory, and the BIOS drive
+    ; number and memory map from the first start are still there.
+    cmp dword [0x0504], 0x494D4553
+    je start_boot2
 
     mov [boot_drive], dl
     mov [0x0500], dl
@@ -53,6 +57,7 @@ start:
     add bx, 8
     loop .load_payload
 
+start_boot2:
     jmp KERNEL_SEG:KERNEL_OFFSET
 
 disk_error:
@@ -109,31 +114,6 @@ detect_memory_map:
 .return:
     ret
 
-gdt_start:
-    dq 0x0000000000000000
-    dq 0x00CF9A000000FFFF
-    dq 0x00CF92000000FFFF
-gdt_end:
-
-gdt_descriptor:
-    dw gdt_end - gdt_start - 1
-    dd gdt_start
-
-CODE_SEL equ 0x08
-DATA_SEL equ 0x10
-
-[BITS 32]
-protected_mode_entry:
-    mov ax, DATA_SEL
-    mov ds, ax
-    mov es, ax
-    mov fs, ax
-    mov gs, ax
-    mov ss, ax
-    mov esp, 0x90000
-    jmp KERNEL_ADDR
-
-[BITS 16]
 boot_drive db 0
 loading_msg db 'SDOSBootLDR Stage-1', 13, 10, 0
 disk_error_msg db 'Disk read error.', 13, 10, 0
@@ -152,7 +132,11 @@ dap_segment dw 0
 dap_lba_low dd 0
 dap_lba_high dd 0
 
-times 440 - ($ - $$) db 0
+; Read by the kernel for SEMIREBOOT (core/boot/soft_boot.h).
+times 432 - ($ - $$) db 0
+db 'SDR1'
+dw KERNEL_SECTORS
+dw 0
 dd 0 ; Image packager supplies the disk signature used for boot-volume matching.
 dw 0
 times 64 db 0

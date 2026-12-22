@@ -7,7 +7,24 @@ extern __bss_end
 
 _start:
     cld
+    ; 0x504 says how this start came about (core/boot/soft_boot.h). After a
+    ; SEMIREBOOT the firmware's framebuffer, if any, is still on; otherwise the
+    ; screen only has to go back to text.
+    xor ax,ax
+    mov ds,ax
+    mov dword [0x0508],0
+    cmp dword [0x0504],0x494d4553
+    mov dword [0x0504],0x534f4942
+    jne .cold
+    mov dword [0x0508],1
+    cmp dword [0x0f00],0x42464453
+    je .video_ready
+    mov ax,3
+    int 0x10
+    jmp .video_ready
+.cold:
     call setup_boot_video
+.video_ready:
     call enable_a20
     cli
     lgdt [cs:boot_gdt_ptr-$$]

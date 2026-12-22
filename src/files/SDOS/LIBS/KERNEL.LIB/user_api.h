@@ -207,6 +207,8 @@ struct TextDisplayInfo {char name[32];int available,active;};
 /* Entry point of a thread started with KernelApi.thread_create. */
 typedef void (*sdos_thread_entry_t)(void* arg);
 
+/* power_semireboot: also start a kernel whose /SDOS/MODULES are of another build. */
+#define SEMIREBOOT_ANY_BUILD 1U
 struct KernelApi {
     void (*print)(const char* s);
     void (*clear)(void);
@@ -346,6 +348,10 @@ struct KernelApi {
     int (*cwd_set)(const char* path);
     /* Remote consoles for servers: pty_api.h. */
     int (*pty_control)(u32 operation,void* request,usize size);
+    /* Starts SDOS again from the boot sector without a hardware reset: clears
+       RAM and loads the files now on the boot disk. Only returns if that is not
+       possible (-1, with the reason printed); SDOS then keeps running. */
+    int (*power_semireboot)(u32 flags);
 };
 
 typedef void (*user_entry_t)(const struct KernelApi* api);

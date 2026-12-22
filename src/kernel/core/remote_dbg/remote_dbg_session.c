@@ -18,6 +18,7 @@
      PEEK <hex addr> <len>   -> MEM (len <= 65536; bad addresses fault!)
      INFO                    -> MSG uptime / ticks
      REBOOT                  reboots the machine
+     SEMIREBOOT              restarts SDOS without a hardware reset
    If HOST does not resolve, the client broadcasts "SDOS_RDBG?" on UDP to
    the same port; the server replies "SDOS_RDBG <ipv4>". */
 #include "remote_dbg.h"
@@ -123,6 +124,8 @@ static int command(const char* line){
     if(starts(line,"INFO")){char m[128]="MSG uptime_ms=";append_u(m,sizeof(m),api->uptime_ms(),10);
         append(m,sizeof(m)," console_bytes=");append_u(m,sizeof(m),dbg->ring_head,10);append(m,sizeof(m),"\n");return send_line(m);}
     if(starts(line,"REBOOT")){send_line("MSG rebooting\n");sleep_ms(200);if(api->power_reboot)api->power_reboot();return 0;}
+    if(starts(line,"SEMIREBOOT")){send_line("MSG restarting\n");sleep_ms(200);
+        return api->power_semireboot&&!api->power_semireboot(0)?0:send_line("ERR restart refused; see the console\n");}
     return send_line("ERR unknown command\n");
 }
 

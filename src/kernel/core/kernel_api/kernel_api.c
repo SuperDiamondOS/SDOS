@@ -13,6 +13,7 @@
 #include "ring3.h"
 #include "pty.h"
 #include "modules.h"
+#include "soft_restart.h"
 #include "users.h"
 #include "volume.h"
 #include "desktop.h"
@@ -875,6 +876,7 @@ static int remote_power(void){
 }
 static void api_shutdown(void){if(!remote_power())kernel_api_power_shutdown();}
 static void api_reboot(void){if(!remote_power())kernel_api_power_reboot();}
+static int api_semireboot(u32 flags){return remote_power()?-1:kernel_api_power_semireboot(flags);}
 static void api_suspend(void){if(!remote_refused("SUSPEND"))kernel_api_power_suspend();}
 static void api_hibernate(void){if(!remote_refused("HIBERNATE"))kernel_api_power_hibernate();}
 static int api_video_mode(int mode){return remote_refused("Graphics")?-1:kernel_api_video_set_mode(mode);}
@@ -1915,11 +1917,13 @@ static const struct KernelApi g_kernel_api = {
     kernel_api_thread_join,
     kernel_api_cwd_get,
     kernel_api_cwd_set,
-    api_pty_control
+    api_pty_control,
+    api_semireboot
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
 
+static int video_set_mode_physical(int mode, int width, int height);
 static void shutdown_graphics_status(void) {
     if (g_video_mode != VIDEO_MODE_GFX_320X200X256) return;
     if (!g_gui_font_valid) derive_gui_font_from_text();
@@ -1967,6 +1971,16 @@ void kernel_api_power_reboot(void) {
         __asm__ volatile ("lidt %0; int3" : : "m"(empty));
     }
     halt_forever();
+}
+
+int kernel_api_power_semireboot(u32 flags) {
+    if (flags & ~SEMIREBOOT_ANY_BUILD) return -1;
+    if (soft_restart_prepare((flags & SEMIREBOOT_ANY_BUILD) != 0, kernel_api_print_impl)) return -1;
+    kernel_api_print_impl("SEMIREBOOT: clearing memory and starting again...\n");
+    /* Never resume another task: from here on it could only write to disks. */
+    task_kernel_enter();
+    (void)video_set_mode_physical(VIDEO_MODE_TEXT, 0, 0);
+    soft_restart_run();
 }
 
 void kernel_api_power_suspend(void) {

@@ -665,6 +665,8 @@ class Builder:
         if mbr.stat().st_size != 512:
             raise RuntimeError('Invalid MBR size')
         self.boot_outputs.update({'mbr/boot2.bin': binary, 'mbr/mbr_boot_rec.bin': mbr})
+        # POWER SEMIREBOOT starts these copies, so the loader can be updated as files.
+        self.installed.update({'SDOS/BOOT/BOOT2.BIN': binary, 'SDOS/BOOT/MBR.BIN': mbr})
         if 'efi' in self.target['bootloaders']:
             source = Path('src/bootldr/efi/i686/boot.c')
             # PE firmware rejects ELF-only sections with RVAs outside the image.

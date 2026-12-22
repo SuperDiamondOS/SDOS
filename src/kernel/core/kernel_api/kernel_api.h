@@ -25,6 +25,7 @@ int kernel_api_console_attach(int pid);
 
 void kernel_api_power_shutdown(void);
 void kernel_api_power_reboot(void);
+int kernel_api_power_semireboot(u32 flags);
 void kernel_api_power_suspend(void);
 void kernel_api_power_hibernate(void);
 int kernel_api_hibernation_restore(void);

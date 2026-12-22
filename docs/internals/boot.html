@@ -55,7 +55,8 @@ entry count at 0x5F0 and the magic <code>'SMAP'</code> at 0x5F4;</li>
 <li>jumps to BOOT2, still in real mode. It prints <code>SDOSBootLDR Stage-1</code>.</li>
 </ol>
 <p>The packager writes the disk signature at byte 440. BOOT2 and the kernel use it
-to find the right system partition.</p>
+to find the right system partition. Bytes 432-439 hold the tag <code>SDR1</code>
+and BOOT2's length in sectors.</p>
 
 <h2>Stage 2: BOOT2 (x86)</h2>
 <p>BOOT2 (<code>src/bootldr/mbr/boot2/</code>) is a small 32-bit C program. Its
@@ -91,6 +92,34 @@ contract between a loader and the kernel.</p>
 <tr><td>Flags</td><td><code>boot_disk_flags</code>: DISK_USB 1, USB_HID 2, USB_DEVICE_HOST 4, DISK_RECOVERY 8</td></tr>
 <tr><td>USB</td><td><code>usb_hid_host</code>, <code>usb_device_host</code></td></tr>
 </table>
+
+<h2 id="semireboot">SEMIREBOOT (x86, BIOS boot)</h2>
+<p><code>POWER SEMIREBOOT</code> starts SDOS again from the boot sector without
+resetting the hardware. Use it after replacing files under <code>/SDOS</code>: a
+hardware reset makes the firmware look for the boot disk again, and some
+computers then lose a USB stick. Unsaved work in running programs is lost, as
+with <code>POWER REBOOT</code>.</p>
+<ol>
+<li><code>core/soft_restart/soft_restart.c</code> loads the boot sector code, BOOT2
+(<code>/SDOS/BOOT/MBR.BIN</code> and <code>BOOT2.BIN</code>; without them, the ones in
+the disk's first sectors), <code>KERNEXT.BIN</code> and the boot drivers into one image
+at 32 MiB, with SDOS's own disk drivers. If a file is missing, or a module in
+<code>/SDOS/MODULES</code> belongs to another kernel build, it says so and SDOS keeps
+running. <code>POWER SEMIREBOOT FORCE</code> skips the module check.</li>
+<li>It flushes the disks, stops the USB and AHCI controllers and turns off DMA for
+every PCI device except bridges and display adapters.</li>
+<li><code>arch_specific/x86/soft_restart.asm</code>, copied to 0x8000, leaves paging and
+long mode, writes zeros to all RAM the firmware reports as usable, puts the boot
+sector at 0x7C00 and BOOT2 at 0x10000, restores the BIOS interrupt and timer setup
+and jumps to 0000:7C00 in real mode.</li>
+<li>The boot sector sees <code>'SEMI'</code> at 0x504 and starts BOOT2, which takes
+every file from the image and then clears it.</li>
+</ol>
+<p>These areas are not cleared: the first 4 KiB (BIOS data, boot drive, memory map,
+framebuffer description), the boot font at 0x5000 if a framebuffer is in use, the
+restart code's own page, and everything the firmware marks as reserved. The i686
+kernel does not clear RAM above 4 GiB, which it never uses. At least 96 MB of RAM
+is needed. A boot through UEFI cannot be restarted this way.</p>
 
 <h2>IA32 UEFI (i686 only)</h2>
 <p><code>src/bootldr/efi/i686/boot.c</code> builds <code>EFI/BOOT/BOOTIA32.EFI</code>.

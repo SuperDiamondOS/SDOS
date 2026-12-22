@@ -46,7 +46,7 @@ class Device:
     def attach(self, sock, peer):
         with self.lock:
             if self.sock:
-                try: self.sock.close()
+                try: self.sock.shutdown(socket.SHUT_RDWR); self.sock.close()   # its reader still holds it
                 except OSError: pass
             self.sock, self.peer, self.hello = sock, peer, ""
             self.replies = []
