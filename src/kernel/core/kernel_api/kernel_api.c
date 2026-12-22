@@ -11,6 +11,8 @@
 #include "boot_video.h"
 #include "task.h"
 #include "ring3.h"
+#include "pty.h"
+#include "modules.h"
 #include "users.h"
 #include "volume.h"
 #include "desktop.h"
@@ -828,6 +830,7 @@ static void capture_append_char(char c) {
 static void kernel_api_print_impl(const char* s) {
     const char* p = s;
 
+    if(!capture_at(task_current()) && pty_print(s))return;
     if(!capture_at(task_current()) && s && desktop_write(0)) {
         while(*s)desktop_write(*s++);
         return;
@@ -844,6 +847,7 @@ static void kernel_api_print_impl(const char* s) {
 }
 
 static void kernel_api_put_char_impl(char c) {
+    if(!capture_at(task_current()) && pty_put_char(c))return;
     if(!capture_at(task_current()) && desktop_write(c))return;
     if (!capture_at(task_current())) {
         terminal_put_char(c);
@@ -854,7 +858,33 @@ static void kernel_api_put_char_impl(char c) {
 }
 
 static void kernel_api_clear_impl(void) {
-    if(!desktop_clear())terminal_clear();
+    if(!pty_clear()&&!desktop_clear())terminal_clear();
+}
+static void api_set_color(u8 color){if(!pty_set_color(color))terminal_set_color(color);}
+static u8 api_get_color(void){int color=pty_get_color();return color<0?terminal_get_color():(u8)color;}
+/* Programs in a remote console must not take over the screen, keyboard or
+   power of the computer somebody else may be sitting at. */
+static int remote_refused(const char* what){
+    if(!pty_active())return 0;
+    (void)pty_print(what);(void)pty_print(": only available at the computer itself.\n");return 1;
+}
+static int remote_power(void){
+    u32 uid,groups;
+    if(!pty_active()||(users_identity(&uid,&groups)&&(groups&1U)))return 0;
+    (void)pty_print("POWER: administrators only.\n");return 1;
+}
+static void api_shutdown(void){if(!remote_power())kernel_api_power_shutdown();}
+static void api_reboot(void){if(!remote_power())kernel_api_power_reboot();}
+static void api_suspend(void){if(!remote_refused("SUSPEND"))kernel_api_power_suspend();}
+static void api_hibernate(void){if(!remote_refused("HIBERNATE"))kernel_api_power_hibernate();}
+static int api_video_mode(int mode){return remote_refused("Graphics")?-1:kernel_api_video_set_mode(mode);}
+static int api_video_mode_ex(int mode,int w,int h){return remote_refused("Graphics")?-1:kernel_api_video_set_mode_ex(mode,w,h);}
+static int api_desktop_start(int enabled){return remote_refused("The desktop")?-1:desktop_start(enabled);}
+static int api_window_surface(struct GuiSurface* out){return remote_refused("Windows")?-1:desktop_surface(out);}
+static int api_pty_control(u32 operation,void* request,usize size){
+    static int loaded;
+    if(!loaded){if(kernel_module_load("PTY",terminal_print))return -1;loaded=1;}
+    return pty_control(operation,request,size);
 }
 
 static void path_join(char* out, usize out_size, const char* left, const char* right) {
@@ -1748,6 +1778,7 @@ static void keyboard_drain(void) {
     }
 }
 static int api_keyboard_capture(int enabled) {
+    if (enabled && pty_active()) return -1;
     if (g_keyboard_owner >= 0 && g_keyboard_owner != g_current_pid) return -1;
     if (enabled && g_keyboard_owner == g_current_pid) return 0;
     g_pending_key=0;
@@ -1775,12 +1806,12 @@ static const struct KernelApi g_kernel_api = {
     kernel_api_put_char_impl,
     api_read_char_impl,
     kernel_api_read_char_nonblock,
-    terminal_set_color,
-    terminal_get_color,
-    kernel_api_power_shutdown,
-    kernel_api_power_reboot,
-    kernel_api_power_suspend,
-    kernel_api_power_hibernate,
+    api_set_color,
+    api_get_color,
+    api_shutdown,
+    api_reboot,
+    api_suspend,
+    api_hibernate,
     kernel_api_fs_read_file,
     kernel_api_fs_write_file,
     kernel_api_fs_append_file,
@@ -1811,8 +1842,8 @@ static const struct KernelApi g_kernel_api = {
     kernel_api_net_resolve_host,
     kernel_api_net_ping_host,
     kernel_api_net_get_debug,
-    kernel_api_video_set_mode,
-    kernel_api_video_set_mode_ex,
+    api_video_mode,
+    api_video_mode_ex,
     kernel_api_video_get_info,
     kernel_api_video_clear,
     kernel_api_video_put_pixel,
@@ -1861,8 +1892,8 @@ static const struct KernelApi g_kernel_api = {
     api_keyboard_read_event,
     api_keyboard_get_state,
     kernel_api_yield,
-    desktop_start,
-    desktop_surface,
+    api_desktop_start,
+    api_window_surface,
     desktop_region,
     kernel_api_window_present,
     kernel_api_console_attach,
@@ -1883,7 +1914,8 @@ static const struct KernelApi g_kernel_api = {
     kernel_api_thread_create,
     kernel_api_thread_join,
     kernel_api_cwd_get,
-    kernel_api_cwd_set
+    kernel_api_cwd_set,
+    api_pty_control
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -2761,6 +2793,7 @@ static void process_entry(void) {
     if(g_keyboard_owner==p->pid)reset_keyboard_parser_state();
     desktop_release(id);
     task_set_data(id,TASK_DATA_CAPTURE,0);
+    pty_release_owner(id);
     net_transport_release_owner(id);
     usb_api_release_owner(id);
     kernel_api_lib_release_owner(id);
@@ -2814,6 +2847,7 @@ static void thread_task(void) {
     }
     task_app_leave();
     task_set_data(id,TASK_DATA_CAPTURE,0);
+    pty_release_owner(id);
     net_transport_release_owner(id);
     usb_api_release_owner(id);
     kernel_api_lib_release_owner(id);
@@ -2848,10 +2882,11 @@ int kernel_api_thread_create(void (*entry)(void*),void* arg,usize stack_size) {
     p->image_ring3=parent?parent->image_ring3:0;p->image_bsod=parent?parent->image_bsod:0;
     string_copy(p->args,"[thread]",sizeof(p->args));
     task_set_data(slot+1,TASK_DATA_CAPTURE,capture_at(owner));
+    pty_inherit(slot+1,owner);
     /* Its output (and crash reports) go to the process' console window. */
     (void)desktop_share_console(slot+1,owner);
     if(task_create(slot+1,usable,kernel_stack,thread_task)) {
-        task_set_data(slot+1,TASK_DATA_CAPTURE,0);desktop_release(slot+1);
+        task_set_data(slot+1,TASK_DATA_CAPTURE,0);pty_release_owner(slot+1);desktop_release(slot+1);
         guarded_stack_free(p->stack);p->stack=0;p->thread_owner=0;p->used=0;return -1;
     }
     g_next_pid=g_next_pid==0x7fffffff?0:g_next_pid+1;
@@ -2935,6 +2970,7 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     p->stack=stack;p->image=0;p->thread_owner=0;
     p->pid=g_next_pid;
     int detached=strings_equal(path,"/SDOS/GUI/CORE/WM.BIN");
+    if(detached&&remote_refused("The desktop")){desktop_release(slot+1);guarded_stack_free(p->stack);p->stack=0;p->used=0;return -1;}
     p->parent_pid=detached?0:g_current_pid;
     p->page_context=slot+1;p->state=PROC_STATE_READY;p->exit_code=0;p->is_background=1;
     string_copy(p->path,path,sizeof(p->path));
@@ -2943,8 +2979,9 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     /* Detached WM.BIN outlives the capturing command; it must neither write
        into its buffer nor keep term_exec_capture waiting. */
     task_set_data(slot+1,TASK_DATA_CAPTURE,detached?0:capture_at(task_current()));
+    pty_inherit(slot+1,detached?0:task_current());
     if(task_create(slot+1,usable,128U*1024U,process_entry)) {
-        desktop_release(slot+1);task_set_data(slot+1,TASK_DATA_CAPTURE,0);
+        desktop_release(slot+1);task_set_data(slot+1,TASK_DATA_CAPTURE,0);pty_release_owner(slot+1);
         guarded_stack_free(p->stack);p->stack=0;p->used=0;return -1;
     }
     g_next_pid=g_next_pid==0x7fffffff?0:g_next_pid+1;
@@ -2960,6 +2997,8 @@ int users_spawn_as(const char* path,const char* args,u32 uid) {
     if(pid>0){
         int slot=find_process_slot_by_pid(pid);
         if(slot>=0)process_at(slot)->cwd[0]=0;  /* starts in the new user's home */
+        /* A service started from a remote shell outlives that connection. */
+        if(slot>=0)task_set_data(slot+1,TASK_DATA_PTY,0);
         if(slot<0||task_set_uid(slot+1,uid)){
             /* Never leave a failed identity transition runnable as _system. */
             (void)kernel_api_proc_kill(pid);
@@ -3007,6 +3046,7 @@ void task_terminate_cleanup(int id) {
     desktop_release(slot+1);
     if(g_keyboard_owner==pid)reset_keyboard_parser_state();
     task_set_data(slot+1,TASK_DATA_CAPTURE,0);
+    pty_release_owner(slot+1);
     net_transport_release_owner(slot+1);
     usb_api_release_owner(slot+1);
     kernel_api_lib_release_owner(slot+1);
@@ -3319,6 +3359,8 @@ char kernel_api_read_char_nonblock(void) {
     usize guard = 0;
 
     kernel_api_yield();
+    int remote=pty_read_key();
+    if(remote>=0)return (char)remote;
     /* Keys typed by the remote debugger (remote_dbg.c). */
     char injected=remote_dbg_take_key?remote_dbg_take_key():0;
     if(injected){

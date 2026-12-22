@@ -73,6 +73,7 @@ access checks.</p>
 <pre>
 /SDOS
   KERNEXT.BIN          x86 kernel image, loaded by the boot loader (i686, x86_64)
+  MODULES/             kernel modules, tied to the kernel build (see Boot)
   KERNEL.ELF           kernel for the Raspberry Pi 1 B+ (rpi1b+ only)
   HIBER.BIN            9 MiB hibernation snapshot file (x86 only)
   BOOTFLAG             written at run time by MEMTEST; read and deleted by the kernel at boot
@@ -166,6 +167,7 @@ points to <code>/data/programs</code> on SDOS_DATA.</p>
 <table>
 <tr><th>Path</th><th>When</th><th>What</th></tr>
 <tr><td><code>/SDOS/KERNEXT.BIN</code></td><td>x86 targets</td><td>Flat kernel binary, at most 512 KiB.</td></tr>
+<tr><td><code>/SDOS/MODULES/*.LIB</code></td><td>always</td><td><a href="../internals/boot.html#modules">Kernel modules</a>: <code>DESKTOP</code>, <code>SDFS</code>, <code>ROUTER</code>, and on x86 <code>PTY</code> and <code>RDBG</code>.</td></tr>
 <tr><td><code>/SDOS/KERNEL.ELF</code></td><td>arm32, board rpi1b+</td><td>Kernel ELF. On the virt board the kernel ELF is a boot output passed to QEMU, not a file in the image.</td></tr>
 <tr><td><code>/SDOS/HIBER.BIN</code></td><td>x86 targets</td><td>9,437,184-byte (9 MiB) file reserved for the hibernation snapshot.</td></tr>
 <tr><td><code>/SDOS/CONFIG/CA/TLS/*.DER</code>, <code>BUNDLE.BIN</code></td><td>always</td><td>The Mozilla CA bundle split into DER files, plus <code>BUNDLE.BIN</code>, the fast index BearSSL uses.</td></tr>

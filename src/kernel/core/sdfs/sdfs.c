@@ -76,18 +76,30 @@ static sdfs_u64 divsmall(sdfs_u64 v, sdfs_u32 d, sdfs_u32 *rem) {
     if (rem) *rem=r;
     return q;
 }
-sdfs_u32 sdfs_crc32(const void *data, sdfs_size n) {
-    static const sdfs_u32 table[16]={
-        0x00000000U,0x1DB71064U,0x3B6E20C8U,0x26D930ACU,
-        0x76DC4190U,0x6B6B51F4U,0x4DB26158U,0x5005713CU,
-        0xEDB88320U,0xF00F9344U,0xD6D6A3E8U,0xCB61B38CU,
-        0x9B64C2B0U,0x86D3D2D4U,0xA00AE278U,0xBDBDF21CU
-    };
-    const sdfs_u8 *p=data; sdfs_u32 c=~0U;
-    while (n--) {
-        c^=*p++;
-        c=(c>>4)^table[c&15U]; c=(c>>4)^table[c&15U];
+/* Four bytes per step. The tables are filled at the first use; filling them
+   twice writes the same values. */
+static sdfs_u32 crc_table[4][256];
+static volatile sdfs_u32 crc_ready;
+static void crc_init(void) {
+    sdfs_u32 i,k,c;
+    for(i=0;i<256;i++) {
+        c=i; for(k=0;k<8;k++)c=(c>>1)^((c&1U)?0xEDB88320U:0U);
+        crc_table[0][i]=c;
     }
+    for(i=0;i<256;i++)for(k=1;k<4;k++) {
+        c=crc_table[k-1][i]; crc_table[k][i]=(c>>8)^crc_table[0][c&255U];
+    }
+    crc_ready=1;
+}
+sdfs_u32 sdfs_crc32(const void *data, sdfs_size n) {
+    const sdfs_u8 *p=data; sdfs_u32 c=~0U;
+    if(!crc_ready)crc_init();
+    for(;n>=4;n-=4,p+=4) {
+        c^=rd32(p);
+        c=crc_table[3][c&255U]^crc_table[2][(c>>8)&255U]^
+          crc_table[1][(c>>16)&255U]^crc_table[0][c>>24];
+    }
+    while(n--)c=(c>>8)^crc_table[0][(c^*p++)&255U];
     return ~c;
 }
 sdfs_size sdfs_varint_put(sdfs_u8 *p, sdfs_u64 v) {
@@ -540,39 +552,57 @@ static int window_store(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,const struct
     if(last)*last=count?ids[count-1]:w->previous;
     return inode_put(f,nid,n);
 }
+/* File writes collect several pages in one journal transaction. A step may
+   add "need" more images. The batch also ends when space gets short, so a full
+   volume keeps everything written before the page that did not fit. Without a
+   journal every step is written on its own. */
+static int batch_full(struct Sdfs *f,sdfs_u32 need) {
+    return f->count && (!(f->info.features&SDFS_FEATURE_JOURNAL) ||
+        f->count+need>SDFS_JOURNAL_IMAGES ||
+        f->info.free_blocks+f->tx_freed<f->tx_allocated+EXTENT_PAGES);
+}
+/* Most images one window or one page can add, bitmaps and inode included. */
+#define WINDOW_IMAGES (4U*EXTENT_PAGES+2U)
+#define PAGE_IMAGES 6U
 static int write_compressed(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,sdfs_u64 offset,
                             const void *data,sdfs_size length,sdfs_size *done) {
-    const sdfs_u8 *src=data; sdfs_u64 hint=0;
+    const sdfs_u8 *src=data; sdfs_u64 hint=0; sdfs_size staged=0;
     *done=0;
     if((sdfs_u64)length>MAX64-offset)return SDFS_RANGE;
+    tx_begin(f);
     while(length) {
         struct Window w; sdfs_u32 within;
         sdfs_u64 logical=divsmall(offset,SDFS_DATA_BYTES,&within);
         sdfs_size at=(sdfs_size)(logical&(EXTENT_PAGES-1))*SDFS_DATA_BYTES+within;
         sdfs_size take=EXTENT_BYTES-at;
         if(take>length)take=length;
-        tx_begin(f); TRY(window_load(f,n,logical&~(sdfs_u64)(EXTENT_PAGES-1),&w,hint));
+        if(batch_full(f,WINDOW_IMAGES)) { TRY(commit(f)); *done+=staged; staged=0; }
+        TRY(window_load(f,n,logical&~(sdfs_u64)(EXTENT_PAGES-1),&w,hint));
         copy(f->work+at,src,take);
         if(offset+take>n->size)n->size=offset+take;
-        TRY(window_store(f,nid,n,&w,&hint)); TRY(commit(f));
-        offset+=take; src+=take; length-=take; *done+=take;
+        TRY(window_store(f,nid,n,&w,&hint));
+        offset+=take; src+=take; length-=take; staged+=take;
     }
+    TRY(commit(f)); *done+=staged;
     return 0;
 }
 /* Each public write commits small bounded chunks. No whole-file allocation. */
 static int write_inode(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,sdfs_u64 offset,
                        const void *data,sdfs_size length,sdfs_size *done) {
-    const sdfs_u8 *src=data; sdfs_u64 logical,hint=0; sdfs_u32 within;
+    const sdfs_u8 *src=data; sdfs_u64 logical,hint=0; sdfs_u32 within; sdfs_size staged=0;
     if(f->info.compression==SDFS_COMPRESSION_RLE)
         return write_compressed(f,nid,n,offset,data,length,done);
     *done=0;
     if((sdfs_u64)length>MAX64-offset)return SDFS_RANGE;
     logical=divsmall(offset,SDFS_DATA_BYTES,&within);
+    tx_begin(f);
     while(length) {
         sdfs_u64 id=n->head,previous=0,next=0,index=0,seen=0,previndex=MAX64;
         sdfs_u8 *p; sdfs_size take=SDFS_DATA_BYTES-within; int located=0;
         if(take>length)take=length;
-        tx_begin(f);
+        if(batch_full(f,PAGE_IMAGES)) {
+            TRY(inode_put(f,nid,n)); TRY(commit(f)); *done+=staged; staged=0;
+        }
         if(n->tail) {
             TRY(data_get(f,n->tail,&next,&index));
             if(next)return SDFS_CORRUPT;
@@ -604,10 +634,10 @@ static int write_inode(struct Sdfs *f,sdfs_u64 nid,struct Inode *n,sdfs_u64 offs
         }
         TRY(edit(f,id,&p,0)); copy(p+32+within,src,take); seal(p);
         if(offset+take>n->size)n->size=offset+take;
-        TRY(inode_put(f,nid,n)); TRY(commit(f));
         hint=id;
-        offset+=take; src+=take; length-=take; *done+=take; within=0; ++logical;
+        offset+=take; src+=take; length-=take; staged+=take; within=0; ++logical;
     }
+    if(staged) { TRY(inode_put(f,nid,n)); TRY(commit(f)); *done+=staged; }
     return 0;
 }
 static int draft(struct Sdfs *f,sdfs_u64 type,const char *name,sdfs_size len,

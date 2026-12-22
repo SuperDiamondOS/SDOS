@@ -99,6 +99,8 @@ the full path (for example <code>/SDOS/GUI/APPS/FILES.BIN</code>) for the GUI ve
 <tr><td><code>POWER REBOOT|SHUTDOWN|SUSPEND|HIBERNATE</code></td><td>Power control.</td><td>all</td></tr>
 <tr><td><code>ROUTERSPOT</code></td><td>Copy of ROUTERSPOT (see <a href="#programs">Programs</a>).</td><td>all</td></tr>
 <tr><td><code>SCREENREC -o clip.gif [options]</code></td><td>Record the screen to a GIF: <code>--seconds 1..120</code> (default 10), <code>--fps 1..30</code> (10), <code>--delay 0..30</code>, <code>--width 16..1280</code> (640) or <code>--scale 1..16</code>.</td><td>all</td></tr>
+<tr><td><code>SSHD START|ENABLE [port] [ANY]</code>, <code>STOP</code>, <code>DISABLE</code>, <code>STATUS</code></td><td>SSH server: shell, single commands and SFTP. See <a href="../drivers/network.html#servers">Servers</a>.</td><td>i686, x86_64</td></tr>
+<tr><td><code>FTPD START|ENABLE [port] [ANY]</code>, <code>STOP</code>, <code>DISABLE</code>, <code>STATUS</code></td><td>FTP server, unencrypted. See <a href="../drivers/network.html#servers">Servers</a>.</td><td>i686, x86_64</td></tr>
 <tr><td><code>SVCMNGR status</code></td><td>Copy of the service manager; <code>status</code> lists running services (see <a href="config.html#service">service.json</a>).</td><td>all</td></tr>
 <tr><td><code>SYMLOOK &lt;file.SDSYM|program&gt; &lt;hex address&gt; ...</code></td><td>Resolve crash-report addresses to functions and lines using <code>/SDOS/SYMBOLS</code>.</td><td>i686, x86_64</td></tr>
 <tr><td><code>TASKCLI ps|usage|info PID|term PID|help</code></td><td>Process list with sampled CPU and memory, system heap usage, process details, terminate a process.</td><td>all</td></tr>

@@ -152,6 +152,39 @@ driver.</li>
 <li><code>wifi_control</code> scans, connects and manages the hotspot.</li>
 </ul>
 
+<h2 id="servers">Servers: SSHD and FTPD</h2>
+<p>Both are off until an administrator starts them:</p>
+<pre>
+SSHD START            start now, until the computer is turned off
+SSHD ENABLE           start now and at every boot
+SSHD ENABLE 2222 ANY  another port, and accept clients from other networks
+SSHD STATUS | STOP | DISABLE
+</pre>
+<p><code>FTPD</code> takes the same commands. Without <code>ANY</code> only computers on the
+same subnet may connect. <code>ENABLE</code> writes
+<code>/home/_system/services/sshd/service.json</code> (see
+<a href="../reference/config.html#service">service.json</a>).</p>
+<p>Clients sign in with an SDOS account that has a password and the <code>canlogin</code>
+group. Everything a connection does runs as that user, with the same file
+permissions as at the computer. After 10 wrong passwords an address is refused for
+10 minutes. Choose good passwords before using <code>ANY</code>.</p>
+<table>
+<tr><th></th><th>SSHD (port 22)</th><th>FTPD (port 21)</th></tr>
+<tr><td>Use from a PC</td><td><code>ssh user@address</code>, <code>ssh user@address "DIR /"</code>, <code>sftp</code>, <code>scp</code>, WinSCP, FileZilla (SFTP)</td><td>Any FTP client in passive mode; data ports 50000-50099</td></tr>
+<tr><td>Encryption</td><td>curve25519 or P-256 key exchange, ECDSA P-256 server key, AES-GCM, or AES-CTR with HMAC-SHA-256</td><td><b>None: passwords and files can be read on the network</b></td></tr>
+<tr><td>Not supported</td><td>Public key sign-in, port forwarding, <code>scp -O</code></td><td>Active mode, TLS</td></tr>
+</table>
+<ul>
+<li>SSHD needs a processor with <code>RDRAND</code> and refuses to start without it.</li>
+<li>The server key is created at the first start and kept in
+<code>/home/_system/ssh/host_ecdsa</code>. SSHD prints its fingerprint when it starts;
+compare it with what the client shows at the first connection.</li>
+<li>Uploads are written from front to back. Resuming at the end of a file works;
+changing the middle of an existing file is refused.</li>
+<li>Files are limited to 4 GiB, and each server to 16 connections at a time.</li>
+<li>Graphical programs do not start in a remote shell. Ctrl+C stops the running program.</li>
+</ul>
+
 <h2>Tools</h2>
 <table>
 <tr><th>Command</th><th>Does</th></tr>
@@ -166,7 +199,7 @@ driver.</li>
 <p><code>WIFI CONNECT</code> and <code>WIFI HOTSPOT STATUS</code> accept
 <code>-o /file.txt</code> to write a report.</p>
 
-<p class="sources">Source: src/kernel/core/net/net.c, net_device.h; src/kernel/core/net_dispatch/net_dispatch.c, net_dispatch.h, net_port_driver.h, hotspot_service.inc; src/kernel/core/boot/services.c; src/kernel/arch_specific/arm32/runtime.c; src/files/SDOS/DRIVERS/ETHERNET/*, WIFI/BCM4313.LIB; src/files/SDOS/LIBS/NET/README.md, NET/WIFI.LIB/README.md; src/files/SDOS/TERM/TOOLS/NET.BIN, WIFI.BIN</p>
+<p class="sources">Source: src/kernel/core/net/net.c, net_device.h; src/kernel/core/net_dispatch/net_dispatch.c, net_dispatch.h, net_port_driver.h, hotspot_service.inc; src/kernel/core/boot/services.c; src/kernel/arch_specific/arm32/runtime.c; src/files/SDOS/DRIVERS/ETHERNET/*, WIFI/BCM4313.LIB; src/files/SDOS/LIBS/NET/README.md, NET/WIFI.LIB/README.md; src/files/SDOS/TERM/TOOLS/NET.BIN, WIFI.BIN, SSHD.BIN, FTPD.BIN; src/files/SDOS/LIBS/NET/TCP.LIB/server_common.h; src/kernel/core/pty/pty.c</p>
 </div>
 </div>
 </body>

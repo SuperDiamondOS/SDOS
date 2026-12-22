@@ -231,6 +231,8 @@ static void* guarded_alloc(usize size, void** usable, int user) {
     usize guard = guard_address(allocation);
     if (paging_guard_page) (void)paging_guard_page((unsigned long)guard, 1);
     *usable = (void*)(guard + GUARD_BYTES);
+    /* No leftovers of the memory's previous owner for the new program. */
+    for (usize i = 0; i < size / sizeof(usize); i++) ((volatile usize*)*usable)[i] = 0;
     return allocation;
 }
 void* guarded_stack_alloc(usize size, void** usable) { return guarded_alloc(size, usable, 0); }

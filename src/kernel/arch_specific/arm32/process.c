@@ -19,6 +19,8 @@ static int find(int pid);
 extern int kernel_api_load_app_image(const char*,void**,user_entry_t*);
 
 void task_select(int id) {(void)id;}
+/* No threads on arm32: every task is a process of its own. */
+int kernel_api_process_task(int task) {return task;}
 int arm_pid(void) {return process_at(task_current())->info.pid;}
 const char* arm_args(void) {return process_at(task_current())->info.args;}
 static int copy(char* dst,const char* src,usize cap) {

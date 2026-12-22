@@ -48,6 +48,16 @@ int users_enter_recovery(void){
 int users_can_control(int id){return task_live(id)&&(admin()||task_uid(id)==task_uid(task_current()));}
 static void home(const char* name,char out[64]){copy(out,"/home/");copy(out+6,name);}
 int users_uid_exists(u32 uid){return ready&&uid_index(uid)>=0;}
+/* A server's thread signs in for one connection only, and a remote shell never
+   changes the user of the server that started it. */
+extern int kernel_api_process_task(int task) __attribute__((weak));
+extern int pty_same_console(int a,int b) __attribute__((weak));
+static int login_parent(void){
+    int task=task_current(),parent=task_parent(task);
+    if(parent<=0||(kernel_api_process_task&&kernel_api_process_task(task)!=task)||
+       (pty_same_console&&!pty_same_console(task,parent)))return -1;
+    return parent;
+}
 __attribute__((weak)) int users_spawn_as(const char* path,const char* args,u32 uid){(void)path;(void)args;(void)uid;return -1;}
 static void info(int i,struct UserInfo* out){
     clear(out,sizeof(*out));out->uid=db.users[i].uid;out->superadmin=(db.users[i].groups&1)!=0;out->locked=db.users[i].locked;
@@ -506,7 +516,7 @@ int users_control(u32 op,const struct UserRequest* request,struct UserInfo* out,
         if(i<0){rc=USER_NOT_FOUND;goto done;}
         u32 caller=task_uid(task_current());int match=is_admin||!authenticate(i,r.password);
         if(!match)goto done;
-        int parent=task_parent(task_current());task_set_uid(task_current(),db.users[i].uid);
+        int parent=login_parent();task_set_uid(task_current(),db.users[i].uid);
         if(parent>0&&task_uid(parent)==caller)task_set_uid(parent,db.users[i].uid);
         rc=0;goto done;
     }

@@ -38,6 +38,8 @@ void arm_runtime_init(u32 base,u32 ram_size,u32 heap_start) {
     heap_bytes=end-heap_start;
     *heap=(struct Block){end-(usize)heap-sizeof(*heap),0,1,-1};
 }
+/* One heap here: applications are not isolated from the kernel. */
+void* kernel_api_user_mem_alloc(usize size){return kernel_api_mem_alloc(size);}
 void* kernel_api_mem_alloc(usize size) {
     if(!size||size>0x20000000)return 0;
     size=(size+15)&~15U;

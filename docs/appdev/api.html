@@ -46,7 +46,8 @@ pointer to it in <code>app_main</code>.</p>
 kernels.</li>
 <li>A member the platform does not implement is <code>NULL</code>. On arm32
 these are <code>usb_control</code>, <code>thread_create</code>,
-<code>thread_join</code>, <code>cwd_get</code> and <code>cwd_set</code>.
+<code>thread_join</code>, <code>cwd_get</code>, <code>cwd_set</code> and
+<code>pty_control</code>.
 Check optional members before calling them:
 <code>if (api-&gt;thread_create) ...</code></li>
 <li>Most calls return 0 on success and a negative number on failure.
@@ -199,7 +200,8 @@ and networking</a>), which are built on these calls.</p>
 <tr><td><code>net_resolve_host</code></td><td>DNS lookup to an IPv4 address.</td></tr>
 <tr><td><code>net_ping_host</code></td><td>ICMP echo: <code>NET_PING_OK</code>, <code>_TIMEOUT</code>, <code>_RESOLVE_FAILED</code>, <code>_NO_NIC</code>.</td></tr>
 <tr><td><code>net_poll</code>, <code>net_send_test</code></td><td>Process received packets now; send a test frame.</td></tr>
-<tr><td><code>net_transport</code></td><td>Owned TCP/UDP sockets and DNS settings (<code>NET/TCP.LIB/transport.h</code>).</td></tr>
+<tr><td><code>net_transport</code></td><td>Owned TCP/UDP sockets and DNS settings (<code>NET/TCP.LIB/transport.h</code>). Servers use <code>NET_TCP_LISTEN</code> and <code>NET_TCP_ACCEPT</code>; ports below 1024 need superadmin.</td></tr>
+<tr><td><code>pty_control</code></td><td>Remote consoles for servers (<code>pty_api.h</code>): <code>PTY_OPEN</code>, <code>PTY_SPAWN</code> a program whose output and keys go through the console, <code>PTY_READ</code>, <code>PTY_WRITE</code>, <code>PTY_RESIZE</code>, <code>PTY_CLOSE</code>. Programs in a remote console cannot open windows, switch the video mode or suspend; power off and reboot need superadmin. <span class="arm">ARM:</span> <code>NULL</code>.</td></tr>
 <tr><td><code>net_http_get</code>, <code>net_tcp_connect</code>, <code>net_tcp_send</code>, <code>net_tcp_recv</code>, <code>net_tcp_close</code></td><td>Older single-connection calls, kept for existing apps.</td></tr>
 <tr><td><code>wifi_control</code></td><td>Wi-Fi radio and connection control; used through <code>WIFI.LIB</code>.</td></tr>
 </table>

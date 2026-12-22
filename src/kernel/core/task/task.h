@@ -7,6 +7,7 @@ enum TaskDataKey {
     TASK_DATA_PROCESS, TASK_DATA_PAGING, TASK_DATA_DESKTOP, TASK_DATA_CAPTURE,
     TASK_DATA_RING3,
     TASK_DATA_RING0,     /* struct Ring3Frame* of a guarded ring 0 app run */
+    TASK_DATA_PTY,       /* remote console (core/pty) */
     TASK_DATA_COUNT
 };
 /* Capacity includes task 0. Reserve grows stable slots, never moves contexts.

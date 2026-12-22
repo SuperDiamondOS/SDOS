@@ -344,6 +344,8 @@ struct KernelApi {
        cwd_set: 0, -1 bad path, -2 not a directory. */
     int (*cwd_get)(char* out,usize size);
     int (*cwd_set)(const char* path);
+    /* Remote consoles for servers: pty_api.h. */
+    int (*pty_control)(u32 operation,void* request,usize size);
 };
 
 typedef void (*user_entry_t)(const struct KernelApi* api);

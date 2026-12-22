@@ -100,6 +100,27 @@ modules BOOT2 loads, exits boot services, switches to VGA text mode, installs an
 and jumps to 0x200000. There is no x86_64 UEFI loader; <code>package.sh</code>
 refuses <code>--efi-img</code> for x86_64.</p>
 
+<h2 id="modules">Kernel modules</h2>
+<p>Larger parts of the kernel are separate files in <code>/SDOS/MODULES</code>. The kernel
+loads each one when it is first needed and keeps it until power off.</p>
+<table>
+<tr><th>Module</th><th>Contains</th><th>Loaded</th><th>If missing</th></tr>
+<tr><td><code>DESKTOP.LIB</code></td><td>Window compositor, monitors</td><td>at boot</td><td>Text mode only</td></tr>
+<tr><td><code>SDFS.LIB</code></td><td>SDFS and its encryption</td><td>when the boot disk has an SDFS partition</td><td>Recovery mode</td></tr>
+<tr><td><code>ROUTER.LIB</code></td><td>Hotspot router (NAT, DHCP, device rules)</td><td>when the hotspot starts</td><td>No hotspot</td></tr>
+<tr><td><code>PTY.LIB</code></td><td>Remote consoles</td><td>at the first SSH session</td><td>No remote shell</td></tr>
+<tr><td><code>RDBG.LIB</code></td><td><a href="../reference/config.html#remote-debug">Remote debugging</a> session</td><td>with <code>remote_debug</code></td><td>No remote debugging</td></tr>
+</table>
+<p>A module only works with the kernel it was built with: both carry a hash of the
+functions they share and of the headers, and the kernel refuses anything else with
+<code>belongs to another kernel build</code>. <b>When updating by hand, copy the new
+<code>/SDOS/MODULES</code> files before <code>KERNEXT.BIN</code></b>, then reboot.</p>
+<p>Modules are listed in <code>kernel_modules</code> in <code>src/build/targets.json</code>.
+Their C code calls the kernel, and the kernel calls them, as if they were linked
+together; <code>src/build/kernel_modules.py</code> generates the jumps. Only functions can
+be shared, not variables. <code>missing</code> sets what a function returns while its
+module is not loaded (default 0).</p>
+
 <h2>Kernel entry (x86)</h2>
 <h3>i686</h3>
 <p><code>arch_specific/i686/entry.asm</code> zeroes BSS and calls <code>kext_main(api)</code>.
