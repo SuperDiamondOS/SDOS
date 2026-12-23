@@ -60,6 +60,23 @@ static void radeon(const struct KernelApi* api) {
     put("Keep Intel/VBE/VGA for display output while Radeon is brought up.\n");
     api->lib_close(h);
 }
+static void number(unsigned n){char s[11];int i=10;s[10]=0;do s[--i]=(char)(48+n%10);while((n/=10));put(s+i);}
+/* The engine clock is a setting of RADEON.LIB: it is used when a program opens the card. */
+static void clock_setting(const struct KernelApi* api,const char* want) {
+    unsigned mhz=0,now=0,degrees=0;
+    if(*want){for(;*want>=48 && *want<=57 && mhz<100000;want++)mhz=mhz*10+(unsigned)(*want-48);if(*want || !mhz){api->print("GPU CLOCK [300|400|650]\n");return;}}
+    int h=api->lib_open("/SDOS/DRIVERS/GPU/RADEON.LIB");
+    int (*clock)(const struct KernelApi*,unsigned,unsigned*,unsigned*)=h>0?api->lib_get_export(h,"radeon_clock"):0;
+    int rc=clock?clock(api,mhz,&now,&degrees):-1;
+    if(rc==-40)put("This card runs at 300, 400 or 650 MHz only.\n");
+    else if(rc==-2)put("The setting could not be saved in /SDOS/CONFIG/RADEON.INI.\n");
+    else if(rc<0)put("No Radeon HD 8570M can be reached.\n");
+    else {
+        put("Radeon engine clock now: ");number(now);put(" MHz, ");number(degrees);put(" C\nFor programs that draw with it: ");number(rc?(unsigned)rc:300);
+        put(" MHz\n");if(rc>300)put("It returns to 300 MHz when the program ends, fails its test or reaches 90 C.\n");
+    }
+    api->print(report);if(h>0)api->lib_close(h);
+}
 void app_main(const struct KernelApi* api) {
     const char* args=api->get_command_line();char op[32],name[128],path[256]={0},extra[32];used=0;
     if(token(&args,op,sizeof(op)) || token(&args,name,sizeof(name)))goto help;
@@ -68,6 +85,7 @@ void app_main(const struct KernelApi* api) {
         api->print("OPENGL.LIB: Radeon uses GCN shader rendering, not CPU spans.\n");
         api->print(gpu_demo(api,eq(name,"3D"),!*extra?-1:eq(extra,"RADEON"))?"OpenGL demo could not start or its device failed.\n":"OpenGL demo closed.\n");return;
     }
+    if(eq(op,"CLOCK")){if(*args)goto help;clock_setting(api,name);return;}
     if(eq(op,"DMA") || eq(op,"SHADER")) {
         int shader=eq(op,"SHADER");
         if(!eq(name,"TEST") || token(&args,extra,sizeof(extra)))goto help;
@@ -110,5 +128,5 @@ void app_main(const struct KernelApi* api) {
     else api->print(report);
     return;
 help:
-    api->print("GPU INFO [-o /gpu.txt]\nGPU LIST | GPU REFRESH\nGPU USE <render/copy driver>\nGPU DISPLAY <display adapter>\nGPU DMA TEST [-o /gpu-dma.txt]\nGPU SHADER TEST [-o /gpu-shader.txt]\nGPU OPENGL 2D [RADEON|SOFTWARE] | GPU OPENGL 3D [RADEON|SOFTWARE]\nHainan uses GPU shader coverage/depth and CPU readback for its window.\nHardware is experimental and requires the self-test to pass.\nFPS footer: completed app frames/second, sampled over at least one second.\nIncludes render/readback/present time; excludes mouse-only redraws.\nThe demo retains its 33ms limiter; this is not an uncapped GPU benchmark.\nUse SCREENREC --help for background desktop recording.\n");
+    api->print("GPU INFO [-o /gpu.txt]\nGPU LIST | GPU REFRESH\nGPU USE <render/copy driver>\nGPU DISPLAY <display adapter>\nGPU CLOCK [300|400|650]\nGPU DMA TEST [-o /gpu-dma.txt]\nGPU SHADER TEST [-o /gpu-shader.txt]\nGPU OPENGL 2D [RADEON|SOFTWARE] | GPU OPENGL 3D [RADEON|SOFTWARE]\nHainan uses GPU shader coverage/depth and CPU readback for its window.\nHardware is experimental and requires the self-test to pass.\nFPS footer: completed app frames/second, sampled over at least one second.\nIncludes render/readback/present time; excludes mouse-only redraws.\nThe demo retains its 33ms limiter; this is not an uncapped GPU benchmark.\nUse SCREENREC --help for background desktop recording.\n");
 }

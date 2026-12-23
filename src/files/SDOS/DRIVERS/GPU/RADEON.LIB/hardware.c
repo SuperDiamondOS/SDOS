@@ -1,6 +1,7 @@
 #include "radeon.h"
 #include "si_dma.h"
 #include "si_compute.h"
+#include "si_clock.h"
 #include "user_api.h"
 #include "driver_pci.h"
 #include "radeon_gl.h"
@@ -91,6 +92,46 @@ static unsigned aperture_size(const struct RadeonInfo* p) {
     if(maskhigh!=0xffffffffU || bytes<0x1000000U || (bytes&(bytes-1)) || bytes>0x40000000U)return 0;
     return bytes;
 }
+/* ---- the engine clock: a setting of this driver ---- */
+#define SETTINGS "/SDOS/CONFIG/RADEON.INI"
+static struct RadeonDmaIo card_io(void){return (struct RadeonDmaIo){&hw,mmio_read,mmio_write,mem_read,mem_write,sync_vram,delay};}
+/* clock=MHZ. A line trying=1 is there from before the change until the card has passed its test
+   at the new speed: if it froze the computer, the next start finds it and stays at 300 MHz. */
+static unsigned setting(const struct KernelApi* api) {
+    char s[128];usize n=0;unsigned mhz=0;
+    if(!api->fs_read_file || api->fs_read_file(SETTINGS,s,sizeof(s)-1,&n) || n>=sizeof(s))return 0;
+    s[n]=0;
+    for(char* p=s;*p;p++) {
+        if(p!=s && p[-1]!=10)continue;
+        const char *a="trying=1",*b="clock=";unsigned i=0;
+        while(a[i] && p[i]==a[i])i++;
+        if(!a[i])return 0;
+        for(i=0;b[i] && p[i]==b[i];)i++;
+        if(!b[i])for(mhz=0;p[i]>=48 && p[i]<=57 && mhz<10000;i++)mhz=mhz*10+(unsigned)(p[i]-48);
+    }
+    return mhz;
+}
+static int save_setting(const struct KernelApi* api,unsigned mhz,int trying) {
+    char s[32]="clock=000\n";if(mhz>999)return -1;
+    s[6]=(char)(48+mhz/100);s[7]=(char)(48+mhz/10%10);s[8]=(char)(48+mhz%10);unsigned n=10;
+    if(trying)for(const char* a="trying=1\n";*a;)s[n++]=*a++;
+    return api->fs_write_file(SETTINGS,s,n);
+}
+static void safe_clock(void) {
+    if(!hw.mmio)return;
+    struct RadeonDmaIo io=card_io();unsigned now=radeon_clock_now(&io);
+    if(now && now!=RADEON_CLOCK_SAFE)radeon_clock_set(&io,RADEON_CLOCK_SAFE);
+}
+/* After the self-test at 300 MHz. An error here is no error of the card: it goes on at 300. */
+static int raise_clock(const struct KernelApi* api) {
+    unsigned mhz=setting(api);struct RadeonDmaIo io=card_io();
+    if(!mhz || mhz<=RADEON_CLOCK_SAFE || radeon_clock_temperature(&io)>=RADEON_CLOCK_HOT-10)return 0;
+    if(save_setting(api,mhz,1))return 0;
+    int rc=radeon_clock_set(&io,mhz);
+    for(unsigned i=0;i<8 && !rc;i++)rc=radeon_compute_test(&hw.compute);
+    if(!rc)return save_setting(api,mhz,0);
+    safe_clock();return radeon_compute_test(&hw.compute);
+}
 static void counters(void) {
     hw.report.shutdown_safe=!hw.dma.active && !hw.compute.active;
     hw.report.cp_submissions=hw.compute.submissions;hw.report.shader_dispatches=hw.compute.dispatches;
@@ -112,6 +153,7 @@ static int close_device(void* state) {
         /* The GPU only ever sees VRAM addresses, not this CPU backup. */
         hw.api->mem_free(hw.backup);hw.backup=0;
     }
+    if(!hw.compute.active)safe_clock();
     if(hw.dma.active || hw.compute.active)stage(&hw.report,-20,"GPU did not become idle; reboot before another Radeon test");
     hw.acquired=0;return rc;
 }
@@ -276,10 +318,21 @@ static int take_over(const struct KernelApi* api) {
     if(mmio_read(0,0x8010)&0x80000000U)return -1;
     mmio_write(0,0xc104,0);return 0;
 }
+/* The speed now, and the temperature; mhz=0 changes nothing, else it becomes the setting. */
+int radeon_clock(const struct KernelApi* api,unsigned mhz,unsigned* now,unsigned* degrees) {
+    struct RadeonHwReport r;struct RadeonDmaIo io=card_io();
+    if(!api || !now || !degrees || hw.acquired)return -1;
+    int rc=radeon_hw_query(&r,sizeof(r));if(rc)return rc;
+    hw.mmio=r.mmio_base;*now=radeon_clock_now(&io);*degrees=radeon_clock_temperature(&io);hw.mmio=0;
+    if(!mhz)return (int)setting(api);
+    if(mhz!=300 && mhz!=400 && mhz!=650)return RADEON_CLOCK_NOT_A_SPEED;
+    return save_setting(api,mhz,0)?-2:(int)mhz;
+}
 int radeon_gl_open(const struct KernelApi* api,struct RadeonGl* gl,struct RadeonHwReport* out,unsigned size) {
     if(!api || !gl || !out || size<sizeof(*out) || !api->mem_protect)return -1;
     if(hw.acquired || hw.dma.active || hw.compute.active)return -15;
     if(take_over(api)){zero(out,sizeof(*out));out->shutdown_safe=1;stage(out,-35,"Another program is using the Radeon");return -35;}
+    safe_clock();                                       /* a program that crashed left it higher */
     struct SdGlDevice device;region_size=GL_REGION;
     int rc=radeon_shader_open(api,64,64,&device,out,size);region_size=RADEON_DMA_REGION;if(rc)return rc;
     if(api->mem_protect((void*)(usize)hw.vram,GL_REGION,MEM_PROTECT_DEVICE)) {
@@ -288,6 +341,7 @@ int radeon_gl_open(const struct KernelApi* api,struct RadeonGl* gl,struct Radeon
     for(unsigned i=0;i<sizeof(radeon_raster_shader)/4;i++)mem_write(0,GL_RASTER_CODE+i*4,radeon_raster_shader[i]);
     for(unsigned i=0;i<sizeof(radeon_copy_shader)/4;i++)mem_write(0,GL_COPY_CODE+i*4,radeon_copy_shader[i]);
     sync_vram(0,GL_RASTER_CODE,RADEON_DMA_REGION-GL_RASTER_CODE);
+    if(raise_clock(api)){stage(&hw.report,-37,"The card failed its test after a change of its clock");close_device(&hw);*out=hw.report;return -37;}
     gl->version=1;gl->size=GL_REGION;gl->first=RADEON_DMA_REGION;gl->memory=(volatile unsigned char*)(usize)hw.vram;gl->state=&hw;
     *out=hw.report;return 0;
 }
@@ -303,6 +357,15 @@ int radeon_gl_raster(void* state,unsigned params,unsigned x,unsigned y){return g
 int radeon_gl_copy(void* state,unsigned params,unsigned x,unsigned y){return gl_run(state,GL_COPY_CODE,RADEON_COPY_RSRC1,params,x,y);}
 int radeon_gl_begin(void* state,unsigned params,unsigned x,unsigned y,unsigned* ticket) {
     if(state!=&hw || !hw.acquired || (params&3) || params<RADEON_DMA_REGION || params>GL_REGION-64)return -1;
+    static unsigned runs;
+    if(!(++runs&255U)) {                                /* too hot? then slower for the rest of this program */
+        struct RadeonDmaIo io=card_io();
+        if(radeon_clock_temperature(&io)>=RADEON_CLOCK_HOT && radeon_clock_now(&io)>RADEON_CLOCK_SAFE) {
+            for(unsigned i=0;i<20000 && !radeon_compute_done(&hw.compute,hw.compute.sequence);i++)delay(0,50);
+            for(unsigned i=0;i<1000 && (mmio_read(0,0x8010)&0x80000000U);i++)delay(0,50);
+            safe_clock();
+        }
+    }
     int rc=radeon_compute_begin(&hw.compute,GL_RASTER_CODE,RADEON_RASTER_RSRC1,GL_REGION,params,x,y,ticket);
     if(rc){counters();stage(&hw.report,rc,"OpenGL shader could not start");}
     return rc;
@@ -319,6 +382,7 @@ int radeon_gl_close(void* state){return close_device(state);}
 int driver_shutdown(void) {
     hw.api=0;
     int rc=radeon_compute_stop(&hw.compute),dma_rc=radeon_dma_stop(&hw.dma);
+    if(!hw.compute.active)safe_clock();
     hw.acquired=0;return rc?rc:dma_rc;
 }
 int radeon_shader_test(const struct KernelApi* api,struct RadeonHwReport* out,unsigned size) {

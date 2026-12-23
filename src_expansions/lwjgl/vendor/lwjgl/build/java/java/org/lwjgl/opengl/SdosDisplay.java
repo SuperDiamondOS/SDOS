@@ -50,7 +50,7 @@ final class SdosDisplay implements DisplayImplementation {
 	private final ByteBuffer key_event = ByteBuffer.allocate(Keyboard.EVENT_SIZE), mouse_event = ByteBuffer.allocate(Mouse.EVENT_SIZE);
 
 	public void createWindow(DrawableLWJGL drawable, DisplayMode mode, Canvas parent, int x, int y) throws LWJGLException {
-		if ( parent != null ) throw new LWJGLException("SDOS has no AWT windows to draw in");
+		// SDOS has no AWT windows. A canvas of the program only gives the size (mode): the game gets a window of its own.
 		if ( !nOpen(mode.getWidth(), mode.getHeight(), title) ) throw new LWJGLException("The SDOS desktop gave no window");
 		if ( !nSurface(mode.getWidth(), mode.getHeight()) ) { nClose(); throw new LWJGLException("Not enough memory for a picture of this size"); }
 		this.mode = mode; open = true; closing = false;

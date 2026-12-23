@@ -68,6 +68,23 @@ ended. LWJGL collects the next picture meanwhile and shows the one before it.
 `driver_shutdown` stops both engines before a restart. It has not been tried with a
 program still drawing.
 
+## Engine clock
+
+The card's BIOS starts it at 300 MHz. `GPU CLOCK 650` (or 400, 300) saves another speed in
+`/SDOS/CONFIG/RADEON.INI`; `GPU CLOCK` alone shows the speed and the temperature. The setting
+is used by `radeon_gl_open`, so for programs that draw with the card (Minecraft).
+
+- Only these three speeds exist (`si_clock.c`). Their register values are those the card's own
+  BIOS writes: its table SetEngineClock was run in a simulator, which gives exactly the
+  registers the card has at 300 MHz. The BIOS also lists 750 MHz, but that needs a higher
+  voltage; this driver never changes the voltage. 650 MHz runs at the 900 mV the card starts with.
+- Nothing is written if the chip's leakage class, its voltage, memory speed or memory timings
+  are not the ones these values belong to.
+- The self-test is run at the new speed. If it fails, the card goes back to 300 MHz.
+- `trying=1` is in the file during the change. If the computer froze, the next start finds that
+  line and stays at 300 MHz until `GPU CLOCK` is used again.
+- At 90 C, and when the program closes the card, it returns to 300 MHz. After a crash the next
+  program that opens the card does that.
 QEMU does not emulate Hainan and cannot prove the hardware backend works.
 The renderer requires BIOS-initialized VRAM and leaves Intel scanout alone.
 It does not reset the GPU, change its power state, or replace GPU page tables.

@@ -296,7 +296,7 @@ class Menu:
                       self.MARK if i == at else self.DIM if runs(v) else None)
         self.line("-" * 78, self.DIM)
         self.line(" " + (self.note or "%d of %d" % (max(at, 0) + 1 if self.list else 0, len(self.list))), self.BRIGHT if self.note else None)
-        sys.stdout.write(" Up/Down choose   Left/Right page or change   type to search   Enter play   Esc end")
+        sys.stdout.write(" Up/Down choose  Left/Right page or change  type to search  Enter play  Esc end")
         sys.stdout.flush()
 
     def filter(self):
