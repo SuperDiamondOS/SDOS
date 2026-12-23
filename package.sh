@@ -13,7 +13,7 @@ case "$ARCH" in
     *) echo "error: unsupported ARCH '$ARCH' (supported: i686, x86_64, arm32)" >&2; exit 1 ;;
 esac
 # Same rule as src/build/build_paths.py: TOOLCHAIN=sdc builds use build_sdc,
-# and any cache other than "build" stages into <BUILD_CACHE>/out/<arch>.
+# and any cache other than "build" stages into <BUILD_CACHE>/dist/<arch>.
 TOOLCHAIN=${TOOLCHAIN:-${SDOS_TOOLCHAIN:-gnu}}
 if [ -n "${BUILD_CACHE:-}" ]; then BUILD_ROOT=$BUILD_CACHE
 elif [ "$TOOLCHAIN" = sdc ]; then BUILD_ROOT=build_sdc
@@ -22,7 +22,7 @@ if [ "$BUILD_ROOT" = build ]; then
     DIST_DIR="$SCRIPT_DIR/dist/$ARCH"
 else
     case "$BUILD_ROOT" in /*) ;; *) BUILD_ROOT="$SCRIPT_DIR/$BUILD_ROOT" ;; esac
-    DIST_DIR="$BUILD_ROOT/out/$ARCH"
+    DIST_DIR="$BUILD_ROOT/dist/$ARCH"
 fi
 if [ "$ARCH" = arm32 ]; then
     BOARD=${BOARD:-virt}

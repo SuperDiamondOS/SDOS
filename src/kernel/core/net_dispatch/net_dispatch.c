@@ -2,6 +2,7 @@
 #include "wifi_session.h"
 #include "kernel_api.h"
 #include "radio.h"
+#include "driver_api.h"
 #include "task.h"
 #include "../users/users.h"
 #include "wifi_hotspot.h"
@@ -300,13 +301,17 @@ int net_ping_host(const char* host, u32 timeout_ms, u32* out_rtt_ms,
            NET_PING_NO_NIC;
 }
 
+/* A card that was found but did not start: NET DEBUG shows its reason. */
+static struct NetDebugInfo failed_probe;
+void net_probe_failed(const struct NetDebugInfo* debug) {if(debug->device_status[0])failed_probe=*debug;}
+
 int net_get_debug(struct NetDebugInfo* out_debug) {
     if (!out_debug) return -1;
     for (usize i=0;i<sizeof(*out_debug);i++) ((u8*)out_debug)[i]=0;
     /* Report the actual adapter even when a legacy driver cannot apply policy. */
     (void)dns_sync();
-    return g_driver_bound && g_driver.get_debug ?
-           g_driver.get_debug(out_debug) : -1;
+    if(g_driver_bound && g_driver.get_debug)return g_driver.get_debug(out_debug);
+    *out_debug=failed_probe;out_debug->available=0;return -1;
 }
 
 static u32 new_handle(void);

@@ -16,6 +16,7 @@ extern sb16_buffered_frames_impl
 extern sb16_drain_impl
 extern sb16_bind_dma_impl
 extern sb16_writable_frames_impl
+extern sb16_shutdown_impl
 
 section .text
 global _start
@@ -31,7 +32,7 @@ global _start
 
 db 'K','L','I','B'
 dw LIB_VERSION
-dw 10
+dw 11
 EXPORT 1, "audio_driver_api", sb16_driver_api_impl
 EXPORT 2, "audio_probe", sb16_probe_impl
 EXPORT 3, "audio_open", sb16_open_impl
@@ -42,6 +43,7 @@ EXPORT 7, "audio_buffered_frames", sb16_buffered_frames_impl
 EXPORT 8, "audio_drain", sb16_drain_impl
 EXPORT 9, "audio_bind_dma", sb16_bind_dma_impl
 EXPORT 10, "audio_writable_frames", sb16_writable_frames_impl
+EXPORT 11, "driver_shutdown", sb16_shutdown_impl
 
 align 16, db 0
 _start:

@@ -289,6 +289,13 @@ void* kernel_api_lib_get_export(int handle,const char* name) {
     return 0;
 }
 
+int kernel_api_lib_slot(u32 slot,const char** path) {
+    if(slot>=LIB_COUNT)return -1;
+    struct Library* lib=&libraries[slot];
+    if(!lib->references || lib->owner)return 0;
+    *path=lib->path;return (int)((lib->generation<<8)|(slot+1));
+}
+
 /* Ring metadata (core/ring3/ring3.h) from the first export entry; -1 for a
    stale handle. Every entry carries the same flags (src/build/build.py). */
 int kernel_api_lib_flags(int handle) {

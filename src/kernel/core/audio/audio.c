@@ -1,6 +1,7 @@
 #include "audio.h"
 #include "fat32.h"
 #include "kernel_api.h"
+#include "driver_api.h"
 
 #define AUDIO_DRIVERS_DIR "/SDOS/DRIVERS/AUDIO"
 #define AUDIO_DRIVER_MAX 4U
@@ -34,6 +35,12 @@ struct AudioDriver {
 static struct AudioDriver g_drivers[AUDIO_DRIVER_MAX];
 static usize g_driver_count;
 static int g_initialized;
+#ifdef __i386__
+static int g_isa_window;   /* AUDIO_ISA_WINDOW is RAM that nothing else uses */
+void audio_allow_isa_window(int free_ram) { g_isa_window = free_ram; }
+#elif defined(SDOS_X86_64)
+#define g_isa_window 1
+#endif
 static int master_volume=100;
 int kernel_api_audio_volume(int percent){if(percent<-1||percent>100)return -1;if(percent>=0)master_volume=percent;return master_volume;}
 
@@ -138,16 +145,18 @@ void kernel_api_audio_refresh(void) {
             handle, "audio_drain");
         driver->writable_frames = (audio_buffered_frames_fn_t)
             kernel_api_lib_get_export(handle, "audio_writable_frames");
-#ifdef SDOS_X86_64
+#if defined(SDOS_X86_64) || defined(__i386__)
         /* ISA DMA is limited to 24-bit addresses. This identity-mapped window
            is below the native heap and outside page tables/BOOT2 USB modules. */
+        if (!g_isa_window) goto no_isa_window;
         int (*bind_dma)(void*, usize) = (int (*)(void*, usize))
             kernel_api_lib_get_export(handle, "audio_bind_dma");
-        if (bind_dma && bind_dma((void*)(usize)(0x00900000U +
+        if (bind_dma && bind_dma((void*)(usize)(AUDIO_ISA_WINDOW +
                          g_driver_count * 0x10000U), 0x10000U) != 0) {
             (void)kernel_api_lib_close(handle);
             continue;
         }
+no_isa_window:
 #endif
         if (!version || version() != 1 || !probe || !driver->open ||
             !driver->write || !driver->stop) {
@@ -278,4 +287,25 @@ int kernel_api_audio_drain(void) {
     if (index < 0) return -1;
     if (!g_drivers[index].drain) return 0;
     return g_drivers[index].drain();
+}
+
+static struct AudioDriver* driver_at(const char* path) {
+    for (usize i = 0U; i < g_driver_count; i++)
+        if (g_drivers[i].handle > 0 && equal_ci(path, g_drivers[i].path)) return &g_drivers[i];
+    return 0;
+}
+
+int audio_has_driver(const char* path) { return driver_at(path) != 0; }
+
+int audio_reset_driver(const char* path, int (*shutdown)(void)) {
+    struct AudioDriver* driver = driver_at(path);
+    audio_int_fn_t probe;
+    if (!driver) return DRIVER_NOT_LOADED;
+    probe = (audio_int_fn_t)kernel_api_lib_get_export(driver->handle, "audio_probe");
+    driver->stop();
+    (void)shutdown();
+    driver->sample_rate = 0U;
+    driver->available = probe && probe() ? 1 : 0;
+    if (driver->available && active_index() < 0) driver->active = 1;
+    return driver->available ? 0 : DRIVER_NOT_STARTED;
 }

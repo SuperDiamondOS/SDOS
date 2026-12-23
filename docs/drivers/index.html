@@ -176,6 +176,7 @@ See <a href="../appdev/api.html">the API reference</a> for the full table.</p>
 <tr><td><code>WIFI</code></td><td><code>WIFI DRIVERS</code>, <code>WIFI SCAN</code>, <code>WIFI CONNECT</code>, <code>WIFI STATUS</code>, <code>WIFI HOTSPOT ...</code></td><td><code>wifi_control</code></td></tr>
 <tr><td><code>MOUNT</code></td><td><code>MOUNT DISKS</code>, <code>PARTITIONS</code>, <code>VOLUMES</code>, <code>ADD</code>, <code>REMOVE</code>, <code>RESCAN</code></td><td><code>storage_control</code></td></tr>
 <tr><td><code>DISKCLI</code></td><td><code>DISKCLI DISKS</code>, <code>PARTITIONS</code>, <code>VOLUMES</code>, <code>SPACE</code>, <code>REFRESH</code>, <code>READER</code></td><td><code>storage_control</code></td></tr>
+<tr><td><code>DRIVER</code></td><td><code>DRIVER LIST</code>, <code>DRIVER RESET &lt;name&gt;</code></td><td><code>driver_control</code></td></tr>
 <tr><td><code>USBMNGR</code></td><td><code>USBMNGR LIST</code>, <code>USBMNGR CONNECT &lt;port&gt; [baud]</code></td><td><code>usb_control</code></td></tr>
 </table>
 
@@ -239,6 +240,17 @@ another driver owns.</li>
 <li>Build; the build discovers the package automatically and installs it under
 <code>/SDOS/DRIVERS/&lt;FAMILY&gt;/</code>.</li>
 </ol>
+
+<h2 id="shutdown">Stopping a driver: driver_shutdown</h2>
+<p>Any driver library may export <code>int driver_shutdown(void)</code>. It stops
+the device completely (no DMA, no interrupts), so that a driver can start it from
+the beginning, and returns 0 or a negative number. The kernel calls it for every
+loaded driver before <code>POWER REBOOT</code>, <code>SEMIREBOOT</code> and
+<code>SHUTDOWN</code>, and for one driver on <code>DRIVER RESET</code>. Interrupts
+may be off and no other task runs: limit every wait, and do not print or allocate
+memory. QCA8172, RTL8139, BCM4313, HDA and SB16 have it. Without it,
+<code>SEMIREBOOT</code> only switches off the device's DMA and resets network and
+sound chips through PCI power management.</p>
 
 <p class="sources">Source: src/kernel/core/boot/services.c, src/kernel/core/library/library.c, src/kernel/arch_specific/x86_64/elf.c, src/kernel/arch_specific/x86_64/usb.c, src/bootldr/mbr/boot2/main.c, src/kernel/arch_specific/arm32/runtime.c, src/kernel/core/boot/kernel_boot.c, src/build/build.py, src/files/SDOS/DRIVERS/*/*/build.conf, src/files/SDOS/LIBS/KERNEL.LIB/user_api.h</p>
 </div>

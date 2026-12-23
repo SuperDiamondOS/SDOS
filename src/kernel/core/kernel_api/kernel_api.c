@@ -15,6 +15,7 @@
 #include "pty.h"
 #include "modules.h"
 #include "soft_restart.h"
+#include "driver_manager.h"
 #include "users.h"
 #include "volume.h"
 #include "desktop.h"
@@ -678,6 +679,11 @@ static u32 g_app_memory_base = HIBER_APP_MEMORY_ADDRESS;
 void kernel_api_configure_heap(const struct KernelExtApi* boot) {
     if (boot && boot->app_memory_base) g_app_memory_base = boot->app_memory_base;
     if (!g_heaps_ready) heap_choose_region(boot, &g_heap_base, &g_heap_size);
+#ifdef __i386__
+    audio_allow_isa_window(memory_is_ram(boot, AUDIO_ISA_WINDOW, AUDIO_ISA_WINDOW_END));
+#else
+    (void)memory_is_ram;
+#endif
 }
 
 /* Boot MEMTEST must not overwrite relocated libraries, DMA buffers or heap
@@ -877,7 +883,7 @@ static int remote_power(void){
 }
 static void power_off(void);
 static void api_shutdown(void){if(!remote_power()){power_off();kernel_api_power_shutdown();}}
-static void api_reboot(void){if(!remote_power())kernel_api_power_reboot();}
+static void api_reboot(void){if(!remote_power()){driver_shutdown_all();kernel_api_power_reboot();}}
 static int api_thread_set_tls(void* base){
 #ifdef SDOS_X86_64
     if((usize)base>>47)return -1;                /* not canonical: would fault here */
@@ -1929,7 +1935,8 @@ static const struct KernelApi g_kernel_api = {
     kernel_api_cwd_set,
     api_pty_control,
     api_semireboot,
-    api_thread_set_tls
+    api_thread_set_tls,
+    driver_control
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -1945,6 +1952,7 @@ static void power_off(void) {
     terminal_print("Switching off...\n");
     task_kernel_enter();                                   /* no other task writes from here on */
     for(usize i=0;i<disk_get_count();i++)(void)disk_flush(disk_get_id(i));
+    driver_shutdown_all();
     quiet=g_user_api;quiet.yield=0;
     (void)off(&quiet,why,sizeof(why));
     __asm__ volatile("sti");

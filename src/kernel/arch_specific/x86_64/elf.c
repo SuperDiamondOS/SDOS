@@ -251,6 +251,11 @@ void* lib_export64(int handle,const char* name) {
     unsigned count=*(u16*)(base+6);
     for(unsigned j=0;j<count;j++){u8* e=base+8+j*32;if(equal((char*)e+8,name))return base+*(u32*)(e+4);}return 0;
 }
+int kernel_api_lib_slot(u32 i,const char** path) {
+    if(i>=64)return -1;
+    if(!libs[i].refs || libs[i].owner)return 0;
+    *path=libs[i].path;return (int)(libs[i].generation*128+i+1);
+}
 /* Ring metadata (core/ring3/ring3.h) from the first export entry. */
 int kernel_api_lib_flags(int handle){int i=slot(handle);return i<0?-1:*(const u16*)(libs[i].image.base+10);}
 int lib_close64(int handle) {int i=slot(handle);if(i<0)return -1;if(!--libs[i].refs){free64(libs[i].image.allocation);memset(&libs[i].image,0,sizeof(libs[i].image));}return 0;}

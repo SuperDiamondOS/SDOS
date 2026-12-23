@@ -19,7 +19,7 @@ extern bcm4313_hotspot_api
  times 24-($-%%name) db 0
 %endmacro
 db 'KLIB'
-dw 2,15
+dw 2, 16
 EXPORT 1,'wifi_driver_api',bcm4313_api
 EXPORT 2,'wifi_probe',bcm4313_probe
 EXPORT 3,'wifi_firmware_check',bcm4313_firmware
@@ -35,5 +35,6 @@ EXPORT 12,'wifi_net_api',bcm4313_net_api
 EXPORT 13,'wifi_udp_api',bcm4313_udp_api
 EXPORT 14,'net_tcp_api',net_tcp_api
 EXPORT 15,'wifi_hotspot_api',bcm4313_hotspot_api
+EXPORT 16, 'driver_shutdown', bcm4313_disconnect
 _start: jmp bcm4313_api
 section .note.GNU-stack noalloc noexec nowrite progbits

@@ -63,6 +63,9 @@ const char* kernel_api_lib_containing(usize address,usize* base);
 void usb_api_release_owner(int task);
 int kernel_api_lib_open(const char* path);
 void* kernel_api_lib_get_export(int handle, const char* name);
+/* Table entry slot: handle and path of a library the kernel itself opened, 0 if
+   there is none in this entry, -1 after the end of the table. */
+int kernel_api_lib_slot(u32 slot,const char** path);
 int kernel_api_lib_close(int handle);
 int kernel_api_rtc_get_time(struct RtcDateTime* out_time);
 int kernel_api_rtc_set_time(const struct RtcDateTime* in_time);

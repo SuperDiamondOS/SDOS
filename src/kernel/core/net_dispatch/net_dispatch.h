@@ -7,6 +7,11 @@
 #include "net_port_driver.h"
 #include "wifi_router.h"
 
+void net_probe_failed(const struct NetDebugInfo* debug);
+/* DRIVER RESET (driver_api.h). Open connections end; listeners bind their port
+   again. status: the driver's own message. */
+int net_has_driver(const char* path);
+int net_reset_driver(const char* path,int (*shutdown)(void),char* status,usize size);
 struct NetDriverApi {
     void (*init)(void);
     void (*poll)(void);

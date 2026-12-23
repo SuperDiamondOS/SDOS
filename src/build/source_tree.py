@@ -1,4 +1,5 @@
 """Compose opt-in source overlays without modifying the checkout's src tree."""
+from concurrent.futures import ThreadPoolExecutor
 import filecmp
 import hashlib
 import json
@@ -10,6 +11,7 @@ import subprocess
 import sys
 
 FOLDERS = ('files', 'static_files', 'bootldr', 'kernel/arch_specific', 'runtime', 'build')
+OWN_ENTRIES = ('vendor', 'build.sh')   # used where they are, never copied over src
 DELETE_FILES = ('delete_list.txt', 'deletion_list.txt')
 
 
@@ -29,12 +31,20 @@ def expansion_names(value):
 
 def layers(root, names):
     result = [root / 'src']
+    vendors = {}
     for name in names:
         folder = root / 'src_expansions' / name
         if folder.is_symlink() or not folder.is_dir():
             raise ValueError('Missing expansion directory (or symlink): ' + str(folder))
         for child in folder.iterdir():
-            if child.name in DELETE_FILES or child.name.lower().startswith('readme'):
+            if child.name in DELETE_FILES or child.name.lower().startswith('readme') or child.name == 'build.sh':
+                continue
+            if child.name == 'vendor':
+                for library in child.iterdir():
+                    other = vendors.get(library.name) or root / 'vendor' / library.name
+                    if library.is_symlink() or not library.is_dir() or other.exists():
+                        raise ValueError('Expansion vendor folder is not a folder or already exists: ' + str(library))
+                    vendors[library.name] = library
                 continue
             if child.name == 'kernel':
                 if any(p.name != 'arch_specific' for p in child.iterdir()):
@@ -45,15 +55,40 @@ def layers(root, names):
     return result
 
 
-def source_files(folder):
-    for base, directories, files in os.walk(folder, followlinks=False):
-        directories[:] = sorted(d for d in directories if d not in ('__pycache__', '.git'))
-        for name in directories + sorted(files):
-            path = Path(base) / name
-            if path.is_symlink():
-                raise ValueError('Source overlays do not accept symlinks: ' + str(path))
-            if path.is_file() and path.suffix != '.pyc':
-                yield path.relative_to(folder).as_posix(), path
+def link_vendors(root, view, folders):
+    """view/vendor: links to the project's vendor folders and those of the expansions."""
+    wanted = {p.name: p for source in (root, *folders) if (source / 'vendor').is_dir()
+              for p in (source / 'vendor').iterdir()}
+    target = view / 'vendor'
+    if target.is_symlink():   # views made before expansions could have vendor folders
+        target.unlink()
+    target.mkdir(exist_ok=True)
+    for old in target.iterdir():
+        if not old.is_symlink():
+            raise ValueError('Unexpected source-view entry: ' + str(old))
+        if old.name not in wanted or Path(os.readlink(old)) != wanted[old.name]:
+            old.unlink()
+    for name, source in wanted.items():
+        if not (target / name).is_symlink():
+            (target / name).symlink_to(source, target_is_directory=source.is_dir())
+
+
+def source_files(folder, skip=()):
+    # scandir knows the type of an entry without another (on WSL slow) file access.
+    pending = [('', folder)]
+    while pending:
+        prefix, base = pending.pop()
+        with os.scandir(base) as entries:
+            found = sorted(entries, key=lambda e: e.name)
+        for entry in found:
+            if entry.name in ('__pycache__', '.git') or (not prefix and entry.name in skip):
+                continue
+            if entry.is_symlink():
+                raise ValueError('Source overlays do not accept symlinks: ' + entry.path)
+            if entry.is_dir(follow_symlinks=False):
+                pending.append((prefix + entry.name + '/', entry.path))
+            elif entry.is_file(follow_symlinks=False) and not entry.name.endswith('.pyc'):
+                yield prefix + entry.name, Path(entry.path)
 
 
 def links_work(folder):
@@ -92,7 +127,7 @@ def compose(root, names):
     # Relative includes and existing build.conf paths continue to see a complete
     # project. Only src is copied; large vendor caches and outputs stay shared.
     for child in root.iterdir():
-        if child.name in ('src', 'src_expansions', '.git', '.codex'):
+        if child.name in ('src', 'src_expansions', 'vendor', '.git', '.codex'):
             continue
         link = view / child.name
         if link.is_symlink():
@@ -102,9 +137,10 @@ def compose(root, names):
             raise ValueError('Unexpected source-view entry: ' + str(link))
         else:
             link.symlink_to(child, target_is_directory=child.is_dir())
+    link_vendors(root, view, selected[1:])
     tree = {}
     for folder in selected:
-        tree.update(source_files(folder))
+        tree.update(source_files(folder, OWN_ENTRIES if folder != selected[0] else ()))
     # Lists are additive, rather than overridden by the last expansion.
     deletions = read_deletions(selected)
     source = view / 'src'
@@ -115,15 +151,18 @@ def compose(root, names):
     for directory in sorted((p for p in source.rglob('*') if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
         if not any(directory.iterdir()):
             directory.rmdir()
-    for name, incoming in tree.items():
-        if name in DELETE_FILES:
-            continue
+    top = source.resolve()
+    def refresh(item):
+        name, incoming = item
         destination = source / name
-        if not destination.resolve().is_relative_to(source.resolve()):
+        if not destination.resolve().is_relative_to(top):
             raise ValueError('Overlay escapes source view: ' + name)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if not destination.is_file() or not filecmp.cmp(incoming, destination, shallow=False):
+        # copy2 keeps the time: same size and time is the same file, anything else is compared.
+        if not destination.is_file() or not filecmp.cmp(incoming, destination):
             shutil.copy2(incoming, destination)
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(refresh, ((n, p) for n, p in tree.items() if n not in DELETE_FILES)))
     (source / 'delete_list.txt').write_text('\n'.join(deletions) + '\n', encoding='utf-8')
     return view
 

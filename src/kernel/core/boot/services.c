@@ -869,6 +869,8 @@ static int driver_try_ethernet_file(const struct KernelExtApi* api,const char* p
         return 1;
     } else {
         api->print("  No independent usable port (absent, duplicate singleton, or unsupported ABI).\n");
+        struct NetDebugInfo debug={0};(void)driver.get_debug(&debug);debug.device_status[sizeof(debug.device_status)-1]=0;
+        if(debug.device_status[0]){api->print("  ");api->print(debug.driver);api->print(": ");api->print(debug.device_status);api->print("\n");net_probe_failed(&debug);}
         /* A failed hardware probe can leave DMA live. Do not unload memory
            still owned by a ready adapter; duplicates share boot-owned code. */
         if (!driver.is_ready()) (void)kernel_api_lib_close(handle);

@@ -277,4 +277,13 @@ void hda_stop(void) {
     if(mm) { w8(0x4c,0); w8(0x5c,0); }
     ready=0;
 }
+/* The controller stays in reset, without DMA, until the next probe. */
+int hda_shutdown(void) {
+    if(!mm) return 0;
+    hda_stop();
+    w32(0x20,0); w32(8,r32(8)&~1U);
+    int rc=wait32(8,1,0)?0:-1;
+    drv_pci_write16(&pci,4,(u16)(drv_pci_read(&pci,4)&~4U));
+    stage="stopped"; return rc;
+}
 const char* hda_debug(void) { return stage; }

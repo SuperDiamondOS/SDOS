@@ -355,6 +355,8 @@ struct KernelApi {
     /* Thread-local storage of the calling thread: x86_64 loads base into FS.
        New threads and programs start with 0. -1 on other targets. */
     int (*thread_set_tls)(void* base);
+    /* Lists the loaded hardware drivers and resets one of them: driver_api.h. */
+    int (*driver_control)(u32 operation,void* request,usize size);
 };
 
 typedef void (*user_entry_t)(const struct KernelApi* api);

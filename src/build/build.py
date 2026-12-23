@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One build graph/cache/filesystem installer for every SDOS architecture."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import hashlib
 import json
@@ -14,7 +15,7 @@ import sys
 sys.dont_write_bytecode = True
 from licenses import enabled as licenses_enabled, in_licenses, managed_license, sync as sync_licenses
 from source_tree import apply_deletions, read_deletions, expansion_names
-from build_paths import build_root, dist_root, toolchain
+from build_paths import build_root, cache_root, dist_root, toolchain
 
 ROOT = Path(__file__).resolve().parents[2]
 OPT = shlex.split('-Os -fno-builtin -ffunction-sections -fdata-sections')
@@ -154,6 +155,10 @@ def configuration(path, env):
     raw = subprocess.check_output(['sh', '-c', script, 'build.conf', str(path.resolve())], env=env)
     return dict(zip(KEYS, raw.decode().split('\0')))
 
+def file_digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 class Builder:
     def __init__(self, arch, plan=False, board=None):
         self.arch = arch
@@ -174,7 +179,7 @@ class Builder:
         self.toolchain = toolchain()
         self.root = build_root()
         self.out = self.root / 'obj' / suffix
-        self.cache = self.root / 'dist' / suffix
+        self.cache = cache_root() / suffix
         self.dist = dist_root() / suffix
         self.sdc_report = []
         self.sdc_strict = os.environ.get('SDC_STRICT') == '1'
@@ -286,12 +291,16 @@ class Builder:
 
     def digest(self, paths):
         result = hashlib.sha256()
+        paths = [Path(p) for p in paths]
+        missing = [p for p in dict.fromkeys(paths) if p not in self.digests]
+        # Several at once: opening a file on a WSL or network disk is slow, but mostly waiting.
+        # Not many more: 16 in each of two builds made WSL stop answering for minutes.
+        if len(missing) > 4:
+            with ThreadPoolExecutor(6) as pool:
+                self.digests.update(zip(missing, pool.map(file_digest, missing)))
+        else:
+            self.digests.update((p, file_digest(p)) for p in missing)
         for path in paths:
-            path = Path(path)
-            if path not in self.digests:
-                if not path.is_file():
-                    raise FileNotFoundError(path)
-                self.digests[path] = hashlib.sha256(path.read_bytes()).hexdigest()
             result.update(str(path).encode()); result.update(self.digests[path].encode())
         return result.hexdigest()
 
@@ -717,6 +726,7 @@ class Builder:
             # The vendor recipe links the whole program itself.
             if len(libraries) != 1:
                 raise ValueError(relative + ': SDOS_MODE=vendor needs a recipe that returns one finished program')
+            self.license_inputs.add(Path('vendor') / cfg['SDOS_VENDOR'])
             self.copy(libraries[0], output)
             self.installed[relative] = output
             self.install_sources(image, unit)
@@ -832,7 +842,7 @@ class Builder:
         from unit_generators import generate_units
         generated, artifacts = generate_units([(unit, cfg)],
             Path(self.env.get('SDOS_PROJECT_ROOT', ROOT)) / '.factory-cache'
-            / self.cache.relative_to(self.root / 'dist'), self.env)
+            / self.cache.relative_to(cache_root()), self.env)
         for incoming, registered in ((generated, self.installed), (artifacts, self.artifact_outputs)):
             if {p.casefold() for p in incoming} & {p.casefold() for p in registered}:
                 raise ValueError('Generated files conflict with registered unit outputs')
@@ -873,9 +883,13 @@ class Builder:
         self.license_inputs.update(tree.values())
         self.license_inputs.update(self.boot_outputs.values())
         self.install_licenses()
-        manifest = self.out / 'filesystem-manifest.json'
+        self.stage(tree, self.dist / 'filesystem', self.out / 'filesystem-manifest.json')
+        for name, source in self.boot_outputs.items(): self.copy(source, self.dist / 'bootldr' / name)
+        self.finish_filesystem()
+        self.install_artifacts()
+
+    def stage(self, tree, filesystem, manifest):
         old = json.loads(manifest.read_text()) if manifest.exists() else []
-        filesystem = self.dist / 'filesystem'
         # Prune only previously managed files; never delete user-added media.
         for name in set(old) - set(tree):
             if managed_license(name): continue  # The license manifest owns migration/pruning.
@@ -887,9 +901,28 @@ class Builder:
             self.copy(source, destination)
             if i % 25 == 0 or i == len(tree): print(f'Filesystem [{self.arch}] {i}/{len(tree)} files', flush=True)
         manifest.write_text(json.dumps(sorted(tree), indent=2) + '\n')
-        for name, source in self.boot_outputs.items(): self.copy(source, self.dist / 'bootldr' / name)
-        self.finish_filesystem()
-        self.install_artifacts()
+
+    def build_expansion(self):
+        """Only the units and static files of the selected expansions, each in a folder of its own."""
+        names = expansion_names(os.environ.get('EXPANSIONS', ''))
+        if not names:
+            raise ValueError('--expansion-only needs EXPANSIONS')
+        for name in names:
+            source = Path(self.env.get('SDOS_PROJECT_ROOT', ROOT)) / 'src_expansions' / name
+            units = [(unit, cfg) for unit, cfg in self.units if (source / 'files' / unit.relative_to('src/files')).is_dir()]
+            if not units and (source / 'files').is_dir():
+                raise ValueError(f'The expansion {name} has no program for {self.arch} (try ARCH=x86_64)')
+            self.installed = {}; self.license_inputs.clear()
+            for unit, cfg in units: self.unit(unit, cfg)
+            static = Path('src/static_files')
+            tree = {p.relative_to(source / 'static_files').as_posix(): static / p.relative_to(source / 'static_files')
+                    for p in (source / 'static_files').rglob('*') if p.is_file() and not in_licenses(p) and p.name != 'vendorcfg.json'}
+            tree.update(self.installed)
+            self.license_inputs.update(tree.values())
+            out, filesystem = self.out / 'expansions' / name, self.dist / 'expansions' / name / 'filesystem'
+            sync_licenses(ROOT, filesystem, out, {'other': sorted(map(str, self.license_inputs))}, self.arch, self.board, self.use_licenses)
+            self.stage(tree, filesystem, out / 'filesystem-manifest.json')
+            print(f'Expansion complete: {name} [{self.arch}], {self.built} rebuilt steps, {self.cached} cached steps.\nFilesystem: {filesystem}', flush=True)
 
     def finish_filesystem(self):
         deletions = read_deletions([Path('src')])
@@ -945,11 +978,14 @@ def main():
     parser.add_argument('--board', help='ARM board: virt (default) or rpi1b+')
     parser.add_argument('--plan', action='store_true', help='Print the selected source graph without compiling')
     parser.add_argument('--kernel-only', action='store_true', help='Build/install just the shared kernel, preserving existing packages')
+    parser.add_argument('--expansion-only', action='store_true', help='Build just the programs and files of the expansions in EXPANSIONS')
     args = parser.parse_args()
     if args.arch not in ('i686','x86_64','arm32'): parser.error('Unsupported ARCH')
     builder = Builder(args.arch, args.plan, args.board)
     if args.plan:
         print(json.dumps({'arch': args.arch, 'board': builder.board, 'output': str(builder.dist), 'expansions': expansion_names(os.environ.get('EXPANSIONS', '')), 'cflags': builder.flags, 'kernel': builder.kernel_sources(), 'packages': [str(p) for p, _ in builder.units], 'filesystem_source': 'src/files', 'static_source': 'src/static_files', 'bootloaders': builder.target['bootloaders']}, indent=2))
+    elif args.expansion_only:
+        builder.build_expansion()
     else:
         builder.build(args.kernel_only)
 

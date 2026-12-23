@@ -87,7 +87,7 @@ int ethernet_link(void) {
 }
 int ethernet_init(u8 mac[6]) {
     u32 bar=0;
-    ready=link_active=link_initializing=0;link_phase=link_waits=0;clear(&hw,sizeof(hw));
+    ready=link_active=link_initializing=0;link_phase=link_waits=0;clear(&hw,sizeof(hw));status="QCA8172 not found";
     for(u32 b=0;b<256 && !bar;b++) for(u32 s=0;s<32 && !bar;s++) for(u32 f=0;f<8;f++) {
         device.address.bus=(u8)b; device.address.slot=(u8)s; device.address.function=(u8)f;
         u32 id=drv_pci_read(&device.address,0);
@@ -119,14 +119,19 @@ int ethernet_init(u8 mac[6]) {
     hw.rx_ctrl=ALX_MAC_CTRL_WOLSPED_SWEN|ALX_MAC_CTRL_MHASH_ALG_HI5B|
         ALX_MAC_CTRL_BRD_EN|ALX_MAC_CTRL_PCRCE|ALX_MAC_CTRL_CRCE|
         (7U<<ALX_MAC_CTRL_PRMBLEN_SHIFT);
-    alx_reset_pcie(&hw);
-    /* Keep power-saving states disabled until the basic polling driver is stable. */
-    alx_enable_aspm(&hw,false,false);
-    alx_reset_phy(&hw);
-    status="MAC reset failed";
-    if(alx_reset_mac(&hw)) return 0;
-    status="MAC address could not be read";
-    if(alx_get_perm_macaddr(&hw,hw.mac_addr)) return 0;
+    int started=0;
+    for(u32 attempt=0;attempt<3&&!started;attempt++) {
+        if(attempt)drv_delay_us(100000);
+        alx_reset_pcie(&hw);
+        /* Keep power-saving states disabled until the basic polling driver is stable. */
+        alx_enable_aspm(&hw,false,false);
+        alx_reset_phy(&hw);
+        status="MAC reset failed";
+        if(alx_reset_mac(&hw)) continue;
+        status="MAC address could not be read";
+        started=!alx_get_perm_macaddr(&hw,hw.mac_addr);
+    }
+    if(!started) return 0;
     copy(mac,hw.mac_addr,6);
     hw.adv_cfg=ADVERTISED_Autoneg|ADVERTISED_10baseT_Half|ADVERTISED_10baseT_Full|
                ADVERTISED_100baseT_Half|ADVERTISED_100baseT_Full;
@@ -153,6 +158,16 @@ int ethernet_init(u8 mac[6]) {
     for(u32 i=0;i<150 && !ethernet_link();i++) drv_delay_us(10000);
     link_initializing=0;
     return 1;
+}
+/* Interrupts off, queues and MAC stopped, MAC and DMA reset. The chip keeps the
+   settings that it only loads after a bus reset (no trip through D3). */
+int driver_shutdown(void) {
+    if(!hw.hw_addr) return 0;
+    ready=link_active=0; status="stopped";
+    alx_write_mem32(&hw,ALX_ISR,ALX_ISR_DIS); alx_write_mem32(&hw,ALX_IMR,0);
+    int rc=alx_reset_mac(&hw);
+    drv_pci_write16(&device.address,4,(u16)(drv_pci_read(&device.address,4)&~4U));
+    return rc?-1:0;
 }
 int ethernet_send(const u8* data,usize size) {
     if(!ready || !link_active || size<14 || size>BUFFER) return 0;

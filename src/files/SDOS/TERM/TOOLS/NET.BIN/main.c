@@ -234,12 +234,14 @@ static void show_curl_help(const struct KernelApi* api) {
 }
 
 static void show_debug(const struct KernelApi* api) {
-    struct NetDebugInfo dbg;
+    struct NetDebugInfo dbg={0};
     struct NetInfo info;
     u8 i;
 
     if (!api->net_get_debug || api->net_get_debug(&dbg) != 0 || !dbg.available) {
         api->print("NIC: unavailable\n");
+        dbg.driver[sizeof(dbg.driver)-1]=0;dbg.device_status[sizeof(dbg.device_status)-1]=0;
+        if(dbg.device_status[0]){api->print(dbg.driver);api->print(": ");api->print(dbg.device_status);api->print("\n");}
         return;
     }
 

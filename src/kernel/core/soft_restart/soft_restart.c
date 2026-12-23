@@ -5,6 +5,7 @@
 #include "boot_video.h"
 #include "driver_pci.h"
 #include "modules.h"
+#include "driver_manager.h"
 #include "fat32.h"
 #include "disk.h"
 
@@ -168,7 +169,9 @@ static void out16(u16 port,u16 value){__asm__ volatile("outw %0,%1"::"a"(value),
 static void wait_bits(volatile u32* reg,u32 mask,u32 wanted){
     for(u32 i=0;i<200U&&(*reg&mask)!=wanted;i++)drv_delay_us(100);
 }
-/* Network and sound chips keep running on their own: with DMA merely switched
+/* Only for devices no driver has stopped (driver_shutdown), such as a chip the
+   firmware used for a network boot.
+   Network and sound chips keep running on their own: with DMA merely switched
    off they would go on with their old descriptors, over the new kernel's
    memory, as soon as the next driver allows DMA again. A trip through D3 (or a
    function level reset) puts them back into their power-on state. */
@@ -214,7 +217,7 @@ static void stop_device(const struct DriverPci* d){
         }
     }
     drv_pci_write16(d,4,(u16)(command&~4U));
-    if((kind>>16)==2U||(kind>>16)==4U){drv_delay_us(1000);reset_function(d);}
+    if((command&4U)&&((kind>>16)==2U||(kind>>16)==4U)){drv_delay_us(1000);reset_function(d);}
 }
 static void stop_devices(void){
     for(u32 bus=0;bus<256U;bus++)for(u32 slot=0;slot<32U;slot++)for(u32 f=0;f<8U;f++){
@@ -249,6 +252,7 @@ void soft_restart_run(void){
     for(usize i=0;i<disk_get_count();i++)(void)disk_flush(disk_get_id(i));
     __asm__ volatile("cli");
     drv_out8(0x70,0x8f);                                   /* no NMI until real mode */
+    driver_shutdown_all();
     stop_devices();
 
     volatile u8* stub=(volatile u8*)(usize)STUB_ADDRESS;

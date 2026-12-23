@@ -68,6 +68,11 @@ class Collector:
             path = Path('src/build/toolchain/libgcc')
         if not path.is_absolute() and path.parts and path.parts[0] == 'src':
             path = self.source_root.joinpath(*path.parts[1:])
+        if not path.is_absolute() and len(path.parts) > 1 and path.parts[0] == 'vendor' and not (self.root / 'vendor' / path.parts[1]).exists():
+            # An expansion brings its own vendor folder (source_tree.py).
+            own = sorted((self.root / 'src_expansions').glob('*/vendor/' + path.parts[1]))
+            if own:
+                path = own[0].joinpath(*path.parts[2:])
         path = (self.root / path).resolve()
         if not self.inside(path):
             raise ValueError('License input escapes repository: ' + str(path))
@@ -143,6 +148,9 @@ class Collector:
                if source.is_relative_to(self.source_root) else source.relative_to(self.root))
         if rel.parts and rel.parts[0] == 'vendor' and len(rel.parts) > 1:
             self.vendor(rel.parts[1])
+            return
+        if len(rel.parts) > 3 and rel.parts[0] == 'src_expansions' and rel.parts[2] == 'vendor':
+            self.vendor(rel.parts[3])
             return
         if not rel.parts or rel.parts[0] != 'src':
             return

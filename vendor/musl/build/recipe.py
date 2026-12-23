@@ -3,6 +3,7 @@
 sysroot(b) builds it and returns the archive (include/ and lib/) that recipes of
 ported programs unpack; tools() lists the files those recipes depend on.
 """
+import os
 from pathlib import Path
 
 ROOT = Path('vendor/musl')
@@ -10,7 +11,11 @@ SDOS = ROOT / 'build/sdos'
 
 
 def files(folder, skip=()):
-    return [p for p in sorted(Path(folder).rglob('*')) if p.is_file() and not set(p.relative_to(folder).parts) & set(skip)]
+    found = []
+    for base, folders, names in os.walk(folder):   # no extra file access per entry (slow on WSL)
+        folders[:] = [f for f in folders if f not in skip]
+        found += [Path(base) / n for n in names if n not in skip]
+    return sorted(found)
 
 
 def tools():

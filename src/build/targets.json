@@ -10,7 +10,7 @@
       "missing": {"pty_control": -1, "pty_get_color": -1, "pty_read_key": -1, "pty_same_console": 1}},
     "RDBG": {"sources": ["core/remote_dbg/remote_dbg_session.c"], "archs": ["i686", "x86_64"]}
   },
-  "x86_kernel": ["core/boot/services.c", "core/kernel_api/kernel_api.c", "core/net_dispatch/net_dispatch.c", "core/remote_dbg/remote_dbg.c", "core/audio/audio.c", "arch_specific/x86/ata_disk.c", "arch_specific/x86/keyboard.c", "arch_specific/x86/mouse.c", "arch_specific/x86/usb_input.c", "arch_specific/x86/paging.c", "arch_specific/x86/boot_hw.c", "core/ring3/ring3.c", "core/soft_restart/soft_restart.c"],
+  "x86_kernel": ["core/boot/services.c", "core/kernel_api/kernel_api.c", "core/net_dispatch/net_dispatch.c", "core/remote_dbg/remote_dbg.c", "core/audio/audio.c", "arch_specific/x86/ata_disk.c", "arch_specific/x86/keyboard.c", "arch_specific/x86/mouse.c", "arch_specific/x86/usb_input.c", "arch_specific/x86/paging.c", "arch_specific/x86/boot_hw.c", "core/ring3/ring3.c", "core/driver_manager/driver_manager.c", "core/soft_restart/soft_restart.c"],
   "targets": {
     "i686": {
       "family": "x86", "toolchain": "gcc", "bits": 32,

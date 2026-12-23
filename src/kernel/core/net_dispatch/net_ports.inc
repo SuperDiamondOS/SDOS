@@ -231,3 +231,30 @@ void net_ports_poll(void) {
     }
     ethernet_polling=0;
 }
+static struct EthernetPort* port_of(const char* path) {
+    for(u32 i=0;i<ethernet_count;i++)if(port_text_equal(path,ethernet_ports[i].info.path))return &ethernet_ports[i];
+    return 0;
+}
+int net_has_driver(const char* path) {return port_of(path)!=0;}
+int net_reset_driver(const char* path,int (*shutdown)(void),char* status,usize size) {
+    struct EthernetPort* p=port_of(path);
+    if(!p)return DRIVER_NOT_LOADED;
+    if(ethernet_changing || ethernet_callback || ethernet_polling || ethernet_context || http_active ||
+       wifi_handle || wifi_busy || hotspot_handle || hotspot_wired_active)return DRIVER_BUSY;
+    ethernet_changing=1;
+    int wan=p->info.id==ethernet_wan;
+    if(wan) {
+        /* The driver forgets its sockets. TCP socket numbers are never used
+           twice; UDP ones are, so forget those here too. */
+        tcp_detach_listeners();
+        for(int i=0;i<8;i++)udp_handles[i].driver_socket=0;
+    }
+    (void)shutdown();
+    p->driver.init();
+    ethernet_changing=0;
+    if(wan)(void)dns_sync();
+    struct NetDebugInfo debug={0};
+    (void)p->driver.get_debug(&debug);debug.device_status[sizeof(debug.device_status)-1]=0;
+    port_text(status,debug.device_status,size);
+    return p->driver.is_ready()?0:DRIVER_NOT_STARTED;
+}

@@ -12,6 +12,7 @@ extern net_udp_open, net_udp_send, net_udp_recv, net_udp_close
 extern net_tcp_api
 extern net_route_api
 extern net_port_api
+extern driver_shutdown
 %macro EXPORT 3
  dw %1,0
  dd %3-$$
@@ -19,7 +20,7 @@ extern net_port_api
  times 24-($-%%name) db 0
 %endmacro
 db 'KLIB'
-dw 2,22
+dw 2, 23
 EXPORT 1,'net_init',net_init
 EXPORT 2,'net_poll',net_poll
 EXPORT 3,'net_is_ready',net_is_ready
@@ -42,5 +43,6 @@ EXPORT 19,'net_udp_close',net_udp_close
 EXPORT 20,'net_tcp_api',net_tcp_api
 EXPORT 21,'net_route_api',net_route_api
 EXPORT 22,'net_port_api',net_port_api
+EXPORT 23, 'driver_shutdown', driver_shutdown
 _start: jmp net_init
 section .note.GNU-stack noalloc noexec nowrite progbits

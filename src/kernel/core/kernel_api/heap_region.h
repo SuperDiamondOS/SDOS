@@ -45,4 +45,21 @@ static void heap_choose_region(const struct KernelExtApi* api, u32* base, u32* s
     }
     if (best_size >= 32U*1024U*1024U) {*base=best_base; *size=best_size;}
 }
+
+/* Whether the firmware's map says [low, high) (below 4 GiB) is ordinary RAM. */
+static int memory_is_ram(const struct KernelExtApi* api, u32 low, u32 high) {
+    int inside = 0;
+    if (!api || !api->memory_map || api->memory_map_count > 256U) return 0;
+    for (usize i = 0; i < api->memory_map_count; i++) {
+        const struct KernelMemoryRange* r = &api->memory_map[i];
+        u32 end;
+        if (r->base_high || r->base_low >= high) continue;
+        end = r->length_high || r->length_low > 0xFFFFFFFFU - r->base_low ?
+              0xFFFFFFFFU : r->base_low + r->length_low;
+        if (end <= low) continue;
+        if (r->type != 1U) return 0;
+        if (r->base_low <= low && end >= high) inside = 1;
+    }
+    return inside;
+}
 #endif

@@ -1134,6 +1134,22 @@ void net_init(void) {
 #endif
 }
 
+#ifndef SDOS_EXTERNAL_NIC
+/* RTL8139: receiver, transmitter, interrupts and DMA off. */
+int driver_shutdown(void) {
+    u8 bus, slot, func;
+    u32 wait = 0;
+    if (!g_net.io_base || !pci_find_rtl8139(&bus, &slot, &func)) return 0;
+    g_net.ready = 0;
+    outw((u16)(g_net.io_base + REG_IMR), 0);
+    outb((u16)(g_net.io_base + REG_CR), 0);
+    outb((u16)(g_net.io_base + REG_CR), CR_RESET);
+    while ((inb((u16)(g_net.io_base + REG_CR)) & CR_RESET) && ++wait < 1000U) drv_delay_us(10);
+    pci_config_write_dword(bus, slot, func, 0x04, pci_config_read_dword(bus, slot, func, 0x04) & 0xFFFBU);
+    return wait < 1000U ? 0 : -1;
+}
+#endif
+
 int net_is_ready(void) {
     return g_net.ready;
 }

@@ -243,3 +243,11 @@ void sb16_stop_impl(void) {
     g_playing = 0;
     g_sample_rate = 0U;
 }
+
+int sb16_shutdown_impl(void) {
+    if (!g_ready) return 0;
+    sb16_stop_impl();
+    outb(0x0AU, 0x05U); /* ISA DMA channel 1 off */
+    g_ready = 0;
+    return reset_dsp() ? 0 : -1;
+}

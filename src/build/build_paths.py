@@ -8,8 +8,10 @@ TOOLCHAIN (or SDOS_TOOLCHAIN) selects the compilers:
        <cache>/obj/<arch>/sdc-report.txt lists what each file used.
 BUILD_CACHE is the cache folder: default "build", or "build_sdc" for sdc.
 Staged output (filesystem, bootloaders, os.img) goes to dist/<arch> for the
-default cache and to <BUILD_CACHE>/out/<arch> otherwise, so an SDC build
-never overwrites the normal one. Third-party vendor libraries stay shared
+default cache and to <BUILD_CACHE>/dist/<arch>, laid out the same way,
+otherwise, so an SDC build never overwrites the normal one. Objects are in
+<BUILD_CACHE>/obj; finished programs before staging are in <BUILD_CACHE>/cache
+(build/dist for the default cache). Third-party vendor libraries stay shared
 in build/vendor.
 """
 import os
@@ -31,4 +33,9 @@ def build_root():
 
 def dist_root():
     root = build_root()
-    return Path('dist') if root == Path('build') else root / 'out'
+    return Path('dist') if root == Path('build') else root / 'dist'
+
+
+def cache_root():
+    root = build_root()
+    return root / ('dist' if root == Path('build') else 'cache')

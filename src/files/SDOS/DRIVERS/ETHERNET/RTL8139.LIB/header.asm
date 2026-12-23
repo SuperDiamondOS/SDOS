@@ -25,6 +25,7 @@ extern net_udp_open, net_udp_send, net_udp_recv, net_udp_close
 extern net_tcp_api
 extern net_route_api
 extern net_port_api
+extern driver_shutdown
 
 section .text
 global _start
@@ -55,7 +56,7 @@ global rtl8139_tcp_close
 
 db 'K','L','I','B'
 dw LIB_VERSION
-dw 22
+dw 23
 
 EXPORT 1, "net_init", rtl8139_init
 EXPORT 2, "net_poll", rtl8139_poll
@@ -79,6 +80,7 @@ EXPORT 19, "net_udp_close", rtl8139_udp_close
 EXPORT 20, "net_tcp_api", rtl8139_tcp_api
 EXPORT 21, "net_route_api", net_route_api
 EXPORT 22, "net_port_api", net_port_api
+EXPORT 23, "driver_shutdown", driver_shutdown
 
 align 16, db 0
 

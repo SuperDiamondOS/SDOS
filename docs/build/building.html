@@ -121,7 +121,7 @@ compilers: <code>gnu</code> (gcc and NASM, the default) or <code>sdc</code>,
 SDOS's own C compiler (<code>sdcc</code>) and assembler (<code>sdcasm</code>)
 built for Linux. <code>sdc</code> supports only the x86 targets.</p>
 <pre>TOOLCHAIN=sdc ARCH=x86_64 ./build.sh
-TOOLCHAIN=sdc ARCH=x86_64 ./package.sh --mbr-img   # build_sdc/out/x86_64/os.img</pre>
+TOOLCHAIN=sdc ARCH=x86_64 ./package.sh --mbr-img   # build_sdc/dist/x86_64/os.img</pre>
 <ul>
 <li>The build rebuilds <code>dist/x86_64/sdcutils/linux/sdcasm</code> and
 <code>sdcc</code> with <code>sdcutils_build.sh</code> whenever a source in
@@ -151,8 +151,8 @@ The summary is also printed at the end of the build.</li>
 With the default cache, staged output goes to <code>dist/&lt;arch&gt;</code>.
 With any other cache, objects go to <code>&lt;cache&gt;/obj/&lt;arch&gt;</code>
 and staged output (filesystem, loaders, <code>os.img</code>) to
-<code>&lt;cache&gt;/out/&lt;arch&gt;</code>, so it never overwrites the normal
-build. <code>package.sh</code> applies the same rule, so run it with the same
+<code>&lt;cache&gt;/dist/&lt;arch&gt;</code>, laid out like
+<code>dist/&lt;arch&gt;</code>, so it never overwrites the normal build. <code>package.sh</code> applies the same rule, so run it with the same
 <code>TOOLCHAIN</code>/<code>BUILD_CACHE</code>. Third-party vendor caches stay
 shared in <code>build/vendor</code>.</p>
 

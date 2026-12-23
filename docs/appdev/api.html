@@ -224,6 +224,7 @@ and networking</a>), which are built on these calls.</p>
 <tr><th>Member</th><th>Description</th></tr>
 <tr><td><code>power_shutdown</code></td><td>Stop everything and halt. Does not return.</td></tr>
 <tr><td><code>power_reboot</code></td><td>Restart the machine. <span class="arm">ARM:</span> PSCI system reset.</td></tr>
+<tr><td><code>driver_control</code></td><td>List the loaded hardware drivers (<code>DRIVER_LIST</code>) or reset one (<code>DRIVER_RESET</code>, administrators): <code>driver_api.h</code>. <span class="arm">ARM:</span> <code>NULL</code>.</td></tr>
 <tr><td><code>power_semireboot</code></td><td>Start SDOS again from the boot sector without a hardware reset, with the files now on the boot disk (<a href="../internals/boot.html#semireboot">how it works</a>). Flag <code>SEMIREBOOT_ANY_BUILD</code> skips the kernel/module check. Returns only if it is not possible: -1, with the reason printed. <span class="arm">ARM:</span> <code>NULL</code>.</td></tr>
 <tr><td><code>power_suspend</code>, <code>power_hibernate</code></td><td>x86 only; <span class="arm">ARM:</span> print "not supported".</td></tr>
 </table>
