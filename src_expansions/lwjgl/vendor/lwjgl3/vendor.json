@@ -1,0 +1,10 @@
+{
+  "license_directory": "licenses",
+  "folder": "lwjgl3",
+  "repo": "https://github.com/LWJGL/lwjgl3",
+  "version": "3.3.3",
+  "source": "https://github.com/LWJGL/lwjgl3/archive/refs/tags/3.3.3.tar.gz",
+  "archive_sha256": "381a386688a5f5109a0edf2395adfee3cc62031929bf0ddbbd39fd356f647447",
+  "license": "BSD-3-Clause",
+  "integration": "Linked into the Java program of src_expansions/openjdk (x86_64) next to LWJGL 2, which runs build/java/build.sh; the classes are in /SDOS/PROGRAMS/OPENJDK/jars/lwjgl3.jar. The source is not in this folder: build.sh downloads the archive above and changes a few lines (see there). It uses the parts core, GLFW, OpenGL, OpenAL, stb, FreeType and tinyfd; the code of stb and the headers of libffi are in the archive, FreeType is the one of OpenJDK. glfw.c in build/java is written for SDOS and takes the place of GLFW, tinyfd and the used part of libffi; OpenGL, OpenAL and the window are those of ../lwjgl/build/java."
+}

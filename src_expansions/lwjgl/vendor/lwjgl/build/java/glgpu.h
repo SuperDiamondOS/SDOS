@@ -24,6 +24,10 @@ static uint32_t now_state[16], last_state[16]; static int state_known;
 static uint16_t free_slot[GPU_LEVELS]; static int free_slots;
 
 static void gpu_leave(void);
+/* glfbo.h: what belongs to the window while drawing goes elsewhere */
+static struct { uint32_t* fb; float* zb; unsigned char* sb; int w, h, ahead, soft, nodraw, away; uint32_t color, depth; } window; static int fbo_used;
+typedef struct Fbo Fbo;
+static void fbo_leave(void); static void fbo_enter(void); static void fbo_rescue(void); static void fbo_to(Fbo* f); static Fbo* fbo_read(void); static int fbo_uses(const Level* l); static void fbo_forget_texture(const Tex* t);
 void sdgl_card_lost(void) __attribute__((weak));  /* the window's part tells the user */
 void sdgl_wait(void) __attribute__((weak));       /* lets other threads run */
 static int closing;
@@ -111,6 +115,8 @@ static void gpu_present(void) {
         int was = sdgl_stage(T_READ); (void)was; from_card(shown.off, fb, (size_t)W * (size_t)H * 4); (void)sdgl_stage(was);
     } else { gpu_look(0); if (!gpu) return; }
     shown.off = at.color; shown.batch = epoch - 1; shown.valid = 1;
+    /* Who draws elsewhere first often never clears the window. What it holds after this call is undefined, so go on in the other picture. */
+    if (fbo_used) { at.color = colors[at.color == colors[0]]; gpu_ahead |= 1; fbo_used = 0; }
 }
 /* A texture in memory that glCopyTexSubImage2D changed on the card. */
 static void gpu_fetch(Level* l) { if (gpu && l->stale) { l->stale = 0; if (!gpu_flush() && !gpu_idle() && gpu) from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); } }
@@ -145,7 +151,7 @@ static uint32_t gpu_color(const float* c, float add) { uint32_t v = 0; for (int 
 /* After raster_state(): what the next triangles have in common. */
 static void gpu_state(void) {
     if (!gpu) return;
-    uint32_t f = 0, m = 0; for (int k = 0; k < 4; k++) if (s.cmask[k]) m |= 0xffu << 8 * k;
+    uint32_t f = 0, m = 0; for (int k = 0; k < 4; k++) if (writes(k)) m |= 0xffu << 8 * k;
     if (s.depth) f |= RGL_DEPTH; if (s.depth && s.dmask) f |= RGL_DEPTH_WRITE; if (s.blend) f |= RGL_BLENDING; if (s.alpha) f |= RGL_ALPHA; if (s.fog) f |= RGL_FOG;
     for (int u = 0; u < UNITS; u++) if (ras.t[u]) f |= RGL_TEXTURE0 << u | (uint32_t)(ras.t[u]->ws == GL_REPEAT) << (RGL_REPEAT_SHIFT + 2 * u) | (uint32_t)(ras.t[u]->wt == GL_REPEAT) << (RGL_REPEAT_SHIFT + 1 + 2 * u);
     if (easy.tint) f |= RGL_TINT; for (int u = 0; u < UNITS; u++) if (easy.alpha[u]) f |= (easy.alpha[u] == 1 ? RGL_KEEP_ALPHA0 : RGL_TAKE_ALPHA0) << u;
@@ -194,7 +200,7 @@ static int gpu_triangle(const Scr* const* v, const int64_t* X, const int64_t* Y,
 static int gpu_clear(uint32_t color, int what) {
     if (!gpu) return 0;
     if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1 || !what) return 1;
-    if (!ras.x0 && !ras.y0 && ras.x1 == W && ras.y1 == H && what == 3 && s.cmask[0] && s.cmask[1] && s.cmask[2] && s.cmask[3]) { /* nobody will see what waits, and sdgl_present() may still need the last picture */
+    if (!ras.x0 && !ras.y0 && ras.x1 == W && ras.y1 == H && what == 3 && s.cmask[0] && s.cmask[1] && s.cmask[2] && writes(3)) { /* nobody will see what waits, and sdgl_present() may still need the last picture */
         gpu_drop(); soft_ahead = 0; if (shown.valid && shown.off == at.color) at.color = colors[at.color == colors[0]]; }
     gpu_state(); uint32_t r[32] = {RGL_T_CLEAR, (uint32_t)what, color, 0}; memcpy(&r[3], &s.cleard, 4); gpu_add(r, ras.x0, ras.y0, ras.x1, ras.y1, 0); return gpu != 0;
 }
@@ -208,7 +214,7 @@ static int gpu_copy(Level* l, int dx, int dy, int x, int y, int w, int h) {
 static int gpu_size(void) {
     if (!gpu) return 0;
     if ((uint32_t)W * (uint32_t)H > GPU_PIXELS) { gpu_leave(); return -1; }
-    int tx = (W + 7) / 8, ty = (H + 7) / 8; uint32_t* t = calloc((size_t)(tx * ty) + 1, 4); if (!t) { gpu_leave(); return -1; }
+    int tx = (W + 7) / 8, ty = (H + 7) / 8; uint32_t* t = calloc(GPU_PIXELS / 64 + 1024, 4); if (!t) { gpu_leave(); return -1; }
     free(tile_count); tile_count = t; tiles_x = tx; tiles_y = ty; if (gpu_idle()) return -1; gpu_restart(); gpu_ahead = soft_ahead = 0; shown.valid = 0;
     to_card(at.color, fb, (size_t)W * (size_t)H * 4); to_card(at.depth, zb, (size_t)W * (size_t)H * 4); return 0;
 }
@@ -219,11 +225,11 @@ static void gpu_leave(void) {
     leaving = 1; if (!gpu_flush() && fb) gpu_look(1);
     for (int i = 0; i < 2; i++) { (void)gpu_wait(i, 1); sets[i].busy = 0; } olds = 0; shown.valid = 0;
     for (int i = 0; i < 256; i++) for (Tex* t = table[i]; t; t = t->next) for (int k = 0; k < LEVELS; k++) { Level* l = &t->level[k]; if (l->stale) { from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); l->stale = 0; } l->slot = 0; l->from = 0; l->to = l->h; }
-    if (!closing && sdgl_card_lost) sdgl_card_lost();
+    fbo_rescue(); if (!closing && sdgl_card_lost) sdgl_card_lost();
     gpu = 0; gpu_ahead = soft_ahead = 0; g->close(g->state); leaving = 0; free(bin); free(bin_out); free(tile_count); bin = 0; bin_out = 0; tile_count = 0;
 }
-int sdgl_device(struct RadeonGl* g) {
-    if (gpu) { closing = 1; gpu_leave(); closing = 0; }
+static int start_card(struct RadeonGl* g) {
+    fbo_leave(); if (gpu) { closing = 1; gpu_leave(); closing = 0; }
     if (!g || g->version != 1) return -1;
     uint32_t o = (g->first + 65535) & ~65535u;
 #define PLACE(f, n) do { f = o; o += ((uint32_t)(n) + 4095) & ~4095u; } while (0)
@@ -234,4 +240,5 @@ int sdgl_device(struct RadeonGl* g) {
     gaps = 1; gap[0].off = o; gap[0].size = (g->size - o) & ~4095u; free_slots = 0; for (int i = GPU_LEVELS - 1; i > 0; i--) free_slot[free_slots++] = (uint16_t)i;
     gpu = g; return fb ? gpu_size() : 0;
 }
+int sdgl_device(struct RadeonGl* g) { int r = start_card(g); fbo_enter(); return r; }
 int sdgl_on_card(void) { return gpu != 0; }

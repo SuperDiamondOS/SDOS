@@ -38,7 +38,7 @@ MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 KINDS = {"release": "release", "snapshot": "snapshot", "beta": "old_beta", "alpha": "old_alpha"}
 SHOW = ["all", "release", "snapshot", "beta", "alpha", "installed"]
 SIZES = ["427x240", "640x360", "854x480", "1280x720"]
-LWJGL3 = "2017-10-25"           # snapshot 17w43a: the first one with LWJGL 3
+OPENGL3 = "2021-03-10"          # snapshot 21w10a: the first one that wants OpenGL 3.2
 # SDOS has its own LWJGL; the others are programs for other systems.
 OWN = ("org.lwjgl", "net.java.jinput", "net.java.jutils", "com.mojang:text2speech", "net.minecraft:launchwrapper", "ca.weblite:java-objc-bridge")
 
@@ -119,7 +119,7 @@ class Files:
 
 def runs(v):
     """Why a version cannot run in SDOS yet, or ''."""
-    return "needs LWJGL 3" if v["releaseTime"][:10] >= LWJGL3 else ""
+    return "needs OpenGL 3" if v["releaseTime"][:10] >= OPENGL3 else ""
 
 
 # ---- download ---------------------------------------------------------------------
@@ -188,6 +188,17 @@ def stop(*_):
     os._exit(1)
 
 
+def waiting(work):
+    """Runs it in a thread. Python notices Ctrl+C only when this one, the first, wakes up now and then."""
+    failed = []
+    def run():
+        try: work()
+        except BaseException as e: failed.append(e)
+    t = threading.Thread(target=run, daemon=True); t.start()
+    while t.is_alive(): t.join(0.3)
+    if failed: raise failed[0]
+
+
 def download(files, version, say):
     """All files of a version. What is there and right stays."""
     v = files.find(version)
@@ -200,7 +211,7 @@ def download(files, version, say):
     before = signal.signal(signal.SIGINT, stop)
     try:
         with Progress(say) as p:
-            install.install_minecraft_version(version, files.root, callback=p.callbacks())
+            waiting(lambda: install.install_minecraft_version(version, files.root, callback=p.callbacks()))
         data = files.data(version)
         if not os.path.exists(files.path("versions", version, version + ".jar")):
             raise Problem("Mojang's server did not send the game file")
@@ -235,7 +246,8 @@ def java_arguments(files, version):
     if os.path.exists(files.path("jars", version + ".jar")) and os.path.isdir(files.path("game")): world = files.path("game")
     os.makedirs(world, exist_ok=True)
     first_settings(os.path.join(world, ".minecraft") if old else world)
-    jars = [JARS + "lwjgl.jar", JARS + "lwjgl_util.jar"] + [_helper.get_library_path(l["name"], files.root) for l in wanted(data["libraries"])]
+    own = ["lwjgl3.jar"] if any(l["name"].startswith("org.lwjgl:lwjgl:3") for l in data["libraries"]) else ["lwjgl.jar", "lwjgl_util.jar"]
+    jars = [JARS + j for j in own] + [_helper.get_library_path(l["name"], files.root) for l in wanted(data["libraries"])]
     jars.append(files.path("versions", version, version + ".jar"))
     options = {"username": files.name, "token": "0", "executablePath": "JAVA", "nativesDirectory": "/", "gameDirectory": world,
                "uuid": uuid.uuid3(types.SimpleNamespace(bytes=b""), "OfflinePlayer:" + files.name).hex,     # like offline servers
@@ -255,7 +267,7 @@ def java_arguments(files, version):
 def play(files, version, say):
     v = files.find(version)
     version = v["id"]
-    if runs(v): raise Problem("%s %s, which SDOS does not have yet. Versions up to 1.12.2 can run." % (version, runs(v)))
+    if runs(v): raise Problem("%s %s, which SDOS does not have yet. Versions up to 1.16.5 can run." % (version, runs(v)))
     if not files.installed(version): download(files, version, say)
     # In a file: the command line of SDOS is too short for the class path.
     arguments = files.path("start.txt")

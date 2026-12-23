@@ -6,5 +6,5 @@
   "source": "https://github.com/LWJGL/lwjgl/archive/refs/tags/lwjgl2.9.3.tar.gz",
   "archive_sha256": "9a4ffd8aed04209cb7ee0450902fbd177106128d2d5e3ab65632942df9dacc17",
   "license": "BSD-3-Clause",
-  "integration": "Linked into the Java program of src_expansions/openjdk (x86_64), which runs build/java/build.sh; the jars are in /SDOS/PROGRAMS/OPENJDK/jars. The source is not in this folder: build.sh downloads the archive above, generates the OpenGL and OpenAL classes and changes a few lines (see there). gl.c (OpenGL 1.1), al.c (OpenAL 1.1) and sdos.c (window, input, sound) in build/java are written for SDOS. The OpenGL headers come from the Debian packages libgl-dev and libegl-dev at build time."
+  "integration": "Linked into the Java program of src_expansions/openjdk (x86_64), which runs build/java/build.sh; the jars are in /SDOS/PROGRAMS/OPENJDK/jars. The source is not in this folder: build.sh downloads the archive above, generates the OpenGL and OpenAL classes and changes a few lines (see there). gl.c (OpenGL 2.1), al.c (OpenAL 1.1) and sdos.c (window, input, sound) in build/java are written for SDOS. The OpenGL headers come from the Debian packages libgl-dev and libegl-dev at build time."
 }

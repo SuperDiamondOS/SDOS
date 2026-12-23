@@ -7,8 +7,8 @@
 # are one static program, home/bin/java; glue.cpp replaces the dynamic linker.
 #
 # Other vendor folders can add native libraries: each vendor/*/build/java/build.sh is
-# run as "build.sh JDK FOLDER" (compiler: $CC) and leaves *.a, names (the functions Java looks up) and
-# *.jar in FOLDER. The jars go to home/jars.
+# run as "build.sh JDK FOLDER" (compiler: $CC) and leaves *.a, names (the functions Java looks up),
+# *.jar and perhaps libraries (file names that are to load as if they existed) in FOLDER. The jars go to home/jars.
 #
 # Needs Debian (or a system with apt-get and dpkg-deb), gcc, g++, make, about 3 GB
 # and, the first time, the internet: the source and the packages the OpenJDK build
@@ -109,16 +109,16 @@ cd "$B"
 cd "$O"; rm -rf ./*; mkdir home
 jvm=$B/support/modules_libs/java.base/server/libjvm.so; libs=
 for l in $native; do a=$(find "$B/support/native/${l%/*}/lib${l#*/}/static" -name "lib${l#*/}.a"); [ -n "$a" ] || fail "no static library $l"; libs="$libs $a"; done
-extra= # what other vendor folders add
+extra= native_libs=$libs # what other vendor folders add
 for e in "$root"/vendor/*/build/java/build.sh; do
   [ -e "$e" ] || continue
-  n=$(basename "${e%/build/java/build.sh}"); echo "  with $n"; CC="$CC -I$J/include -I$J/include/linux" SDOS_FILES=$root/src/files bash "$e" "$J" "$O/extra/$n"; extra="$extra $O/extra/$n"; libs="$libs $(ls "$O/extra/$n"/*.a)"
+  n=$(basename "${e%/build/java/build.sh}"); echo "  with $n"; CC="$CC -I$J/include -I$J/include/linux" SDOS_FILES=$root/src/files SDOS_LIBS="$native_libs" bash "$e" "$J" "$O/extra/$n"; extra="$extra $O/extra/$n"; libs="$libs $(ls "$O/extra/$n"/*.a)"
 done
 wanted='^(Java_|JNI_|JVM_|JDK_Canonicalize$|ZIP_|JIMAGE_|JNU_NewStringPlatform$|GetStringPlatformChars$|VerifyClassForMajorVersion$|VerifyFixClassname$|jio_)'
 # Of the VM only the names that others look for stay visible.
 nm -g --defined-only "$jvm" | awk '{print $3}' | grep -E "$wanted" > vm.names; objcopy --keep-global-symbols=vm.names "$jvm" vm.o
 { cat vm.names; for e in $extra; do cat "$e/names"; done; nm -g --defined-only $libs 2>/dev/null | awk 'NF==3 && $2=="T"{print $3}' | grep -E "$wanted"; } | LC_ALL=C sort -u > names
-{ echo 'extern "C" {'; sed 's/.*/extern char &[];/' names; echo '}'; echo 'static const Name names[] = {'; sed 's/.*/{"&", (void*)\&&},/' names; echo '};'; } > names.h
+{ echo 'extern "C" {'; sed 's/.*/extern char &[];/' names; echo '}'; echo 'static const Name names[] = {'; sed 's/.*/{"&", (void*)\&&},/' names; echo '};'; echo 'static const char* const extra_libraries[] = {'; for e in $extra; do [ ! -e "$e/libraries" ] || sed 's/.*/"&",/' "$e/libraries"; done; echo 'nullptr};'; } > names.h
 "$CXX" -O2 -w -fno-exceptions -fno-rtti -fno-builtin -I. -c "$here/glue.cpp" -o glue.o
 n=$S/src/java.base; "$CC" -O2 -w "-DVERSION_STRING=\"${version%+*}\"" '-DDOT_VERSION="21.0"' '-DPROGNAME="java"' '-DLAUNCHER_NAME="openjdk"' -DENABLE_ARG_FILES -DEXPAND_CLASSPATH_WILDCARDS -I$n/share/native/launcher -I$n/share/native/libjli \
   -I$n/unix/native/libjli -I$n/share/native/include -I$n/unix/native/include -I"$B/support/modules_include/java.base" -I"$B/support/modules_include/java.base/linux" -I$S/src/hotspot/share/include \

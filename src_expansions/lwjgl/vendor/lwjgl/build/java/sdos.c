@@ -11,6 +11,7 @@
 #include "SDOS/GUI/CORE/GUI.BIN/display_settings.h"
 #include "sdal.h"
 #include "sdgl.h"
+#include "sdwin.h"
 #include "SDOS/DRIVERS/GPU/RADEON.LIB/radeon.h"
 #include "SDOS/DRIVERS/GPU/RADEON.LIB/radeon_gl.h"
 
@@ -64,12 +65,7 @@ static void make_shades(void) {
         shade[p][v] = (u8)(i + ((v - level[i]) * 32 > (level[i + 1] - level[i]) * (2 * bayer[p] + 1)));
     }
 }
-static void copy_title(JNIEnv* env, jstring title) {
-    win.framed = 0;
-    const char* s = title ? (*env)->GetStringUTFChars(env, title, 0) : 0; int n = 0;
-    if (s) { for (; s[n] && n < (int)sizeof(win.title) - 1; n++) win.title[n] = s[n]; (*env)->ReleaseStringUTFChars(env, title, s); }
-    win.title[n] = 0;
-}
+void sdwin_title(const char* s) { win.framed = 0; int n = 0; for (; s && s[n] && n < (int)sizeof(win.title) - 1; n++) win.title[n] = s[n]; win.title[n] = 0; }
 /* The desktop was started for this program's window: back to the text terminal when the
    program ends, unless other programs have windows by then. Not when a window closes:
    games close and open theirs to change its size. */
@@ -79,9 +75,8 @@ static void back_to_text(void) {
     if (!k->desktop_start(DESKTOP_CONNECT)) k->desktop_start(DESKTOP_REQUEST_TEXT);
     k->desktop_start(DESKTOP_DISCONNECT);
 }
-#define J(type, name) JNIEXPORT type JNICALL Java_org_lwjgl_opengl_SdosDisplay_##name
-J(jboolean, nOpen)(JNIEnv* env, jclass c, jint w, jint h, jstring title) {
-    const struct KernelApi* k = win.k = __sdos_kernel(); int rc = 1; (void)c;
+int sdwin_open(int w, int h, const char* title) {
+    const struct KernelApi* k = win.k = __sdos_kernel(); int rc = 1;
     if (win.open) return 0;
     if (!k->window_surface || !k->window_present || !k->desktop_start || !k->proc_list || !k->yield) return 0;
     static int first = 1; int started = first && k->desktop_start(DESKTOP_STATUS) <= 0; first = 0;
@@ -96,7 +91,7 @@ J(jboolean, nOpen)(JNIEnv* env, jclass c, jint w, jint h, jstring title) {
     }
     gui_canvas_init(&win.c, k, vw, vh);
     if (!win.c.managed) { gui_canvas_close(&win.c); k->desktop_start(DESKTOP_DISCONNECT); return 0; }
-    copy_title(env, title); make_shades(); win.w = w; win.h = h; win.close = win.dragging = win.grabbed = win.painted = 0; win.buttons = 0;
+    sdwin_title(title); make_shades(); win.w = w; win.h = h; win.close = win.dragging = win.grabbed = win.painted = 0; win.buttons = 0;
     win.bare = w + 2 * SIDE > win.c.view_w || h + TOP + BOTTOM > win.c.view_h; /* no room for a frame: the whole screen */
     gui_window_init_centered(&win.f, &win.c, 6, 12, 160, 120, win.title, 16, 24);
     win.f.w = win.bare ? win.c.view_w : w + 2 * SIDE; win.f.h = win.bare ? win.c.view_h : h + TOP + BOTTOM;
@@ -106,8 +101,8 @@ J(jboolean, nOpen)(JNIEnv* env, jclass c, jint w, jint h, jstring title) {
     if (started) atexit(back_to_text);
     win.framed = 0; win.open = 1; return 1;
 }
-J(void, nClose)(JNIEnv* env, jclass c) {
-    (void)env; (void)c; if (!win.open) return;
+void sdwin_close(void) {
+    if (!win.open) return;
     const struct KernelApi* k = win.k; int pointer = 0; win.open = 0;
     if (k->desktop_control) k->desktop_control(DESK_POINTER_LOCK, &pointer, sizeof(pointer));
     if (k->keyboard_capture) k->keyboard_capture(0);
@@ -160,9 +155,9 @@ static void times(void) {
     snprintf(b + o, sizeof(b) - (size_t)o, " | vertices %d triangles %d tiles %d runs %.1f\n", (int)(sdgl_count[0] / (unsigned)n), (int)(sdgl_count[1] / (unsigned)n), (int)(sdgl_count[2] / (unsigned)n), (double)sdgl_count[3] / n);
     for (int i = 0; i < 4; i++) sdgl_count[i] = 0; if (then.tv_sec) __sdos_kernel()->print(b); then = t; n = 0;
 }
-J(void, nSwap)(JNIEnv* env, jclass c) { (void)env; (void)c; if (win.open) { int was = sdgl_stage(6); show(0); times(); sdgl_stage(was); } }
+void sdwin_swap(void) { if (win.open) { int was = sdgl_stage(6); show(0); times(); sdgl_stage(was); } }
 #else
-J(void, nSwap)(JNIEnv* env, jclass c) { (void)env; (void)c; if (win.open) show(0); }
+void sdwin_swap(void) { if (win.open) show(0); }
 #endif
 /* Triangles are filled by a graphics card that SDOS can use, else by the processor. */
 static void card_off(void) { sdgl_device(0); }
@@ -179,9 +174,9 @@ static void find_card(void) {
     if (report.pci.found) { k->print("OpenGL: drawing in software ("); k->print(report.stage); k->print(")\n"); }
     k->lib_close(lib);
 }
-J(jboolean, nSurface)(JNIEnv* env, jclass c, jint w, jint h) { (void)env; (void)c; find_card(); return (jboolean)(sdgl_resize(w, h) == 0); }
-J(void, nTitle)(JNIEnv* env, jclass c, jstring title) { (void)c; copy_title(env, title); }
-J(jboolean, nCloseRequested)(JNIEnv* env, jclass c) { (void)env; (void)c; int r = win.close; win.close = 0; return (jboolean)r; }
+int sdwin_surface(int w, int h) { find_card(); return sdgl_resize(w, h) == 0; }
+int sdwin_close_requested(void) { int r = win.close; win.close = 0; return r; }
+void sdwin_place(int* x, int* y) { *x = *y = 0; if (win.open) origin(x, y); }
 /* Before the desktop's first start the screen has the small mode of the text terminal. The
    size it will get: the saved one, else that of the panel (display_settings_bootstrap). */
 static void coming_size(const struct KernelApi* k, const struct MonitorLayout* now, int* w, int* h) {
@@ -191,19 +186,18 @@ static void coming_size(const struct KernelApi* k, const struct MonitorLayout* n
         for (u32 i = 0; i < f.layout.count; i++) if (f.layout.outputs[i].key == now->outputs[0].key && f.layout.outputs[i].width >= 320 && f.layout.outputs[i].height >= 200) { *w = f.layout.outputs[i].width; *h = f.layout.outputs[i].height; }
     } else if ((p.flags & (PRIMARY_CAP_INTEL_PANEL | PRIMARY_CAP_MODESET)) == (PRIMARY_CAP_INTEL_PANEL | PRIMARY_CAP_MODESET) && p.native_width && p.native_height) { *w = (int)p.native_width; *h = (int)p.native_height; }
 }
-J(void, nScreen)(JNIEnv* env, jclass c, jintArray out) {
-    (void)c; const struct KernelApi* k = __sdos_kernel(); int w = 640, h = 480;
+void sdwin_screen(int* out_w, int* out_h) {
+    const struct KernelApi* k = __sdos_kernel(); int w = 640, h = 480;
     struct DeskRect size = {0}; struct MonitorLayout screens;
     if (k->desktop_control && !k->desktop_control(DESK_SURFACE_SIZE, &size, sizeof(size))) { w = size.w; h = size.h; }
     else if (win.open) { w = win.c.view_w; h = win.c.view_h; }
     else if (k->monitor_control && !k->monitor_control(MONITOR_LAYOUT_GET, &screens, sizeof(screens)) && screens.count) {
         w = screens.outputs[0].width; h = screens.outputs[0].height; coming_size(k, &screens, &w, &h);
     } else gui_load_resolution(k, &w, &h);
-    jint v[2] = {w, h}; (*env)->SetIntArrayRegion(env, out, 0, 2, v);
+    *out_w = w; *out_h = h;
 }
-/* out: x and y in the window counted from its bottom left, movement since the last call, buttons, inside */
-J(void, nMouse)(JNIEnv* env, jclass c, jintArray out) {
-    static int last_x, last_y; jint v[6] = {0}; struct GuiMouseInput m; (void)c; if (!win.open) return;
+void sdwin_mouse(int v[6]) {
+    static int last_x, last_y; struct GuiMouseInput m; memset(v, 0, 6 * sizeof(int)); if (!win.open) return;
     struct DeskPointer p = {0};
     if (win.grabbed && win.k->desktop_control && !win.k->desktop_control(DESK_POINTER_READ, &p, sizeof(p))) {
         v[0] = win.w / 2; v[1] = win.h / 2; v[2] = p.dx; v[3] = -p.dy; v[4] = p.buttons; v[5] = 1; win.buttons = p.buttons;
@@ -218,15 +212,28 @@ J(void, nMouse)(JNIEnv* env, jclass c, jintArray out) {
         v[0] = x < 0 ? 0 : x >= win.w ? win.w - 1 : x; v[1] = y < 0 ? 0 : y >= win.h ? win.h - 1 : y;
         v[2] = v[0] - last_x; v[3] = v[1] - last_y; last_x = v[0]; last_y = v[1]; v[4] = v[5] && !win.dragging ? m.buttons : 0;
     }
-    (*env)->SetIntArrayRegion(env, out, 0, 6, v);
 }
-J(void, nGrab)(JNIEnv* env, jclass c, jboolean grab) {
-    (void)env; (void)c; int on = grab != 0; win.grabbed = on;
+void sdwin_grab(int on) {
+    on = on != 0; win.grabbed = on;
     if (win.open && win.k->desktop_control && win.k->desktop_control(DESK_POINTER_LOCK, &on, sizeof(on))) win.grabbed = 0;
 }
-/* The next key event into out (type, scancode, text, repeat); false: none. */
-J(jboolean, nKey)(JNIEnv* env, jclass c, jintArray out) {
-    struct KeyboardEvent e; (void)c;
-    if (!win.open || !win.k->keyboard_read_event || win.k->keyboard_read_event(&e) <= 0) return 0;
-    jint v[4] = {(jint)e.type, (jint)e.scancode, (jint)e.text, (jint)e.repeat}; (*env)->SetIntArrayRegion(env, out, 0, 4, v); return 1;
+int sdwin_key(int v[4]) {
+    struct KeyboardEvent e; if (!win.open || !win.k->keyboard_read_event || win.k->keyboard_read_event(&e) <= 0) return 0;
+    v[0] = (int)e.type; v[1] = (int)e.scancode; v[2] = (int)e.text; v[3] = (int)e.repeat; return 1;
 }
+
+/* ---- the native functions of SdosDisplay ------------------------------------------- */
+#define J(type, name) JNIEXPORT type JNICALL Java_org_lwjgl_opengl_SdosDisplay_##name
+#define UNUSED (void)env; (void)c
+static const char* chars(JNIEnv* env, jstring s) { return s ? (*env)->GetStringUTFChars(env, s, 0) : 0; }
+static void chars_done(JNIEnv* env, jstring s, const char* p) { if (p) (*env)->ReleaseStringUTFChars(env, s, p); }
+J(jboolean, nOpen)(JNIEnv* env, jclass c, jint w, jint h, jstring title) { UNUSED; const char* t = chars(env, title); int ok = sdwin_open(w, h, t); chars_done(env, title, t); return (jboolean)ok; }
+J(void, nClose)(JNIEnv* env, jclass c) { UNUSED; sdwin_close(); }
+J(void, nSwap)(JNIEnv* env, jclass c) { UNUSED; sdwin_swap(); }
+J(jboolean, nSurface)(JNIEnv* env, jclass c, jint w, jint h) { UNUSED; return (jboolean)sdwin_surface(w, h); }
+J(void, nTitle)(JNIEnv* env, jclass c, jstring title) { UNUSED; const char* t = chars(env, title); sdwin_title(t); chars_done(env, title, t); }
+J(jboolean, nCloseRequested)(JNIEnv* env, jclass c) { UNUSED; return (jboolean)sdwin_close_requested(); }
+J(void, nScreen)(JNIEnv* env, jclass c, jintArray out) { UNUSED; int w, h; sdwin_screen(&w, &h); jint v[2] = {w, h}; (*env)->SetIntArrayRegion(env, out, 0, 2, v); }
+J(void, nMouse)(JNIEnv* env, jclass c, jintArray out) { UNUSED; int v[6]; sdwin_mouse(v); (*env)->SetIntArrayRegion(env, out, 0, 6, (jint*)v); }
+J(void, nGrab)(JNIEnv* env, jclass c, jboolean grab) { UNUSED; sdwin_grab(grab); }
+J(jboolean, nKey)(JNIEnv* env, jclass c, jintArray out) { UNUSED; int v[4]; if (!sdwin_key(v)) return 0; (*env)->SetIntArrayRegion(env, out, 0, 4, (jint*)v); return 1; }

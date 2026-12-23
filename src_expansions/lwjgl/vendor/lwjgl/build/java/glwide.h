@@ -426,7 +426,7 @@ static void pixel(int x, int y, float z, float* c) {
         for (int k = 0; k < 4; k++) { GLenum e = s.beq[k == 3]; float a = c[k] * factor_of(k == 3 ? s.bsrca : s.bsrc, c, d, k), b = d[k] * factor_of(k == 3 ? s.bdsta : s.bdst, c, d, k); r[k] = clamp01(e == GL_MIN ? (c[k] < d[k] ? c[k] : d[k]) : e == GL_MAX ? (c[k] > d[k] ? c[k] : d[k]) : e == GL_FUNC_SUBTRACT ? a - b : e == GL_FUNC_REVERSE_SUBTRACT ? b - a : a + b); }
         memcpy(c, r, 16);
     }
-    for (int k = 0; k < 4; k++) { v |= (uint32_t)(c[k] * 255 + .5f) << 8 * k; if (s.cmask[k]) m |= 0xffu << 8 * k; }
+    for (int k = 0; k < 4; k++) { v |= (uint32_t)(c[k] * 255 + .5f) << 8 * k; if (writes(k)) m |= 0xffu << 8 * k; }
     if (s.logic) v = logic(v, old_); fb[at_] = (v & m) | (old_ & ~m);
 }
 static int facing;      /* front: 1 */
@@ -523,7 +523,7 @@ static void wide_polygon(const WV* const* v, int n) {
     for (int i = 1; i + 1 < n; i++) wide_triangle(&k[0], &k[i], &k[i + 1]); w.back = 0;
 }
 static int soft_ready(void) {      /* drawing in memory begins */
-    if (!fb) return 0;
+    if (!fb) return 0; if (no_target) { fail(GL_INVALID_FRAMEBUFFER_OPERATION); return 0; }
     if ((s.stencil || s.clearst) && !sb) sb = calloc((size_t)W * (size_t)H, 1);
     if (gpu) { gpu_look(1); if (gpu) soft_ahead = 1; } return 1;
 }
@@ -611,18 +611,18 @@ API void glGetTexEnviv(GLenum t, GLenum p, GLint* v) { float f[4] = {0}; glGetTe
 /* ---- textures ------------------------------------------------------------------------------- */
 static void image_any(GLenum target, int level, int inner, int width, int h, int d, GLenum f, GLenum t, const void* data, int proxy_) {
     int face, limit = target == GL_TEXTURE_3D || target == GL_PROXY_TEXTURE_3D ? 256 : MAX_TEXTURE, ok = level >= 0 && level < LEVELS && width >= 0 && h >= 0 && d >= 0 && width <= limit && h <= limit && d <= limit; if (proxy_) { proxy.w = ok ? width : 0; proxy.h = ok ? h : 0; proxy.d = ok ? d : 0; return; }
-    Tex* x = target_tex(target, &face); if (!ok || !x) { fail(GL_INVALID_VALUE); return; } Level* l = level_of(x, face, level, 1); if (!l) { fail(GL_OUT_OF_MEMORY); return; }
-    size_t n = (size_t)width * (size_t)h * (size_t)d; if (l->w != width || l->h != h || l->d != d || !l->px) { gpu_forget(l); l->from = l->to = 0; free(l->px); l->px = n ? calloc(n, 4) : 0; l->w = l->px ? width : 0; l->h = l->px ? h : 0; l->d = l->px ? d : 0; if (n && !l->px) { fail(GL_OUT_OF_MEMORY); return; } }
-    l->base = base_of(inner); l->srgb = is_srgb(inner); if (!level && !face) x->base = l->base; if (l->px) upload_any(l, 0, 0, 0, width, h, d, f, t, unpacked(data)); mipmaps(x, face, level);
+    Tex* x = target_tex(target, &face); if (!ok || !x) { fail(GL_INVALID_VALUE); return; } Level* l = level_of(x, face, level, 1); if (!l) { fail(GL_OUT_OF_MEMORY); return; } int in = fbo_uses(l); if (in) fbo_leave();
+    size_t n = (size_t)width * (size_t)h * (size_t)d; if (l->w != width || l->h != h || l->d != d || !l->px) { gpu_forget(l); l->from = l->to = 0; free(l->px); l->px = n ? calloc(n, 4) : 0; l->w = l->px ? width : 0; l->h = l->px ? h : 0; l->d = l->px ? d : 0; if (n && !l->px) { fail(GL_OUT_OF_MEMORY); fbo_enter(); return; } }
+    l->base = base_of(inner); l->srgb = is_srgb(inner); if (!level && !face) x->base = l->base; if (l->px && l->base == GL_RGB && !data && !unpack_buf) { gpu_changed(l, 0, h); l->stale = 0; fill(l->px, (int)n, 0xff000000u); } if (l->px) upload_any(l, 0, 0, 0, width, h, d, f, t, unpacked(data)); mipmaps(x, face, level); if (in || no_target) fbo_enter();
 }
 static void sub_any(GLenum target, int level, int x, int y, int z, int width, int h, int d, GLenum f, GLenum t, const void* data) {
     int face; Tex* q = target_tex(target, &face); Level* l = q && level >= 0 && level < LEVELS ? level_of(q, face, level, 0) : 0;
-    if (!l || !l->px || x < 0 || y < 0 || z < 0 || width < 0 || h < 0 || d < 0 || x + width > l->w || y + h > l->h || z + d > (l->d ? l->d : 1)) { fail(GL_INVALID_VALUE); return; } upload_any(l, x, y, z, width, h, d, f, t, unpacked(data)); mipmaps(q, face, level);
+    if (!l || !l->px || x < 0 || y < 0 || z < 0 || width < 0 || h < 0 || d < 0 || x + width > l->w || y + h > l->h || z + d > (l->d ? l->d : 1)) { fail(GL_INVALID_VALUE); return; } int in = fbo_uses(l); if (in) fbo_leave(); upload_any(l, x, y, z, width, h, d, f, t, unpacked(data)); mipmaps(q, face, level); if (in) fbo_enter();
 }
 static void copy_any(GLenum target, int level, int dx, int dy, int dz, int x, int y, int width, int h) {
-    int face; Tex* q = target_tex(target, &face); Level* l = q && level >= 0 && level < LEVELS ? level_of(q, face, level, 0) : 0; if (!l || !l->px || !fb) return; int deep = l->base == GL_DEPTH_COMPONENT; gpu_look(deep); gpu_fetch(l); if (!q->more && !l->slot) l->from = 0; gpu_changed(l, 0, l->h);
+    int face; Tex* q = target_tex(target, &face); Level* l = q && level >= 0 && level < LEVELS ? level_of(q, face, level, 0) : 0; if (!l || !l->px || !fb) return; Fbo* back = fbo_read(); if (no_target) { fbo_to(back); return; } int deep = l->base == GL_DEPTH_COMPONENT; gpu_look(deep); gpu_fetch(l); if (!q->more && !l->slot) l->from = 0; gpu_changed(l, 0, l->h);
     for (int j = 0; j < h; j++) for (int i = 0; i < width; i++) if (x + i >= 0 && x + i < W && y + j >= 0 && y + j < H && dx + i >= 0 && dx + i < l->w && dy + j >= 0 && dy + j < l->h && dz >= 0 && dz < (l->d ? l->d : 1)) { size_t a = (size_t)(y + j) * (size_t)W + (size_t)(x + i); uint32_t v; if (deep) memcpy(&v, &zb[a], 4); else v = to_base(fb[a], l->base); l->px[((size_t)dz * (size_t)l->h + (size_t)(dy + j)) * (size_t)l->w + (size_t)(dx + i)] = v; }
-    mipmaps(q, face, level);
+    mipmaps(q, face, level); fbo_to(back);
 }
 API void glTexImage1D(GLenum t, GLint l, GLint inner, GLsizei width, GLint b, GLenum f, GLenum type, const void* p) { (void)b; image_any(t, l, inner, width, 1, 1, f, type, p, t == GL_PROXY_TEXTURE_1D); }
 API void glTexImage3D(GLenum t, GLint l, GLint inner, GLsizei width, GLsizei h, GLsizei d, GLint b, GLenum f, GLenum type, const void* p) { (void)b; image_any(t, l, inner, width, h, d, f, type, p, t == GL_PROXY_TEXTURE_3D); }

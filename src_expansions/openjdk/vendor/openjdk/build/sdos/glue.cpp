@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 struct Name { const char* name; void* at; };
-#include "names.h" /* extern "C" declarations and: static const Name names[] = {...}; */
+#include "names.h" /* extern "C" declarations and: static const Name names[] = {...}; and extra_libraries, a list that ends with nullptr */
 
 /* Files that exist only to be found: every one of them is this program. */
 static const char* const libraries[] = {"libjvm.so", "libjava.so", "libjimage.so", "libzip.so", "libnet.so", "libnio.so", "libverify.so", "libjli.so",
@@ -26,16 +26,24 @@ void* dlopen(const char* path, int) {
     if (!path) return &self_handle;
     const char* base = strrchr(path, '/'); base = base ? base + 1 : path;
     for (const char* l : libraries) if (!strcmp(l, base)) return &self_handle;
+    for (const char* const* l = extra_libraries; *l; l++) if (!strcmp(*l, base)) return &self_handle;
     snprintf(error_text, sizeof(error_text), "%s: SDOS has no loadable libraries", path); error = true; return nullptr;
 }
 int dlclose(void*) { return 0; }
 char* dlerror(void) { if (!error) return nullptr; error = false; return error_text; }
 /* Without this the VM calls a fixed address in the Linux kernel. */
 static int first_cpu(void) { return 0; }
-void* dlsym(void*, const char* name) {
-    if (!strcmp(name, "sched_getcpu")) return (void*)first_cpu;
+static void* find(const char* name) {
     size_t low = 0, high = sizeof(names) / sizeof(names[0]);
     while (low < high) { size_t mid = (low + high) / 2; int c = strcmp(name, names[mid].name); if (!c) return names[mid].at; if (c < 0) high = mid; else low = mid + 1; }
+    return nullptr;
+}
+/* A linked-in library whose functions have the names of another one's sets this, and they are known with it in front. */
+const char* sdos_name_prefix;
+void* dlsym(void*, const char* name) {
+    if (!strcmp(name, "sched_getcpu")) return (void*)first_cpu;
+    if (sdos_name_prefix && !strncmp(name, "Java_", 5)) { char full[512]; snprintf(full, sizeof(full), "%s%s", sdos_name_prefix, name); if (void* at = find(full)) return at; }
+    if (void* at = find(name)) return at;
     snprintf(error_text, sizeof(error_text), "%s: not found", name); error = true; return nullptr;
 }
 /* All code is in the VM as far as it can tell. */

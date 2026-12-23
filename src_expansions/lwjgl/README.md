@@ -1,6 +1,6 @@
 # LWJGL for SDOS
 
-LWJGL 2.9.3 with OpenGL and OpenAL for the Java of `src_expansions/openjdk` (x86_64):
+LWJGL 2.9.3 and 3.3.3 with OpenGL and OpenAL for the Java of `src_expansions/openjdk` (x86_64):
 
 ```sh
 EXPANSIONS='openjdk;lwjgl' ARCH=x86_64 ./build.sh
@@ -18,11 +18,15 @@ JAVAC -cp /SDOS/PROGRAMS/OPENJDK/jars/lwjgl.jar:/SDOS/PROGRAMS/OPENJDK/jars/lwjg
 JAVA -cp .:/SDOS/PROGRAMS/OPENJDK/jars/lwjgl.jar:/SDOS/PROGRAMS/OPENJDK/jars/lwjgl_util.jar Cube
 ```
 
+Programs for LWJGL 3 use `lwjgl3.jar` instead, with the parts core, GLFW, OpenGL, OpenAL, stb,
+FreeType and tinyfd (which only prints its messages). A program uses one of the two versions,
+not both at once.
+
 What there is:
 
 - OpenGL 2.1 with shaders (GLSL 1.20), four texture units, buffer and query objects, stencil,
-  clip planes, 1D, 3D, cube and depth textures. Not there: framebuffer objects, more than one
-  draw buffer, compressed textures; accumulation, evaluators, selection, feedback and stipples
+  clip planes, 1D, 3D, cube and depth textures, framebuffer objects with one colour. Not there:
+  OpenGL 3 contexts, more than one draw buffer, multisampling, compressed textures; accumulation, evaluators, selection, feedback and stipples
   exist and do nothing. It is not certified: `glwide.h` lists the details.
 - One window of a fixed size, one OpenGL context. Exact colours where the display adapter can
   show them, otherwise the 256 colours of the SDOS desktop.
