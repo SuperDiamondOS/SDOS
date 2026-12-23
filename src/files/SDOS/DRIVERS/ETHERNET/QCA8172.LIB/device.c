@@ -4,16 +4,19 @@
 #include "alx_compat.h"
 #include "hw.h"
 #include "net_device.h"
-#define COUNT 32U
+#define COUNT 64U         /* frames to send */
+/* Received frames wait here while a program computes: 512 are 60 ms at 100 Mbit/s.
+   With 32 (4 ms) many were lost, and connections stood still for seconds. */
+#define RX_COUNT 512U
 #define BUFFER 1536U
 static struct pci_dev device;
 static struct alx_hw hw;
 static struct alx_txd tx[COUNT] __attribute__((aligned(128)));
-static struct alx_rfd rfd[COUNT] __attribute__((aligned(128)));
-static volatile struct alx_rrd rrd[COUNT] __attribute__((aligned(128)));
-static u8 rx_data[COUNT][BUFFER] __attribute__((aligned(128)));
+static struct alx_rfd rfd[RX_COUNT] __attribute__((aligned(128)));
+static volatile struct alx_rrd rrd[RX_COUNT] __attribute__((aligned(128)));
+static u8 rx_data[RX_COUNT][BUFFER] __attribute__((aligned(128)));
 static u8 tx_data[COUNT][BUFFER] __attribute__((aligned(128)));
-static u32 tx_write,rrd_read,rx_read,rx_producer,poll_count,errors,last_status,last_length;
+static u32 tx_write,rrd_read,rx_read,rx_producer,poll_count,errors,overflows,last_status,last_length;
 static int ready,link_active;
 static int link_initializing;
 static u32 link_phase,link_waits;
@@ -138,16 +141,16 @@ int ethernet_init(u8 mac[6]) {
     status="PHY autonegotiation setup failed";
     if(alx_setup_speed_duplex(&hw,hw.adv_cfg,0)) return 0;
     clear(tx,sizeof(tx)); clear(rfd,sizeof(rfd)); clear((void*)rrd,sizeof(rrd));
-    for(u32 i=0;i<COUNT;i++) rfd[i].addr=(u32)(usize)rx_data[i];
-    tx_write=rrd_read=rx_read=poll_count=errors=0; rx_producer=COUNT-1;
+    for(u32 i=0;i<RX_COUNT;i++) rfd[i].addr=(u32)(usize)rx_data[i];
+    tx_write=rrd_read=rx_read=poll_count=errors=overflows=0; rx_producer=RX_COUNT-1;
     alx_write_mem32(&hw,ALX_TX_BASE_ADDR_HI,0);
     alx_write_mem32(&hw,ALX_TPD_PRI0_ADDR_LO,(u32)(usize)tx);
     alx_write_mem32(&hw,ALX_TPD_RING_SZ,COUNT);
     alx_write_mem32(&hw,ALX_RX_BASE_ADDR_HI,0);
     alx_write_mem32(&hw,ALX_RFD_ADDR_LO,(u32)(usize)rfd);
     alx_write_mem32(&hw,ALX_RRD_ADDR_LO,(u32)(usize)rrd);
-    alx_write_mem32(&hw,ALX_RFD_RING_SZ,COUNT);
-    alx_write_mem32(&hw,ALX_RRD_RING_SZ,COUNT);
+    alx_write_mem32(&hw,ALX_RFD_RING_SZ,RX_COUNT);
+    alx_write_mem32(&hw,ALX_RRD_RING_SZ,RX_COUNT);
     alx_write_mem32(&hw,ALX_RFD_BUF_SZ,BUFFER);
     __asm__ volatile("":::"memory");
     alx_write_mem32(&hw,ALX_SRAM9,ALX_SRAM_LOAD_PTR);
@@ -198,15 +201,15 @@ int ethernet_receive(u8* data,usize capacity) {
     __asm__ volatile("":::"memory");
     u32 w0=rrd[rrd_read].word0, index=w0>>20, count=(w0>>16)&15, length=w3&0x3fff;
     last_status=w3; last_length=length;
-    if(index>=COUNT || index!=rx_read || count!=1) {
+    if(index>=RX_COUNT || index!=rx_read || count!=1) {
         errors++; ready=0; status="RX descriptor ownership error; DMA stopped";
         (void)alx_reset_mac(&hw); return -1;
     }
     int good=!(w3&((1U<<20)|(1U<<29))) && length>=18 && length<=BUFFER && length-4<=capacity;
     if(good) copy(data,rx_data[index],length-4); else errors++;
     rrd[rrd_read].word3=0;
-    rrd_read=(rrd_read+1)%COUNT; rx_read=(rx_read+1)%COUNT;
-    rx_producer=(rx_producer+1)%COUNT;
+    rrd_read=(rrd_read+1)%RX_COUNT; rx_read=(rx_read+1)%RX_COUNT;
+    rx_producer=(rx_producer+1)%RX_COUNT;
     __asm__ volatile("":::"memory");
     alx_write_mem16(&hw,ALX_RFD_PIDX,(u16)rx_producer);
     return good?(int)(length-4):-1;
@@ -217,6 +220,9 @@ void ethernet_debug(struct NetDebugInfo* out) {
     out->rx_offset=rx_read; out->capr=(u16)rrd_read;
     out->last_rx_status=(u16)(last_status>>16); out->last_rx_length=(u16)last_length;
     out->rx_errors=errors;
+    /* Frames that found no room; the chip's counters start again when read. */
+    if(ready) overflows+=alx_read_mem32(&hw,ALX_MIB_RX_OV_RXF)+alx_read_mem32(&hw,ALX_MIB_RX_OV_RRD);
+    out->rx_overflows=overflows;
     text_copy(out->driver,"QCA8172",sizeof(out->driver));
     text_copy(out->device_status,status,sizeof(out->device_status));
 }
