@@ -62,6 +62,9 @@ per OpenGL demo, not globally, and does not accelerate every GUI window.
 `raster_shader.h`. LWJGL uses them; Minecraft 1.8.9 draws its world correctly with
 them on the Lenovo, at about 19 pictures per second (427x240).
 
+`radeon_gl_begin` starts a run and returns at once; `radeon_gl_done` says whether it has
+ended. LWJGL collects the next picture meanwhile and shows the one before it.
+
 `driver_shutdown` stops both engines before a restart. It has not been tried with a
 program still drawing.
 
@@ -70,8 +73,7 @@ The renderer requires BIOS-initialized VRAM and leaves Intel scanout alone.
 It does not reset the GPU, change its power state, or replace GPU page tables.
 Failed shutdown requires a reboot; VRAM is restored only after confirmed idle.
 CP firmware is not restored to its pre-test contents. The CP must be halted
-and unowned before opening it. GPU virtual memory and async readback remain
-future work; no speedup is promised for other programs than those measured.
+and unowned before opening it. GPU virtual memory remains future work; no speedup is promised for other programs than those measured.
 
 ## References
 

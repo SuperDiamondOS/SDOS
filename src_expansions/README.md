@@ -33,6 +33,8 @@ folders while the expansion is selected; its name must not exist there already.
 `build.sh` builds just the expansion (`./build.sh --expansion-only` with EXPANSIONS
 set) into `dist/<target>/expansions/<name>/filesystem`, with the same cache as a full
 build. See `cpython`, `openjdk` and `lwjgl`, which becomes a part of `openjdk`.
+`mclaunch`, a Minecraft launcher, needs all three:
+`EXPANSIONS='cpython;openjdk;lwjgl;mclaunch'`.
 
 `deletion_list.txt` is also accepted. Lists from the base and all expansions
 are combined, not overwritten. Paths refer to the logical filesystem staging

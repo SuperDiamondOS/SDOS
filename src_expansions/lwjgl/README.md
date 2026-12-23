@@ -20,9 +20,10 @@ JAVA -cp .:/SDOS/PROGRAMS/OPENJDK/jars/lwjgl.jar:/SDOS/PROGRAMS/OPENJDK/jars/lwj
 
 What there is:
 
-- OpenGL 1.1 with two texture units (`GL_ARB_multitexture`). No shaders, buffer
-  objects, framebuffer objects, stencil, clip planes or texture coordinate generation; those
-  functions of OpenGL 1.1 exist and do nothing.
+- OpenGL 2.1 with shaders (GLSL 1.20), four texture units, buffer and query objects, stencil,
+  clip planes, 1D, 3D, cube and depth textures. Not there: framebuffer objects, more than one
+  draw buffer, compressed textures; accumulation, evaluators, selection, feedback and stipples
+  exist and do nothing. It is not certified: `glwide.h` lists the details.
 - One window of a fixed size, one OpenGL context. Exact colours where the display adapter can
   show them, otherwise the 256 colours of the SDOS desktop.
 - Keyboard, mouse with three buttons, mouse grabbing. No wheel, no own cursor shapes.
@@ -30,4 +31,6 @@ What there is:
 - No OpenCL, OpenGL ES, pbuffers, AWT canvas or game controllers.
 
 A Radeon HD 8570M (Lenovo G510) draws the triangles; on every other computer the processor does,
-so expect few pictures per second there.
+so expect few pictures per second there. The card does what games of the time of Minecraft 1.0
+to 1.8 draw. Anything else (shader programs, stencil, a third texture) is drawn by the processor
+on every computer, and changing between the two in one picture costs time.

@@ -14,7 +14,7 @@
 #define RGL_T_CLEAR 0x10000U
 #define RGL_T_LINEAR_SHIFT 17
 /* words of a state */
-enum { RGL_S_FLAGS, RGL_S_FUNCS, RGL_S_BLEND, RGL_S_MASK, RGL_S_AREF, RGL_S_FOG, RGL_S_FROM, RGL_S_TO, RGL_S_ENV0, RGL_S_ENV1 };
+enum { RGL_S_FLAGS, RGL_S_FUNCS, RGL_S_BLEND, RGL_S_MASK, RGL_S_AREF, RGL_S_FOG, RGL_S_FROM, RGL_S_TO, RGL_S_ENV0, RGL_S_ENV1, RGL_S_TINT };
 #define RGL_DEPTH 1U
 #define RGL_DEPTH_WRITE 2U
 #define RGL_BLENDING 4U
@@ -22,6 +22,9 @@ enum { RGL_S_FLAGS, RGL_S_FUNCS, RGL_S_BLEND, RGL_S_MASK, RGL_S_AREF, RGL_S_FOG,
 #define RGL_FOG 16U
 #define RGL_TEXTURE0 32U            /* and unit 1: 64 */
 #define RGL_REPEAT_SHIFT 7          /* s0 t0 s1 t1 */
+#define RGL_TINT 2048U              /* after unit 0: the colour of RGL_S_TINT, as much as its alpha says */
+#define RGL_KEEP_ALPHA0 4096U       /* modulating leaves the alpha as it was; and unit 1: 8192 */
+#define RGL_TAKE_ALPHA0 16384U      /* modulating takes the texture's alpha; and unit 1: 32768 */
 /* RGL_S_FUNCS: depth function (GL_NEVER + 0..7) | alpha function << 4 | environment << 8, << 12 */
 enum { RGL_MODULATE, RGL_REPLACE, RGL_DECAL, RGL_ADD, RGL_BLEND };
 enum { RGL_ZERO, RGL_ONE, RGL_SRC_COLOR, RGL_ONE_MINUS_SRC_COLOR, RGL_DST_COLOR, RGL_ONE_MINUS_DST_COLOR, RGL_SRC_ALPHA, RGL_ONE_MINUS_SRC_ALPHA,
@@ -38,6 +41,8 @@ struct RadeonGl;
 int radeon_gl_open(const struct KernelApi*,struct RadeonGl*,struct RadeonHwReport*,unsigned report_size);
 int radeon_gl_raster(void* state,unsigned params,unsigned x,unsigned y);
 int radeon_gl_copy(void* state,unsigned params,unsigned x,unsigned y);
+int radeon_gl_begin(void* state,unsigned params,unsigned x,unsigned y,unsigned* ticket);
+int radeon_gl_done(void* state,unsigned ticket);
 int radeon_gl_close(void* state);
 
 /* The card for an OpenGL library. memory is slow to read except in order. */
@@ -50,5 +55,10 @@ struct RadeonGl {
     int (*raster)(void* state, unsigned params, unsigned x, unsigned y);
     int (*copy)(void* state, unsigned params, unsigned x, unsigned y);
     int (*close)(void* state);
+    /* The same as raster without waiting; runs go one after the other. What a run reads must
+       stay as it is until done says 1 (0: not yet, negative: the card has failed). These two
+       may be 0. */
+    int (*begin)(void* state, unsigned params, unsigned x, unsigned y, unsigned* ticket);
+    int (*done)(void* state, unsigned ticket);
 };
 #endif

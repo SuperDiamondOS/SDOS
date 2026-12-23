@@ -93,7 +93,9 @@ KERNEL void raster(uint4 mem, u32 params, u32 group_x, u32 group_y, u32 lane) {
                 if (seen) {
                     float b0 = 1.f - b1 - b2, g0 = b0 * as_float(h[11]), g1 = b1 * as_float(h[12]), g2 = b2 * as_float(h[13]), w = 1.f / (g0 + g1 + g2); g0 *= w; g1 *= w; g2 *= w;
                     int r = clamp255((int)(CHANNEL(0) + .5f)), g = clamp255((int)(CHANNEL(8) + .5f)), b = clamp255((int)(CHANNEL(16) + .5f)), a = clamp255((int)(CHANNEL(24) + .5f));
-                    for (u32 u = 0; u < 2; u++) if (flags & (RGL_TEXTURE0 << u)) {
+                    for (u32 u = 0; u < 2; u++) {
+                        if (u && flags & RGL_TINT) { u32 k = S[RGL_S_TINT]; int m = (int)(k >> 24); r = div255(r * (255 - m) + (int)(k & 255) * m); g = div255(g * (255 - m) + (int)(k >> 8 & 255) * m); b = div255(b * (255 - m) + (int)(k >> 16 & 255) * m); }
+                        if (!(flags & (RGL_TEXTURE0 << u))) continue;
                         u32 slot = P[RGL_P_LEVELS] + (h[1] >> (16 * u) & 0xffff) * RGL_LEVEL_BYTES, o = s_load(mem, slot, 0), size = s_load(mem, slot + 4, 0), env = S[RGL_S_FUNCS] >> (8 + 4 * u) & 15;
                         float s0 = u ? as_float(t[10]) : as_float(t[4]), s1 = u ? as_float(t[11]) : as_float(t[5]), s2 = u ? as_float(t[12]) : as_float(t[6]), t0 = u ? as_float(t[13]) : as_float(t[7]), t1 = u ? as_float(t[14]) : as_float(t[8]), t2 = u ? as_float(t[15]) : as_float(t[9]);
                         u32 c = texel(mem, o, size, s0 * g0 + s1 * g1 + s2 * g2, t0 * g0 + t1 * g1 + t2 * g2, (flags >> (RGL_REPEAT_SHIFT + 2 * u) & 1) != 0, (flags >> (RGL_REPEAT_SHIFT + 1 + 2 * u) & 1) != 0, (h[0] >> (RGL_T_LINEAR_SHIFT + u) & 1) != 0);
@@ -102,7 +104,7 @@ KERNEL void raster(uint4 mem, u32 params, u32 group_x, u32 group_y, u32 lane) {
                         else if (env == RGL_DECAL) { r = div255(cr * ca + r * (255 - ca)); g = div255(cg * ca + g * (255 - ca)); b = div255(cb * ca + b * (255 - ca)); }
                         else if (env == RGL_ADD) { r = clamp255(r + cr); g = clamp255(g + cg); b = clamp255(b + cb); a = div255(a * ca); }
                         else if (env == RGL_BLEND) { u32 k = S[RGL_S_ENV0 + u]; r = div255(r * (255 - cr) + (int)(k & 255) * cr); g = div255(g * (255 - cg) + (int)(k >> 8 & 255) * cg); b = div255(b * (255 - cb) + (int)(k >> 16 & 255) * cb); a = div255(a * ca); }
-                        else { r = div255(r * cr); g = div255(g * cg); b = div255(b * cb); a = div255(a * ca); }
+                        else { r = div255(r * cr); g = div255(g * cg); b = div255(b * cb); a = flags & (RGL_TAKE_ALPHA0 << u) ? ca : flags & (RGL_KEEP_ALPHA0 << u) ? a : div255(a * ca); }
                     }
                     if (!(flags & RGL_ALPHA) || compare(S[RGL_S_FUNCS] >> 4 & 7, (float)a, (float)S[RGL_S_AREF])) {
                         if (flags & RGL_FOG) {

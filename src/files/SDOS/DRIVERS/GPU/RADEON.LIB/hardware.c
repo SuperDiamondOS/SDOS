@@ -301,6 +301,18 @@ static int gl_run(void* state,unsigned code,unsigned rsrc1,unsigned params,unsig
 }
 int radeon_gl_raster(void* state,unsigned params,unsigned x,unsigned y){return gl_run(state,GL_RASTER_CODE,RADEON_RASTER_RSRC1,params,x,y);}
 int radeon_gl_copy(void* state,unsigned params,unsigned x,unsigned y){return gl_run(state,GL_COPY_CODE,RADEON_COPY_RSRC1,params,x,y);}
+int radeon_gl_begin(void* state,unsigned params,unsigned x,unsigned y,unsigned* ticket) {
+    if(state!=&hw || !hw.acquired || (params&3) || params<RADEON_DMA_REGION || params>GL_REGION-64)return -1;
+    int rc=radeon_compute_begin(&hw.compute,GL_RASTER_CODE,RADEON_RASTER_RSRC1,GL_REGION,params,x,y,ticket);
+    if(rc){counters();stage(&hw.report,rc,"OpenGL shader could not start");}
+    return rc;
+}
+int radeon_gl_done(void* state,unsigned ticket) {
+    if(state!=&hw || !hw.acquired)return -1;
+    int rc=radeon_compute_done(&hw.compute,ticket);
+    if(rc>0){mmio_write(0,0x5480,1);(void)mmio_read(0,0x5480);__sync_synchronize();}
+    return rc;
+}
 int radeon_gl_close(void* state){return close_device(state);}
 /* Before a restart or switching off (driver_manager.h): the engines finish what they do and
    stop. Interrupts are off and no other task may run: without hw.api delay() does not yield. */

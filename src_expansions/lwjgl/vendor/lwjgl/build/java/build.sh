@@ -78,7 +78,7 @@ fi
 sed -e 's/JNI_VERSION_1_4;/JNI_VERSION_1_8;/' $N/common/common_tools.c > $N/common/common_tools_sdos.c # what a linked-in library has to answer
 { echo '#include "extal.h"'; sed -n '/^void extal_InitializeClass/,$p' $N/common/extal.c; } > $N/common/extal_sdos.c
 { ls $N/common/common_tools_sdos.c $N/common/extal_sdos.c $N/common/org_lwjgl_BufferUtils.c $N/common/org_lwjgl_openal_*.c $N/common/opengl/extgl.c $N/common/opengl/org_lwjgl_opengl_{CallbackUtil,GLContext}.c \
-    $N/generated/openal/*.c $N/generated/opengl/*.c; ls "$here"/{sdos,gl,nop,al}.c; } > sources
+    $N/generated/openal/*.c $N/generated/opengl/*.c; ls "$here"/{sdos,gl,glsl,nop,al}.c; } > sources
 flags="${LWJGL_FLAGS:-} -O2 -w -fno-strict-aliasing -DJNI_OnLoad=JNI_OnLoad_lwjgl64 -DJNI_OnUnload=JNI_OnUnload_lwjgl64 -I$N/headers -I$N/common -I$N/common/opengl -I$here -I$SDOS_FILES -I$SDOS_FILES/SDOS/LIBS/KERNEL.LIB -idirafter $SDOS_FILES/../kernel/core/types -idirafter $W/gl/usr/include"
 export CC flags; xargs -P "${SDOS_JOBS:-6}" -I{} sh -c '$CC $flags -c "$1" -o "obj/$(basename "$1" .c).o"' _ {} < sources
 rm -f "$out/liblwjgl.a"; ar rcs "$out/liblwjgl.a" obj/*.o

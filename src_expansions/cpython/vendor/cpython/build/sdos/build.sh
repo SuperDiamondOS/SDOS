@@ -14,9 +14,17 @@ find "$work/src" -exec touch -d @1767225600 {} +
 export SDOS_SYSROOT=$work/sys
 printf '#!/bin/sh\nexec sh "%s" "$@"\n' "$tools/sdos-gcc" > "$work/cc"; chmod +x "$work/cc"
 # SDOS-specific modules become part of the interpreter.
-cp "$here/_sdosmodule.c" "$work/src/Modules/"; mkdir "$work/obj/Modules"
+cp "$here/_sdosmodule.c" "$here/_sdtls.c" "$work/src/Modules/"; mkdir "$work/obj/Modules"
 printf '*static*\n_sdos _sdserial native _sdosmodule.c -DSDOS_X86_64 -I%s -I%s\n' \
   "$root/src/files/SDOS/LIBS/KERNEL.LIB" "$root/src/files/SDOS/LIBS/USB/SERIAL.LIB" > "$work/obj/Modules/Setup.local"
+# zlib (vendor/zlib) and TLS (vendor/bearssl, Lib/ssl.py): two libraries, linked in too.
+printf '_sdtls _sdtls.c -I%s %s\nzlib zlibmodule.c -I%s %s\n' "$root/vendor/bearssl/inc" "$work/libbearssl.a" "$root/vendor/zlib" "$work/libz.a" >> "$work/obj/Modules/Setup.local"
+library() { # NAME FILES FLAGS...
+  name=$1 files=$2; shift 2; mkdir "$work/$name"
+  (cd "$work/$name"; echo "$files" | xargs -P "$(nproc)" -n 8 "$work/cc" -O2 -c "$@") && ar rcs "$work/$name.a" "$work/$name"/*.o
+}
+library libz "$(ls "$root"/vendor/zlib/*.c)" -DHAVE_UNISTD_H
+library libbearssl "$(find "$root/vendor/bearssl/src" -name '*.c')" "-I$root/vendor/bearssl/inc" "-I$root/vendor/bearssl/src" -DBR_USE_URANDOM=0 -DBR_USE_UNIX_TIME=0 -DBR_RDRAND=0
 # File names in SDOS have no case (helper.py can be listed as HELPER.PY).
 external=$work/src/Lib/importlib/_bootstrap_external.py
 sed -i -e "s/^_CASE_INSENSITIVE_PLATFORMS_STR_KEY = .*/_CASE_INSENSITIVE_PLATFORMS_STR_KEY = 'win', 'linux'/" \

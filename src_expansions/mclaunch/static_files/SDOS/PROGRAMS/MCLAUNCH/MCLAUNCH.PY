@@ -1,0 +1,398 @@
+"""Minecraft launcher for SDOS, on minecraft-launcher-lib.
+
+    MCLAUNCH                                     menu
+    MCLAUNCH list [release|snapshot|beta|alpha|installed] [TEXT]
+    MCLAUNCH get VERSION                         download only
+    MCLAUNCH play VERSION [--name NAME] [--size WxH]
+  Everywhere: --dir FOLDER for the game files.
+
+Plays offline with any player name: worlds of this computer and servers that do not ask
+Mojang about their players. The game files come from Mojang's servers.
+"""
+import glob
+import json
+import os
+import platform
+import signal
+import subprocess
+import sys
+import threading
+import time
+import types
+import uuid
+
+# What the library expects of its system.
+platform.system = lambda: "Linux"
+try:
+    import lzma
+except ImportError:             # only for Mojang's own Java, which SDOS cannot run
+    sys.modules["lzma"] = types.ModuleType("lzma")
+
+import requests
+import sdos
+from minecraft_launcher_lib import command, install, utils
+from minecraft_launcher_lib import _helper
+
+JARS = "/SDOS/PROGRAMS/OPENJDK/jars/"
+MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+KINDS = {"release": "release", "snapshot": "snapshot", "beta": "old_beta", "alpha": "old_alpha"}
+SHOW = ["all", "release", "snapshot", "beta", "alpha", "installed"]
+SIZES = ["427x240", "640x360", "854x480", "1280x720"]
+LWJGL3 = "2017-10-25"           # snapshot 17w43a: the first one with LWJGL 3
+# SDOS has its own LWJGL; the others are programs for other systems.
+OWN = ("org.lwjgl", "net.java.jinput", "net.java.jutils", "com.mojang:text2speech", "net.minecraft:launchwrapper", "ca.weblite:java-objc-bridge")
+
+
+class Problem(Exception): pass
+
+
+def valid_name(name): return 0 < len(name) <= 16 and all(c.isascii() and (c.isalnum() or c == "_") for c in name)
+
+
+# ---- files ---------------------------------------------------------------------
+class Files:
+    def __init__(self, folder=None):
+        # A partition that already has the game's files, or the home folder.
+        found = sorted(glob.glob("/mnt/*/MC"))
+        self.root = os.path.abspath(folder or (found[0] if found else os.path.join(os.path.expanduser("~"), "MC")))
+        os.makedirs(self.root, exist_ok=True)
+        self.settings_file = os.path.join(self.root, "launcher.json")
+        self.name, self.size = "Player", SIZES[0]
+        self.memory = 512
+        try:
+            with open(self.settings_file, encoding="utf-8") as f:
+                s = json.load(f)
+            if valid_name(str(s.get("name", ""))): self.name = s["name"]
+            if s.get("size") in SIZES: self.size = s["size"]
+            self.memory = max(128, int(s.get("memory", 512)))
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        self.versions = []
+
+    def path(self, *parts): return os.path.join(self.root, *parts)
+
+    def save(self):
+        with open(self.settings_file, "w", encoding="utf-8") as f:
+            json.dump({"name": self.name, "size": self.size, "memory": self.memory}, f)
+
+    def load_versions(self):
+        """The list from Mojang; without a network the one from last time."""
+        saved = self.path("versions.json")
+        try:
+            r = requests.get(MANIFEST, headers={"user-agent": _helper.get_user_agent()})
+            r.raise_for_status()
+            data, note = r.json(), ""
+            with open(saved, "wb") as f:
+                f.write(r.content)
+        except OSError as e:
+            try:
+                with open(saved, "rb") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                raise Problem("no list of versions: %s" % e) from e
+            note = "No answer from Mojang (%s): this is the list from last time." % e
+        self.versions = data["versions"]
+        return note
+
+    def find(self, version):
+        for v in self.versions:
+            if v["id"].lower() == version.lower():
+                return v
+        raise Problem("there is no version " + version)
+
+    def marker(self, version): return self.path("versions", version, "complete.txt")
+    def installed(self, version): return os.path.exists(self.marker(version))
+
+    def data(self, version):
+        with open(self.path("versions", version, version + ".json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def select(self, show, text=""):
+        text = text.lower()
+        kind = KINDS.get(show)
+        if show == "installed":
+            # One look at the folder instead of 900 at files.
+            try: have = {n for n in os.listdir(self.path("versions")) if self.installed(n)}
+            except OSError: have = set()
+        return [v for v in self.versions if (kind is None or v["type"] == kind) and (show != "installed" or v["id"] in have) and text in v["id"].lower()]
+
+
+def runs(v):
+    """Why a version cannot run in SDOS yet, or ''."""
+    return "needs LWJGL 3" if v["releaseTime"][:10] >= LWJGL3 else ""
+
+
+# ---- download ---------------------------------------------------------------------
+def wanted(libraries):
+    return [l for l in libraries if not l["name"].startswith(OWN) and "natives" not in l and (
+        "rules" not in l or _helper.parse_rule_list(l["rules"], {}))]
+
+
+class Progress:
+    """One line every few seconds: what, how many, speed, time left."""
+    def __init__(self, say):
+        self.say, self.what, self.max, self.at, self.done = say, "", 0, 0, False
+        self.phase = time.monotonic()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+
+    def status(self, text):
+        if text.startswith("Download ") and text[9:] in ("Libraries", "Assets"):
+            self.what, self.at, self.phase = text[9:], 0, time.monotonic()
+
+    def callbacks(self):
+        def progress(n): self.at = n
+        def maximum(n): self.max = n + 1
+        return {"setStatus": self.status, "setProgress": progress, "setMax": maximum}
+
+    def watch(self):
+        last, before = time.monotonic(), requests.received
+        while not self.done:
+            time.sleep(0.25)
+            now = time.monotonic()
+            if now - last < 3 or self.done: continue
+            speed, last, before = (requests.received - before) / (now - last), now, requests.received
+            line = "%s %d/%d" % (self.what, self.at, self.max) if self.max and self.at < self.max else "Game file"
+            line += "   %.1f MiB so far   %d KiB/s" % (requests.received / 1048576, speed / 1024)
+            if self.max and 0 < self.at < self.max:
+                left = (now - self.phase) / self.at * (self.max - self.at)
+                line += "   about %d:%02d left" % (left // 60, left % 60)
+            self.say(line)
+
+    def __enter__(self): self.thread.start(); return self
+    def __exit__(self, *a): self.done = True; self.thread.join()
+
+
+def lay_out(files, data):
+    """Versions before 1.7.3 want the sounds under their names, not under their checksums."""
+    with open(files.path("assets", "indexes", data["assets"] + ".json"), encoding="utf-8") as f:
+        index = json.load(f)
+    if index.get("map_to_resources"): target = files.path("play", "pre-1.6", ".minecraft", "resources")
+    elif index.get("virtual"): target = files.path("assets", "virtual", data["assets"])
+    else: return
+    made = set()
+    for name, o in index["objects"].items():
+        to = os.path.join(target, *name.split("/"))
+        if not os.path.abspath(to).startswith(target + os.sep): continue
+        try:
+            if os.path.getsize(to) == o["size"]: continue
+        except OSError: pass
+        if os.path.dirname(to) not in made:
+            os.makedirs(os.path.dirname(to), exist_ok=True); made.add(os.path.dirname(to))
+        with open(files.path("assets", "objects", o["hash"][:2], o["hash"]), "rb") as f: content = f.read()
+        with open(to, "wb") as f: f.write(content)
+
+
+def stop(*_):
+    """Ctrl+C during a download. Waiting for its threads could take minutes."""
+    print("\nStopped. What has arrived is kept.", flush=True)
+    os._exit(1)
+
+
+def download(files, version, say):
+    """All files of a version. What is there and right stays."""
+    v = files.find(version)
+    version = v["id"]
+    say("Downloading %s to %s" % (version, files.root))
+    libraries, java = install.install_libraries, install.install_jvm_runtime
+    install.install_libraries = lambda id, l, path, callback, *a: libraries(id, wanted(l), path, callback, *a)
+    install.install_jvm_runtime = lambda *a, **k: None      # SDOS brings its Java
+    start = time.monotonic()
+    before = signal.signal(signal.SIGINT, stop)
+    try:
+        with Progress(say) as p:
+            install.install_minecraft_version(version, files.root, callback=p.callbacks())
+        data = files.data(version)
+        if not os.path.exists(files.path("versions", version, version + ".jar")):
+            raise Problem("Mojang's server did not send the game file")
+        for l in wanted(data["libraries"]):
+            if not os.path.exists(_helper.get_library_path(l["name"], files.root)):
+                raise Problem("missing library " + l["name"])
+        if "assets" in data: lay_out(files, data)
+    except (OSError, ValueError) as e:
+        raise Problem("download failed: %s. Try again: what has arrived is kept." % e) from e
+    finally:
+        install.install_libraries, install.install_jvm_runtime = libraries, java
+        signal.signal(signal.SIGINT, before)
+    with open(files.marker(version), "w") as f: f.write(time.strftime("%Y-%m-%d\n"))
+    say("%s is complete (%.0f seconds)" % (version, time.monotonic() - start))
+
+
+# ---- start ---------------------------------------------------------------------
+def java_arguments(files, version):
+    data = files.data(version)
+    size = files.size.split("x")
+    old = "launchwrapper" in data["mainClass"]
+    world = files.path("play", "pre-1.6" if old else version)
+    # The folder from before there was this launcher.
+    if os.path.exists(files.path("jars", version + ".jar")) and os.path.isdir(files.path("game")): world = files.path("game")
+    os.makedirs(world, exist_ok=True)
+    jars = [JARS + "lwjgl.jar", JARS + "lwjgl_util.jar"] + [_helper.get_library_path(l["name"], files.root) for l in wanted(data["libraries"])]
+    jars.append(files.path("versions", version, version + ".jar"))
+    options = {"username": files.name, "token": "0", "executablePath": "JAVA", "nativesDirectory": "/", "gameDirectory": world,
+               "uuid": uuid.uuid3(types.SimpleNamespace(bytes=b""), "OfflinePlayer:" + files.name).hex,     # like offline servers
+               "jvmArguments": ["-Xmx%dm" % files.memory, "-Djava.awt.headless=true"],
+               "customResolution": True, "resolutionWidth": size[0], "resolutionHeight": size[1]}
+    if old:
+        if not os.path.exists(JARS + "mcstart.jar"): raise Problem("mcstart.jar is missing: build openjdk, lwjgl and mclaunch together")
+        return options["jvmArguments"] + ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED",
+            "-cp", ":".join([JARS + "mcstart.jar"] + jars), "McStart", files.name, "-", files.size, world]
+    libraries, command.get_libraries = command.get_libraries, lambda *a: ":".join(dict.fromkeys(jars))
+    try: line = command.get_minecraft_command(version, files.root, options)[1:]
+    finally: command.get_libraries = libraries
+    line = ["legacy" if before == "--userType" else a for before, a in zip([""] + line, line)]
+    return [a for a in line if not a.startswith("-Djava.library.path")]
+
+
+def play(files, version, say):
+    v = files.find(version)
+    version = v["id"]
+    if runs(v): raise Problem("%s %s, which SDOS does not have yet. Versions up to 1.12.2 can run." % (version, runs(v)))
+    if not files.installed(version): download(files, version, say)
+    # In a file: the command line of SDOS is too short for the class path.
+    arguments = files.path("start.txt")
+    with open(arguments, "w", encoding="utf-8", newline="\n") as f:
+        for a in java_arguments(files, version): f.write('"%s"\n' % a.replace("\\", "\\\\").replace('"', '\\"'))
+    say("Starting Minecraft %s as %s. The first picture takes about a minute." % (version, files.name))
+    sys.stdout.flush()
+    code = subprocess.run(["JAVA", "@" + arguments]).returncode
+    say("Minecraft %s has ended%s" % (version, " (code %d)" % code if code else ""))
+    return code
+
+
+# ---- menu ---------------------------------------------------------------------
+class Menu:
+    ROWS, FIELDS = 13, 4
+    NORMAL, BRIGHT, MARK, DIM = 0x07, 0x0F, 0x1F, 0x08
+
+    def __init__(self, files):
+        self.files, self.show, self.text, self.row, self.top = files, 1, "", self.FIELDS, 0
+        self.name, self.note = files.name, ""
+
+    def line(self, text, color=None):
+        sys.stdout.flush()
+        sdos.color(self.NORMAL if color is None else color)
+        sys.stdout.write(text[:78].ljust(78))
+        sys.stdout.flush()
+        sdos.color(self.NORMAL)
+        sys.stdout.write("\n")
+
+    def draw(self):
+        f = self.files
+        sdos.clear()
+        self.line(" Minecraft for SDOS   %d versions   files: %s" % (len(f.versions), f.root), self.BRIGHT)
+        fields = [" Player name : %s%s" % (self.name, "_" if self.row == 0 else ""),
+                  " Show        : < %s >" % SHOW[self.show],
+                  " Search      : %s%s" % (self.text, "_" if self.row == 2 else ""),
+                  " Window size : < %s >" % f.size]
+        for i, t in enumerate(fields): self.line(t, self.MARK if i == self.row else None)
+        self.line("-" * 78, self.DIM)
+        at = self.row - self.FIELDS
+        if at >= 0: self.top = max(min(self.top, at), at - self.ROWS + 1, 0)
+        for i in range(self.top, self.top + self.ROWS):
+            if i >= len(self.list): self.line(" (no version fits)" if not i else ""); continue
+            v = self.list[i]
+            state = runs(v) or ("installed" if f.installed(v["id"]) else "")
+            self.line(" %-34s %-10s %s   %s" % (v["id"], v["type"].replace("old_", ""), v["releaseTime"][:10], state),
+                      self.MARK if i == at else self.DIM if runs(v) else None)
+        self.line("-" * 78, self.DIM)
+        self.line(" " + (self.note or "%d of %d" % (max(at, 0) + 1 if self.list else 0, len(self.list))), self.BRIGHT if self.note else None)
+        sys.stdout.write(" Up/Down choose   Left/Right page or change   type to search   Enter play   Esc end")
+        sys.stdout.flush()
+
+    def filter(self):
+        self.list, self.top = self.files.select(SHOW[self.show], self.text), 0
+
+    def keep_name(self):
+        if valid_name(self.name): self.files.name = self.name
+        else: self.note = "A name has 1 to 16 letters, digits or _"; return False
+        self.files.save()
+        return True
+
+    def key(self, k):
+        """False ends the menu."""
+        self.note = ""
+        last = self.FIELDS + len(self.list) - 1
+        if k == "\x1b": return False
+        if k == sdos.KEY_UP: self.row = max(self.row - 1, 0)
+        elif k == sdos.KEY_DOWN: self.row = min(self.row + 1, last)
+        elif k in (sdos.KEY_LEFT, sdos.KEY_RIGHT):
+            step = 1 if k == sdos.KEY_RIGHT else -1
+            if self.row == 1: self.show = (self.show + step) % len(SHOW); self.filter()
+            elif self.row == 3:
+                self.files.size = SIZES[(SIZES.index(self.files.size) + step) % len(SIZES)]; self.files.save()
+            elif self.row >= self.FIELDS: self.row = min(max(self.row + step * self.ROWS, self.FIELDS), max(last, self.FIELDS))
+        elif k == "\t": self.row = self.row + 1 if self.row < self.FIELDS else 0
+        elif k in "\r\n":
+            if self.row < self.FIELDS:
+                if self.row or self.keep_name(): self.row += 1
+            elif self.list and self.keep_name(): self.start(self.list[self.row - self.FIELDS]["id"])
+        elif k in "\b\x7f":
+            if self.row == 0: self.name = self.name[:-1]
+            else: self.text = self.text[:-1]; self.filter(); self.row = min(self.row, self.FIELDS)
+        elif len(k) == 1 and k.isprintable():
+            if self.row == 0: self.name = (self.name + k)[:16]
+            else: self.text = (self.text + k)[:30]; self.filter(); self.row = min(self.row, self.FIELDS)
+        self.row = min(self.row, self.FIELDS + max(len(self.list) - 1, 0))
+        return True
+
+    def start(self, version):
+        sdos.clear()
+        try:
+            code = play(self.files, version, print)
+            self.note = "Minecraft %s ended with code %d" % (version, code) if code else ""
+            if code:
+                print("Any key: back to the menu")
+                sys.stdout.flush()
+                sdos.get_key(None)
+        except Problem as e: self.note = str(e)
+
+    def run(self):
+        print("Asking Mojang for the list of versions...")
+        self.note = self.files.load_versions()
+        self.filter()
+        more = True
+        while more:
+            self.draw()
+            more = self.key(sdos.get_key(None))
+            while more and (k := sdos.get_key(0)): more = self.key(k)      # draw once for keys that came together
+        sdos.clear()
+
+
+def main(args):
+    def option(name):
+        if name not in args: return None
+        i = args.index(name)
+        if i + 1 >= len(args): raise Problem(name + " needs a value")
+        value = args[i + 1]; del args[i:i + 2]
+        return value
+    folder, name, size = option("--dir"), option("--name"), option("--size")
+    files = Files(folder)
+    if name:
+        if not valid_name(name): raise Problem("a name has 1 to 16 letters, digits or _")
+        files.name = name
+    if size:
+        if len(size.split("x")) != 2 or not all(n.isdigit() and int(n) for n in size.split("x")): raise Problem("a size looks like 640x360")
+        files.size = size
+    if not args: Menu(files).run(); return 0
+    what, rest = args[0].lower(), args[1:]
+    if what == "list":
+        note = files.load_versions()
+        show = rest.pop(0).lower() if rest and rest[0].lower() in SHOW else "all"
+        found = files.select(show, " ".join(rest))
+        for v in found: print("%-34s %-10s %s  %s" % (v["id"], v["type"].replace("old_", ""), v["releaseTime"][:10], runs(v)))
+        print("%d versions. %s" % (len(found), note))
+        return 0
+    if what in ("play", "get") and rest:
+        files.load_versions()
+        version = " ".join(rest)
+        if what == "play": return play(files, version, print)
+        download(files, version, print)
+        return 0
+    print(__doc__)
+    return 1
+
+
+if __name__ == "__main__":
+    try: sys.exit(main(sys.argv[1:]))
+    except Problem as e: sys.exit("MCLAUNCH: %s" % e)
+    except KeyboardInterrupt: sys.exit(1)

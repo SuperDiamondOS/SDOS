@@ -119,9 +119,9 @@ J(void, nClose)(JNIEnv* env, jclass c) {
     }
 }
 static void origin(int* x, int* y) { *x = win.bare ? (win.c.view_w - win.w) / 2 : win.f.x + SIDE; *y = win.bare ? (win.c.view_h - win.h) / 2 : win.f.y + TOP; }
-/* Shows what OpenGL has drawn. */
-static void show(void) {
-    int w, h, x0, y0; const uint32_t* px = sdgl_pixels(&w, &h); struct GuiCanvas* c = &win.c;
+/* Shows what OpenGL has drawn, or the last picture again. */
+static void show(int again) {
+    int w, h, x0, y0; const uint32_t* px = again ? sdgl_shown(&w, &h) : sdgl_present(&w, &h); struct GuiCanvas* c = &win.c;
     static int last_x, last_y; origin(&x0, &y0);
     if (win.exact) {
         if (!win.framed || x0 != last_x || y0 != last_y) { /* the frame, only when it changes */
@@ -147,6 +147,7 @@ static void show(void) {
     }
     gui_present(c); win.painted = 1;
 }
+void sdgl_wait(void) { __sdos_kernel()->yield(); }
 void sdgl_card_lost(void) { __sdos_kernel()->print("OpenGL: the Radeon has failed or is full, drawing in software\n"); }
 #ifdef SDGL_TIMES
 extern uint64_t sdgl_time[8], sdgl_count[4]; int sdgl_stage(int);
@@ -158,9 +159,9 @@ static void times(void) {
     snprintf(b + o, sizeof(b) - (size_t)o, " | vertices %d triangles %d tiles %d runs %.1f\n", (int)(sdgl_count[0] / (unsigned)n), (int)(sdgl_count[1] / (unsigned)n), (int)(sdgl_count[2] / (unsigned)n), (double)sdgl_count[3] / n);
     for (int i = 0; i < 4; i++) sdgl_count[i] = 0; if (then.tv_sec) __sdos_kernel()->print(b); then = t; n = 0;
 }
-J(void, nSwap)(JNIEnv* env, jclass c) { (void)env; (void)c; if (win.open) { int was = sdgl_stage(6); show(); times(); sdgl_stage(was); } }
+J(void, nSwap)(JNIEnv* env, jclass c) { (void)env; (void)c; if (win.open) { int was = sdgl_stage(6); show(0); times(); sdgl_stage(was); } }
 #else
-J(void, nSwap)(JNIEnv* env, jclass c) { (void)env; (void)c; if (win.open) show(); }
+J(void, nSwap)(JNIEnv* env, jclass c) { (void)env; (void)c; if (win.open) show(0); }
 #endif
 /* Triangles are filled by a graphics card that SDOS can use, else by the processor. */
 static void card_off(void) { sdgl_device(0); }
@@ -169,6 +170,7 @@ static void find_card(void) {
     int lib = k->lib_open("/SDOS/DRIVERS/GPU/RADEON.LIB"); if (lib <= 0) return;
     int (*open)(const struct KernelApi*, struct RadeonGl*, struct RadeonHwReport*, unsigned) = k->lib_get_export(lib, "radeon_gl_open");
     card.raster = k->lib_get_export(lib, "radeon_gl_raster"); card.copy = k->lib_get_export(lib, "radeon_gl_copy"); card.close = k->lib_get_export(lib, "radeon_gl_close");
+    card.begin = k->lib_get_export(lib, "radeon_gl_begin"); card.done = k->lib_get_export(lib, "radeon_gl_done");
     if (open && card.raster && card.copy && card.close && !open(k, &card, &report, sizeof(report))) {
         if (!sdgl_device(&card)) { atexit(card_off); k->print("OpenGL: drawing with the AMD Radeon\n"); return; }
         card.close(card.state);
@@ -199,7 +201,7 @@ J(void, nMouse)(JNIEnv* env, jclass c, jintArray out) {
         if (title && gui_window_hit_close_frame(m.view_x, m.view_y, &win.f)) win.close = 1;
         else if (title && gui_window_hit_title_frame(m.view_x, m.view_y, &win.f)) { win.dragging = 1; win.dx = m.view_x - win.f.x; win.dy = m.view_y - win.f.y; }
         if (!(m.buttons & 1)) win.dragging = 0;
-        if (win.dragging) { win.f.x = m.view_x - win.dx; win.f.y = m.view_y - win.dy; gui_window_clamp_frame(&win.c, &win.f); if (win.painted) show(); }
+        if (win.dragging) { win.f.x = m.view_x - win.dx; win.f.y = m.view_y - win.dy; gui_window_clamp_frame(&win.c, &win.f); if (win.painted) show(1); }
         win.buttons = m.buttons; origin(&x0, &y0);
         int x = m.screen_x - x0, y = win.h - 1 - (m.screen_y - y0); v[5] = x >= 0 && y >= 0 && x < win.w && y < win.h;
         v[0] = x < 0 ? 0 : x >= win.w ? win.w - 1 : x; v[1] = y < 0 ? 0 : y >= win.h ? win.h - 1 : y;
