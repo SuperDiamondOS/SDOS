@@ -912,6 +912,10 @@ static int api_thread_wait(const volatile u32* word,u32 value,u32 timeout_ms){
     net_background_poll();
     return task_wait((usize)word,(u32)g_current_pid,timeout_ms);
 }
+static int api_fs_write_area(const char* path,usize offset,const void* data,usize size){
+    if(!path||strings_equal(path,"/dev/zero")||strings_equal(path,"/dev/urandom"))return -1;
+    return fat32_write_area(path,offset,data,size);
+}
 static int api_thread_wake(const volatile u32* word,int count){return task_wake((usize)word,(u32)g_current_pid,count);}
 static int api_semireboot(u32 flags){return remote_power()?-1:kernel_api_power_semireboot(flags);}
 static void api_suspend(void){if(!remote_refused("SUSPEND"))kernel_api_power_suspend();}
@@ -1962,7 +1966,8 @@ static const struct KernelApi g_kernel_api = {
     api_thread_set_fault_handler,
     kernel_api_mem_protect,
     api_thread_wait,
-    api_thread_wake
+    api_thread_wake,
+    api_fs_write_area
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"

@@ -147,7 +147,21 @@ static void show(void) {
     }
     gui_present(c); win.painted = 1;
 }
+void sdgl_card_lost(void) { __sdos_kernel()->print("OpenGL: the Radeon has failed or is full, drawing in software\n"); }
+#ifdef SDGL_TIMES
+extern uint64_t sdgl_time[8], sdgl_count[4]; int sdgl_stage(int);
+static void times(void) {
+    static int n; static struct timespec then; if (++n < 40) return;
+    static const char* const name[7] = {"rest", "draw", "sort", "wait", "read", "texture", "show"}; struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); char b[256]; int o = 0; uint64_t all = 0;
+    double ms = ((double)(t.tv_sec - then.tv_sec) * 1e3 + (double)(t.tv_nsec - then.tv_nsec) / 1e6) / n; for (int i = 0; i < 7; i++) all += sdgl_time[i];
+    o = snprintf(b, sizeof(b), "GLT %.1f ms:", ms); for (int i = 0; i < 7; i++) { o += snprintf(b + o, sizeof(b) - (size_t)o, " %s %.1f", name[i], all ? ms * (double)sdgl_time[i] / (double)all : 0); sdgl_time[i] = 0; }
+    snprintf(b + o, sizeof(b) - (size_t)o, " | vertices %d triangles %d tiles %d runs %.1f\n", (int)(sdgl_count[0] / (unsigned)n), (int)(sdgl_count[1] / (unsigned)n), (int)(sdgl_count[2] / (unsigned)n), (double)sdgl_count[3] / n);
+    for (int i = 0; i < 4; i++) sdgl_count[i] = 0; if (then.tv_sec) __sdos_kernel()->print(b); then = t; n = 0;
+}
+J(void, nSwap)(JNIEnv* env, jclass c) { (void)env; (void)c; if (win.open) { int was = sdgl_stage(6); show(); times(); sdgl_stage(was); } }
+#else
 J(void, nSwap)(JNIEnv* env, jclass c) { (void)env; (void)c; if (win.open) show(); }
+#endif
 /* Triangles are filled by a graphics card that SDOS can use, else by the processor. */
 static void card_off(void) { sdgl_device(0); }
 static void find_card(void) {

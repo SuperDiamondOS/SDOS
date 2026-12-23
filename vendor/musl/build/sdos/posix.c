@@ -444,14 +444,23 @@ static long hot_write(struct Open* o, const char* s, size_t n, off_t* pos) {
         strcpy(h->path, o->path); h->base = h->disk = h->size = (off_t)size; h->rewrite = 0; h->since = now_ms(); h->on = 1;
     }
     if (o->flags & O_APPEND) *pos = h->size;
-    off_t at = *pos, end = at + (off_t)n;
+    off_t at = *pos, end = at + (off_t)n; long before = 0;
+    if (at < h->disk && !h->rewrite && api->fs_write_area) {   /* inside the file: only that part, at once */
+        size_t part = end > h->disk ? (size_t)(h->disk - at) : n;
+        if (!api->fs_write_area(h->path, (usize)at, s, part)) {
+            off_t skip = at < h->base ? h->base - at : 0;      /* what of it is in memory too */
+            if (skip < (off_t)part) memcpy(h->data + (at + skip - h->base), s + skip, part - (size_t)skip);
+            *pos += (off_t)part; if (part == n) { hot_unlock(); return (long)n; }
+            before = (long)part; s += part; n -= part; at = *pos;
+        }
+    }
     if (n < 1UL << 20 && (at >= h->base || hot_load()) && end - h->base <= (off_t)HOT_MAX && hot_grow((size_t)(end - h->base))) {
         if (at > h->size) memset(h->data + (h->size - h->base), 0, (size_t)(at - h->size));
         memcpy(h->data + (at - h->base), s, n); if (at < h->disk) h->rewrite = 1;
         if (end > h->size) h->size = end;
-        *pos = end; done = (long)n;
+        *pos = end; done = before + (long)n;
         if (!h->rewrite && h->size - h->disk >= 1L << 20) hot_save();
-    } else hot_save();
+    } else { hot_save(); done = before; }
     hot_unlock(); return done;
 }
 /* -1: read it from the disk. */

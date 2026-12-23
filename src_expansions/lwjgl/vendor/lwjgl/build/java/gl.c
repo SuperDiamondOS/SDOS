@@ -224,6 +224,16 @@ static Scr to_screen(const Out* o) {
     Scr r; float i = 1.f / o->w; r.x = (o->x * i + 1) * .5f * (float)s.vp[2] + (float)s.vp[0]; r.y = (o->y * i + 1) * .5f * (float)s.vp[3] + (float)s.vp[1];
     r.z = (o->z * i + 1) * .5f * (s.far_ - s.near_) + s.near_; r.a[A_W] = i; for (int k = 1; k < ATTRS; k++) r.a[k] = o->a[k] * i; return r;
 }
+/* Where the time goes (with -DSDGL_TIMES): one stage at a time, the others stand still meanwhile. */
+#ifdef SDGL_TIMES
+uint64_t sdgl_time[8], sdgl_count[4]; static uint64_t time_mark; static int time_in;
+int sdgl_stage(int n) { uint64_t t = __builtin_ia32_rdtsc(); if (time_mark) sdgl_time[time_in] += t - time_mark; time_mark = t; int old = time_in; time_in = n; return old; }
+#define COUNT(k, n) (sdgl_count[k] += (uint64_t)(n))
+#else
+#define sdgl_stage(n) 0
+#define COUNT(k, n) ((void)0)
+#endif
+enum { T_REST, T_DRAW, T_SORT, T_WAIT, T_READ, T_TEXTURE, T_SHOW };
 #include "glgpu.h"
 /* Exact for the sizes that triangle() lets through as "small". */
 static inline int64_t down_small(int64_t a, int64_t b) { double q = (double)a / (double)b; int64_t i = (int64_t)q; return i - ((double)i > q); }
@@ -357,7 +367,7 @@ static void attributes(const Vert* v, Out* to) {
 #undef o
 }
 static Out* outs; static int outs_room;
-static void draw(GLenum mode, const Vert* v, int n) {
+static void draw_all(GLenum mode, const Vert* v, int n) {
     if (!fb || n <= 0) return;
     if (n > outs_room) { Out* o = realloc(outs, (size_t)n * sizeof(Out)); if (!o) { fail(GL_OUT_OF_MEMORY); return; } outs = o; outs_room = n; }
     raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return;
@@ -382,6 +392,7 @@ static void draw(GLenum mode, const Vert* v, int n) {
     default: fail(GL_INVALID_ENUM);
     }
 }
+static void draw(GLenum mode, const Vert* v, int n) { int was = sdgl_stage(T_DRAW); draw_all(mode, v, n); COUNT(0, n); (void)was; (void)sdgl_stage(was); }
 static Vert* add(void) {
     if (count == room) { int r = room ? room * 2 : 4096; Vert* b = realloc(batch, (size_t)r * sizeof(Vert)); if (!b) { fail(GL_OUT_OF_MEMORY); return 0; } batch = b; room = r; }
     return &batch[count++];

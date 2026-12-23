@@ -389,6 +389,10 @@ struct KernelApi {
     int (*thread_wait)(const volatile u32* word,u32 value,u32 timeout_ms);
     /* Wakes at most count threads that wait for word; returns how many. */
     int (*thread_wake)(const volatile u32* word,int count);
+    /* Replaces size bytes at offset inside a file, without writing the rest of it.
+       The file does not grow. 0, or -1 (also for files in SDFS volumes and mounted
+       network folders: write those whole). NULL on arm32. */
+    int (*fs_write_area)(const char* path,usize offset,const void* data,usize size);
 };
 
 typedef void (*user_entry_t)(const struct KernelApi* api);

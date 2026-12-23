@@ -73,6 +73,8 @@ int fat32_read_area(const char* path, usize offset, void* destination,
                     usize length, usize* out_read);
 int fat32_write_file(const char* path, const void* data, usize size);
 int fat32_append_file(const char* path, const void* data, usize size);
+/* Replaces bytes inside a file; its size stays. -1 also where only whole files can be written. */
+int fat32_write_area(const char* path, usize offset, const void* data, usize size);
 int fat32_delete_file(const char* path);
 int fat32_create_file(const char* path);
 int fat32_mkdir(const char* path);

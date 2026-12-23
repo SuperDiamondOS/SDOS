@@ -2310,6 +2310,27 @@ int fat32_append_file(const char* path, const void* data, usize size) {
     return publish_file_size(mount,&file,new_size)?0:-1;
 }
 
+int fat32_write_area(const char* path, usize offset, const void* data, usize size) {
+    FAT_IO_SCOPE;
+    char home_path[1024];
+    int access=prepare_write_path(path,home_path,sizeof(home_path));if(access)return access;
+    path=home_path;
+    const struct Fat32Mount* mount;
+    const char* inner_path;
+    struct DirEntryInfo file;
+
+    if (!path || (!data && size)) return -1;
+    if (!g_initialized && !fat32_init()) return -1;
+    if (!resolve_mount_from_path(path, &mount, &inner_path)) return -1;
+    access=mount_write_status(mount);if(access)return access;
+    if (mount->backend || !find_path_in_mount(mount, inner_path, &file) ||
+        (file.attributes & (FAT_ATTR_DIRECTORY | 0x01U)) != 0) return -1;
+    if (offset > file.size || size > (usize)file.size - offset) return -1;
+    if (!size) return 0;
+    if (!file_io(mount,file.cluster,offset,(void*)data,size,1)) return -1;
+    return publish_file_size(mount,&file,file.size)?0:-1;      /* the time of the change */
+}
+
 int fat32_delete_file(const char* path) {
     FAT_IO_SCOPE;
     int link=volume_delete_link(path);if(link)return link>0?0:link==STORAGE_MEDIA_READ_ONLY?link:-1;
