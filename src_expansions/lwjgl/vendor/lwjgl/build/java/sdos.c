@@ -1,0 +1,150 @@
+/* LWJGL on SDOS: the window, keyboard, mouse and sound behind Display, Keyboard,
+   Mouse and AL, and the loaders of the built-in OpenGL (gl.c) and OpenAL (al.c). */
+#include <jni.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "SDOS/GUI/CORE/GUI.BIN/gui_common.h"
+#include "SDOS/LIBS/KERNEL.LIB/desktop_api.h"
+#include "sdal.h"
+#include "sdgl.h"
+
+const struct KernelApi* __sdos_kernel(void);
+void* dlsym(void*, const char*);
+
+/* ---- loaders ------------------------------------------------------------------- */
+void* extgl_GetProcAddress(const char* name) { return strncmp(name, "gl", 2) ? 0 : dlsym(0, name); }
+int extgl_Open(JNIEnv* env) { (void)env; return 1; }
+void extgl_Close(void) {}
+void* extal_GetProcAddress(const char* name) { return strncmp(name, "al", 2) ? 0 : dlsym(0, name); }
+void extal_LoadLibrary(JNIEnv* env, jstring path) { (void)env; (void)path; }
+void extal_UnloadLibrary(void) {}
+
+JNIEXPORT jint JNICALL Java_org_lwjgl_DefaultSysImplementation_getJNIVersion(JNIEnv* env, jobject self) { (void)env; (void)self; return 19; } /* as SdosSys wants it */
+
+/* ---- sound --------------------------------------------------------------------- */
+static pthread_t player; static volatile int playing;
+static void* play(void* unused) {
+    enum { CHUNK = 512, AHEAD = SDAL_RATE / 12 }; short pcm[2 * CHUNK]; const struct KernelApi* k = __sdos_kernel(); (void)unused;
+    while (playing) {
+        usize room = k->audio_writable_frames ? k->audio_writable_frames() : CHUNK, queued = k->audio_buffered_frames ? k->audio_buffered_frames() : 0;
+        if (k->audio_poll) k->audio_poll();
+        if (room < CHUNK || queued > AHEAD) { usleep(4000); continue; }
+        sdal_mix(pcm, CHUNK); if (k->audio_write(pcm, CHUNK) < 0) usleep(20000);
+    }
+    return 0;
+}
+int sdal_start(void) {
+    const struct KernelApi* k = __sdos_kernel();
+    if (!k->audio_open || !k->audio_write || k->audio_open(SDAL_RATE, 2, 16) < 0) return 0;
+    playing = 1; if (!pthread_create(&player, 0, play, 0)) return 1;
+    playing = 0; k->audio_stop(); return 0;
+}
+void sdal_stop(void) { if (playing) { playing = 0; pthread_join(player, 0); __sdos_kernel()->audio_stop(); } }
+
+/* ---- window -------------------------------------------------------------------- */
+enum { SIDE = 4, TOP = 17, BOTTOM = 5 };
+static struct {
+    const struct KernelApi* k; struct GuiCanvas c; struct GuiWindowFrame f; char title[64];
+    int open, w, h, bare, close, dragging, dx, dy, grabbed, painted; u8 buttons;
+} win;
+static u8 shade[16][256]; /* position in a 4x4 pattern, 8-bit colour -> level 0..5 */
+
+static void make_shades(void) {
+    /* The levels of SDOS' colour cube, and an ordered pattern between two of them. */
+    static const u8 level[6] = {0, 95, 135, 175, 215, 255}, bayer[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+    for (int p = 0; p < 16; p++) for (int v = 0; v < 256; v++) {
+        int i = 0; while (i < 4 && v >= level[i + 1]) i++;
+        shade[p][v] = (u8)(i + ((v - level[i]) * 32 > (level[i + 1] - level[i]) * (2 * bayer[p] + 1)));
+    }
+}
+static void copy_title(JNIEnv* env, jstring title) {
+    const char* s = title ? (*env)->GetStringUTFChars(env, title, 0) : 0; int n = 0;
+    if (s) { for (; s[n] && n < (int)sizeof(win.title) - 1; n++) win.title[n] = s[n]; (*env)->ReleaseStringUTFChars(env, title, s); }
+    win.title[n] = 0;
+}
+#define J(type, name) JNIEXPORT type JNICALL Java_org_lwjgl_opengl_SdosDisplay_##name
+J(jboolean, nOpen)(JNIEnv* env, jclass c, jint w, jint h, jstring title) {
+    const struct KernelApi* k = win.k = __sdos_kernel(); int rc = 1; (void)c;
+    if (win.open) return 0;
+    if (!k->window_surface || !k->window_present || !k->desktop_start || !k->proc_list || !k->yield) return 0;
+    for (int tries = 0; tries < 10000 && rc > 0; tries++) { rc = k->desktop_start(DESKTOP_CONNECT); if (rc > 0) k->yield(); }
+    if (rc) { k->desktop_start(DESKTOP_DISCONNECT); return 0; }
+    int vw = 640, vh = 480; gui_load_resolution(k, &vw, &vh); gui_canvas_init(&win.c, k, vw, vh);
+    if (!win.c.managed) { gui_canvas_close(&win.c); k->desktop_start(DESKTOP_DISCONNECT); return 0; }
+    copy_title(env, title); make_shades(); win.w = w; win.h = h; win.close = win.dragging = win.grabbed = win.painted = 0; win.buttons = 0;
+    win.bare = w + 2 * SIDE > win.c.view_w || h + TOP + BOTTOM > win.c.view_h; /* no room for a frame: the whole screen */
+    gui_window_init_centered(&win.f, &win.c, 6, 12, 160, 120, win.title, 16, 24);
+    win.f.w = win.bare ? win.c.view_w : w + 2 * SIDE; win.f.h = win.bare ? win.c.view_h : h + TOP + BOTTOM;
+    win.f.x = (win.c.view_w - win.f.w) / 2; win.f.y = (win.c.view_h - win.f.h) / 2;
+    if (k->keyboard_capture) k->keyboard_capture(1);
+    win.open = 1; return 1;
+}
+J(void, nClose)(JNIEnv* env, jclass c) {
+    (void)env; (void)c; if (!win.open) return;
+    const struct KernelApi* k = win.k; int pointer = 0; win.open = 0;
+    if (k->desktop_control) k->desktop_control(DESK_POINTER_LOCK, &pointer, sizeof(pointer));
+    if (k->keyboard_capture) k->keyboard_capture(0);
+    gui_canvas_close(&win.c); int manager = k->desktop_start(DESKTOP_DISCONNECT);
+    if (manager > 0) for (;;) { /* the desktop that was started for this window ends first */
+        struct ProcessInfo p; int live = 0;
+        for (usize i = 0; k->proc_list(i, &p) > 0; i++) live |= p.pid == manager;
+        if (!live) break;
+        k->yield();
+    }
+}
+static void origin(int* x, int* y) { *x = win.bare ? (win.c.view_w - win.w) / 2 : win.f.x + SIDE; *y = win.bare ? (win.c.view_h - win.h) / 2 : win.f.y + TOP; }
+/* Shows what OpenGL has drawn. */
+static void show(void) {
+    int w, h, x0, y0; const uint32_t* px = sdgl_pixels(&w, &h); struct GuiCanvas* c = &win.c;
+    gui_clear(c, win.bare ? 0 : 17); if (!win.bare) gui_window_draw_frame(c, &win.f);
+    origin(&x0, &y0);
+    for (int y = 0; px && y < h; y++) {
+        int sy = y0 + y; if (sy < 0 || sy >= c->screen_h) continue;
+        const uint32_t* in = px + (size_t)(h - 1 - y) * (size_t)w; u8* out = c->fb + (size_t)sy * (size_t)c->screen_w;
+        int from = x0 < 0 ? -x0 : 0, to = w; if (x0 + to > c->screen_w) to = c->screen_w - x0;
+        const u8 (*row)[256] = (const u8(*)[256])&shade[(y & 3) * 4];
+        for (int x = from; x < to; x++) { uint32_t p = in[x]; const u8* s = row[x & 3]; out[x0 + x] = (u8)(16 + s[p & 255] * 36 + s[p >> 8 & 255] * 6 + s[p >> 16 & 255]); }
+    }
+    gui_present(c); win.painted = 1;
+}
+J(void, nSwap)(JNIEnv* env, jclass c) { (void)env; (void)c; if (win.open) show(); }
+J(jboolean, nSurface)(JNIEnv* env, jclass c, jint w, jint h) { (void)env; (void)c; return (jboolean)(sdgl_resize(w, h) == 0); }
+J(void, nTitle)(JNIEnv* env, jclass c, jstring title) { (void)c; copy_title(env, title); }
+J(jboolean, nCloseRequested)(JNIEnv* env, jclass c) { (void)env; (void)c; int r = win.close; win.close = 0; return (jboolean)r; }
+J(void, nScreen)(JNIEnv* env, jclass c, jintArray out) {
+    (void)c; const struct KernelApi* k = __sdos_kernel(); int w = 640, h = 480;
+    if (win.open) { w = win.c.view_w; h = win.c.view_h; } else gui_load_resolution(k, &w, &h);
+    jint v[2] = {w, h}; (*env)->SetIntArrayRegion(env, out, 0, 2, v);
+}
+/* out: x and y in the window counted from its bottom left, movement since the last call, buttons, inside */
+J(void, nMouse)(JNIEnv* env, jclass c, jintArray out) {
+    static int last_x, last_y; jint v[6] = {0}; struct GuiMouseInput m; (void)c; if (!win.open) return;
+    struct DeskPointer p = {0};
+    if (win.grabbed && win.k->desktop_control && !win.k->desktop_control(DESK_POINTER_READ, &p, sizeof(p))) {
+        v[0] = win.w / 2; v[1] = win.h / 2; v[2] = p.dx; v[3] = -p.dy; v[4] = p.buttons; v[5] = 1; win.buttons = p.buttons;
+    } else if (!gui_mouse_sample(&win.c, win.k, win.buttons, &m)) {
+        int x0, y0, title = !win.bare && m.left_pressed;
+        if (title && gui_window_hit_close_frame(m.view_x, m.view_y, &win.f)) win.close = 1;
+        else if (title && gui_window_hit_title_frame(m.view_x, m.view_y, &win.f)) { win.dragging = 1; win.dx = m.view_x - win.f.x; win.dy = m.view_y - win.f.y; }
+        if (!(m.buttons & 1)) win.dragging = 0;
+        if (win.dragging) { win.f.x = m.view_x - win.dx; win.f.y = m.view_y - win.dy; gui_window_clamp_frame(&win.c, &win.f); if (win.painted) show(); }
+        win.buttons = m.buttons; origin(&x0, &y0);
+        int x = m.screen_x - x0, y = win.h - 1 - (m.screen_y - y0); v[5] = x >= 0 && y >= 0 && x < win.w && y < win.h;
+        v[0] = x < 0 ? 0 : x >= win.w ? win.w - 1 : x; v[1] = y < 0 ? 0 : y >= win.h ? win.h - 1 : y;
+        v[2] = v[0] - last_x; v[3] = v[1] - last_y; last_x = v[0]; last_y = v[1]; v[4] = v[5] && !win.dragging ? m.buttons : 0;
+    }
+    (*env)->SetIntArrayRegion(env, out, 0, 6, v);
+}
+J(void, nGrab)(JNIEnv* env, jclass c, jboolean grab) {
+    (void)env; (void)c; int on = grab != 0; win.grabbed = on;
+    if (win.open && win.k->desktop_control && win.k->desktop_control(DESK_POINTER_LOCK, &on, sizeof(on))) win.grabbed = 0;
+}
+/* The next key event into out (type, scancode, text, repeat); false: none. */
+J(jboolean, nKey)(JNIEnv* env, jclass c, jintArray out) {
+    struct KeyboardEvent e; (void)c;
+    if (!win.open || !win.k->keyboard_read_event || win.k->keyboard_read_event(&e) <= 0) return 0;
+    jint v[4] = {(jint)e.type, (jint)e.scancode, (jint)e.text, (jint)e.repeat}; (*env)->SetIntArrayRegion(env, out, 0, 4, v); return 1;
+}

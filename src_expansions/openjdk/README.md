@@ -22,3 +22,6 @@ JAVA -cp . Sort
 ```
 
 `/SDOS/PROGRAMS/OPENJDK/README.TXT` lists what is there and what is not.
+
+Other expansions can add native libraries to the program: `vendor/<name>/build/java/build.sh`
+is run by the build of OpenJDK (see `vendor/openjdk/build/sdos/build.sh`). `lwjgl` does so.

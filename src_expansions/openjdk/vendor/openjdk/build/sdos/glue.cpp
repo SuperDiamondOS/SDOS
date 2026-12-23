@@ -17,7 +17,8 @@ struct Name { const char* name; void* at; };
 #include "names.h" /* extern "C" declarations and: static const Name names[] = {...}; */
 
 /* Files that exist only to be found: every one of them is this program. */
-static const char* const libraries[] = {"libjvm.so", "libjava.so", "libjimage.so", "libzip.so", "libnet.so", "libnio.so", "libverify.so", "libjli.so"};
+static const char* const libraries[] = {"libjvm.so", "libjava.so", "libjimage.so", "libzip.so", "libnet.so", "libnio.so", "libverify.so", "libjli.so",
+    "libmanagement.so", "libprefs.so", "libawt.so", "libawt_headless.so", "libfontmanager.so", "libfreetype.so", "libjavajpeg.so", "liblcms.so", "libmlib_image.so"};
 static char self_handle, error_text[200]; static bool error;
 
 extern "C" {

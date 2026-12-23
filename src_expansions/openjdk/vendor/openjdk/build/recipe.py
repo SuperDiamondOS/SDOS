@@ -24,7 +24,10 @@ def prepare(b):
     sysroot = library.sysroot(b)
     work = Path('build/vendor/openjdk/x86_64')
     built, tree = work / 'openjdk.tar', work / 'files'
-    b.cached_command(built, [*library.files(SDOS), *library.tools(), sysroot],
+    extra = [f for hook in sorted(Path('vendor').glob('*/build/java/build.sh')) for f in library.files(hook.parent)]
+    if extra:   # such a library may use the headers of SDOS
+        extra += [f for d in ('GUI/CORE/GUI.BIN', 'LIBS') for f in library.files(Path('src/files/SDOS') / d) if f.suffix == '.h']
+    b.cached_command(built, [*library.files(SDOS), *library.tools(), sysroot, *extra],
                      ['bash', str(SDOS / 'build.sh'), str(sysroot), str(built)], 'Building vendor openjdk (the first time takes long)')
     stamp = work / 'files.stamp'
     now = '%d %d' % (built.stat().st_size, built.stat().st_mtime_ns)
