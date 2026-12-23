@@ -19,5 +19,5 @@ libraries.
 A system built with the expansion lwjgl has windows with OpenGL and OpenAL for games:
 see jars/ in this folder and /SDOS/EXAMPLES/JAVA/Cube.java.
 
-This is the "Zero" VM: it interprets programs and makes no machine code, so heavy
-calculations are many times slower than with Java on Linux or Windows.
+This is the HotSpot VM with its compilers: methods that run often become machine
+code after a while. JAVA_OPTS=-Xint turns that off.

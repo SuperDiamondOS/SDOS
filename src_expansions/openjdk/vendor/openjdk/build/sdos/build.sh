@@ -85,18 +85,18 @@ CC=$T/bin/x86_64-linux-musl-gcc CXX=$T/bin/x86_64-linux-musl-g++
 # ---- OpenJDK's own build ----------------------------------------------------------
 cd "$B"
 ( export PATH=$T/bin:$H/usr/bin:$PATH; unset CC CXX CFLAGS CXXFLAGS LDFLAGS
-  features=-shenandoahgc,-zgc,-g1gc,-parallelgc,-jfr,-jvmti,-dtrace,-cds,-services,-epsilongc,-vm-structs,-jni-check
-  if [ ! -s spec.gmk ] || [ "$(cat features 2>/dev/null)" != "$features" ]; then
-    rm -f spec.gmk
+  variant=server features=-shenandoahgc,-zgc,-g1gc,-parallelgc,-jfr,-jvmti,-dtrace,-cds,-services,-epsilongc,-vm-structs,-jni-check,-jvmci
+  if [ ! -s spec.gmk ] || [ "$(cat features 2>/dev/null)" != "$variant $features" ]; then
+    rm -rf spec.gmk hotspot support/modules_libs/java.base/{zero,server} # another VM may have been there
     export M4=$H/usr/bin/m4 AC_MACRODIR=$T/autoconf autom4te_perllibdir=$T/autoconf AUTOM4TE_CFG=$T/autoconf/autom4te.cfg AUTOM4TE=$H/usr/bin/autom4te AUTOCONF=$H/usr/bin/autoconf \
       AUTOHEADER=$H/usr/bin/autoheader trailer_m4=$T/autoconf/autoconf/trailer.m4; l=$H/usr/lib/$(gcc -print-multiarch) i=$H/usr/include
-    bash "$S/configure" --with-boot-jdk="$J" --with-build-jdk="$J" --build=x86_64-unknown-linux-gnu --openjdk-target=x86_64-linux-musl --with-jvm-variants=zero \
+    bash "$S/configure" --with-boot-jdk="$J" --with-build-jdk="$J" --build=x86_64-unknown-linux-gnu --openjdk-target=x86_64-linux-musl --with-jvm-variants=$variant \
       --with-jvm-features=$features \
       --with-debug-level=release --with-native-debug-symbols=none --enable-headless-only --disable-warnings-as-errors --disable-precompiled-headers \
       --with-libffi-include="$i/$(gcc -print-multiarch)" --with-libffi-lib="$l" --with-cups-include="$i" --with-fontconfig-include="$i" --with-alsa="$H/usr" --x-includes="$i" --x-libraries="$l" \
       --with-freetype=bundled --with-zlib=bundled --with-libjpeg=bundled --with-giflib=bundled --with-libpng=bundled --with-lcms=bundled --with-harfbuzz=bundled --with-stdc++lib=static \
       --with-version-string=$version --with-vendor-name=SDOS > configure.out 2>&1 || { rm -f spec.gmk; grep -A3 'rror' configure.out >&2; fail "configure failed: $B/configure.out"; }
-    echo "$features" > features
+    echo "$variant $features" > features
   fi
   targets="hotspot java.base-gendata java.desktop-gendata"
   for m in $modules; do targets="$targets $m-java"; done
@@ -107,7 +107,7 @@ cd "$B"
 
 # ---- one program ------------------------------------------------------------------
 cd "$O"; rm -rf ./*; mkdir home
-jvm=$(find "$B/support/modules_libs" -name libjvm.so); libs=
+jvm=$B/support/modules_libs/java.base/server/libjvm.so; libs=
 for l in $native; do a=$(find "$B/support/native/${l%/*}/lib${l#*/}/static" -name "lib${l#*/}.a"); [ -n "$a" ] || fail "no static library $l"; libs="$libs $a"; done
 extra= # what other vendor folders add
 for e in "$root"/vendor/*/build/java/build.sh; do
@@ -120,7 +120,7 @@ nm -g --defined-only "$jvm" | awk '{print $3}' | grep -E "$wanted" > vm.names; o
 { cat vm.names; for e in $extra; do cat "$e/names"; done; nm -g --defined-only $libs 2>/dev/null | awk 'NF==3 && $2=="T"{print $3}' | grep -E "$wanted"; } | LC_ALL=C sort -u > names
 { echo 'extern "C" {'; sed 's/.*/extern char &[];/' names; echo '}'; echo 'static const Name names[] = {'; sed 's/.*/{"&", (void*)\&&},/' names; echo '};'; } > names.h
 "$CXX" -O2 -w -fno-exceptions -fno-rtti -fno-builtin -I. -c "$here/glue.cpp" -o glue.o
-n=$S/src/java.base; "$CC" -O2 -w "-DVERSION_STRING=\"${version%+*}\"" '-DDOT_VERSION="21.0"' '-DPROGNAME="java"' '-DLAUNCHER_NAME="openjdk"' -I$n/share/native/launcher -I$n/share/native/libjli \
+n=$S/src/java.base; "$CC" -O2 -w "-DVERSION_STRING=\"${version%+*}\"" '-DDOT_VERSION="21.0"' '-DPROGNAME="java"' '-DLAUNCHER_NAME="openjdk"' -DENABLE_ARG_FILES -DEXPAND_CLASSPATH_WILDCARDS -I$n/share/native/launcher -I$n/share/native/libjli \
   -I$n/unix/native/libjli -I$n/share/native/include -I$n/unix/native/include -I"$B/support/modules_include/java.base" -I"$B/support/modules_include/java.base/linux" -I$S/src/hotspot/share/include \
   -I$S/src/hotspot/os/posix/include -c $n/share/native/launcher/main.c -o main.o
 "$CC" -Wl,--no-gc-sections main.o glue.o vm.o -Wl,--start-group $libs "$(find "$H/usr/lib" -name libffi.a)" -Wl,--end-group -o java.elf
@@ -135,7 +135,7 @@ for m in $modules; do
   "$J/bin/jmod" create --class-path "$B/jdk/modules/$m" $conf --module-version "$mv" --target-platform linux-amd64 "jmods/$m.jmod"
 done
 rmdir home; "$J/bin/jlink" --module-path jmods --add-modules "$(echo $chosen | tr ' ' ,)" --strip-debug --compress zip-0 --output home
-rm -rf home/bin home/include home/man home/legal; for m in $modules; do [ ! -d "$B/support/modules_libs/$m" ] || cp -r "$B/support/modules_libs/$m/." home/lib/; done; rm -rf home/lib/zero home/lib/*.so home/lib/jspawnhelper home/lib/jexec
+rm -rf home/bin home/include home/man home/legal; for m in $modules; do [ ! -d "$B/support/modules_libs/$m" ] || cp -r "$B/support/modules_libs/$m/." home/lib/; done; rm -rf home/lib/*.so home/lib/jspawnhelper home/lib/jexec
 printf -- '-server KNOWN\n' > home/lib/jvm.cfg; mkdir -p home/lib/server home/bin; cp java home/bin/java
 for f in server/libjvm $(for l in $native; do echo "lib${l#*/}"; done); do echo "This library is part of bin/java." > home/lib/$f.so; done
 for e in $extra; do mkdir -p home/jars; cp "$e"/*.jar home/jars/; done

@@ -14,7 +14,7 @@ int main(int argc, char** argv) {
     char** v = calloc((size_t)argc + 81, sizeof(*v)); int n = 0; if (!v) return 1;
     v[n++] = HOME "/bin/java";
     /* Memory is given out when it is reserved, so reserve little. */
-    v[n++] = "-XX:+UseSerialGC"; v[n++] = "-Xshare:off"; v[n++] = "-XX:-UsePerfData"; v[n++] = "-XX:-UseCompressedClassPointers";
+    v[n++] = "-XX:+UseSerialGC"; v[n++] = "-Xshare:off"; v[n++] = "-XX:-UsePerfData"; v[n++] = "-XX:-UseCompressedClassPointers"; v[n++] = "-XX:ReservedCodeCacheSize=64m";
     v[n++] = "-Xms32m"; v[n++] = compiler ? "-Xmx192m" : "-Xmx256m";
     /* A mapping is a copy: read only the needed classes (libjimage is built the same way). */
     v[n++] = "-Djdk.image.map.all=false";
