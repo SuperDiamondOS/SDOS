@@ -139,5 +139,7 @@ rm -rf home/bin home/include home/man home/legal; for m in $modules; do [ ! -d "
 printf -- '-server KNOWN\n' > home/lib/jvm.cfg; mkdir -p home/lib/server home/bin; cp java home/bin/java
 for f in server/libjvm $(for l in $native; do echo "lib${l#*/}"; done); do echo "This library is part of bin/java." > home/lib/$f.so; done
 for e in $extra; do mkdir -p home/jars; cp "$e"/*.jar home/jars/; done
+# Java looks for the second name when a program says that the system is Linux (McStart).
+mkdir -p home/lib/fonts; cp "$here/fonts/DejaVuSans.ttf" "$here/fonts/LICENSE.TXT" home/lib/fonts/; for f in fontconfig fontconfig.Linux; do cp "$here/fonts/fontconfig.properties" home/lib/$f.properties; done
 cp "$here/README.TXT" home/; chmod -R u+w home
 tar --sort=name --mtime=@0 --owner=0 --group=0 --mode=u+rw,go+r -cf "$output" JAVA.BIN home

@@ -218,6 +218,14 @@ def download(files, version, say):
 
 
 # ---- start ---------------------------------------------------------------------
+def first_settings(folder):
+    """A new game folder starts with a short view distance: "Far", the game's own choice, is slow here."""
+    file = os.path.join(folder, "options.txt")
+    if os.path.exists(file): return
+    os.makedirs(folder, exist_ok=True)
+    with open(file, "w", newline="\n") as f: f.write("viewDistance:2\nrenderDistance:4\n")    # before 1.7, since 1.7
+
+
 def java_arguments(files, version):
     data = files.data(version)
     size = files.size.split("x")
@@ -226,6 +234,7 @@ def java_arguments(files, version):
     # The folder from before there was this launcher.
     if os.path.exists(files.path("jars", version + ".jar")) and os.path.isdir(files.path("game")): world = files.path("game")
     os.makedirs(world, exist_ok=True)
+    first_settings(os.path.join(world, ".minecraft") if old else world)
     jars = [JARS + "lwjgl.jar", JARS + "lwjgl_util.jar"] + [_helper.get_library_path(l["name"], files.root) for l in wanted(data["libraries"])]
     jars.append(files.path("versions", version, version + ".jar"))
     options = {"username": files.name, "token": "0", "executablePath": "JAVA", "nativesDirectory": "/", "gameDirectory": world,

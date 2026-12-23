@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include "SDOS/GUI/CORE/GUI.BIN/gui_common.h"
 #include "SDOS/LIBS/KERNEL.LIB/desktop_api.h"
+#include "SDOS/GUI/CORE/GUI.BIN/display_settings.h"
 #include "sdal.h"
 #include "sdgl.h"
 #include "SDOS/DRIVERS/GPU/RADEON.LIB/radeon.h"
@@ -181,13 +182,23 @@ static void find_card(void) {
 J(jboolean, nSurface)(JNIEnv* env, jclass c, jint w, jint h) { (void)env; (void)c; find_card(); return (jboolean)(sdgl_resize(w, h) == 0); }
 J(void, nTitle)(JNIEnv* env, jclass c, jstring title) { (void)c; copy_title(env, title); }
 J(jboolean, nCloseRequested)(JNIEnv* env, jclass c) { (void)env; (void)c; int r = win.close; win.close = 0; return (jboolean)r; }
+/* Before the desktop's first start the screen has the small mode of the text terminal. The
+   size it will get: the saved one, else that of the panel (display_settings_bootstrap). */
+static void coming_size(const struct KernelApi* k, const struct MonitorLayout* now, int* w, int* h) {
+    struct DisplaySettingsFile f; usize n = 0; struct MonitorPrimaryInfo p;
+    if (k->monitor_control(MONITOR_PRIMARY_INFO, &p, sizeof(p)) || p.flags & PRIMARY_CAP_NATIVE) return;
+    if (!k->fs_read_file(DISPLAY_SETTINGS_PATH, &f, sizeof(f), &n) && n == sizeof(f) && f.magic == 0x53444953U && f.version == 1 && f.layout.count <= MONITOR_MAX) {
+        for (u32 i = 0; i < f.layout.count; i++) if (f.layout.outputs[i].key == now->outputs[0].key && f.layout.outputs[i].width >= 320 && f.layout.outputs[i].height >= 200) { *w = f.layout.outputs[i].width; *h = f.layout.outputs[i].height; }
+    } else if ((p.flags & (PRIMARY_CAP_INTEL_PANEL | PRIMARY_CAP_MODESET)) == (PRIMARY_CAP_INTEL_PANEL | PRIMARY_CAP_MODESET) && p.native_width && p.native_height) { *w = (int)p.native_width; *h = (int)p.native_height; }
+}
 J(void, nScreen)(JNIEnv* env, jclass c, jintArray out) {
     (void)c; const struct KernelApi* k = __sdos_kernel(); int w = 640, h = 480;
     struct DeskRect size = {0}; struct MonitorLayout screens;
     if (k->desktop_control && !k->desktop_control(DESK_SURFACE_SIZE, &size, sizeof(size))) { w = size.w; h = size.h; }
     else if (win.open) { w = win.c.view_w; h = win.c.view_h; }
-    else if (k->monitor_control && !k->monitor_control(MONITOR_LAYOUT_GET, &screens, sizeof(screens)) && screens.count) { w = screens.outputs[0].width; h = screens.outputs[0].height; }
-    else gui_load_resolution(k, &w, &h);
+    else if (k->monitor_control && !k->monitor_control(MONITOR_LAYOUT_GET, &screens, sizeof(screens)) && screens.count) {
+        w = screens.outputs[0].width; h = screens.outputs[0].height; coming_size(k, &screens, &w, &h);
+    } else gui_load_resolution(k, &w, &h);
     jint v[2] = {w, h}; (*env)->SetIntArrayRegion(env, out, 0, 2, v);
 }
 /* out: x and y in the window counted from its bottom left, movement since the last call, buttons, inside */
