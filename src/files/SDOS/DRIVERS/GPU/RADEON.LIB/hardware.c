@@ -302,6 +302,13 @@ static int gl_run(void* state,unsigned code,unsigned rsrc1,unsigned params,unsig
 int radeon_gl_raster(void* state,unsigned params,unsigned x,unsigned y){return gl_run(state,GL_RASTER_CODE,RADEON_RASTER_RSRC1,params,x,y);}
 int radeon_gl_copy(void* state,unsigned params,unsigned x,unsigned y){return gl_run(state,GL_COPY_CODE,RADEON_COPY_RSRC1,params,x,y);}
 int radeon_gl_close(void* state){return close_device(state);}
+/* Before a restart or switching off (driver_manager.h): the engines finish what they do and
+   stop. Interrupts are off and no other task may run: without hw.api delay() does not yield. */
+int driver_shutdown(void) {
+    hw.api=0;
+    int rc=radeon_compute_stop(&hw.compute),dma_rc=radeon_dma_stop(&hw.dma);
+    hw.acquired=0;return rc?rc:dma_rc;
+}
 int radeon_shader_test(const struct KernelApi* api,struct RadeonHwReport* out,unsigned size) {
     struct SdGlDevice device;int rc=radeon_shader_open(api,64,64,&device,out,size);
     if(!rc){rc=device.close(device.state);radeon_hw_status(out,size);}return rc;

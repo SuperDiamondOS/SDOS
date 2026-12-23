@@ -99,7 +99,7 @@ struct Shared {
     struct Exec* exec; struct Context leave; char* helper_stack; volatile int lock;
     u32 last_ms; unsigned long wraps; long epoch;
     struct Child *children, *started; struct Pipe* pipes; unsigned ticks;
-    struct Hot hot; int guards;
+    struct Hot hot; volatile int saver; int guards;
     volatile unsigned stirred; volatile int listeners;      /* see doze() */
     void* volatile stop; volatile int parked, ending; char rest_stack[4096] __attribute__((aligned(16)));
 };
@@ -422,7 +422,9 @@ static void hot_save(void) {                     /* with hot_lock() */
 }
 static void flush(void) { if (S->hot.on) { hot_lock(); hot_save(); hot_unlock(); } }
 static int late(void) { int e = S->hot.late; S->hot.late = 0; return e; }
-static void hot_tick(void) { if (S->hot.on && now_ms() - S->hot.since > (S->hot.rewrite ? 5000 : 1000)) flush(); }
+/* In programs with threads one of their own saves, so that no other waits for the disk. */
+static void saver(void* unused) { (void)unused; for (;;) { (void)api->thread_wait(0, 0, 250); if (S->hot.on && now_ms() - S->hot.since > (S->hot.rewrite ? 5000 : 1000)) flush(); } }
+static void hot_tick(void) { if (!S->saver && S->hot.on && now_ms() - S->hot.since > (S->hot.rewrite ? 5000 : 1000)) flush(); }
 static int hot_grow(size_t n) {
     struct Hot* h = &S->hot; if (n <= h->room) return 1;
     size_t room = h->room ? h->room : 65536; while (room < n) room *= 2;
@@ -838,6 +840,7 @@ int __clone(int (*call)(void*), void* stack, int flags, void* arg, ...) {
     memset(t, 0, sizeof(*t)); t->call = call; t->arg = arg; t->stack = stack; t->tls = tls; t->clear = clear;
     int id = api->thread_create(thread_entry, t, 65536); if (id <= 0) { api->mem_free(t); return -EAGAIN; }
     lock(); t->next = threads; threads = t; unlock();
+    if (!S->saver && !__sync_lock_test_and_set(&S->saver, 1) && api->thread_create(saver, 0, 65536) <= 0) S->saver = 0;
     if (parent) *parent = id;
     t->tid = id; return id;
 }
@@ -1414,7 +1417,7 @@ void app_main(const struct KernelApi* given) {
     *q++ = 0; *q++ = AT_PHDR; *q++ = (long)parts; *q++ = AT_PHENT; *q++ = sizeof(parts[0]); *q++ = AT_PHNUM; *q++ = 2;
     *q++ = AT_PAGESZ; *q++ = 4096; *q++ = AT_RANDOM; *q++ = (long)seed; *q++ = AT_NULL; *q = 0;
     if (!__sdos_save(&s->leave)) __sdos_on_stack(top, begin, top);
-    if (threads) return;                         /* they still stand on this memory; the system frees it */
+    if (threads || s->saver) return;             /* they still stand on this memory; the system frees it */
     s = S; for (struct Region* r = s->regions.next; r;) { struct Region* next = r->next; api->mem_free(r); r = next; }
     (void)api->thread_set_tls(0); (void)api->thread_set_fault_handler(0); api->mem_free(s->hot.data); api->mem_free(s->helper_stack); api->mem_free(stack); api->mem_free(s);
 }

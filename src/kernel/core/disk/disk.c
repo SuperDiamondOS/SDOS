@@ -30,7 +30,9 @@ static struct DiskDevice g_disks[DISK_MAX_DEVICES];
 static usize g_disk_count;
 static u32 io_depth;
 static void io_leave(int* unused){(void)unused;io_depth--;}
-#define DISK_IO_SCOPE int io_scope __attribute__((cleanup(io_leave),unused))=(io_depth++,0)
+extern void task_storage_enter(void) __attribute__((weak));
+#define DISK_IO_SCOPE int io_scope __attribute__((cleanup(io_leave),unused))=\
+    ((task_storage_enter?task_storage_enter():(void)0),io_depth++,0)
 int disk_io_busy(void){return io_depth!=0;}
 extern void fat32_disk_changed(u32 id) __attribute__((weak));
 extern void storage_media_changed(u32 id) __attribute__((weak));

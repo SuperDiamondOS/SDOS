@@ -108,7 +108,9 @@ static u32 fat_io_depth;
 static void fat_io_leave(int* unused){(void)unused;fat_io_depth--;}
 /* Guard every public operation, including early exits and nested metadata I/O.
    A task-0 disk callback can yield; recovery must never enter beneath it. */
-#define FAT_IO_SCOPE int fat_scope __attribute__((cleanup(fat_io_leave),unused))=(fat_io_depth++,0)
+extern void task_storage_enter(void) __attribute__((weak));
+#define FAT_IO_SCOPE int fat_scope __attribute__((cleanup(fat_io_leave),unused))=\
+    ((task_storage_enter?task_storage_enter():(void)0),fat_io_depth++,0)
 extern int disk_io_busy(void) __attribute__((weak));
 int fat32_required_busy(void){return fat_io_depth||fat_batch||(disk_io_busy&&disk_io_busy());}
 static u32 next_free[FS_MAX_MOUNTS];
@@ -2375,6 +2377,7 @@ int fat32_delete_file(const char* path) {
 int fat32_create_file(const char* path) {
     /* API thunks serialize application calls; also reject a nested create
        from a disk callback before it can share FAT's working buffers. */
+    if(task_storage_enter)task_storage_enter();
     if(fat_io_depth)return STORAGE_BUSY;
     FAT_IO_SCOPE;
     if(!path||!path[0])return STORAGE_INVALID;

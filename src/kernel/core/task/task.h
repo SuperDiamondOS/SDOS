@@ -63,6 +63,13 @@ u32 task_millis(void);
 int task_wait(usize key,u32 space,u32 ms);
 /* Wakes at most count of them; returns how many. */
 int task_wake(usize key,u32 space,int count);
+/* A driver waits for a drive inside a storage call of the current task: other tasks
+   run for about a millisecond. Returns the time that passed, 0 if that is not
+   possible now (the driver then waits by itself). Until the drive is done, API calls
+   of other tasks that could use storage wait at their start (task_kernel_enter_named). */
+u32 task_storage_pause(void);
+/* At the start of every filesystem and disk operation: waits for such a drive. */
+void task_storage_enter(void);
 u32 task_preemptions(void);
 /* Atomic 100 Hz samples. CPU includes time in kernel APIs on this task. */
 int task_usage(int id, u32* cpu_ticks, u32* total_ticks, u32* generation);

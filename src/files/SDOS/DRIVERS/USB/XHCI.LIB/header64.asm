@@ -8,7 +8,7 @@ dd stub_%2-$$
 times 24-($-%%name) db 0
 %endmacro
 db 'KLIB'
-dw 2,12
+dw 2,13
 entry 'host_probe',probe
 entry 'host_init',init
 entry 'host_read_sector',read_sector
@@ -21,6 +21,7 @@ entry 'usb_device_host',device_host
 entry 'host_disk_recovery',disk_recovery
 entry 'host_flush',flush
 entry 'host_debug',get_debug
+entry 'host_set_pause',set_pause
 _start:
 %macro stub 1
 extern usb_host_%1_impl
@@ -35,6 +36,7 @@ stub read_sectors
 stub write_sectors
 stub flush
 stub get_debug
+stub set_pause
 extern usb_hid_host
 stub_hid_host: jmp usb_hid_host
 extern usb_device_host

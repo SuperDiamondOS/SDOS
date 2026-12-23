@@ -728,6 +728,13 @@ static int submit_command(const struct XhciTrb* command, u32* out_slot) {
     return result;
 }
 
+/* The kernel lets other tasks run while the drive works; returns the ms that took, or 0.
+   Only for transfers of the disk: they alone are started inside storage calls. */
+static u32 (*g_pause)(void);
+static int g_pause_allowed;
+#ifdef SDOS_X86_64
+void usb_host_set_pause_impl(u32 (*pause)(void)) {g_pause=pause;}
+#endif
 static int wait_transfer(u32 slot_id, u32 endpoint_id, u32 requested,
                          u32 first_trb, u32 data_trb, u32 last_trb,
                          u32* out_actual) {
@@ -746,7 +753,11 @@ static int wait_transfer(u32 slot_id, u32 endpoint_id, u32 requested,
         u32 event_slot;
         u32 event_endpoint;
         if (!next_event(&event, g_recovery_wait_ms?1U:10000U)) {
-            delay_ms(1U);
+            u32 passed = g_pause && g_pause_allowed && !g_recovery_wait_ms ? g_pause() : 0U;
+            if (!passed) delay_ms(1U);
+            /* Others may have had the processor for long: look at the drive
+               often enough before giving up. */
+            else elapsed += (passed > 20U ? 20U : passed) - 1U;
             continue;
         }
         type = (event.control >> TRB_TYPE_SHIFT) & 0x3FU;
@@ -894,8 +905,10 @@ static int xhci_bulk_transfer(struct XhciRing* ring, u32 endpoint_id,
     }
     address = ring_push(ring, &trb);
     ring_doorbell(g_slot_id, endpoint_id);
+    g_pause_allowed = 1;
     int result = wait_transfer(g_slot_id, endpoint_id, length,
                               address, 0U, address, out_actual);
+    g_pause_allowed = 0;
     g_sync_active--;
     return result;
 }

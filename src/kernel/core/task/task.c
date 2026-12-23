@@ -76,6 +76,10 @@ extern int media_wait_storage_busy(void) __attribute__((weak));
 extern void media_wait_step(u32) __attribute__((weak));
 extern void media_wait_idle(void) __attribute__((weak));
 static int media_supervising;
+/* The task whose storage call waits for the drive right now; task 0 never does. */
+static volatile int storage_owner;
+/* Who waited last, and how many tasks wait for it to finish. */
+static int storage_last,storage_waiters;
 static u32 missing_media(void){return media_wait_mask?media_wait_mask():0;}
 static struct KernelCallInfo kernel_calls={.resolution_ms=10};
 
@@ -391,6 +395,43 @@ int task_wake(usize key,u32 space,int count) {
         }
     irq_restore(flags);return found;
 }
+/* Calls that never use files, drives or what a storage call may have changed halfway. */
+static int storage_free(const char* name) {
+    static const char* const names[]={"yield","thread_wait","thread_wake","thread_set_tls","thread_set_fault_handler",
+        "uptime_ms","mem_alloc","mem_realloc","mem_free","mem_protect","proc_getpid","mouse_get_state","keyboard_read_event",
+        "keyboard_get_state","read_char_nonblock","audio_write","audio_poll","audio_buffered_frames","audio_writable_frames",
+        "video_get_info","window_present","desktop_control"};
+    for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
+        const char* a=names[i];const char* b=name;
+        while(*a&&*a==*b){a++;b++;}
+        if(*a==*b)return 1;
+    }
+    return 0;
+}
+u32 task_storage_pause(void) {
+    struct Task* task=task_at(current);
+    /* Depth 1: the storage call itself. Deeper ones (shutdown) let nobody else run. */
+    if(!preemption_enabled||!current||task->kernel_depth!=1||!task->kernel_call_name||task->termination_point||
+       task->interrupt_depth||storage_owner||media_supervising||missing_media()||!irq_enabled())return 0;
+    u32 begin=millis;
+    storage_owner=storage_last=current;(void)task_wait(0,0,1);storage_owner=0;
+    return millis!=begin?millis-begin:1;
+}
+void task_storage_enter(void) {
+    if(!storage_owner||storage_owner==current)return;
+    storage_waiters++;
+    while(storage_owner&&storage_owner!=current)(void)task_wait(0,0,1);
+    storage_waiters--;
+}
+/* At the start of an API call. A task that keeps using a slow drive lets those that
+   wait for it go first. */
+static void storage_gate(const char* name) {
+    if((!storage_owner&&(!storage_waiters||storage_last!=current))||storage_free(name))return;
+    /* kernel_depth is set: a waiting task is not ended, and nobody else can run between
+       the last look at storage_owner and the call. */
+    if(!storage_owner){storage_last=0;(void)task_wait(0,0,2);}
+    task_storage_enter();
+}
 static void reschedule(int preempted) {
     supervise_media();
     usize flags=irq_save();
@@ -398,7 +439,8 @@ static void reschedule(int preempted) {
     TASK(current).preempt_pending=0;
     u32 paused=missing_media()||media_supervising;
     TASK(current).busy=preempted;
-    if(!paused){reap_cancelled();if(reap_wanted)task_reap_resources();}
+    /* Ending a program closes its files and libraries: not in the middle of a storage call. */
+    if(!paused&&!storage_owner){reap_cancelled();if(reap_wanted)task_reap_resources();}
     int previous=current,next=current;
     int candidate=current;
     if(!paused){while((next=pick())<0){idling=1;idle();idling=0;}}
@@ -420,7 +462,7 @@ static void reschedule(int preempted) {
     __asm__ volatile("fxrstor %0"::"m"(TASK(next).fx));
 #endif
     switch_stack(&TASK(previous).sp,TASK(next).sp);
-    if(reap_wanted&&!missing_media()&&!media_supervising){reap_wanted=0;task_reap_resources();}
+    if(reap_wanted&&!missing_media()&&!media_supervising&&!storage_owner){reap_wanted=0;task_reap_resources();}
     irq_restore(flags);
     supervise_media();
 }
@@ -449,6 +491,7 @@ void task_kernel_enter_named(const char* name) {
     task_kernel_enter();
     struct Task* task=task_at(current);
     if(task->kernel_depth==1) {
+        storage_gate(name);
         task->kernel_call_name=name;
         task->kernel_call_started=ticks;
         task->kernel_call_cpu=task->kernel_run_cpu=task->cpu_ticks;
@@ -478,7 +521,7 @@ int task_kernel_call_info(struct KernelCallInfo* out,usize size) {
 }
 int task_in_user_api(void) {return TASK(current).kernel_depth==1;}
 void task_app_enter(void) {TASK(current).kernel_depth=0;__asm__ volatile("":::"memory");while(missing_media())task_yield();}
-void task_app_leave(void) {TASK(current).kernel_depth=1;__asm__ volatile("":::"memory");}
+void task_app_leave(void) {TASK(current).kernel_depth=1;__asm__ volatile("":::"memory");task_storage_enter();}
 u32 task_ticks(void) {return ticks;}
 u32 task_millis(void) {return millis;}
 u32 task_preemptions(void) {return preemptions;}

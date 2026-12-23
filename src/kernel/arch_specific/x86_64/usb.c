@@ -3,6 +3,7 @@
 #include "disk_driver.h"
 #include "usb_input.h"
 #include "disk_recovery.h"
+#include "task.h"
 
 /* BOOT2 is i686: these are physical addresses and fixed-width records, not
    native pointers or function pointers. Only ELF64 module bytes cross modes. */
@@ -89,6 +90,8 @@ void usb_disks_init64(void) {
             /* Retain driver buffers: a failed controller may still own DMA. */
             continue;
         }
+        void (*set_pause)(u32 (*)(void))=image_export64(&h->image,"host_set_pause");
+        if(set_pause)set_pause(task_storage_pause);
         u32 disk=disk_register(names[i],read_sector,write_sector,h);
         if(disk==DISK_ID_INVALID){print64("disk registry full\n");return;}
         disk_set_bulk(disk,read_many,write_many);
