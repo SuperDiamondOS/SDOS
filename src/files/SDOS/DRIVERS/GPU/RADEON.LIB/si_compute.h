@@ -15,6 +15,8 @@ int radeon_compute_start(struct RadeonCompute*,const struct RadeonDmaIo*,RadeonA
                          const unsigned char* pfp,const unsigned char* me,const unsigned char* ce);
 int radeon_compute_frame(struct RadeonCompute*,unsigned width,unsigned height,
                          const struct RadeonTriangle*,unsigned count,unsigned background);
+/* Runs a shader with s[0:3] = size bytes from base, s4 = params, s[5:6] = group. */
+int radeon_compute_run(struct RadeonCompute*,unsigned code,unsigned rsrc1,unsigned size,unsigned params,unsigned x,unsigned y);
 int radeon_compute_test(struct RadeonCompute*);
 int radeon_compute_stop(struct RadeonCompute*);
 #endif

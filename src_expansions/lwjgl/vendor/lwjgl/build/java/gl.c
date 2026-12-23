@@ -3,6 +3,7 @@
    One context, used by one thread at a time (LWJGL sees to that). Everything drawn
    ends up in draw(): arrays, glBegin/glEnd and display lists. The picture is RGBA
    with row 0 at the bottom, as OpenGL has it; sdgl_pixels() hands it to the window.
+   glgpu.h lets a graphics card fill the triangles.
 
    Not there (calls are accepted and do nothing): evaluators, selection and feedback,
    stencil, accumulation, stipple, texture coordinate generation, specular light. */
@@ -28,7 +29,7 @@ typedef struct { float m[16]; } Mat;
 typedef struct { float p[4], n[3], c[4], t[UNITS][2]; unsigned char own_color; } Vert;   /* as given */
 enum { A_W, A_R, A_G, A_B, A_A, A_FOG, A_S0, A_T0, A_S1, A_T1, ATTRS };
 typedef struct { float x, y, z, w, a[ATTRS]; } Out;                                      /* clip space */
-typedef struct { int w, h; uint32_t* px; } Level;
+typedef struct { int w, h; uint32_t* px; uint32_t off, used; int from, to, stale; uint16_t slot; } Level; /* from off on: glgpu.h */
 typedef struct Tex { GLuint id; struct Tex* next; Level level[LEVELS]; GLenum min, mag, ws, wt; } Tex;
 typedef struct { float ambient[4], diffuse[4], pos[4]; int on; } Light;
 typedef struct {
@@ -223,6 +224,7 @@ static Scr to_screen(const Out* o) {
     Scr r; float i = 1.f / o->w; r.x = (o->x * i + 1) * .5f * (float)s.vp[2] + (float)s.vp[0]; r.y = (o->y * i + 1) * .5f * (float)s.vp[3] + (float)s.vp[1];
     r.z = (o->z * i + 1) * .5f * (s.far_ - s.near_) + s.near_; r.a[A_W] = i; for (int k = 1; k < ATTRS; k++) r.a[k] = o->a[k] * i; return r;
 }
+#include "glgpu.h"
 /* Exact for the sizes that triangle() lets through as "small". */
 static inline int64_t down_small(int64_t a, int64_t b) { double q = (double)a / (double)b; int64_t i = (int64_t)q; return i - ((double)i > q); }
 static int64_t down(int64_t a, int64_t b) { int64_t q = a / b; return q * b > a ? q - 1 : q; }   /* b > 0 */
@@ -244,6 +246,7 @@ static void triangle(const Scr* p, const Scr* q, const Scr* r) {
         float s0[3], t0[3]; for (int i = 0; i < 3; i++) { float w = 1.f / v[i]->a[A_W]; s0[i] = v[i]->a[A_S0+2*u] * w; t0[i] = v[i]->a[A_T0+2*u] * w; }
         float ta = fabsf((s0[1]-s0[0]) * (t0[2]-t0[0]) - (s0[2]-s0[0]) * (t0[1]-t0[0])) * (float)ras.t[u]->level[0].w * (float)ras.t[u]->level[0].h; choose_level(u, ta * ia);
     }
+    if (gpu && gpu_triangle(v, X, Y, zo)) return;
     for (int y = y0; y < y1; y++) {
         int64_t left = ras.x0, right = ras.x1 - 1, cy = ((int64_t)y << 8) + 128;
         for (int i = 0; i < 3 && left <= right; i++) {
@@ -358,7 +361,7 @@ static void draw(GLenum mode, const Vert* v, int n) {
     if (!fb || n <= 0) return;
     if (n > outs_room) { Out* o = realloc(outs, (size_t)n * sizeof(Out)); if (!o) { fail(GL_OUT_OF_MEMORY); return; } outs = o; outs_room = n; }
     raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return;
-    choose_span(); both = mul(&pr[pri], &mv[mvi]); for (int u = 0; u < UNITS; u++) plain_tx[u] = !memcmp(&tx[u][txi[u]], &identity, sizeof(Mat));
+    choose_span(); gpu_state(); both = mul(&pr[pri], &mv[mvi]); for (int u = 0; u < UNITS; u++) plain_tx[u] = !memcmp(&tx[u][txi[u]], &identity, sizeof(Mat));
     for (int i = 0; i < n; i++) position(&v[i], &outs[i]);
     if (mode == GL_QUADS || mode == GL_TRIANGLES) {       /* most of a scene faces away or lies outside */
         int k = mode == GL_QUADS ? 4 : 3;
@@ -578,6 +581,7 @@ static void fill(void* to, int n, uint32_t v) {
 API void glClear(GLbitfield m) {
     REC_I(O_CLEAR, 0, (int)m); if (!fb) return;
     raster_state(); uint32_t c = 0, keep = 0; for (int k = 0; k < 4; k++) { c |= (uint32_t)(s.clearc[k] * 255 + .5f) << 8*k; if (!s.cmask[k]) keep |= 0xffu << 8*k; }
+    if (gpu_clear(c, (m & GL_COLOR_BUFFER_BIT ? 1 : 0) | (m & GL_DEPTH_BUFFER_BIT && s.dmask ? 2 : 0))) return;
     for (int y = ras.y0; y < ras.y1; y++) {
         uint32_t* p = fb + (size_t)y * (size_t)W; float* d = zb + (size_t)y * (size_t)W;
         if (m & GL_COLOR_BUFFER_BIT) { if (!keep) fill(p + ras.x0, ras.x1 - ras.x0, c); else for (int x = ras.x0; x < ras.x1; x++) p[x] = (c & ~keep) | (p[x] & keep); }
@@ -609,11 +613,11 @@ static Tex* texture(GLuint id, int make) {
     return *p;
 }
 static void rebind(void) { for (int u = 0; u < UNITS; u++) cur[u] = texture(s.bound[u], 1); }
-API void glGenTextures(GLsizei n, GLuint* id) { for (int i = 0; i < n; i++) { while (texture(next_tex, 0)) next_tex++; id[i] = next_tex++; } }
-API void glBindTexture(GLenum target, GLuint id) { REC_I(O_BIND, 0, (int)target, (int)id); if (target != GL_TEXTURE_2D) return; s.bound[s.unit] = id; cur[s.unit] = texture(id, 1); if (id >= next_tex) next_tex = id + 1; }
+API void glGenTextures(GLsizei n, GLuint* id) { for (int i = 0; i < n; i++) { while (!next_tex || texture(next_tex, 0)) next_tex++; id[i] = next_tex++; } }
+API void glBindTexture(GLenum target, GLuint id) { REC_I(O_BIND, 0, (int)target, (int)id); if (target != GL_TEXTURE_2D) return; s.bound[s.unit] = id; cur[s.unit] = texture(id, 1); }
 API void glDeleteTextures(GLsizei n, const GLuint* id) {
     for (int i = 0; i < n; i++) { if (!id[i]) continue; Tex** p = &table[id[i] & 255]; while (*p && (*p)->id != id[i]) p = &(*p)->next;
-        if (*p) { Tex* t = *p; *p = t->next; for (int l = 0; l < LEVELS; l++) free(t->level[l].px); free(t); } for (int u = 0; u < UNITS; u++) if (s.bound[u] == id[i]) s.bound[u] = 0; }
+        if (*p) { Tex* t = *p; *p = t->next; for (int l = 0; l < LEVELS; l++) { gpu_forget(&t->level[l]); free(t->level[l].px); } free(t); } for (int u = 0; u < UNITS; u++) if (s.bound[u] == id[i]) s.bound[u] = 0; }
     rebind();
 }
 API GLboolean glIsTexture(GLuint id) { return id && texture(id, 0) != 0; }
@@ -651,7 +655,8 @@ static void write_pixel(unsigned char* p, uint32_t v, GLenum f, GLenum t) {
     for (int k = 0; k < n; k++) { if (t == GL_FLOAT) { float x = (float)c[k] / 255.f; memcpy(p + 4*k, &x, 4); } else if (type_size(t) == 1) p[k] = (unsigned char)c[k]; else { memset(p + type_size(t)*k, (int)c[k], (size_t)type_size(t)); } }
 }
 static void upload(Level* l, int x, int y, int w, int h, GLenum f, GLenum t, const void* data, int opaque) {
-    if (!data) return;
+    if (!data || w <= 0 || h <= 0) return;
+    gpu_fetch(l); gpu_changed(l, y, h);
     size_t row = row_bytes(w, f, t, up_row, up_align), px = packed(t) ? 4 : (size_t)(parts(f) * type_size(t)); const unsigned char* p = (const unsigned char*)data + (size_t)up_skipr * row + (size_t)up_skipp * px;
     for (int j = 0; j < h; j++, p += row) for (int i = 0; i < w; i++) l->px[(y + j) * l->w + x + i] = read_pixel(p + (size_t)i * px, f, t) | (opaque ? 0xff000000u : 0);
 }
@@ -660,7 +665,7 @@ API void glTexImage2D(GLenum target, GLint level, GLint inner, GLsizei w, GLsize
     (void)border; int ok = level >= 0 && level < LEVELS && w >= 0 && h >= 0 && w <= MAX_TEXTURE && h <= MAX_TEXTURE;
     if (target == GL_PROXY_TEXTURE_2D) { proxy.w = ok ? w : 0; proxy.h = ok ? h : 0; return; }
     Tex* x = cur[s.unit]; if (!ok || target != GL_TEXTURE_2D || !x) { fail(GL_INVALID_VALUE); return; }
-    Level* l = &x->level[level]; if (l->w != w || l->h != h || !l->px) { free(l->px); l->px = w && h ? calloc((size_t)w * (size_t)h, 4) : 0; l->w = l->px ? w : 0; l->h = l->px ? h : 0; if (w && h && !l->px) { fail(GL_OUT_OF_MEMORY); return; } }
+    Level* l = &x->level[level]; if (l->w != w || l->h != h || !l->px) { gpu_forget(l); l->from = l->to = 0; free(l->px); l->px = w && h ? calloc((size_t)w * (size_t)h, 4) : 0; l->w = l->px ? w : 0; l->h = l->px ? h : 0; if (w && h && !l->px) { fail(GL_OUT_OF_MEMORY); return; } }
     if (l->px) upload(l, 0, 0, w, h, f, t, data, inner == 3 || inner == GL_RGB || inner == GL_RGB8);
 }
 API void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, const void* data) {
@@ -669,16 +674,21 @@ API void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w
 }
 API void glCopyTexSubImage2D(GLenum target, GLint level, GLint dx, GLint dy, GLint x, GLint y, GLsizei w, GLsizei h) {
     Tex* q = cur[s.unit]; if (target != GL_TEXTURE_2D || !q || level < 0 || level >= LEVELS || !q->level[level].px || !fb) return; Level* l = &q->level[level];
-    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) if (x+i >= 0 && x+i < W && y+j >= 0 && y+j < H && dx+i >= 0 && dx+i < l->w && dy+j >= 0 && dy+j < l->h) l->px[(dy+j) * l->w + dx+i] = fb[(size_t)(y+j) * (size_t)W + (size_t)(x+i)];
+    if (gpu) {
+        int a = 0, b = 0, c = w, d = h; if (a < -x) a = -x; if (a < -dx) a = -dx; if (b < -y) b = -y; if (b < -dy) b = -dy; if (c > W - x) c = W - x; if (c > l->w - dx) c = l->w - dx; if (d > H - y) d = H - y; if (d > l->h - dy) d = l->h - dy;
+        if (a >= c || b >= d || gpu_copy(l, dx + a, dy + b, x + a, y + b, c - a, d - b)) return;
+    }
+    gpu_changed(l, 0, l->h); for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) if (x+i >= 0 && x+i < W && y+j >= 0 && y+j < H && dx+i >= 0 && dx+i < l->w && dy+j >= 0 && dy+j < l->h) l->px[(dy+j) * l->w + dx+i] = fb[(size_t)(y+j) * (size_t)W + (size_t)(x+i)];
 }
 API void glCopyTexImage2D(GLenum target, GLint level, GLenum inner, GLint x, GLint y, GLsizei w, GLsizei h, GLint border) { glTexImage2D(target, level, (GLint)inner, w, h, border, GL_RGBA, GL_UNSIGNED_BYTE, 0); glCopyTexSubImage2D(target, level, 0, 0, x, y, w, h); }
 static void download(const uint32_t* px, int stride, int w, int h, GLenum f, GLenum t, void* out) {
     size_t row = row_bytes(w, f, t, pk_row, pk_align), n = packed(t) ? 4 : (size_t)(parts(f) * type_size(t)); unsigned char* p = (unsigned char*)out + (size_t)pk_skipr * row + (size_t)pk_skipp * n;
     for (int j = 0; j < h; j++, p += row) for (int i = 0; i < w; i++) write_pixel(p + (size_t)i * n, px[(ptrdiff_t)j * stride + i], f, t);
 }
-API void glGetTexImage(GLenum target, GLint level, GLenum f, GLenum t, void* out) { Tex* x = cur[s.unit]; if (target == GL_TEXTURE_2D && x && level >= 0 && level < LEVELS && x->level[level].px && out) download(x->level[level].px, x->level[level].w, x->level[level].w, x->level[level].h, f, t, out); }
+API void glGetTexImage(GLenum target, GLint level, GLenum f, GLenum t, void* out) { Tex* x = cur[s.unit]; if (target == GL_TEXTURE_2D && x && level >= 0 && level < LEVELS && x->level[level].px && out) { gpu_fetch(&x->level[level]); download(x->level[level].px, x->level[level].w, x->level[level].w, x->level[level].h, f, t, out); } }
 API void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, void* out) {
     if (!fb || !out || w <= 0 || h <= 0) return;
+    gpu_look(f == GL_DEPTH_COMPONENT);
     if (f == GL_DEPTH_COMPONENT) { size_t row = row_bytes(w, f, t, pk_row, pk_align); for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) { float d = x+i >= 0 && x+i < W && y+j >= 0 && y+j < H ? zb[(size_t)(y+j) * (size_t)W + (size_t)(x+i)] : 1; if (t == GL_FLOAT) memcpy((char*)out + (size_t)j * row + (size_t)i * 4, &d, 4); } return; }
     uint32_t* line_ = malloc((size_t)w * 4); if (!line_) { fail(GL_OUT_OF_MEMORY); return; } size_t row = row_bytes(w, f, t, pk_row, pk_align);
     for (int j = 0; j < h; j++) { for (int i = 0; i < w; i++) line_[i] = x+i >= 0 && x+i < W && y+j >= 0 && y+j < H ? fb[(size_t)(y+j) * (size_t)W + (size_t)(x+i)] : 0; download(line_, w, w, 1, f, t, (char*)out + (size_t)j * row); }
@@ -693,12 +703,18 @@ API void glPixelStoref(GLenum p, GLfloat v) { glPixelStorei(p, (GLint)v); }
 /* ---- lists ------------------------------------------------------------- */
 static List** find(GLuint id) { List** p = &lists[id & 1023]; while (*p && (*p)->id != id) p = &(*p)->next; return p; }
 static void empty(List* l) { for (Op* o = l->first; o;) { Op* n = o->next; free(o); o = n; } l->first = 0; l->last = &l->first; }
-API GLuint glGenLists(GLsizei n) { if (n <= 0) return 0; GLuint id = next_list; next_list += (GLuint)n; return id; }
+/* Programs may also choose numbers themselves, up to the very last one: skip those in use. */
+API GLuint glGenLists(GLsizei n) {
+    if (n <= 0) return 0;
+    if (!next_list || next_list > 0xffffffffu - (GLuint)n) next_list = 1;
+    for (GLuint i = 0; i < (GLuint)n; i++) if (*find(next_list + i)) { next_list += i + 1; i = (GLuint)-1; if (next_list > 0xffffffffu - (GLuint)n) return 0; }
+    GLuint id = next_list; next_list += (GLuint)n; return id;
+}
 API GLboolean glIsList(GLuint id) { return *find(id) != 0; }
-API void glDeleteLists(GLuint id, GLsizei n) { for (GLuint i = id; i < id + (GLuint)(n < 0 ? 0 : n); i++) { List **p = find(i), *l = *p; if (l) { *p = l->next; empty(l); free(l); } } }
+API void glDeleteLists(GLuint id, GLsizei n) { for (GLsizei i = 0; i < n; i++) { List **p = find(id + (GLuint)i), *l = *p; if (l) { *p = l->next; empty(l); free(l); } } }
 static List building;       /* the old list stays until the new one is complete */
 static State before;
-API void glNewList(GLuint id, GLenum mode) { if (rec || !id) { fail(GL_INVALID_OPERATION); return; } building.id = id; building.first = 0; building.last = &building.first; rec_mode = mode; before = s; color_given = 0; rec = &building; if (id >= next_list) next_list = id + 1; }
+API void glNewList(GLuint id, GLenum mode) { if (rec || !id) { fail(GL_INVALID_OPERATION); return; } building.id = id; building.first = 0; building.last = &building.first; rec_mode = mode; before = s; color_given = 0; rec = &building; }
 API void glEndList(void) {
     if (!rec) { fail(GL_INVALID_OPERATION); return; } rec = 0; List** p = find(building.id); if (!*p) *p = calloc(1, sizeof(List)); if (!*p) { fail(GL_OUT_OF_MEMORY); return; }
     List* l = *p; l->id = building.id; empty(l); l->first = building.first; l->last = building.first ? building.last : &l->first;
@@ -730,7 +746,7 @@ API void glCallLists(GLsizei n, GLenum t, const void* p) {
 /* ---- questions --------------------------------------------------------- */
 API GLenum glGetError(void) { GLenum e = error; error = 0; return e; }
 API const GLubyte* glGetString(GLenum n) {
-    switch (n) { case GL_VENDOR: return (const GLubyte*)"SDOS"; case GL_RENDERER: return (const GLubyte*)"SDOS software renderer"; case GL_VERSION: return (const GLubyte*)"1.1 SDOS";
+    switch (n) { case GL_VENDOR: return (const GLubyte*)"SDOS"; case GL_RENDERER: return (const GLubyte*)(gpu ? "SDOS on AMD Radeon" : "SDOS software renderer"); case GL_VERSION: return (const GLubyte*)"1.1 SDOS";
         case GL_EXTENSIONS: return (const GLubyte*)"GL_ARB_multitexture GL_EXT_blend_func_separate GL_EXT_bgra GL_EXT_texture_edge_clamp GL_EXT_rescale_normal"; }
     fail(GL_INVALID_ENUM); return 0;
 }
@@ -775,8 +791,8 @@ API void glFinish(void) {}
 int sdgl_resize(int w, int h) {
     static int started;
     if (w < 1 || h < 1 || w > 4096 || h > 4096) return -1;
-    if (w != W || h != H || !fb) { uint32_t* f = calloc((size_t)w * (size_t)h, 4); float* z = malloc((size_t)w * (size_t)h * 4); if (!f || !z) { free(f); free(z); return -1; }
-        for (size_t i = 0; i < (size_t)w * (size_t)h; i++) z[i] = 1; free(fb); free(zb); fb = f; zb = z; W = w; H = h; }
+    int changed = w != W || h != H || !fb; if (changed) { uint32_t* f = calloc((size_t)w * (size_t)h, 4); float* z = malloc((size_t)w * (size_t)h * 4); if (!f || !z) { free(f); free(z); return -1; }
+        for (size_t i = 0; i < (size_t)w * (size_t)h; i++) z[i] = 1; gpu_look(0); if (gpu) gpu_restart(); free(fb); free(zb); fb = f; zb = z; W = w; H = h; if (gpu) gpu_size(); }
     if (started) return 0;
     started = 1; mv[0] = pr[0] = identity; for (int u = 0; u < UNITS; u++) { tx[u][0] = identity; s.env[u] = GL_MODULATE; }
     s.bsrc = s.bsrca = GL_ONE; s.bdst = s.bdsta = GL_ZERO; s.afunc = GL_ALWAYS; s.dfunc = GL_LESS; s.cullface = GL_BACK; s.front = GL_CCW; s.shade = GL_SMOOTH; s.poly = GL_FILL; s.fogmode = GL_EXP; s.cm_mode = GL_AMBIENT_AND_DIFFUSE; s.mode = GL_MODELVIEW;
@@ -784,4 +800,4 @@ int sdgl_resize(int w, int h) {
     s.fogd = 1; s.foge = 1; s.cleard = 1; s.lw = s.ps = 1; s.far_ = 1; s.normal[2] = 1; for (int k = 0; k < 4; k++) s.l[0].diffuse[k] = 1; for (int i = 0; i < 8; i++) { s.l[i].pos[2] = 1; s.l[i].ambient[3] = 1; }
     s.vp[2] = s.sc[2] = w; s.vp[3] = s.sc[3] = h; rebind(); return 0;
 }
-const uint32_t* sdgl_pixels(int* w, int* h) { *w = W; *h = H; return fb; }
+const uint32_t* sdgl_pixels(int* w, int* h) { gpu_look(0); *w = W; *h = H; return fb; }

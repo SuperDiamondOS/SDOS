@@ -217,6 +217,8 @@ typedef void (*sdos_fault_handler_t)(struct CpuFault* fault);
 #define MEM_PROTECT_FAULT 1U     /* any access is a page fault */
 #define MEM_PROTECT_SUSPEND 2U   /* all of this program's blocked pages: usable for now */
 #define MEM_PROTECT_RESUME 3U    /* ... and blocked again (address and size: 0) */
+#define MEM_PROTECT_DEVICE 4U    /* memory of a device, whole 2 MiB (i686: 4 MiB) pages: quick to write in
+                                    order (write combining), until the next start. For drivers. */
 
 /* power_semireboot: also start a kernel whose /SDOS/MODULES are of another build. */
 #define SEMIREBOOT_ANY_BUILD 1U

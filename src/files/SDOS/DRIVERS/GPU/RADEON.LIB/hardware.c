@@ -3,6 +3,8 @@
 #include "si_compute.h"
 #include "user_api.h"
 #include "driver_pci.h"
+#include "radeon_gl.h"
+#include "raster_shader.h"
 #include "../../../LIBS/GRAPHICS/OPENGL.LIB/sdgl_device.h"
 static const unsigned registers[RADEON_HW_REG_COUNT]={
     0x5428,0x2024,0x2c04,0x2c08,0x5490,0x20ac,0x8010,0xe50,0xec4,
@@ -19,6 +21,11 @@ static struct Hardware {
     unsigned char* backup;
     int acquired;
 } hw;
+/* What a user needs at the end of the visible memory; the first RADEON_DMA_REGION bytes are the driver's. */
+static unsigned region_size=RADEON_DMA_REGION;
+#define GL_REGION (96U*1024U*1024U)
+#define GL_RASTER_CODE 0x140000U
+#define GL_COPY_CODE 0x180000U
 static void zero(void* p,unsigned n){for(unsigned i=0;i<n;i++)((unsigned char*)p)[i]=0;}
 static void stage(struct RadeonHwReport* r,int error,const char* s) {
     r->error=error;unsigned i=0;for(;s[i] && i+1<sizeof(r->stage);i++)r->stage[i]=s[i];r->stage[i]=0;
@@ -164,10 +171,10 @@ int radeon_hw_open(const struct KernelApi* api,unsigned width,unsigned height,st
     hw.mmio=hw.report.mmio_base;hw.report.aperture_bytes=aperture_size(&hw.report.pci);
     unsigned visible=hw.report.aperture_bytes,mb=hw.report.vram_mb;
     if(mb<4096 && visible>mb*1024U*1024U)visible=mb*1024U*1024U;
-    if(visible<RADEON_DMA_REGION || hw.report.aperture_base>0xffffffffU-visible) {
+    if(visible<region_size || hw.report.aperture_base>0xffffffffU-visible) {
         stage(&hw.report,-21,"VRAM aperture size could not be verified below 4 GiB");goto failure;
     }
-    unsigned region=visible-RADEON_DMA_REGION,location=hw.report.registers[1];
+    unsigned region=visible-region_size,location=hw.report.registers[1];
     RadeonAddress fb=(RadeonAddress)(location&65535U)<<24,top=((RadeonAddress)(location>>16)+1)<<24;
     RadeonAddress cpu_fb=(RadeonAddress)hw.report.registers[2]<<8;
     if(top<=fb || cpu_fb<fb || cpu_fb+visible>top) {
@@ -253,6 +260,48 @@ int radeon_shader_open(const struct KernelApi* api,unsigned w,unsigned h,struct 
 fail:
     close_device(&hw);*out=hw.report;return rc;
 }
+/* A program that crashed (or a restart without a reset) leaves the command processor on. It
+   is only taken from there if nobody has given it work for a while. */
+static int take_over(const struct KernelApi* api) {
+    struct RadeonHwReport r;
+    if(radeon_hw_query(&r,sizeof(r)))return 0;           /* the open that follows says why */
+    hw.api=api;hw.mmio=r.mmio_base;
+    if((mmio_read(0,0x86d8)&0x15000000U)==0x15000000U && !mmio_read(0,0xc104))return 0;
+    unsigned write=mmio_read(0,0xc114);
+    for(unsigned i=0;i<40;i++) {
+        if(mmio_read(0,0xc114)!=write || (mmio_read(0,0x8010)&0x80000000U))return -1;
+        for(unsigned j=0;j<5;j++)delay(0,1000);
+    }
+    mmio_write(0,0x86d8,0x15000000U);delay(0,1000);
+    if(mmio_read(0,0x8010)&0x80000000U)return -1;
+    mmio_write(0,0xc104,0);return 0;
+}
+int radeon_gl_open(const struct KernelApi* api,struct RadeonGl* gl,struct RadeonHwReport* out,unsigned size) {
+    if(!api || !gl || !out || size<sizeof(*out) || !api->mem_protect)return -1;
+    if(hw.acquired || hw.dma.active || hw.compute.active)return -15;
+    if(take_over(api)){zero(out,sizeof(*out));out->shutdown_safe=1;stage(out,-35,"Another program is using the Radeon");return -35;}
+    struct SdGlDevice device;region_size=GL_REGION;
+    int rc=radeon_shader_open(api,64,64,&device,out,size);region_size=RADEON_DMA_REGION;if(rc)return rc;
+    if(api->mem_protect((void*)(usize)hw.vram,GL_REGION,MEM_PROTECT_DEVICE)) {
+        stage(&hw.report,-36,"The card's memory cannot be made fast to write");close_device(&hw);*out=hw.report;return -36;
+    }
+    for(unsigned i=0;i<sizeof(radeon_raster_shader)/4;i++)mem_write(0,GL_RASTER_CODE+i*4,radeon_raster_shader[i]);
+    for(unsigned i=0;i<sizeof(radeon_copy_shader)/4;i++)mem_write(0,GL_COPY_CODE+i*4,radeon_copy_shader[i]);
+    sync_vram(0,GL_RASTER_CODE,RADEON_DMA_REGION-GL_RASTER_CODE);
+    gl->version=1;gl->size=GL_REGION;gl->first=RADEON_DMA_REGION;gl->memory=(volatile unsigned char*)(usize)hw.vram;gl->state=&hw;
+    *out=hw.report;return 0;
+}
+static int gl_run(void* state,unsigned code,unsigned rsrc1,unsigned params,unsigned x,unsigned y) {
+    if(state!=&hw || !hw.acquired || (params&3) || params<RADEON_DMA_REGION || params>GL_REGION-64)return -1;
+    int rc=radeon_compute_run(&hw.compute,code,rsrc1,GL_REGION,params,x,y);
+    /* What the processor reads next is not an old copy in the card's host interface. */
+    mmio_write(0,0x5480,1);(void)mmio_read(0,0x5480);__sync_synchronize();
+    if(rc){counters();stage(&hw.report,rc,"OpenGL shader fence failed");}
+    return rc;
+}
+int radeon_gl_raster(void* state,unsigned params,unsigned x,unsigned y){return gl_run(state,GL_RASTER_CODE,RADEON_RASTER_RSRC1,params,x,y);}
+int radeon_gl_copy(void* state,unsigned params,unsigned x,unsigned y){return gl_run(state,GL_COPY_CODE,RADEON_COPY_RSRC1,params,x,y);}
+int radeon_gl_close(void* state){return close_device(state);}
 int radeon_shader_test(const struct KernelApi* api,struct RadeonHwReport* out,unsigned size) {
     struct SdGlDevice device;int rc=radeon_shader_open(api,64,64,&device,out,size);
     if(!rc){rc=device.close(device.state);radeon_hw_status(out,size);}return rc;

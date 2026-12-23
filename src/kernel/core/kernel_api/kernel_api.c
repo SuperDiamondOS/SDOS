@@ -3261,6 +3261,12 @@ static void blocked_release(void* pointer) {
     for(usize i=g_blocked_count;i--;)if((void*)(g_blocked[i].block+1)==pointer)blocked_remove(i);
 }
 static int kernel_api_mem_protect(void* address,usize size,u32 mode) {
+    if(mode==MEM_PROTECT_DEVICE) {
+        usize first=(usize)address,past=first+size,heap_end=(usize)g_heap_base+g_heap_size;
+        const usize page=sizeof(usize)==8?0x200000U:0x400000U;
+        if(!paging_write_combine||!size||past<first||first<heap_end||((first|size)&(page-1U)))return -1;
+        return paging_write_combine((unsigned long)first,(unsigned long)size);
+    }
     if(!paging_guard_page||mode>MEM_PROTECT_RESUME)return -1;
     if(mode>=MEM_PROTECT_SUSPEND) {
         for(usize i=0;i<g_blocked_count;i++)if(g_blocked[i].block->owner_pid==g_current_pid)

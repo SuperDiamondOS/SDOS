@@ -41,7 +41,7 @@ static int submit(struct RadeonCompute* c,int shader) {
         c->fence=c->io.mem_read(c->io.opaque,RADEON_DMA_FENCE);
         c->rptr=reg(c,CP_RPTR)&(RING_WORDS-1);
         if(c->fence==seq && c->rptr==c->wptr)return 0;
-        c->io.delay_us(c->io.opaque,100);
+        c->io.delay_us(c->io.opaque,i<400?5:100);
     }
     c->failed=1;return -31;
 }
@@ -114,6 +114,20 @@ int radeon_compute_frame(struct RadeonCompute* c,unsigned w,unsigned h,const str
     c->dispatches++;
     int rc=submit(c,1);if(!rc)c->io.sync(c->io.opaque,RADEON_DMA_SURFACE,w*h*4);
     return rc;
+}
+int radeon_compute_run(struct RadeonCompute* c,unsigned code,unsigned rsrc1,unsigned size,unsigned params,unsigned x,unsigned y) {
+    if(!c || !c->active || c->failed || !x || !y || x>1024 || y>4096 || (code&255))return -1;
+    emit(c,PACKET(0x43,3)|2);emit(c,(1U<<22)|(1U<<23)|(1U<<27)|(1U<<29));
+    emit(c,0xffffffffU);emit(c,0);emit(c,10);
+    sh(c,0xb810,0);sh(c,0xb814,0);sh(c,0xb818,0);
+    sh(c,0xb81c,64);sh(c,0xb820,1);sh(c,0xb824,1);
+    sh(c,0xb830,(unsigned)((c->base+code)>>8));sh(c,0xb834,(unsigned)((c->base+code)>>40));
+    sh(c,0xb848,rsrc1);sh(c,0xb84c,(5U<<1)|(1U<<7)|(1U<<8));
+    unsigned user[5]={(unsigned)c->base,(unsigned)(c->base>>32),size,0x00027000,params};
+    emit(c,PACKET(0x76,5)|2);emit(c,(0xb900-0xb000)/4);
+    for(unsigned i=0;i<5;i++)emit(c,user[i]);
+    emit(c,PACKET(0x15,3)|2);emit(c,x);emit(c,y);emit(c,1);emit(c,1U|(1U<<2));
+    c->dispatches++;return submit(c,1);
 }
 int radeon_compute_test(struct RadeonCompute* c) {
     int rc=radeon_compute_frame(c,64,64,0,0,0x004369ab);if(rc)return rc;

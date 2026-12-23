@@ -10,6 +10,8 @@
 #include "SDOS/LIBS/KERNEL.LIB/desktop_api.h"
 #include "sdal.h"
 #include "sdgl.h"
+#include "SDOS/DRIVERS/GPU/RADEON.LIB/radeon.h"
+#include "SDOS/DRIVERS/GPU/RADEON.LIB/radeon_gl.h"
 
 const struct KernelApi* __sdos_kernel(void);
 void* dlsym(void*, const char*);
@@ -146,7 +148,21 @@ static void show(void) {
     gui_present(c); win.painted = 1;
 }
 J(void, nSwap)(JNIEnv* env, jclass c) { (void)env; (void)c; if (win.open) show(); }
-J(jboolean, nSurface)(JNIEnv* env, jclass c, jint w, jint h) { (void)env; (void)c; return (jboolean)(sdgl_resize(w, h) == 0); }
+/* Triangles are filled by a graphics card that SDOS can use, else by the processor. */
+static void card_off(void) { sdgl_device(0); }
+static void find_card(void) {
+    static struct RadeonGl card; static struct RadeonHwReport report; static int tried; const struct KernelApi* k = __sdos_kernel(); if (tried) return; tried = 1;
+    int lib = k->lib_open("/SDOS/DRIVERS/GPU/RADEON.LIB"); if (lib <= 0) return;
+    int (*open)(const struct KernelApi*, struct RadeonGl*, struct RadeonHwReport*, unsigned) = k->lib_get_export(lib, "radeon_gl_open");
+    card.raster = k->lib_get_export(lib, "radeon_gl_raster"); card.copy = k->lib_get_export(lib, "radeon_gl_copy"); card.close = k->lib_get_export(lib, "radeon_gl_close");
+    if (open && card.raster && card.copy && card.close && !open(k, &card, &report, sizeof(report))) {
+        if (!sdgl_device(&card)) { atexit(card_off); k->print("OpenGL: drawing with the AMD Radeon\n"); return; }
+        card.close(card.state);
+    }
+    if (report.pci.found) { k->print("OpenGL: drawing in software ("); k->print(report.stage); k->print(")\n"); }
+    k->lib_close(lib);
+}
+J(jboolean, nSurface)(JNIEnv* env, jclass c, jint w, jint h) { (void)env; (void)c; find_card(); return (jboolean)(sdgl_resize(w, h) == 0); }
 J(void, nTitle)(JNIEnv* env, jclass c, jstring title) { (void)c; copy_title(env, title); }
 J(jboolean, nCloseRequested)(JNIEnv* env, jclass c) { (void)env; (void)c; int r = win.close; win.close = 0; return (jboolean)r; }
 J(void, nScreen)(JNIEnv* env, jclass c, jintArray out) {
