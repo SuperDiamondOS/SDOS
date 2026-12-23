@@ -118,6 +118,23 @@ has a form it cannot wrap. Special cases:</p>
 <p>The app's <code>yield</code> (<code>kernel_api_yield</code>) also polls the network and
 pumps the desktop before and after switching.</p>
 
+<h2>Storage pause</h2>
+<p>A USB stick can take a second or more for one write. So that the rest does not
+stand still with it, the driver calls <code>task_storage_pause()</code> while it
+waits: other tasks run for about a millisecond, although the storage call has not
+finished. Until the drive is done:</p>
+<ul>
+<li>API calls of other tasks wait at their start, except those that never touch
+files or drives (the list is <code>storage_free()</code> in <code>task.c</code>:
+memory, time, thread waits, input, sound, windows);</li>
+<li><code>fat32.c</code> and <code>disk.c</code> also wait at the start of every
+operation (<code>task_storage_enter()</code>);</li>
+<li>ended programs are not cleaned up;</li>
+<li>a task that saves without a break lets waiting ones go first.</li>
+</ul>
+<p>Only XHCI.LIB on x86_64 does this, for transfers of its disk. Task 0 and calls
+made inside a deeper kernel section wait as before.</p>
+
 <h2>Media wait</h2>
 <p>If the system or data volume disappears, <code>media_wait</code> pauses apps: while
 media is missing, <code>task_yield</code> only runs task 0 and tasks that are inside

@@ -63,7 +63,9 @@ interfaces.</p>
 </table>
 <p>XHCI.LIB adds <code>host_read_sectors</code>, <code>host_write_sectors</code>,
 <code>host_flush</code>, <code>host_debug</code>, <code>host_disk_recovery</code>,
-<code>usb_hid_host</code> and <code>usb_device_host</code>. On x86_64 the
+<code>usb_hid_host</code> and <code>usb_device_host</code>, and on x86_64
+<code>host_set_pause</code>, which gives it the function to call while the disk works
+(see <a href="../internals/tasks.html">storage pause</a>). On x86_64 the
 export table comes from <code>XHCI.LIB/header64.asm</code>; EHCI and UHCI use
 <code>kernel/arch_specific/x86_64/usb_header.asm</code>.</p>
 

@@ -72,6 +72,20 @@ static int display_surface_prepare(void) {
     g_planar_check=check;g_planar_info=info;
     string_copy(g_surface_path,path,sizeof(g_surface_path));return 0;
 }
+/* Before a restart without the firmware. In the panel's native mode the picture lies in
+   memory from our heap. The next kernel takes over the screen as it is, but does not know
+   that this memory is in use: what it draws would end up in its own data. So go back to
+   the firmware's mode, whose memory nobody else gets. -1: the panel did not change. */
+static int display_restore_boot_mode(void) {
+    struct IntelPanelInfo info={.size=sizeof(info)};
+    if(!g_panel_handle||!g_panel_info)return 0;
+    if(g_panel_info(&info))return -1;
+    if(info.status==PANEL_QUARANTINED)return -1;
+    if(!(info.flags&INTEL_PANEL_IS_NATIVE)||
+       (info.boot_width==info.native_width&&info.boot_height==info.native_height))return 0;
+    int (*mode)(int,int)=(int (*)(int,int))kernel_api_lib_get_export(g_panel_handle,"display_set_mode");
+    return mode&&!mode((int)info.boot_width,(int)info.boot_height)?0:-1;
+}
 int kernel_api_display_check_mode(int w,int h) {
     /* Never load a module, probe hardware, or allocate from a capability query. */
     if(w<VIDEO_MIN_WIDTH||h<VIDEO_MIN_HEIGHT||w>VIDEO_MAX_WIDTH||h>VIDEO_MAX_HEIGHT)return -1;

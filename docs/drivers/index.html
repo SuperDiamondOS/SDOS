@@ -210,7 +210,7 @@ from each package's <code>build.conf</code>.</p>
 <tr><td><code>DISPADAP/VIRTIO.LIB</code></td><td>VirtIO GPU scanout, 640x480</td><td>arm32 (virt)</td></tr>
 <tr><td><code>DISPADAP/BCM2835.LIB</code></td><td>Raspberry Pi HDMI framebuffer, 640x480</td><td>arm32 (rpi1b+)</td></tr>
 <tr><td><code>GPU/QEMU_FAST.LIB</code></td><td>Fast rectangle copy and fill for linear framebuffers</td><td>i686, x86_64</td></tr>
-<tr><td><code>GPU/RADEON.LIB</code></td><td>Radeon HD 8570M (Hainan, 1002:6663) off-screen DMA and shader tests</td><td>i686, x86_64</td></tr>
+<tr><td><code>GPU/RADEON.LIB</code></td><td>Radeon HD 8570M (Hainan, 1002:6663) off-screen DMA, shader tests and the renderer of LWJGL's OpenGL</td><td>i686, x86_64</td></tr>
 <tr><td><code>GPU/QEMUDISP.LIB</code></td><td>QEMU <code>secondary-vga</code> outputs as extra monitors</td><td>i686, x86_64</td></tr>
 <tr><td><code>GPU/INTEL.LIB</code></td><td>Lenovo G510 Haswell HDMI output as an extra monitor</td><td>i686, x86_64</td></tr>
 <tr><td><code>TEXTDISP/VGA.LIB</code></td><td>VGA text mode at 0xB8000</td><td>i686, x86_64</td></tr>
@@ -248,9 +248,13 @@ the beginning, and returns 0 or a negative number. The kernel calls it for every
 loaded driver before <code>POWER REBOOT</code>, <code>SEMIREBOOT</code> and
 <code>SHUTDOWN</code>, and for one driver on <code>DRIVER RESET</code>. Interrupts
 may be off and no other task runs: limit every wait, and do not print or allocate
-memory. QCA8172, RTL8139, BCM4313, HDA and SB16 have it. Without it,
+memory. QCA8172, RTL8139, BCM4313, HDA, SB16 and RADEON have it. Without it,
 <code>SEMIREBOOT</code> only switches off the device's DMA and resets network and
 sound chips through PCI power management.</p>
+<p>The next kernel takes over the screen as it is. <code>SEMIREBOOT</code> therefore
+first puts the G510's panel back into the mode the firmware started it in: the native
+mode's picture lies in heap memory, which the next kernel would use for something else.
+If the panel does not go back, <code>SEMIREBOOT</code> refuses.</p>
 
 <p class="sources">Source: src/kernel/core/boot/services.c, src/kernel/core/library/library.c, src/kernel/arch_specific/x86_64/elf.c, src/kernel/arch_specific/x86_64/usb.c, src/bootldr/mbr/boot2/main.c, src/kernel/arch_specific/arm32/runtime.c, src/kernel/core/boot/kernel_boot.c, src/build/build.py, src/files/SDOS/DRIVERS/*/*/build.conf, src/files/SDOS/LIBS/KERNEL.LIB/user_api.h</p>
 </div>

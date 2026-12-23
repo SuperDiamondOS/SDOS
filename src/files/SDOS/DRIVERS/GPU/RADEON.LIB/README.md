@@ -24,8 +24,8 @@ copy. Success requires the expected fence, consumed ring pointer and exact
 pixel readback, not just PCI detection or an idle bit. Waiting is bounded.
 On shutdown, original ring registers and VRAM contents are restored only
 after the engine reports idle. An unconfirmed shutdown requires a reboot.
-An abnormal app termination that bypasses its close callback also requires
-a reboot before retrying the Radeon backend. All submitted GPU addresses
+If a program ended without closing the card, `radeon_gl_open` takes the command
+processor over once it has had no work for about 0.2 s; the tests below do not. All submitted GPU addresses
 remain confined to VRAM, so no freed CPU allocation is used by the engine.
 
 After a successful hardware test, try:
@@ -55,14 +55,23 @@ backend argument to select Radeon on Hainan, software on other devices; use
 operates directly on CPU framebuffers. This new VRAM backend is selected
 per OpenGL demo, not globally, and does not accelerate every GUI window.
 
-Hardware initialization is experimental and NOT yet verified on the Lenovo.
+## OpenGL for programs
+
+`radeon_gl_open`, `radeon_gl_raster`, `radeon_gl_copy` and `radeon_gl_close` (see
+`radeon_gl.h`) give a program 96 MiB of the card's memory and run the shaders of
+`raster_shader.h`. LWJGL uses them; Minecraft 1.8.9 draws its world correctly with
+them on the Lenovo, at about 19 pictures per second (427x240).
+
+`driver_shutdown` stops both engines before a restart. It has not been tried with a
+program still drawing.
+
 QEMU does not emulate Hainan and cannot prove the hardware backend works.
 The renderer requires BIOS-initialized VRAM and leaves Intel scanout alone.
 It does not reset the GPU, change its power state, or replace GPU page tables.
 Failed shutdown requires a reboot; VRAM is restored only after confirmed idle.
 CP firmware is not restored to its pre-test contents. The CP must be halted
 and unowned before opening it. GPU virtual memory and async readback remain
-future work; no speedup is promised before measuring on real hardware.
+future work; no speedup is promised for other programs than those measured.
 
 ## References
 
@@ -85,8 +94,7 @@ equivalence with a strict mock device under i686 and ASan/UBSan.
 
 `sh tests/radeon_build.sh` builds just the affected modules. QEMU smoke
 tests must verify hardware refusal on std VGA, software demos, mouse,
-keyboard, window closing and both IDE/USB boot. The physical DMA and shader
-tests still need the Lenovo. Host tests additionally validate CP packets,
+keyboard, window closing and both IDE/USB boot. Host tests additionally validate CP packets,
 firmware byte order, register ABI, shader math, cache writeback, ring wrap,
 and that hardware GL never modifies the CPU color/depth buffers before
 readback. Host shader execution is explicitly a reference, not GPU proof.

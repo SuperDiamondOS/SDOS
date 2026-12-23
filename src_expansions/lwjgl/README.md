@@ -20,12 +20,14 @@ JAVA -cp .:/SDOS/PROGRAMS/OPENJDK/jars/lwjgl.jar:/SDOS/PROGRAMS/OPENJDK/jars/lwj
 
 What there is:
 
-- OpenGL 1.1 in software with two texture units (`GL_ARB_multitexture`). No shaders, buffer
+- OpenGL 1.1 with two texture units (`GL_ARB_multitexture`). No shaders, buffer
   objects, framebuffer objects, stencil, clip planes or texture coordinate generation; those
   functions of OpenGL 1.1 exist and do nothing.
-- One window of a fixed size, shown in the 256 colours of the SDOS desktop, one OpenGL context.
+- One window of a fixed size, one OpenGL context. Exact colours where the display adapter can
+  show them, otherwise the 256 colours of the SDOS desktop.
 - Keyboard, mouse with three buttons, mouse grabbing. No wheel, no own cursor shapes.
 - OpenAL 1.1 with one device and one context, 256 sources. No recording, no EFX.
 - No OpenCL, OpenGL ES, pbuffers, AWT canvas or game controllers.
 
-Everything is drawn by the processor and Java is interpreted, so expect few pictures per second.
+A Radeon HD 8570M (Lenovo G510) draws the triangles; on every other computer the processor does,
+so expect few pictures per second there.

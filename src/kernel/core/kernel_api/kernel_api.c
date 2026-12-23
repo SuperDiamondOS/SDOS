@@ -2045,6 +2045,11 @@ int kernel_api_power_semireboot(u32 flags) {
     kernel_api_print_impl("SEMIREBOOT: clearing memory and starting again...\n");
     /* Never resume another task: from here on it could only write to disks. */
     task_kernel_enter();
+    if (display_restore_boot_mode()) {
+        task_kernel_leave();
+        kernel_api_print_impl("SEMIREBOOT: the display did not return to its start mode. Use POWER REBOOT.\n");
+        return -1;
+    }
     (void)video_set_mode_physical(VIDEO_MODE_TEXT, 0, 0);
     soft_restart_run();
 }
