@@ -12,6 +12,8 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -55,7 +57,7 @@ extern char __data_start[], __bss_end[], __tls_start[], __tls_data_end[], __tls_
 const struct KernelApi* __sdos_kernel(void) { return api; }
 
 /* ---- state that fork() does not roll back ----------------------------- */
-enum { F_FREE, F_TTY, F_FILE, F_DIR, F_PIPE, F_NULL, F_ZERO, F_RANDOM, F_SOCKET };
+enum { F_FREE, F_TTY, F_FILE, F_DIR, F_PIPE, F_NULL, F_ZERO, F_RANDOM, F_SOCKET, F_EVENT, F_EPOLL };
 enum { S_NEW, S_CONNECTING, S_LISTEN, S_NET, S_PAIR, S_DEAD };
 struct Chunk { struct Chunk* next; size_t used, read; char data[16384 - 24]; };
 /* Memory belongs to the program that allocates it, so only the one that made a
@@ -237,8 +239,13 @@ static struct Open* open_new(int type, int flags) {
     memset(o, 0, sizeof(*o)); o->type = type; o->flags = flags; o->refs = 1; o->at = &o->pos; return o;
 }
 static void socket_drop(struct Open* o);
+/* What epoll_ctl() asked for. Kept in Open.path: programs of different builds pass each other struct Open. */
+struct Watch { int fd; struct Open* open; struct epoll_event event; };
+struct Watches { struct Shared* home; int count, room; struct Watch* list; };
+static struct Watches* watches(struct Open* o) { struct Watches* w; memcpy(&w, o->path, sizeof(w)); return w; }
 static void open_drop(struct Open* o) {
     if (__sync_sub_and_fetch(&o->refs, 1)) return;
+    if (o->type == F_EPOLL && watches(o)->home == S) { struct Watches* w = watches(o); api->mem_free(w->list); api->mem_free(w); }
     if (o->net) socket_drop(o);
     if (o->pipe) {
         lock(); pipe_lock(o->pipe); if (o->type == F_PIPE && (o->flags & O_ACCMODE) == O_WRONLY) o->pipe->writers--;
@@ -374,7 +381,7 @@ static long do_open(int dir, const char* given, int flags) {
     char path[512]; int rc = absolute(dir, given, path); if (rc) return rc;
     if (!strncmp(path, "/dev/fd/", 8)) { int n = 0; for (char* p = path + 8; *p; p++) n = n * 10 + *p - '0'; return sys(SYS_dup, n, 0, 0, 0, 0, 0); }
     if (!strcmp(path, "/etc/resolv.conf") || !strcmp(path, "/etc/hosts")) {     /* made up from the system's settings */
-        char text[128] = "127.0.0.1 localhost\n";
+        char text[128] = "127.0.0.1 localhost sdos\n";
         if (path[5] == 'r') {
             struct NetTransportRequest r = {.version = NET_TRANSPORT_VERSION}; if (!api->net_transport || api->net_transport(NET_DNS_GET, &r, sizeof(r))) return -ENOENT;
             char* q = text; memcpy(q, "nameserver ", 11); q += 11;
@@ -397,7 +404,7 @@ static long do_open(int dir, const char* given, int flags) {
         }
     }
     struct Open* o = open_new(type, flags); if (!o) return -ENOMEM;
-    strcpy(o->path, path); return fd_new(o, 0, !!(flags & O_CLOEXEC));
+    strcpy(o->path, type == F_RANDOM ? "/dev/urandom" : path); return fd_new(o, 0, !!(flags & O_CLOEXEC));   /* the kernel knows only this name */
 }
 static int await(struct Open* o, int write, long ms);
 static long socket_read(struct Open* o, char* s, size_t n, struct sockaddr_in* from, int flags);
@@ -456,7 +463,23 @@ static long hot_read(struct Open* o, char* s, size_t n, off_t* pos) {
     hot_unlock(); return done;
 }
 static long file_size(struct Open* o) { usize n = 0; if (hot_is(o)) flush(); return api->fs_get_file_size(o->path, &n) ? -EIO : (long)n; }
+/* eventfd(): the count is in Open.pos, path[0] is set for EFD_SEMAPHORE. */
+static long event_read(struct Open* o, char* s, size_t n) {
+    if (n < 8) return -EINVAL;
+    for (;;) {
+        off_t had = o->pos, take = o->path[0] ? 1 : had;
+        if (had) { if (!__sync_bool_compare_and_swap(&o->pos, had, had - take)) continue; memcpy(s, &take, 8); return 8; }
+        int rc = await(o, 0, -1); if (rc) return rc;
+    }
+}
+static long event_write(struct Open* o, const char* s, size_t n) {
+    off_t add; if (n < 8) return -EINVAL;
+    memcpy(&add, s, 8); if (add < 0) return -EINVAL;
+    (void)__sync_fetch_and_add(&o->pos, add); return 8;
+}
 static long do_read(struct Open* o, char* s, size_t n, off_t* pos) {
+    if (o->type == F_EVENT) return event_read(o, s, n);
+    if (o->type == F_EPOLL) return -EINVAL;
     if (o->type == F_DIR) return -EISDIR;
     if (o->type == F_TTY) return tty_read(s, n, o->flags & O_NONBLOCK);
     if (o->type == F_SOCKET) return socket_read(o, s, n, 0, 0);
@@ -479,6 +502,7 @@ static long do_read(struct Open* o, char* s, size_t n, off_t* pos) {
 }
 static long do_write(struct Open* o, const char* s, size_t n, off_t* pos) {
     if ((o->flags & O_ACCMODE) == O_RDONLY) return -EBADF;
+    if (o->type == F_EVENT) return event_write(o, s, n);
     if (o->type == F_TTY) { tty_write(s, n); return (long)n; }
     if (o->type == F_SOCKET) return socket_write(o, s, n, 0, 0);
     if (o->type == F_PIPE) return pipe_write(o->pipe, s, n, o->flags & O_NONBLOCK);
@@ -808,7 +832,10 @@ static long futex(int* at, int op, int value, const struct timespec* t) {
 
 /* ---- the system calls ------------------------------------------------- */
 static int socket_ready(struct Open* o, int write);
+static int epoll_scan(struct Open* o, struct epoll_event* out, int room);
 static int ready(struct Open* o, int write) {
+    if (o->type == F_EVENT) return write || *(volatile off_t*)&o->pos;
+    if (o->type == F_EPOLL) return !write && epoll_scan(o, 0, 1);
     if (o->type == F_SOCKET) return socket_ready(o, write);
     if (o->type == F_PIPE) return pipe_ready(o->pipe, write);
     if (write) return 1;
@@ -1060,6 +1087,59 @@ static long do_poll(struct pollfd* p, unsigned long n, long ms) {
         rest();
     }
 }
+/* What is ready now, at most room; without out it only looks. EPOLLET works like the
+   normal mode: such programs see an event again, but never miss one. */
+static int epoll_scan(struct Open* o, struct epoll_event* out, int room) {
+    struct Watches* w = watches(o); int found = 0;
+    for (int i = 0; found < room; i++) {
+        lock(); if (i >= w->count) { unlock(); break; }
+        struct Watch one = w->list[i];
+        if (at_fd(one.fd) != one.open) { w->list[i--] = w->list[--w->count]; unlock(); continue; }     /* closed meanwhile */
+        unlock();
+        unsigned now = 0;
+        if (!(one.event.events & (EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLPRI))) continue;     /* EPOLLONESHOT that fired */
+        if ((one.event.events & EPOLLIN) && ready(one.open, 0)) now |= EPOLLIN;
+        if ((one.event.events & EPOLLOUT) && ready(one.open, 1)) now |= EPOLLOUT;
+        if (one.open->net && one.open->net->state == S_DEAD) now |= EPOLLERR;
+        if (!now) continue;
+        if (out) {
+            out[found].events = now; out[found].data = one.event.data;
+            if (one.event.events & EPOLLONESHOT) { lock(); for (int k = 0; k < w->count; k++) if (w->list[k].fd == one.fd && w->list[k].open == one.open) w->list[k].event.events = EPOLLONESHOT; unlock(); }
+        }
+        found++;
+    }
+    return found;
+}
+static long epoll_control(struct Open* o, int op, int fd, const struct epoll_event* e) {
+    struct Open* t = at_fd(fd); if (!o || !t) return -EBADF;
+    if (o->type != F_EPOLL || o == t) return -EINVAL;
+    if (t->type == F_FILE || t->type == F_DIR) return -EPERM;
+    if (op != EPOLL_CTL_DEL && !e) return -EFAULT;
+    struct Watches* w = watches(o); long rc = 0; int i = 0; lock();
+    while (i < w->count && w->list[i].fd != fd) i++;
+    int known = i < w->count && w->list[i].open == t;
+    if (op == EPOLL_CTL_ADD) {
+        if (known) rc = -EEXIST;
+        else {
+            if (i == w->room) { int room = w->room ? w->room * 2 : 16; struct Watch* p = api->mem_realloc(w->list, (size_t)room * sizeof(*p)); if (p) { w->list = p; w->room = room; } else rc = -ENOMEM; }
+            if (!rc) { w->list[i] = (struct Watch){fd, t, *e}; if (i == w->count) w->count++; }
+        }
+    } else if (!known) rc = -ENOENT;
+    else if (op == EPOLL_CTL_MOD) w->list[i].event = *e;
+    else if (op == EPOLL_CTL_DEL) w->list[i] = w->list[--w->count];
+    else rc = -EINVAL;
+    unlock(); return rc;
+}
+static long epoll_await(struct Open* o, struct epoll_event* out, int room, long ms) {
+    if (!o) return -EBADF;
+    if (o->type != F_EPOLL || room <= 0) return -EINVAL;
+    unsigned long start = now_ms();
+    for (;;) {
+        int found = epoll_scan(o, out, room); if (found || (ms >= 0 && now_ms() - start >= (unsigned long)ms)) return found;
+        if (deliver()) return -EINTR;
+        rest();
+    }
+}
 static long do_select(int n, fd_set* r, fd_set* w, fd_set* e, long ms) {
     struct pollfd p[FDS]; int k = 0; if (n > FDS) n = FDS;
     for (int i = 0; i < n; i++) { short ev = (short)((r && FD_ISSET(i, r) ? POLLIN : 0) | (w && FD_ISSET(i, w) ? POLLOUT : 0)); if (ev) p[k++] = (struct pollfd){i, ev, 0}; }
@@ -1165,6 +1245,15 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
         struct Pipe* p = pipe_new(); int more = n == SYS_pipe2 && (b & O_NONBLOCK) ? O_NONBLOCK : 0; struct Open *r = open_new(F_PIPE, O_RDONLY | more), *w = open_new(F_PIPE, O_WRONLY | more); if (!p || !r || !w) return -ENOMEM;
         r->pipe = w->pipe = p; p->reader = r; p->writer = w; int x = n == SYS_pipe2 && (b & O_CLOEXEC), i = fd_new(r, 0, x); if (i < 0) { open_drop(w); return i; }
         int j = fd_new(w, 0, x); if (j < 0) { (void)fd_close(i); return j; } ((int*)a)[0] = i; ((int*)a)[1] = j; return 0; }
+    case SYS_epoll_create: case SYS_epoll_create1: {
+        struct Watches* w = api->mem_alloc(sizeof(*w)); if (!w) return -ENOMEM;
+        memset(w, 0, sizeof(*w)); w->home = S; if (!(o = open_new(F_EPOLL, O_RDWR))) { api->mem_free(w); return -ENOMEM; }
+        memcpy(o->path, &w, sizeof(w)); return fd_new(o, 0, n == SYS_epoll_create1 && (a & EPOLL_CLOEXEC)); }
+    case SYS_epoll_ctl: return epoll_control(at_fd((int)a), (int)b, (int)c, (void*)d);
+    case SYS_epoll_wait: case SYS_epoll_pwait: return epoll_await(at_fd((int)a), (void*)b, (int)c, (int)d);
+    case SYS_eventfd: case SYS_eventfd2:
+        if (!(o = open_new(F_EVENT, O_RDWR | (n == SYS_eventfd2 && (b & EFD_NONBLOCK) ? O_NONBLOCK : 0)))) return -ENOMEM;
+        o->pos = (unsigned)a; o->path[0] = n == SYS_eventfd2 && (b & EFD_SEMAPHORE); return fd_new(o, 0, n == SYS_eventfd2 && (b & EFD_CLOEXEC));
     case SYS_poll: return do_poll((void*)a, (unsigned long)b, (int)c);
     case SYS_ppoll: return do_poll((void*)a, (unsigned long)b, c ? ((struct timespec*)c)->tv_sec * 1000 + ((struct timespec*)c)->tv_nsec / 1000000 : -1);
     case SYS_select: return do_select((int)a, (void*)b, (void*)c, (void*)d, e ? ((struct timeval*)e)->tv_sec * 1000 + ((struct timeval*)e)->tv_usec / 1000 : -1);

@@ -3277,6 +3277,18 @@ void* kernel_api_mem_alloc(usize size) {
     return p||!g_uheap.size?p:heap_alloc_core(&g_uheap,size);
 }
 
+/* An eighth of the kernel heap, at most 32 MiB. Never the user heap: programs
+   could read other users' files there. */
+extern void disk_cache_start(void* memory, usize size) __attribute__((weak));
+void kernel_api_start_disk_cache(void) {
+    heaps_init();
+    usize size=g_kheap.size/8U;
+    if(size>32U*HEAP_MIB)size=32U*HEAP_MIB;
+    if(!disk_cache_start||size<HEAP_MIB)return;
+    void* memory=heap_alloc_core(&g_kheap,size);
+    if(memory)disk_cache_start(memory,size);
+}
+
 void kernel_api_mem_free(void* pointer) {
     if(!pointer)return;
     if(g_blocked_count)blocked_release(pointer);

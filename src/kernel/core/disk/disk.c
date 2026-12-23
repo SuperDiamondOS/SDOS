@@ -72,6 +72,13 @@ static void copy_name(char* destination, const char* source) {
     destination[i] = 0;
 }
 
+#if DISK_BATCH_SECTORS >= 32
+#include "read_cache.h"
+#else       /* BOOT2 is small and reads little */
+#define cache_forget(id) ((void)(id))
+#define cache_drop(id,lba,count) ((void)0)
+#endif
+
 void disk_reset(void) {
     usize i;
 
@@ -87,6 +94,7 @@ void disk_reset(void) {
         g_disks[i].context = 0;
         g_disks[i].bus = g_disks[i].location = 0;
         g_disks[i].driver = "bootstrap";
+        cache_forget((u32)i);
     }
     g_disk_count = 0;
 }
@@ -343,6 +351,7 @@ static int retry_allowed(u32 id,u32 generation,u32 lba,u32 count,int write,u32* 
 void disk_set_identity(u32 id,u32 bus,u32 location) {
     if(id>=g_disk_count)return;
     if(g_disks[id].bus!=bus||g_disks[id].location!=location){
+        cache_forget(id);
         g_disks[id].flush=0;
         g_disks[id].reader_info=0;
     }
@@ -359,6 +368,7 @@ int disk_get_binding(u32 id,struct DiskBinding* out) {
 }
 int disk_replace(u32 id,const struct DiskOps* ops,const char* driver) {
     if(id>=g_disk_count||!ops||!ops->read||!driver)return 0;
+    cache_forget(id);
     struct DiskDevice* d=&g_disks[id];
     d->read_sector=ops->read;d->write_sector=ops->write;
     d->read_many=ops->read_many;d->write_many=ops->write_many;
@@ -442,6 +452,15 @@ int disk_read_sector(u32 disk_id, u32 lba, void* out_sector) {
         io_failed(disk_id);
         return 0;
     }
+#if DISK_BATCH_SECTORS >= 32
+    const u8* cached = cache_read(disk_id, lba);
+    if (cached) {
+        memory_copy(out_sector, cached, DISK_SECTOR_SIZE);
+        service_audio();
+        return 1;
+    }
+    if (!media_range(disk_id,lba,1,0)) return 0;
+#endif
     u32 generation = disk->media_generation, attempt = 0;
     while (!disk->read_sector(disk->context, lba, g_read_bounce)) {
         if (!retry_allowed(disk_id, generation, lba, 1, 0, &attempt)) {
@@ -467,6 +486,7 @@ int disk_write_sector(u32 disk_id, u32 lba, const void* in_sector) {
         return 0;
     }
 
+    cache_drop(disk_id, lba, 1);
     /* Hardware drivers only receive an identity-mapped, DMA-safe buffer.
        Refill it on every attempt: a failed driver may have touched it. */
     u32 generation = disk->media_generation, attempt = 0;
@@ -494,6 +514,18 @@ int disk_read_sectors(u32 id, u32 lba, u32 count, void* out) {
     if (!media_range(id,lba,count,0) || !out) return 0;
     u8* p = out;
     while (count) {
+#if DISK_BATCH_SECTORS >= 32
+        /* Large reads go straight to the drive. */
+        u32 part = CACHE_SECTORS - lba % CACHE_SECTORS;
+        if (part > count) part = count;
+        const u8* cached = count < CACHE_SECTORS && media_range(id,lba,count,0) ? cache_read(id, lba) : 0;
+        if (cached) {
+            memory_copy(p, cached, part * DISK_SECTOR_SIZE);
+            service_audio();
+            p += part * DISK_SECTOR_SIZE; lba += part; count -= part;
+            continue;
+        }
+#endif
         u32 n = count > DISK_BATCH_SECTORS ? DISK_BATCH_SECTORS : count;
         service_audio();
         if (g_disks[id].read_many) {
@@ -514,6 +546,7 @@ int disk_read_sectors(u32 id, u32 lba, u32 count, void* out) {
 int disk_write_sectors(u32 id, u32 lba, u32 count, const void* in) {
     DISK_IO_SCOPE;
     if (!media_range(id,lba,count,1) || !in) return 0;
+    cache_drop(id, lba, count);
     const u8* p = in;
     while (count) {
         u32 n = count > DISK_BATCH_SECTORS ? DISK_BATCH_SECTORS : count;

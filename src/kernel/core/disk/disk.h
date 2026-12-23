@@ -59,6 +59,9 @@ int disk_set_bulk(u32 disk_id, disk_read_many_fn read, disk_write_many_fn write)
 int disk_read_sectors(u32 disk_id, u32 lba, u32 count, void* out);
 int disk_write_sectors(u32 disk_id, u32 lba, u32 count, const void* in);
 
+/* Memory for the read cache (kernel only: it can hold any file). Not in BOOT2. */
+void disk_cache_start(void* memory, usize size);
+
 /* Optional pinned driver callback. Return exactly 1 only after all preceding
    writes reach nonvolatile storage; never implement this as a successful no-op.
    Like disk_media_state, the callback receives the bus-specific location. */

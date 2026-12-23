@@ -12,6 +12,7 @@ extern const char* sdfs_mount_io_error(void) __attribute__((weak));
 extern const char* users_init_error(void) __attribute__((weak));
 extern void remote_dbg_configure(const char* host,usize length) __attribute__((weak));
 extern void remote_dbg_start(void) __attribute__((weak));
+extern void kernel_api_start_disk_cache(void) __attribute__((weak));
 
 static void data_io_error(void (*print)(const char*)){
     const char* reason=sdfs_mount_io_error?sdfs_mount_io_error():0;
@@ -98,6 +99,7 @@ void kernel_boot(void* context,const struct KernelBootOps* ops) {
     if(ops->prepare(context)||!fat32_init()) {
         ops->print("FAT32 init failed in kernel EXT.\n");ops->failure(context);return;
     }
+    if(kernel_api_start_disk_cache)kernel_api_start_disk_cache();
     /* Without it the text console still works. */
     if(kernel_module_load)(void)kernel_module_load("DESKTOP",ops->print);
     struct BootConfig config;boot_config(&config,ops->print);
