@@ -14,7 +14,9 @@
 section .text
 global soft_restart_enter, soft_restart_stub, soft_restart_stub_end
 
-%ifidn __OUTPUT_FORMAT__,elf64
+; The 32-bit version in the x86_64 kernel is fatal: a CPU in 64-bit mode raises
+; #GP when CR0.PG is cleared (QEMU without KVM lets it pass).
+%if __BITS__ = 64
 [BITS 64]
 soft_restart_enter:                 ; (u32 page_table): maps the first 4 MiB
     cli

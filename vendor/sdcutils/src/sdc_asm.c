@@ -2736,6 +2736,9 @@ static void reset_pass(struct Asm* a) {
     }
     set_define(a, "__SDCASM__", 10, "1", 0, 0, 0);
     set_define(a, "__BITS__", 8, a->bits == 64 ? "64" : a->bits == 32 ? "32" : "16", 0, 0, 0);
+    /* NASM's name for it; sources choose code by it, and an undefined name would silently pick the other branch. */
+    set_define(a, "__OUTPUT_FORMAT__", 17, a->opt.format == SDC_FMT_ELF64 ? "elf64" : a->opt.format == SDC_FMT_ELF32 ? "elf32" :
+               a->opt.format == SDC_FMT_BIN ? "bin" : "sdos", 0, 0, 0);
 }
 static void layout(struct Asm* a) {
     if (a->opt.format != SDC_FMT_SDOS && a->opt.format != SDC_FMT_BIN) return;
