@@ -56,6 +56,13 @@ void task_app_leave(void);
 void task_preemption_start(void);
 void task_timer_tick(void);
 u32 task_ticks(void);
+/* Milliseconds since the scheduler started. Steps of 1 on x86, of 10 elsewhere. */
+u32 task_millis(void);
+/* The current task sleeps until task_wake() with the same key and space, or until
+   ms (0xffffffff: no limit) are over. 0: woken, 1: time over. Key 0: only the time. */
+int task_wait(usize key,u32 space,u32 ms);
+/* Wakes at most count of them; returns how many. */
+int task_wake(usize key,u32 space,int count);
 u32 task_preemptions(void);
 /* Atomic 100 Hz samples. CPU includes time in kernel APIs on this task. */
 int task_usage(int id, u32* cpu_ticks, u32* total_ticks, u32* generation);

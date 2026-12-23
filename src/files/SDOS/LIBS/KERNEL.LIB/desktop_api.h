@@ -15,6 +15,9 @@
 #define DESK_WINDOW_FOCUS 11U
 #define DESK_POINTER_LOCK 23U
 #define DESK_POINTER_READ 24U
+#define DESK_SURFACE32 25U
+#define DESK_PRESENT32 26U
+#define DESK_SURFACE_SIZE 27U
 #define TRAY_PUT 16U
 #define TRAY_REMOVE 17U
 #define TRAY_LIST 18U
@@ -43,6 +46,15 @@ struct DeskWindow {int task,pid,x,y,w,h;};
    of the screen, and the buttons, with those pressed only between two calls;
    it returns -1 while the pointer is not locked for the caller. */
 struct DeskPointer {int dx,dy;u8 buttons;};
+/* True colours. SURFACE32 gives the caller's window a second surface with the size
+   of the first one (window_surface). Pixels 0xffRRGGBB in it are shown exactly;
+   where the top byte is not 255, as everywhere at first, the 256-colour surface is
+   seen. The program draws into it directly and then calls PRESENT32 with the part
+   (a DeskRect) that changed. Both return -1 without a window and on
+   screens with only 256 colours; the surface lasts as long as the window. SURFACE_SIZE takes a DeskRect: w and h become the size of the
+   window's surface, which must not exist yet and must fit on the desktop. With
+   w=0 it returns the size of the desktop instead. */
+struct DeskSurface32 {u32* pixels;int width,height;};
 /* A copied style, never a function pointer into an unloadable application. */
 /* DESK_CHROME_TEXT: light title bars. White/black title text pixels take
    text (focused) or inactive_text, everything else in the title band,

@@ -15,6 +15,10 @@ struct Task {
     u32 kernel_call_started, kernel_call_cpu, kernel_run_cpu, kernel_max_run;
     void* data[TASK_DATA_COUNT];
     usize tls;
+    /* busy: computes without ever waiting. See pick(). */
+    int busy, waiting, woken, wait_limited, wait_result;
+    u32 round, wait_space, wait_until;
+    usize wait_key;
     u8 fx[512] __attribute__((aligned(16)));
 };
 struct TaskBlock {
@@ -59,6 +63,12 @@ int task_set_data(int id,unsigned key,void* data) {
 }
 static int current, initialized;
 static volatile u32 ticks, preemptions;
+/* Time in ms; when the task that runs now began; the next end of a task_wait(). */
+static volatile u32 millis;
+static u32 tick_part, run_since, busy_since, next_due, sched_round;
+static int due_set, wake_wanted, busy_last, slice, idling;
+static int terminate_wanted, reap_wanted;
+enum { SLICE_MS = 10, QUICK_MS = 2, HANDOFF_MS = 4 };
 static int preemption_enabled;
 extern u32 media_wait_mask(void) __attribute__((weak));
 extern int media_wait_due(u32) __attribute__((weak));
@@ -232,6 +242,8 @@ int task_create(int id,void* stack,usize size,void (*entry)(void)) {
     TASK(id).kernel_call_name=0;
     TASK(id).fs_internal_depth=0;
     TASK(id).tls=0;
+    TASK(id).busy=TASK(id).waiting=TASK(id).woken=0;
+    TASK(id).round=sched_round-1;
     TASK(id).uid=TASK(current).uid;
     TASK(id).parent=current;
     TASK(id).parent_generation=TASK(current).generation;
@@ -265,7 +277,7 @@ int task_can_terminate(int id) {
 }
 int task_request_terminate(int id) {
     if(id<=0||id>=task_capacity()||!TASK(id).live)return -1;
-    TASK(id).terminate_requested=1;return 0;
+    TASK(id).terminate_requested=1;terminate_wanted=1;return 0;
 }
 int task_termination_requested(int id) {
     return id>0&&id<task_capacity()&&TASK(id).live&&TASK(id).terminate_requested;
@@ -275,7 +287,7 @@ __attribute__((weak)) void task_terminate_cleanup(int id){(void)id;}
 __attribute__((weak)) void task_reap_resources(void){}
 static void reap_cancelled(void) {
     static int reaping;
-    if(reaping)return;
+    if(reaping||!terminate_wanted)return;
     reaping=1;
     /* Children finish first: parent stacks can contain capture/I/O state they
        still reference. Busy API calls are allowed to unwind, never torn down. */
@@ -283,11 +295,13 @@ static void reap_cancelled(void) {
         int changed=0;
         for(int id=1;id<task_capacity();id++)if(task_termination_requested(id)&&
             task_can_terminate(id)&&task_terminate_ready(id)) {
-            TASK(id).live=0;TASK(id).terminate_requested=0;
+            TASK(id).live=0;TASK(id).terminate_requested=0;reap_wanted=1;
             task_terminate_cleanup(id);changed=1;
         }
         if(!changed)break;
     }
+    terminate_wanted=0;
+    for(int id=1;id<task_capacity();id++)if(task_termination_requested(id)){terminate_wanted=1;break;}
     reaping=0;
     if(task_termination_requested(current)&&
        (!TASK(current).kernel_depth||TASK(current).termination_point)&&task_terminate_ready(current)) {
@@ -296,21 +310,104 @@ static void reap_cancelled(void) {
         task_finish();
     }
 }
-void task_remove(int id) { if(id>0 && id<task_capacity() && id!=current)TASK(id).live=0; }
-void task_yield(void) {
+void task_remove(int id) { if(id>0 && id<task_capacity() && id!=current){TASK(id).live=0;reap_wanted=1;} }
+/* Which task runs next, or -1: all of them sleep. Tasks that soon wait again (input,
+   sound, windows, most threads) are quick and each get one turn between two slices of
+   the busy ones, so many computing threads do not delay them. A task becomes busy
+   after QUICK_MS without a pause, and quick again when it waits or yields. */
+static int pick(void) {
+    int quick=-1,quick_first=-1,any=-1,any_first=-1,busy=-1,busy_first=-1,resume=0,id=0;
+    int handoff=(u32)(millis-busy_since)<HANDOFF_MS;
+    due_set=wake_wanted=0;
+    for(struct TaskBlock* block=&seed;block;block=block->next)for(int i=0;i<TASK_BOOT_CAPACITY&&id<capacity;i++,id++) {
+        struct Task* t=&block->tasks[i];
+        if(!t->live)continue;
+        if(t->waiting) {
+            if(!t->wait_limited)continue;
+            if((int)(millis-t->wait_until)<0) {
+                if(!due_set||(int)(t->wait_until-next_due)<0){next_due=t->wait_until;due_set=1;}
+                continue;
+            }
+            t->waiting=0;
+        }
+        if(t->busy) {
+            if(busy_first<0)busy_first=id;
+            if(busy<0&&id>busy_last)busy=id;
+            if(id==busy_last)resume=1;
+            continue;
+        }
+        if(any_first<0)any_first=id;
+        if(any<0&&id>current)any=id;
+        if(t->round!=sched_round||(t->woken&&handoff)) {
+            if(quick_first<0)quick_first=id;
+            if(quick<0&&id>current)quick=id;
+        }
+    }
+    int next=quick>=0?quick:quick_first;
+    if(next<0) {
+        sched_round++;
+        if(busy_first>=0) {
+            if(resume&&slice>0)next=busy_last;
+            else {next=busy>=0?busy:busy_first;slice=SLICE_MS;}
+            busy_last=next;
+        } else next=any>=0?any:any_first;
+    }
+    if(next>=0){TASK(next).round=sched_round;TASK(next).woken=0;}
+    return next;
+}
+/* Nothing to do until the next timer interrupt. */
+static void idle(void) {
+#if defined(SDOS_TASK_HOST_TEST)
+    millis++;
+#elif defined(SDOS_ARM32)
+    __asm__ volatile("cpsie i; nop; nop; cpsid i":::"memory","cc");
+#else
+    __asm__ volatile("sti; hlt; cli":::"memory","cc");
+#endif
+}
+static void reschedule(int preempted);
+void task_yield(void) {reschedule(0);}
+int task_wait(usize key,u32 space,u32 ms) {
+    usize flags=irq_save();
+    init();
+    struct Task* task=task_at(current);
+    if(!preemption_enabled){irq_restore(flags);task_yield();return 1;}
+    task->wait_key=key;task->wait_space=space;task->wait_limited=ms!=0xffffffffU;
+    task->wait_until=millis+(ms>0x7fffffffU?0x7fffffffU:ms);task->wait_result=1;task->waiting=1;
+    reschedule(0);
+    int result=task->wait_result;   /* task_wake() makes it 0 */
+    task->waiting=0;irq_restore(flags);
+    return result;
+}
+int task_wake(usize key,u32 space,int count) {
+    int found=0,id=0;
+    if(!key||count<=0)return 0;
+    usize flags=irq_save();
+    for(struct TaskBlock* block=&seed;block&&found<count;block=block->next)
+        for(int i=0;i<TASK_BOOT_CAPACITY&&id<capacity&&found<count;i++,id++) {
+            struct Task* t=&block->tasks[i];
+            if(!t->live||!t->waiting||t->wait_key!=key||t->wait_space!=space)continue;
+            t->waiting=0;t->wait_result=0;t->woken=1;wake_wanted=1;found++;
+        }
+    irq_restore(flags);return found;
+}
+static void reschedule(int preempted) {
     supervise_media();
     usize flags=irq_save();
     init();
     TASK(current).preempt_pending=0;
     u32 paused=missing_media()||media_supervising;
-    if(!paused){reap_cancelled();task_reap_resources();}
+    TASK(current).busy=preempted;
+    if(!paused){reap_cancelled();if(reap_wanted)task_reap_resources();}
     int previous=current,next=current;
     int candidate=current;
-    for(int i=0;i<task_capacity();i++) {
+    if(!paused){while((next=pick())<0){idling=1;idle();idling=0;}}
+    else for(int i=0;i<task_capacity();i++) {
         candidate=candidate+1==task_capacity()?0:candidate+1;
         if(TASK(candidate).live&&(!paused||!candidate||
            (TASK(candidate).kernel_depth&&!TASK(candidate).termination_point))){next=candidate;break;}
     }
+    run_since=millis;if(TASK(next).busy)busy_since=millis;
     if(next==previous) {irq_restore(flags);supervise_media();return;}
     kernel_run_checkpoint(task_at(previous));
 #ifndef SDOS_ARM32
@@ -323,13 +420,13 @@ void task_yield(void) {
     __asm__ volatile("fxrstor %0"::"m"(TASK(next).fx));
 #endif
     switch_stack(&TASK(previous).sp,TASK(next).sp);
-    if(!missing_media()&&!media_supervising)task_reap_resources();
+    if(reap_wanted&&!missing_media()&&!media_supervising){reap_wanted=0;task_reap_resources();}
     irq_restore(flags);
     supervise_media();
 }
 void task_finish(void) {
     (void)irq_save();
-    TASK(current).live=0;
+    TASK(current).live=0;reap_wanted=1;
     for(;;)task_yield();
 }
 
@@ -358,6 +455,12 @@ void task_kernel_enter_named(const char* name) {
         task->kernel_max_run=0;
     }
 }
+/* Whether the current task has used up its turn, rather than being interrupted for
+   one that woke up. */
+static int slice_over(void) {
+    if(TASK(current).busy)return 1;
+    return (u32)(millis-run_since)>=QUICK_MS;
+}
 void task_kernel_leave(void) {
     if(TASK(current).kernel_depth==1)kernel_call_complete(task_at(current));
     __asm__ volatile("":::"memory");if(TASK(current).kernel_depth)TASK(current).kernel_depth--;
@@ -365,7 +468,7 @@ void task_kernel_leave(void) {
     /* Do not lose ticks in a burst of short APIs (notably allocator calls).
        The outer call has unwound; shared kernel/driver state is no longer live. */
     if(!TASK(current).kernel_depth&&TASK(current).preempt_pending) {
-        TASK(current).preempt_pending=0;preemptions++;task_yield();
+        TASK(current).preempt_pending=0;preemptions++;reschedule(slice_over());
     }
     while(!TASK(current).kernel_depth&&task_termination_requested(current))task_yield();
 }
@@ -377,6 +480,7 @@ int task_in_user_api(void) {return TASK(current).kernel_depth==1;}
 void task_app_enter(void) {TASK(current).kernel_depth=0;__asm__ volatile("":::"memory");while(missing_media())task_yield();}
 void task_app_leave(void) {TASK(current).kernel_depth=1;__asm__ volatile("":::"memory");}
 u32 task_ticks(void) {return ticks;}
+u32 task_millis(void) {return millis;}
 u32 task_preemptions(void) {return preemptions;}
 int task_usage(int id,u32* cpu_ticks,u32* total_ticks,u32* generation) {
     usize flags=irq_save();
@@ -386,16 +490,23 @@ int task_usage(int id,u32* cpu_ticks,u32* total_ticks,u32* generation) {
     *cpu_ticks=TASK(id).cpu_ticks;*total_ticks=ticks;*generation=TASK(id).generation;
     irq_restore(flags);return 0;
 }
-void task_timer_tick(void) {
-    TASK(current).interrupt_depth++;
-    ticks++;
-    TASK(current).cpu_ticks++;
-    if(preemption_enabled) {
-        if(TASK(current).kernel_depth)TASK(current).preempt_pending=1;
-        else {preemptions++;task_yield();}
+static void advance(u32 ms) {
+    struct Task* task=task_at(current);
+    task->interrupt_depth++;
+    millis+=ms;tick_part+=ms;
+    if(tick_part>=10){tick_part-=10;ticks++;if(!idling)task->cpu_ticks++;}
+    if(idling){task->interrupt_depth--;return;}
+    if(task->busy)slice-=(int)ms;
+    int wanted=ms>=10||wake_wanted||(due_set&&(int)(millis-next_due)>=0)||
+        (task->busy?slice<=0:(u32)(millis-run_since)>=QUICK_MS);
+    if(preemption_enabled&&wanted) {
+        if(task->kernel_depth)task->preempt_pending=1;
+        else {preemptions++;reschedule(slice_over());}
     }
-    TASK(current).interrupt_depth--;
+    task->interrupt_depth--;
 }
+/* 100 Hz: boards without a faster timer, and tests. */
+void task_timer_tick(void) {advance(10);}
 
 #if defined(SDOS_ARM32)
 extern void arm_timer_start(void);
@@ -404,7 +515,7 @@ void task_preemption_start(void) {init();preemption_enabled=1;arm_timer_start();
 static inline void pic_out(u16 port,u8 value) {__asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port));}
 /* EOI precedes switching: another task must receive IRQ0 while this task's
    complete interrupt frame remains on its private stack. */
-void task_irq_tick(void) {pic_out(0x20,0x20);task_timer_tick();}
+void task_irq_tick(void) {pic_out(0x20,0x20);advance(1);}
 __attribute__((naked,used)) static void timer_entry(void) {
 #ifdef SDOS_X86_64
     __asm__ volatile("cld; push %rax; push %rbx; push %rcx; push %rdx; push %rsi; push %rdi; push %rbp;"
@@ -457,7 +568,7 @@ void task_preemption_start(void) {
     pic_out(0x21,4);pic_out(0x80,0);pic_out(0xa1,2);pic_out(0x80,0);
     pic_out(0x21,1);pic_out(0x80,0);pic_out(0xa1,1);pic_out(0x80,0);
     pic_out(0x21,0xfe);pic_out(0xa1,0xff);
-    pic_out(0x43,0x36);pic_out(0x40,11932&255);pic_out(0x40,11932>>8);
+    pic_out(0x43,0x36);pic_out(0x40,1193&255);pic_out(0x40,1193>>8);   /* 1 ms */
     preemption_enabled=1;
     __asm__ volatile("sti":::"memory");
 }

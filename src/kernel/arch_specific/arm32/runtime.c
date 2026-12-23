@@ -210,6 +210,8 @@ static void blit(const u8* pixels,int stride,int x,int y,int w,int h) {
     (void)present((u32)x,(u32)y,(u32)w,(u32)h);
 }
 void desktop_raw_blit(const u8* p,int stride,int x,int y,int w,int h){blit(p,stride,x,y,w,h);}
+int desktop_raw_deep(void){return 0;}
+void desktop_raw_blit32(const u8* p,const u32* deep,int stride,int x,int y,int w,int h){(void)deep;blit(p,stride,x,y,w,h);}
 int desktop_raw_mouse(struct MouseState* out) {
     if(desktop_active()&&input_char)for(int i=0;i<128;i++){char c=input_char();if(!c)break;desktop_input_key(c);}
     return input_mouse?input_mouse(out):-1;

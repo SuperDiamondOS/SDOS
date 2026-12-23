@@ -381,6 +381,9 @@ int monitors_last_frame(const u8** pixels,int* stride,int* width,int* height) {
     *pixels=last_frame;*stride=last_stride;monitors_extent(width,height);return 0;
 }
 void monitors_present(const u8* pixels,int stride,int x,int y,int w,int h) {
+    monitors_present32(pixels,0,stride,x,y,w,h);
+}
+void monitors_present32(const u8* pixels,const u32* deep,int stride,int x,int y,int w,int h) {
     if(!running||!pixels||stride<=0||w<=0||h<=0)return;
     last_frame=pixels;last_stride=stride;
     for(int i=0;i<output_count;i++) {
@@ -412,7 +415,8 @@ void monitors_present(const u8* pixels,int stride,int x,int y,int w,int h) {
             continue;
         }
         const u8* local=pixels+(usize)m->y*(usize)stride+m->x;
-        if(!i)desktop_raw_blit(local,stride,left-m->x,top-m->y,right-left,bottom-top);
+        if(!i&&deep)desktop_raw_blit32(local,deep+(usize)m->y*(usize)stride+m->x,stride,left-m->x,top-m->y,right-left,bottom-top);
+        else if(!i)desktop_raw_blit(local,stride,left-m->x,top-m->y,right-left,bottom-top);
         else provider->present((u32)o->provider_index,local,(u32)stride,
             left-m->x,top-m->y,right-left,bottom-top,colors);
     }

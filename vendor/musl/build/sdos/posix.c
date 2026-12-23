@@ -100,6 +100,7 @@ struct Shared {
     u32 last_ms; unsigned long wraps; long epoch;
     struct Child *children, *started; struct Pipe* pipes; unsigned ticks;
     struct Hot hot; int guards;
+    volatile unsigned stirred; volatile int listeners;      /* see doze() */
     void* volatile stop; volatile int parked, ending; char rest_stack[4096] __attribute__((aligned(16)));
 };
 static struct Shared* S;
@@ -169,6 +170,7 @@ static void unmap(void* p, size_t size) {
 static void lock(void); static void unlock(void); static void rest(void); static int deliver(void); static struct Thread* current(void);
 static void pipe_lock(struct Pipe* p) { while (__sync_lock_test_and_set(&p->lock, 1)) api->yield(); }
 static void pipe_unlock(struct Pipe* p) { __sync_lock_release(&p->lock); }
+static void stir(void);
 static int live(const struct Open* o) { return o && o->refs > o->frozen; }
 static void chunks_free(struct Chunk* c) { while (c) { struct Chunk* n = c->next; api->mem_free(c); c = n; } }
 static void pipe_drop(struct Pipe* p) {          /* with lock() */
@@ -203,7 +205,7 @@ static long pipe_put(struct Pipe* p, const char* s, size_t n) {
 static long pipe_write(struct Pipe* p, const char* s, size_t n, int none) {
     size_t done = 0;
     for (;;) {
-        pipe_lock(p); long r = pipe_put(p, s + done, n - done); if (r >= 0 && done + (size_t)r < n && !p->want) p->want = 1; pipe_unlock(p);
+        pipe_lock(p); long r = pipe_put(p, s + done, n - done); if (r >= 0 && done + (size_t)r < n && !p->want) p->want = 1; pipe_unlock(p); if (r > 0) stir();
         if (r < 0) return done ? (long)done : r;
         if ((done += (size_t)r) == n) return (long)n;
         if (none) return done ? (long)done : -EAGAIN;
@@ -221,7 +223,7 @@ static long pipe_read(struct Pipe* p, char* s, size_t n) {
         p->first = c->next;
         if (p->home == S && p->spares > 8) api->mem_free(c); else { c->used = c->read = 0; c->next = p->spare; p->spare = c; p->spares++; }
     }
-    pipe_unlock(p); return (long)done;
+    pipe_unlock(p); if (done) stir(); return (long)done;
 }
 static struct Pipe* pipe_new(void) {
     struct Pipe* p = api->mem_alloc(sizeof(*p)); if (!p) return 0;
@@ -475,7 +477,7 @@ static long event_read(struct Open* o, char* s, size_t n) {
 static long event_write(struct Open* o, const char* s, size_t n) {
     off_t add; if (n < 8) return -EINVAL;
     memcpy(&add, s, 8); if (add < 0) return -EINVAL;
-    (void)__sync_fetch_and_add(&o->pos, add); return 8;
+    (void)__sync_fetch_and_add(&o->pos, add); stir(); return 8;
 }
 static long do_read(struct Open* o, char* s, size_t n, off_t* pos) {
     if (o->type == F_EVENT) return event_read(o, s, n);
@@ -770,7 +772,7 @@ static int end_child(int pid, int signal) {
 
 /* ---- threads ---------------------------------------------------------- */
 struct Thread { struct Thread* next; int (*call)(void*); void *arg, *tls, *stack; volatile int tid; int* clear; struct Context back; void* unmap; size_t unmap_size; char rest[4096] __attribute__((aligned(16))); };
-static struct Thread* threads; static volatile unsigned woken[64];
+static struct Thread* threads;
 static void lock(void) { while (__sync_lock_test_and_set(&S->lock, 1)) api->yield(); }
 static void unlock(void) { __sync_lock_release(&S->lock); }
 static void* self(void) { void* p; __asm__("mov %%fs:0,%0" : "=r"(p)); return p; }
@@ -796,6 +798,18 @@ static int halt(unsigned long limit) {
 }
 static void resume(void) { if (!S->fork) S->stop = 0; }
 static void rest(void) { api->yield(); park(); service(); hot_tick(); }
+/* Sleeps for at most ms while *at is value. Never long: there may be work for park(),
+   service() or hot_tick(). 1: nothing happened. */
+static int doze(const volatile void* at, unsigned value, unsigned long ms) {
+    int rc = api->thread_wait(at, value, ms > 50 ? 50 : (u32)ms); park(); service(); hot_tick(); return rc;
+}
+/* For threads that wait for a pipe, event or socket: look a few times, then sleep.
+   stir() wakes them; what comes from outside this process is seen after 1 ms. */
+static void listen_for(unsigned seen, unsigned* tries, unsigned long left) {
+    if (++*tries < 8) { rest(); return; }
+    __sync_fetch_and_add(&S->listeners, 1); (void)doze(&S->stirred, seen, left < 1 ? left : 1); __sync_fetch_and_sub(&S->listeners, 1);
+}
+static void stir(void) { __sync_fetch_and_add(&S->stirred, 1); if (S->listeners) (void)api->thread_wake(&S->stirred, 0x7fffffff); }
 static void thread_call(void* p) { struct Thread* t = p; (void)t->call(t->arg); __sdos_resume(&t->back, 1); }
 static void thread_entry(void* p) {
     struct Thread* t = p; while (!t->tid) api->yield();
@@ -803,7 +817,7 @@ static void thread_entry(void* p) {
     if (!api->thread_set_tls(t->tls) && !__sdos_save(&t->back)) __sdos_on_stack(t->stack, thread_call, t);
     lock(); for (struct Thread** q = &threads; *q; q = &(*q)->next) if (*q == t) { *q = t->next; break; }
     if (t->unmap) unmap(t->unmap, t->unmap_size);
-    if (t->clear) { *t->clear = 0; woken[(uintptr_t)t->clear >> 2 & 63]++; }
+    if (t->clear) { *t->clear = 0; (void)api->thread_wake((void*)t->clear, 0x7fffffff); }
     unlock();
     api->mem_free(t);
 }
@@ -821,13 +835,16 @@ int __clone(int (*call)(void*), void* stack, int flags, void* arg, ...) {
 void __unmapself(void* base, size_t size) { struct Thread* t = current(); t->unmap = base; t->unmap_size = size; __sdos_resume(&t->back, 1); }
 int __set_thread_area(void* p) { return api->thread_set_tls(p) ? -ENOSYS : 0; }
 static long futex(int* at, int op, int value, const struct timespec* t) {
-    unsigned slot = (unsigned)((uintptr_t)at >> 2 & 63); op &= 127;
-    if (op == 1 || op == 3 || op == 4) { __sync_fetch_and_add(&woken[slot], 1); return value; }
+    op &= 127;
+    if (op == 1) return api->thread_wake((void*)at, value);
+    if (op == 3 || op == 4) return api->thread_wake((void*)at, 0x7fffffff);     /* requeue: they look again */
     if (op) return -ENOSYS;
-    unsigned seen = woken[slot]; if (*(volatile int*)at != value) return -EAGAIN;
+    if (*(volatile int*)at != value) return -EAGAIN;
     unsigned long end = t ? now_ms() + (unsigned long)t->tv_sec * 1000 + (unsigned long)(t->tv_nsec + 999999) / 1000000 : 0;
-    while (woken[slot] == seen && *(volatile int*)at == value) { if (t && now_ms() >= end) return -ETIMEDOUT; rest(); }
-    return 0;
+    for (;;) {
+        unsigned long now = t ? now_ms() : 0; if (t && now >= end) return -ETIMEDOUT;
+        if (doze(at, (unsigned)value, t ? end - now : 50) != 1) return 0;
+    }
 }
 
 /* ---- the system calls ------------------------------------------------- */
@@ -843,12 +860,12 @@ static int ready(struct Open* o, int write) {
     return 1;
 }
 static int await(struct Open* o, int write, long ms) {
-    unsigned long start = now_ms();
-    while (!ready(o, write)) {
+    unsigned long start = now_ms(); unsigned tries = 0;
+    for (unsigned seen; seen = S->stirred, !ready(o, write);) {
         if (o->flags & O_NONBLOCK) return -EAGAIN;
         if (ms > 0 && now_ms() - start >= (unsigned long)ms) return -EAGAIN;
         if (deliver()) return -EINTR;
-        rest();
+        listen_for(seen, &tries, 1);
     }
     return 0;
 }
@@ -1073,9 +1090,9 @@ static long socket_call(long n, long a, long b, long c, long d, long e, long f) 
     return -ENOSYS;
 }
 static long do_poll(struct pollfd* p, unsigned long n, long ms) {
-    unsigned long start = now_ms();
+    unsigned long start = now_ms(); unsigned tries = 0;
     for (;;) {
-        int found = 0;
+        int found = 0; unsigned seen = S->stirred;
         for (unsigned long i = 0; i < n; i++) {
             struct Open* o = at_fd(p[i].fd); p[i].revents = 0; if (p[i].fd < 0) continue;
             if (!o) p[i].revents = POLLNVAL;
@@ -1084,7 +1101,7 @@ static long do_poll(struct pollfd* p, unsigned long n, long ms) {
         }
         if (found || (ms >= 0 && now_ms() - start >= (unsigned long)ms)) return found;
         if (deliver()) return -EINTR;
-        rest();
+        listen_for(seen, &tries, 1);
     }
 }
 /* What is ready now, at most room; without out it only looks. EPOLLET works like the
@@ -1133,11 +1150,11 @@ static long epoll_control(struct Open* o, int op, int fd, const struct epoll_eve
 static long epoll_await(struct Open* o, struct epoll_event* out, int room, long ms) {
     if (!o) return -EBADF;
     if (o->type != F_EPOLL || room <= 0) return -EINVAL;
-    unsigned long start = now_ms();
+    unsigned long start = now_ms(); unsigned tries = 0;
     for (;;) {
-        int found = epoll_scan(o, out, room); if (found || (ms >= 0 && now_ms() - start >= (unsigned long)ms)) return found;
+        unsigned seen = S->stirred; int found = epoll_scan(o, out, room); if (found || (ms >= 0 && now_ms() - start >= (unsigned long)ms)) return found;
         if (deliver()) return -EINTR;
-        rest();
+        listen_for(seen, &tries, 1);
     }
 }
 static long do_select(int n, fd_set* r, fd_set* w, fd_set* e, long ms) {
@@ -1150,7 +1167,7 @@ static long do_select(int n, fd_set* r, fd_set* w, fd_set* e, long ms) {
     rc = 0; for (int i = 0; i < k; i++) { if (p[i].revents & POLLNVAL) return -EBADF; if (p[i].revents & POLLIN) { FD_SET(p[i].fd, r); rc++; } if (p[i].revents & POLLOUT) { FD_SET(p[i].fd, w); rc++; } }
     return rc;
 }
-static long nap(unsigned long ms) { unsigned long s = now_ms(); while (now_ms() - s < ms) { if (deliver()) return -EINTR; rest(); } return 0; }
+static long nap(unsigned long ms) { unsigned long s = now_ms(); for (unsigned long gone; (gone = now_ms() - s) < ms;) { if (deliver()) return -EINTR; (void)doze(0, 0, ms - gone); } return 0; }
 static long do_ioctl(int fd, unsigned long op, void* p) {
     struct Open* o = at_fd(fd); if (!o) return -EBADF;
     if (op == FIONBIO) { o->flags = *(int*)p ? o->flags | O_NONBLOCK : o->flags & ~O_NONBLOCK; return 0; }
@@ -1377,7 +1394,7 @@ void app_main(const struct KernelApi* given) {
         struct Open* t = open_new(F_TTY, O_RDWR); if (!t) return;
         t->refs = 3; for (int i = 0; i < 3; i++) fds[i].open = t;
     }
-    if (!api->thread_set_tls || api->thread_set_tls(0) || api->thread_set_fault_handler(__sdos_fault)) { api->print("This program needs a newer SDOS kernel.\n"); return; }
+    if (!api->thread_wait || !api->thread_set_tls || api->thread_set_tls(0) || api->thread_set_fault_handler(__sdos_fault)) { api->print("This program needs a newer SDOS kernel.\n"); return; }
     /* The stack a Linux kernel would hand over: argc, argv, envp, auxv. */
     int nenv = 0; while (envp[nenv]) nenv++;
     static unsigned char seed[16]; usize got = 0; (void)api->fs_read_area("/dev/urandom", 0, seed, 16, &got);

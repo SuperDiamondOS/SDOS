@@ -17,6 +17,8 @@ struct Window {
     int id;
     struct Window *next,*below,*above;
     u8 *front,*back;
+    u32* deep;               /* DESK_SURFACE32 */
+    int want_w,want_h;       /* DESK_SURFACE_SIZE */
     int width,height,x,y,sx,sy,w,h,sw,sh,resized,visible;
     int console,reader,parent,member,pid;
     char keys[128];unsigned read,write;
@@ -30,6 +32,13 @@ static int manager_pid,shell=-1;
 int desktop_can_terminate(int task) {return !active || task!=owner;}
 static u8 *frame;
 static int frame_ready;
+/* Exact colours beside frame while a window has some; 0: the index in frame counts. */
+static u32* canvas;
+static int deep_windows;
+static void canvas_free(void){if(canvas)kernel_api_mem_free(canvas);canvas=0;}
+static u8 cube_level(u32 v){return (u8)(v<48?0:v<115?1:(v-35)/40);}
+static u8 nearest(u32 rgb){return (u8)(16+36*cube_level(rgb>>16&255)+6*cube_level(rgb>>8&255)+cube_level(rgb&255));}
+static void plot(usize at,u8 color){frame[at]=color;if(canvas)canvas[at]=0;}
 static u8* media_overlay;
 static u32 media_overlay_mask;
 static int dirty,x0,y0,x1,y1,busy,drag=-1,drag_x,drag_y;
@@ -126,10 +135,15 @@ static void queue(int id,char key) {
 }
 void desktop_input_key(char c){if(active && c && !media_overlay_mask && !media_wait_mask())queue(focus,c);}
 static void cursor_pixel(int x,int y,u8 color) {
-    if(x>=x0 && y>=y0 && x<x1 && y<y1)frame[y*width+x]=color;
+    if(x>=x0 && y>=y0 && x<x1 && y<y1)plot((usize)y*width+x,color);
 }
 static void compose(void) {
     if(!dirty || !frame)return;
+    if(!deep_windows)canvas_free();
+    else if(!canvas) {
+        usize count=(usize)width*height;canvas=kernel_api_mem_alloc(count*sizeof(u32));
+        if(canvas)for(usize i=0;i<count;i++)canvas[i]=0;
+    }
     struct Window* background=window_find(shell>=0?shell:owner);
     /* Close-box hover: the topmost window under the pointer, if the pointer
        is inside its title band and over (or right next to) a 124 pixel. */
@@ -155,6 +169,7 @@ static void compose(void) {
             }
             break;
         }
+    if(canvas)for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++)canvas[(usize)y*width+x]=0;
     for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++){
         frame[y*width+x]=background&&background->front&&x<background->width&&y<background->height?
             background->front[y*background->width+x]:17;
@@ -172,7 +187,10 @@ static void compose(void) {
             int src_x=w->sx+start/w->w,fraction=start%w->w;
             for(int x=left;x<right;x++) {
                 u8 pixel=w->front[src_y*w->width+src_x];
-                if(chrome.enabled&&y-w->y<title_h){
+                u32 exact=w->deep?w->deep[src_y*w->width+src_x]:0;
+                if(exact>>24==255U)pixel=nearest(exact);
+                else exact=0;
+                if(!exact&&chrome.enabled&&y-w->y<title_h){
                     int ink=pixel==231||pixel==15||pixel==0;
                     if(id==hover_id&&src_x>=hover_x0&&src_x<=hover_x1&&src_y>=hover_y0&&src_y<=hover_y1)
                         pixel=ink?231:196;   /* hovered close box: red, white cross */
@@ -185,6 +203,7 @@ static void compose(void) {
                         pixel=blend(focused?(y-w->y<8?chrome.top:chrome.bottom):chrome.inactive,frame[y*width+x],chrome.enabled);
                 }
                 frame[y*width+x]=pixel;
+                if(canvas)canvas[(usize)y*width+x]=exact;
                 src_x+=step;fraction+=remainder;
                 if(fraction>=w->w){fraction-=w->w;src_x++;}
             }
@@ -192,15 +211,15 @@ static void compose(void) {
         /* A visible grip belongs to the WM, not to any app's drawing code. */
         if(chrome.enabled){
             u8 edge=chrome.enabled&DESK_CHROME_FRAME&&!focused?chrome.inactive_border:chrome.border;
-            for(int y=top;y<bottom;y++){if(w->x>=left&&w->x<right)frame[y*width+w->x]=edge;
-                if(w->x+w->w-1>=left&&w->x+w->w-1<right)frame[y*width+w->x+w->w-1]=edge;}
+            for(int y=top;y<bottom;y++){if(w->x>=left&&w->x<right)plot((usize)y*width+w->x,edge);
+                if(w->x+w->w-1>=left&&w->x+w->w-1<right)plot((usize)y*width+w->x+w->w-1,edge);}
             if(chrome.enabled&DESK_CHROME_FRAME)for(int x=left;x<right;x++){
-                if(w->y>=top&&w->y<bottom)frame[w->y*width+x]=edge;
-                if(w->y+w->h-1>=top&&w->y+w->h-1<bottom)frame[(w->y+w->h-1)*width+x]=edge;}
+                if(w->y>=top&&w->y<bottom)plot((usize)w->y*width+x,edge);
+                if(w->y+w->h-1>=top&&w->y+w->h-1<bottom)plot((usize)(w->y+w->h-1)*width+x,edge);}
         }
         for(int d=2;d<=8;d+=3)for(int p=0;p<d;p++) {
             int x=w->x+w->w-2-p,y=w->y+w->h-2-(d-1-p);
-            if(x>=left&&x<right&&y>=top&&y<bottom)frame[y*width+x]=245;
+            if(x>=left&&x<right&&y>=top&&y<bottom)plot((usize)y*width+x,245);
         }
     }
     if(shell>=0&&background&&background->front) for(u32 i=0;i<shell_regions.count;i++) {
@@ -211,7 +230,7 @@ static void compose(void) {
         for(int y=top;y<bottom;y++)for(int x=left;x<right;x++){
             u8 pixel=background->front[y*background->width+x];int g=pixel==255?glass_at(x,y):-1;
             if(g>=0){struct DeskRect* r=&glass.rects[g];pixel=blend(y-r->y<r->h/2?glass.style.top:glass.style.bottom,frame[y*width+x],glass.style.enabled);}
-            frame[y*width+x]=pixel;
+            plot((usize)y*width+x,pixel);
         }
     }
     if(!pointer_locked())for(int y=0;y<SDOS_MOUSE_CURSOR_HEIGHT;y++)for(int x=0;x<SDOS_MOUSE_CURSOR_WIDTH;x++) {
@@ -220,7 +239,7 @@ static void compose(void) {
     }
     if(!pointer_locked())for(int y=0;y<SDOS_MOUSE_CURSOR_HEIGHT;y++)for(int x=0;x<SDOS_MOUSE_CURSOR_WIDTH;x++)
         if(sdos_mouse_cursor_bitmap[y]&(1U<<(7-x)))cursor_pixel(mouse.x+x,mouse.y+y,0);
-    monitors_present(frame,width,x0,y0,x1-x0,y1-y0);dirty=0;frame_ready=1;desktop_debug[3]++;
+    monitors_present32(frame,canvas,width,x0,y0,x1-x0,y1-y0);dirty=0;frame_ready=1;desktop_debug[3]++;
 }
 static int desktop_capture(void* data,usize size) {
     if(!data || size!=sizeof(struct ScreenCapture))return -2;
@@ -250,7 +269,7 @@ int desktop_active(void){return active;}
 int desktop_media_wait(u32 mask) {
     if(!active||!frame)return 0;
     if(!mask) {
-        if(media_overlay){monitors_present(frame,width,0,0,width,height);kernel_api_mem_free(media_overlay);}
+        if(media_overlay){monitors_present32(frame,canvas,width,0,0,width,height);kernel_api_mem_free(media_overlay);}
         media_overlay=0;media_overlay_mask=0;return 1;
     }
     if(!media_overlay)media_overlay=kernel_api_mem_alloc((usize)width*height);
@@ -291,6 +310,8 @@ int desktop_has_surface(void){struct Window* w=window_find(task_current());retur
 static void close_surface(int id) {
     struct Window* w=window_find(id);if(!w)return;
     if(w->front){bounds(w);kernel_api_mem_free(w->front);w->front=w->back=0;}
+    if(w->deep){kernel_api_mem_free(w->deep);w->deep=0;deep_windows--;}
+    w->want_w=w->want_h=0;
     w->visible=0;w->read=w->write=w->click_read=w->click_write=0;
     order_remove(w);
     desktop_debug[1]=order_count;
@@ -368,7 +389,7 @@ int desktop_start(int enabled) {
     if(!enabled) {
         if(!active || task_current()!=owner)return -1;
         for(struct Window* w=window_list;w;w=w->next)if(w->id!=owner&&(w->front||(w->member&&task_live(w->id))))return -2;
-        int old=owner;active=0;frame_ready=0;exit_pending=0;manager_pid=0;desktop_debug[0]=0;desktop_focus_cells=0;desktop_release(old);kernel_api_mem_free(frame);frame=0;monitors_end();return 0;
+        int old=owner;active=0;frame_ready=0;exit_pending=0;manager_pid=0;desktop_debug[0]=0;desktop_focus_cells=0;desktop_release(old);kernel_api_mem_free(frame);frame=0;canvas_free();monitors_end();return 0;
     }
     if(enabled!=DESKTOP_START)return -1;
     if(active)return task_current()==owner?0:-1;
@@ -390,8 +411,9 @@ int desktop_dimensions(int* w,int* h) {
     if(!active)return 0;
     struct Window* surface=window_find(task_current());
     if(surface&&surface->front){*w=surface->width;*h=surface->height;return 1;}
-    *w=(task_current()==owner||task_current()==shell)?width:520;
-    *h=(task_current()==owner||task_current()==shell)?height:380;
+    int whole=task_current()==owner||task_current()==shell;
+    *w=whole?width:surface&&surface->want_w?surface->want_w:520;
+    *h=whole?height:surface&&surface->want_h?surface->want_h:380;
     return 1;
 }
 int desktop_surface(struct GuiSurface* out) {
@@ -490,7 +512,7 @@ void desktop_pump(void) {
                Only the compositor canvas grows; existing windows stay intact. */
             u8* next=kernel_api_mem_alloc((usize)next_w*next_h);
             if(next) {
-                frame_ready=0;kernel_api_mem_free(frame);frame=next;width=next_w;height=next_h;glass.count=0;
+                frame_ready=0;kernel_api_mem_free(frame);canvas_free();frame=next;width=next_w;height=next_h;glass.count=0;
             }
         }
         monitors_canvas_ready(width,height);
@@ -677,6 +699,34 @@ int desktop_control(u32 op,void* data,usize size){
     if(op==DESK_POINTER_READ){
         if(!data||size!=sizeof(struct DeskPointer)||!active||pointer_lock!=caller||!pointer_locked())return -1;
         *(struct DeskPointer*)data=pointer_moved;pointer_moved=(struct DeskPointer){0,0,mouse.buttons};return 0;
+    }
+    if(op==DESK_SURFACE_SIZE){
+        if(!active||!data||size!=sizeof(struct DeskRect))return -1;
+        struct DeskRect* r=data;
+        if(!r->w){*r=(struct DeskRect){0,0,width,height};return 0;}
+        struct Window* w=window_find(caller);
+        if(!w||w->front||caller==owner||caller==shell||r->w<96||r->h<64||r->w>width||r->h>height)return -1;
+        w->want_w=r->w;w->want_h=r->h;return 0;
+    }
+    if(op==DESK_SURFACE32){
+        struct Window* w=window_find(caller);
+        if(!active||!data||size!=sizeof(struct DeskSurface32)||!w||!w->front||caller==owner||caller==shell||!desktop_raw_deep())return -1;
+        if(!w->deep){
+            usize count=(usize)w->width*w->height;
+            u32* deep=kernel_api_user_mem_alloc(count*sizeof(u32));if(!deep)return -1;
+            for(usize i=0;i<count;i++)deep[i]=0;
+            w->deep=deep;deep_windows++;
+        }
+        *(struct DeskSurface32*)data=(struct DeskSurface32){w->deep,w->width,w->height};return 0;
+    }
+    if(op==DESK_PRESENT32){
+        struct Window* w=window_find(caller);
+        if(!active||!data||size!=sizeof(struct DeskRect)||!w||!w->deep)return -1;
+        struct DeskRect r=*(struct DeskRect*)data;
+        if(r.x<0||r.y<0||r.w<=0||r.h<=0||r.w>w->width-r.x||r.h>w->height-r.y)return -1;
+        if(!w->visible||w->resized){w->visible=1;bounds(w);}
+        else invalidate(w->x+r.x-w->sx,w->y+r.y-w->sy,r.w,r.h);
+        desktop_debug[2]++;return 0;
     }
     if(op==DESK_WINDOW_FOCUS){
         if(!active||!data||size!=sizeof(int))return -1;

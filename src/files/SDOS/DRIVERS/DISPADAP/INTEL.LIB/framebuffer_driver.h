@@ -31,7 +31,9 @@ int fb_mode(int width,int height) {
     boot_video()->text_mode=0;
     return 0;
 }
-void fb_present(const u8* source,int stride,int x,int y,int w,int h) {
+/* deep (or 0) has the size and stride of source: pixels with 255 in the top byte are
+   0xffRRGGBB and shown exactly, all others use the palette index in source. */
+void fb_present32(const u8* source,const u32* deep,int stride,int x,int y,int w,int h) {
     if(!source || !boot_video_valid() || w<=0 || h<=0) return;
     volatile struct BootVideo* v=boot_video();
     if(stride<(int)v->width || x>=(int)v->width || y>=(int)v->height) return;
@@ -40,9 +42,20 @@ void fb_present(const u8* source,int stride,int x,int y,int w,int h) {
     if(x<0)x=0;if(y<0)y=0;
     if(right>(int)v->width)right=(int)v->width;
     if(bottom>(int)v->height)bottom=(int)v->height;
+    int plain=v->red_shift==16U&&v->green_shift==8U&&!v->blue_shift;
     for(int row=y;row<bottom;row++) {
         volatile u32* out=(volatile u32*)(usize)(v->address+(u32)row*v->pitch);
         const u8* in=source+(usize)row*(usize)stride;
-        for(int col=x;col<right;col++) out[col]=fb_colors[in[col]];
+        if(!deep){for(int col=x;col<right;col++) out[col]=fb_colors[in[col]];continue;}
+        const u32* exact=deep+(usize)row*(usize)stride;
+        for(int col=x;col<right;col++) {
+            u32 p=exact[col];
+            if(p>>24!=255U)out[col]=fb_colors[in[col]];
+            else if(plain)out[col]=p&0xffffffU;
+            else out[col]=boot_video_rgb((u8)(p>>16),(u8)(p>>8),(u8)p);
+        }
     }
+}
+void fb_present(const u8* source,int stride,int x,int y,int w,int h) {
+    fb_present32(source,0,stride,x,y,w,h);
 }

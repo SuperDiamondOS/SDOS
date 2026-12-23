@@ -28,4 +28,6 @@ int desktop_has_surface(void);
 /* Raw display/input, bypassing window virtualization. */
 int desktop_raw_mouse(struct MouseState* out);
 void desktop_raw_blit(const u8*,int,int,int,int,int);
+void desktop_raw_blit32(const u8*,const u32*,int,int,int,int,int);
+int desktop_raw_deep(void); /* 1: desktop_raw_blit32 shows exact colours */
 #endif

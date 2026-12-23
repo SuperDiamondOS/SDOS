@@ -23,10 +23,10 @@ for ret, name, args in entries:
     elif name == "mem_realloc":
         call = "kernel_api_user_realloc(pointer, size)"
     output += [f"static {ret} api_gate_{name}({args}) {{", f'    task_kernel_enter_named("{name}");']
-    if name == "yield":
+    if name in ("yield", "thread_wait"):
         output += ["    task_termination_point(1);"]
     output += [f"    {call};" if ret == "void" else f"    {ret} result = {call};"]
-    if name == "yield":
+    if name in ("yield", "thread_wait"):
         output += ["    task_termination_point(0);"]
     output += ["    task_kernel_leave();"]
     if ret != "void":

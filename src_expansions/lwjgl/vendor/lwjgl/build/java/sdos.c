@@ -48,7 +48,8 @@ void sdal_stop(void) { if (playing) { playing = 0; pthread_join(player, 0); __sd
 enum { SIDE = 4, TOP = 17, BOTTOM = 5 };
 static struct {
     const struct KernelApi* k; struct GuiCanvas c; struct GuiWindowFrame f; char title[64];
-    int open, w, h, bare, close, dragging, dx, dy, grabbed, painted; u8 buttons;
+    int open, w, h, bare, close, dragging, dx, dy, grabbed, painted, framed; u8 buttons;
+    u32* exact; /* 0xffRRGGBB pixels of the window; 0: this SDOS only has 256 colours */
 } win;
 static u8 shade[16][256]; /* position in a 4x4 pattern, 8-bit colour -> level 0..5 */
 
@@ -61,26 +62,46 @@ static void make_shades(void) {
     }
 }
 static void copy_title(JNIEnv* env, jstring title) {
+    win.framed = 0;
     const char* s = title ? (*env)->GetStringUTFChars(env, title, 0) : 0; int n = 0;
     if (s) { for (; s[n] && n < (int)sizeof(win.title) - 1; n++) win.title[n] = s[n]; (*env)->ReleaseStringUTFChars(env, title, s); }
     win.title[n] = 0;
+}
+/* The desktop was started for this program's window: back to the text terminal when the
+   program ends, unless other programs have windows by then. Not when a window closes:
+   games close and open theirs to change its size. */
+static void back_to_text(void) {
+    const struct KernelApi* k = __sdos_kernel();
+    if (k->desktop_start(DESKTOP_STATUS) <= 0 || k->desktop_start(DESKTOP_WINDOW_COUNT) > win.open) return;
+    if (!k->desktop_start(DESKTOP_CONNECT)) k->desktop_start(DESKTOP_REQUEST_TEXT);
+    k->desktop_start(DESKTOP_DISCONNECT);
 }
 #define J(type, name) JNIEXPORT type JNICALL Java_org_lwjgl_opengl_SdosDisplay_##name
 J(jboolean, nOpen)(JNIEnv* env, jclass c, jint w, jint h, jstring title) {
     const struct KernelApi* k = win.k = __sdos_kernel(); int rc = 1; (void)c;
     if (win.open) return 0;
     if (!k->window_surface || !k->window_present || !k->desktop_start || !k->proc_list || !k->yield) return 0;
+    static int first = 1; int started = first && k->desktop_start(DESKTOP_STATUS) <= 0; first = 0;
     for (int tries = 0; tries < 10000 && rc > 0; tries++) { rc = k->desktop_start(DESKTOP_CONNECT); if (rc > 0) k->yield(); }
     if (rc) { k->desktop_start(DESKTOP_DISCONNECT); return 0; }
-    int vw = 640, vh = 480; gui_load_resolution(k, &vw, &vh); gui_canvas_init(&win.c, k, vw, vh);
+    int vw = 640, vh = 480; gui_load_resolution(k, &vw, &vh);
+    struct DeskRect size = {0};
+    if (k->desktop_control && !k->desktop_control(DESK_SURFACE_SIZE, &size, sizeof(size))) { /* a surface that fits; else the usual one */
+        int fw = w + 2 * SIDE < 96 ? 96 : w + 2 * SIDE, fh = h + TOP + BOTTOM < 64 ? 64 : h + TOP + BOTTOM;
+        if (fw <= size.w && fh <= size.h) { size.w = fw; size.h = fh; }
+        size.x = size.y = 0; k->desktop_control(DESK_SURFACE_SIZE, &size, sizeof(size));
+    }
+    gui_canvas_init(&win.c, k, vw, vh);
     if (!win.c.managed) { gui_canvas_close(&win.c); k->desktop_start(DESKTOP_DISCONNECT); return 0; }
     copy_title(env, title); make_shades(); win.w = w; win.h = h; win.close = win.dragging = win.grabbed = win.painted = 0; win.buttons = 0;
     win.bare = w + 2 * SIDE > win.c.view_w || h + TOP + BOTTOM > win.c.view_h; /* no room for a frame: the whole screen */
     gui_window_init_centered(&win.f, &win.c, 6, 12, 160, 120, win.title, 16, 24);
     win.f.w = win.bare ? win.c.view_w : w + 2 * SIDE; win.f.h = win.bare ? win.c.view_h : h + TOP + BOTTOM;
     win.f.x = (win.c.view_w - win.f.w) / 2; win.f.y = (win.c.view_h - win.f.h) / 2;
+    struct DeskSurface32 s; win.exact = win.c.screen_w == win.c.view_w && win.c.screen_h == win.c.view_h && !k->desktop_control(DESK_SURFACE32, &s, sizeof(s)) && s.width == win.c.screen_w && s.height == win.c.screen_h ? s.pixels : 0;
     if (k->keyboard_capture) k->keyboard_capture(1);
-    win.open = 1; return 1;
+    if (started) atexit(back_to_text);
+    win.framed = 0; win.open = 1; return 1;
 }
 J(void, nClose)(JNIEnv* env, jclass c) {
     (void)env; (void)c; if (!win.open) return;
@@ -99,8 +120,22 @@ static void origin(int* x, int* y) { *x = win.bare ? (win.c.view_w - win.w) / 2 
 /* Shows what OpenGL has drawn. */
 static void show(void) {
     int w, h, x0, y0; const uint32_t* px = sdgl_pixels(&w, &h); struct GuiCanvas* c = &win.c;
+    static int last_x, last_y; origin(&x0, &y0);
+    if (win.exact) {
+        if (!win.framed || x0 != last_x || y0 != last_y) { /* the frame, only when it changes */
+            memset(win.exact, 0, (size_t)c->screen_w * (size_t)c->screen_h * 4);
+            gui_clear(c, win.bare ? 0 : 17); if (!win.bare) gui_window_draw_frame(c, &win.f);
+            gui_present(c); win.framed = 1; last_x = x0; last_y = y0;
+        }
+        int from = x0 < 0 ? -x0 : 0, to = x0 + w > c->screen_w ? c->screen_w - x0 : w, top = y0 < 0 ? -y0 : 0, end = y0 + h > c->screen_h ? c->screen_h - y0 : h;
+        win.painted = 1; if (!px || from >= to || top >= end) return;
+        for (int y = top; y < end; y++) {
+            const uint32_t* in = px + (size_t)(h - 1 - y) * (size_t)w + from; u32* out = win.exact + (size_t)(y0 + y) * (size_t)c->screen_w + x0 + from; int n = to - from;
+            for (int x = 0; x < n; x++) out[x] = 0xff000000u | (in[x] & 255) << 16 | (in[x] & 0xff00) | (in[x] >> 16 & 255);
+        }
+        struct DeskRect part = {x0 + from, y0 + top, to - from, end - top}; win.k->desktop_control(DESK_PRESENT32, &part, sizeof(part)); return;
+    }
     gui_clear(c, win.bare ? 0 : 17); if (!win.bare) gui_window_draw_frame(c, &win.f);
-    origin(&x0, &y0);
     for (int y = 0; px && y < h; y++) {
         int sy = y0 + y; if (sy < 0 || sy >= c->screen_h) continue;
         const uint32_t* in = px + (size_t)(h - 1 - y) * (size_t)w; u8* out = c->fb + (size_t)sy * (size_t)c->screen_w;
@@ -116,7 +151,11 @@ J(void, nTitle)(JNIEnv* env, jclass c, jstring title) { (void)c; copy_title(env,
 J(jboolean, nCloseRequested)(JNIEnv* env, jclass c) { (void)env; (void)c; int r = win.close; win.close = 0; return (jboolean)r; }
 J(void, nScreen)(JNIEnv* env, jclass c, jintArray out) {
     (void)c; const struct KernelApi* k = __sdos_kernel(); int w = 640, h = 480;
-    if (win.open) { w = win.c.view_w; h = win.c.view_h; } else gui_load_resolution(k, &w, &h);
+    struct DeskRect size = {0}; struct MonitorLayout screens;
+    if (k->desktop_control && !k->desktop_control(DESK_SURFACE_SIZE, &size, sizeof(size))) { w = size.w; h = size.h; }
+    else if (win.open) { w = win.c.view_w; h = win.c.view_h; }
+    else if (k->monitor_control && !k->monitor_control(MONITOR_LAYOUT_GET, &screens, sizeof(screens)) && screens.count) { w = screens.outputs[0].width; h = screens.outputs[0].height; }
+    else gui_load_resolution(k, &w, &h);
     jint v[2] = {w, h}; (*env)->SetIntArrayRegion(env, out, 0, 2, v);
 }
 /* out: x and y in the window counted from its bottom left, movement since the last call, buttons, inside */

@@ -87,6 +87,7 @@ static int g_surface_backend=-1;
 static usize g_surface_capacity;
 static int (*g_planar_mode)(int,int);
 static void (*g_planar_present)(const u8*,int,int,int,int,int);
+static void (*g_planar_present32)(const u8*,const u32*,int,int,int,int,int);
 static void (*g_planar_palette)(u8,u8,u8,u8);
 static u8 g_saved_text_font[8192];
 static int g_saved_text_font_valid = 0;
@@ -900,6 +901,14 @@ static int api_thread_set_fault_handler(void (*handler)(struct CpuFault*)){
 #endif
 }
 static int kernel_api_mem_protect(void* address,usize size,u32 mode);
+/* No task switch can happen between the look at *word and the sleep. */
+static int api_thread_wait(const volatile u32* word,u32 value,u32 timeout_ms){
+    if(word&&*word!=value)return 2;
+    if(!timeout_ms)return 1;
+    net_background_poll();
+    return task_wait((usize)word,(u32)g_current_pid,timeout_ms);
+}
+static int api_thread_wake(const volatile u32* word,int count){return task_wake((usize)word,(u32)g_current_pid,count);}
 static int api_semireboot(u32 flags){return remote_power()?-1:kernel_api_power_semireboot(flags);}
 static void api_suspend(void){if(!remote_refused("SUSPEND"))kernel_api_power_suspend();}
 static void api_hibernate(void){if(!remote_refused("HIBERNATE"))kernel_api_power_hibernate();}
@@ -1825,7 +1834,7 @@ static int api_keyboard_get_state(u8* held,usize size,u32* modifiers) {
     if (modifiers) *modifiers=keyboard_modifiers(&g_keyboard);
     return 0;
 }
-static u32 uptime_ms(void) {return task_ticks()*10U;}
+static u32 uptime_ms(void) {return task_millis();}
 static const struct KernelApi g_kernel_api = {
     kernel_api_print_impl,
     kernel_api_clear_impl,
@@ -1946,7 +1955,9 @@ static const struct KernelApi g_kernel_api = {
     api_thread_set_tls,
     driver_control,
     api_thread_set_fault_handler,
-    kernel_api_mem_protect
+    kernel_api_mem_protect,
+    api_thread_wait,
+    api_thread_wake
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -2601,6 +2612,24 @@ int kernel_api_mouse_get_state(struct MouseState* out_state) {
 
 void desktop_raw_blit(const u8* pixels,int stride,int x,int y,int w,int h) {
     kernel_api_video_blit_rect(pixels,stride,x,y,w,h);
+}
+
+int desktop_raw_deep(void){return g_planar_present32&&video_uses_surface()&&g_planar_shadow?1:0;}
+/* deep: exact colours beside the palette indices, see framebuffer_driver.h. */
+void desktop_raw_blit32(const u8* pixels,const u32* deep,int stride,int x,int y,int w,int h) {
+    if(!deep||!g_planar_present32||!video_uses_surface()||!g_planar_shadow||!pixels||
+       g_video_mode!=VIDEO_MODE_GFX_320X200X256||stride<g_video_width) {
+        kernel_api_video_blit_rect(pixels,stride,x,y,w,h);return;
+    }
+    int right=x+w,bottom=y+h;
+    if(x<0)x=0;
+    if(y<0)y=0;
+    if(right>g_video_width)right=g_video_width;
+    if(bottom>g_video_height)bottom=g_video_height;
+    if(x>=right||y>=bottom)return;
+    for(int row=y;row<bottom;row++)
+        memory_copy(g_planar_shadow+(usize)row*(usize)g_video_width+x,pixels+(usize)row*(usize)stride+x,(usize)(right-x));
+    g_planar_present32(pixels,deep,stride,x,y,right-x,bottom-y);
 }
 
 void kernel_api_mouse_set_bounds(int max_x, int max_y) {

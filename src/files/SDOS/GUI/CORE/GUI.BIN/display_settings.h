@@ -58,11 +58,29 @@ static inline int display_settings_load(const struct KernelApi* api) {
     if(legacy)return api->fs_write_file?api->fs_write_file(DISPLAY_SETTINGS_PATH,&f,sizeof(f)):-1;
     return 0;
 }
+/* Without saved settings a built-in panel gets its real resolution, not the small
+   mode in which the machine was started. */
+static inline int display_settings_default(const struct KernelApi* api) {
+    struct MonitorPrimaryInfo primary;struct MonitorLayout layout;
+    if(api->monitor_control(MONITOR_PRIMARY_INFO,&primary,sizeof(primary))||
+       (primary.flags&(PRIMARY_CAP_INTEL_PANEL|PRIMARY_CAP_MODESET))!=(PRIMARY_CAP_INTEL_PANEL|PRIMARY_CAP_MODESET)||
+       (primary.flags&PRIMARY_CAP_NATIVE)||!primary.native_width||!primary.native_height)return -1;
+    if(api->monitor_control(MONITOR_LAYOUT_GET,&layout,sizeof(layout))||!layout.count||layout.count>MONITOR_MAX)return -1;
+    struct MonitorPlacement* p=&layout.outputs[0];
+    int grown=(int)primary.native_width-p->width,edge=p->x+p->width;
+    p->width=(int)primary.native_width;p->height=(int)primary.native_height;
+    for(u32 i=1;i<layout.count;i++)if(layout.outputs[i].x>=edge&&layout.outputs[i].mirror<0)layout.outputs[i].x+=grown;
+    if(!api->monitor_control(MONITOR_LAYOUT_SET,&layout,sizeof(layout)))return 0;
+    /* A display that is not connected must keep its place. */
+    if(api->monitor_control(MONITOR_LAYOUT_GET,&layout,sizeof(layout)))return -1;
+    layout.outputs[0].width=(int)primary.native_width;layout.outputs[0].height=(int)primary.native_height;
+    return api->monitor_control(MONITOR_LAYOUT_SET,&layout,sizeof(layout));
+}
 static inline void display_settings_bootstrap(const struct KernelApi* api) {
     /* A normal user (or unavailable user service) must not consume the global latch.
        Admin bootstrap remains one-shot even on I/O failure; GUIEDIT LOAD retries. */
     if(api->monitor_control&&api->fs_read_file&&display_settings_admin(api)&&
-       !api->monitor_control(MONITOR_CONFIG_ONCE,0,0))
-        (void)display_settings_load(api);
+       !api->monitor_control(MONITOR_CONFIG_ONCE,0,0)&&display_settings_load(api))
+        (void)display_settings_default(api);
 }
 #endif

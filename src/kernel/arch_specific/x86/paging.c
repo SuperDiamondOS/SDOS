@@ -3,6 +3,23 @@
 #include "task.h"
 #include "kernel_api.h"
 
+/* PAT entry 1 (chosen by PWT) becomes write combining. 0 without a PAT. */
+static int pat_write_combining(void) {
+#ifdef SDOS_PAGING_HOST_TEST
+    return 0;
+#else
+    u32 a=1,b,c=0,d,low,high;
+    __asm__ volatile("cpuid":"+a"(a),"=b"(b),"+c"(c),"=d"(d));
+    if(!(d&(1U<<16)))return 0;
+    __asm__ volatile("rdmsr":"=a"(low),"=d"(high):"c"(0x277U));
+    if((low>>8&7U)!=1U) {
+        low=(low&~0xff00U)|0x100U;
+        __asm__ volatile("wbinvd; wrmsr"::"a"(low),"d"(high),"c"(0x277U):"memory");
+    }
+    return 1;
+#endif
+}
+
 #ifdef SDOS_X86_64
 /* Long-mode entry owns the four-level identity map. Native ELF images use
    disjoint heap allocations, not the i686 fixed-address application slot. */
@@ -90,6 +107,22 @@ int paging_kernel_only(unsigned long start, unsigned long end) {
     __asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
     return 0;
 }
+int paging_write_combine(unsigned long address, unsigned long size) {
+    unsigned long first = address >> 21, last = (address + size - 1UL) >> 21;
+    if (!size || address + size < address || first < 8UL || last >= PD64_ENTRIES) return -1;
+    volatile unsigned long long* pd = (volatile unsigned long long*)PD64_BASE;
+    for (unsigned long i = first; i <= last; i++) if ((pd[i] & (PTE_PRESENT | PTE_SIZE)) != (PTE_PRESENT | PTE_SIZE)) return -1;
+    unsigned long long flags;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+    int done = pat_write_combining();
+    if (done) {
+        for (unsigned long i = first; i <= last; i++) pd[i] |= 8ULL;
+        unsigned long cr3;
+        __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3; wbinvd" : "=r"(cr3) :: "memory");
+    }
+    __asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
+    return done ? 0 : -1;
+}
 #else
 
 #define PAGE_PRESENT 0x001U
@@ -172,5 +205,23 @@ void paging_switch_context(int context_id) {
 
 int paging_get_current_context(void) {
     return g_current_context;
+}
+int paging_write_combine(unsigned long address, unsigned long size) {
+    unsigned long first = address >> 22, last = (address + size - 1UL) >> 22;
+    if (!size || address + size < address || first < 4UL) return -1;
+    for (unsigned long i = first; i <= last; i++) if (!(kernel_page_directory[i] & PAGE_PS)) return -1;
+#ifdef SDOS_PAGING_HOST_TEST
+    return -1;
+#else
+    u32 flags, cr3;
+    __asm__ volatile("pushfl; pop %0; cli" : "=r"(flags) :: "memory");
+    int done = pat_write_combining();
+    if (done) {
+        for (unsigned long i = first; i <= last; i++) kernel_page_directory[i] |= 8U;
+        __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3; wbinvd" : "=r"(cr3) :: "memory");
+    }
+    __asm__ volatile("push %0; popfl" :: "r"(flags) : "memory", "cc");
+    return done ? 0 : -1;
+#endif
 }
 #endif

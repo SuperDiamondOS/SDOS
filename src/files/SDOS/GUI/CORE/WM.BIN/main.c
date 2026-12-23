@@ -10,7 +10,13 @@ void app_main(const struct KernelApi* api) {
         api->print("WM: could not enter graphics mode.\n");return;
     }
     display_settings_bootstrap(api);
-    if(api->desktop_start(DESKTOP_START)) {
+    int failed=api->desktop_start(DESKTOP_START);
+    if(failed&&api->monitor_control) {
+        /* The chosen resolution does not work: the one the machine started with. */
+        (void)api->monitor_control(MONITOR_RESET,0,0);
+        if(!gui_enter_graphics_mode(api,w,h))failed=api->desktop_start(DESKTOP_START);
+    }
+    if(failed) {
         api->video_set_mode(VIDEO_MODE_TEXT);
         api->print("WM: could not start desktop.\n");return;
     }

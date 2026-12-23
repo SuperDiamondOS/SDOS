@@ -9,6 +9,7 @@ int media_wait_primary_surface(struct MediaWaitSurface* out) {
 void media_wait_primary_present(void){video_flush_planar(0,0,g_video_width,g_video_height);}
 
 static int g_panel_handle;
+__attribute__((weak)) int paging_write_combine(unsigned long address,unsigned long size);
 static char g_surface_path[128],g_panel_path[128];
 static int (*g_planar_check)(int,int);
 static int (*g_planar_info)(struct IntelPanelInfo*);
@@ -67,6 +68,7 @@ static int display_surface_prepare(void) {
     if(g_planar_handle&&g_planar_handle!=g_panel_handle)kernel_api_lib_close(g_planar_handle);
     g_planar_handle=handle;g_surface_backend=g_video_backend;
     g_planar_mode=mode;g_planar_present=present;g_planar_palette=palette;
+    g_planar_present32=(void (*)(const u8*,const u32*,int,int,int,int,int))kernel_api_lib_get_export(handle,"display_present32");
     g_planar_check=check;g_planar_info=info;
     string_copy(g_surface_path,path,sizeof(g_surface_path));return 0;
 }
@@ -120,6 +122,8 @@ static int display_surface_mode(int width,int height) {
         g_planar_shadow=next;g_surface_capacity=bytes;
     }
     if(!g_planar_shadow||g_planar_mode(w,h))return -1;
+    if(paging_write_combine&&g_video_backend==VIDEO_BACKEND_FRAMEBUFFER&&boot_video_valid())
+        (void)paging_write_combine(boot_video()->address,(unsigned long)boot_video()->pitch*boot_video()->height);
     memory_clear(g_planar_shadow,bytes);
     g_video_mode=VIDEO_MODE_GFX_320X200X256;g_video_width=w;g_video_height=h;
     video_flush_planar(0,0,w,h);

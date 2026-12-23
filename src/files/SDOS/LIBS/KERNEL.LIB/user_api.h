@@ -380,6 +380,13 @@ struct KernelApi {
     /* x86_64: blocks whole pages of memory from mem_alloc (MEM_PROTECT_*), for
        stack guards and stop signals. Freeing the memory ends it. 0 or -1. */
     int (*mem_protect)(void* address,usize size,u32 mode);
+    /* The calling thread sleeps, using no processor time, until another thread of
+       this process calls thread_wake(word) or timeout_ms (0xffffffff: no limit) are
+       over. Only if *word is still value: 0 woken, 1 time over, 2 it is not.
+       word 0: only the time counts. NULL on arm32. */
+    int (*thread_wait)(const volatile u32* word,u32 value,u32 timeout_ms);
+    /* Wakes at most count threads that wait for word; returns how many. */
+    int (*thread_wake)(const volatile u32* word,int count);
 };
 
 typedef void (*user_entry_t)(const struct KernelApi* api);
