@@ -136,6 +136,9 @@ int disk_set_media(u32 id,const struct DiskMedia* media) {
     if(old->flags!=media->flags||old->sectors!=media->sectors||old->medium!=media->medium||old->native_sector_bytes!=media->native_sector_bytes){
         different=1;
     }
+    /* Only the size of a fixed disk became known: it is still the same medium. */
+    if(!removable&&media->flags==(old->flags|STORAGE_CAPACITY_KNOWN)&&!(old->flags&STORAGE_CAPACITY_KNOWN)&&
+       old->medium==media->medium&&old->native_sector_bytes==media->native_sector_bytes)different=0;
     g_disks[id].media=*media;
     if(different){
         if(removable)changed(id);
@@ -203,6 +206,10 @@ int disk_set_recovery(u32 id,const struct DiskRecoveryOps* ops){
     struct DiskRecoveryInfo info={0};
     if(ops->present(d->location)>0&&ops->probe(d->location,&info)==1&&recovery_info_valid(&info)){
         d->original=info;d->original_valid=1;
+        /* USB boot disks are registered before their size is known here. */
+        if(!(d->media.flags&STORAGE_CAPACITY_KNOWN)&&d->media.native_sector_bytes==info.media.native_sector_bytes){
+            d->media.sectors=info.media.sectors;d->media.flags|=STORAGE_CAPACITY_KNOWN;
+        }
     }
     return 1;
 }

@@ -48,6 +48,9 @@ u32 fat32_required_poll(void);
 int fat32_required_busy(void);
 int fat32_discover_partition(u32 disk,u32 lba,u32 sectors,u32 flags);
 int fat32_set_mount_path(usize index,const char* path,u32 flags);
+/* The extent of an unmounted volume is about to change: forget everything cached
+   of it. 0, or -1 for the system/data volume, a mounted one or a write error. */
+int fat32_forget_volume(usize index);
 int fat32_mount_details(usize index,u32* sectors,u32* flags);
 int fat32_path_readonly(const char* path);
 

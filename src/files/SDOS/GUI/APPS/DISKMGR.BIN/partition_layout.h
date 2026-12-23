@@ -59,8 +59,6 @@ static inline int disklayout_poll(struct DiskLayout* l,const struct KernelApi* a
 static inline int disklayout_writable(const struct DiskLayout* l,const struct StorageDiskInfo* d){
     if(l->loading)return STORAGE_BUSY;
     if(l->status)return l->status;
-    if(d->flags&STORAGE_PROTECTED)return STORAGE_DENIED;
-    if(d->flags&STORAGE_IN_USE)return STORAGE_BUSY;
     if(d->flags&STORAGE_NO_MEDIA)return STORAGE_IO;
     if(d->flags&STORAGE_READ_ONLY)return STORAGE_MEDIA_READ_ONLY;
     if(d->table_status<0||!(d->flags&STORAGE_CAPACITY_KNOWN)||d->native_sector_bytes!=512||

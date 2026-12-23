@@ -15,17 +15,18 @@ struct AtaDisk {
     u16 io_base;
     u16 control_base;
     u8 drive_head;
+    u32 sectors; /* that 28-bit LBA reaches, 0: unknown */
 };
 
 static struct AtaDisk g_ata_disks[] = {
-    {0x1F0, 0x3F6, 0x00},
-    {0x1F0, 0x3F6, 0x10},
-    {0x170, 0x376, 0x00},
-    {0x170, 0x376, 0x10},
-    {0x1E8, 0x3EE, 0x00},
-    {0x1E8, 0x3EE, 0x10},
-    {0x168, 0x36E, 0x00},
-    {0x168, 0x36E, 0x10}
+    {0x1F0, 0x3F6, 0x00, 0},
+    {0x1F0, 0x3F6, 0x10, 0},
+    {0x170, 0x376, 0x00, 0},
+    {0x170, 0x376, 0x10, 0},
+    {0x1E8, 0x3EE, 0x00, 0},
+    {0x1E8, 0x3EE, 0x10, 0},
+    {0x168, 0x36E, 0x00, 0},
+    {0x168, 0x36E, 0x10, 0}
 };
 
 #ifdef SDOS_ATA_TEST
@@ -93,9 +94,13 @@ static int ata_identify_present(struct AtaDisk* disk) {
     if (i >= 200000U) {
         return 0;
     }
+    disk->sectors = 0;
     for (i = 0; i < 256U; i++) {
-        (void)inw(disk->io_base);
+        u16 word = inw(disk->io_base);
+        if (i == 60U) disk->sectors = word;
+        if (i == 61U) disk->sectors |= (u32)word << 16;
     }
+    if (disk->sectors > 0x10000000U) disk->sectors = 0x10000000U;
     ata_delay(disk->control_base);
     return 1;
 }
@@ -268,6 +273,14 @@ static u32 g_attached;
 int ata_disk_flush_impl(u32 location) {
     if(location>=8U||!(g_attached&(1U<<location)))return 0;
     return ata_flush_cache(&g_ata_disks[location]);
+}
+/* The size found by attach; it asks the disk nothing. */
+int disk_media(u32 location,struct DiskMedia* out) {
+    if(!out||location>=8U||!(g_attached&(1U<<location)))return 0;
+    if(g_ata_disks[location].sectors) {
+        out->sectors=g_ata_disks[location].sectors;out->flags|=STORAGE_CAPACITY_KNOWN;
+    }
+    return 1;
 }
 static int attach(const struct DiskBinding* b,struct DiskOps* out) {
     if(!b||!out||b->bus!=DISK_BUS_ATA||b->location>=8)return -1;

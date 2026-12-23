@@ -123,7 +123,8 @@ on the I/O bases 0x1F0, 0x170, 0x1E8 and 0x168. It uses IDENTIFY, READ SECTORS
 and WRITE SECTORS with 28-bit LBA (disks up to 2^28 sectors are addressed), and
 issues FLUSH CACHE after every completed write batch. As a library it
 re-attaches the bootstrap ATA disks (<code>DISK_BUS_ATA</code>) and exports
-<code>disk_flush</code>. Targets: i686, x86_64.</p>
+<code>disk_flush</code> and <code>disk_media</code>, which gives the size from
+IDENTIFY. Targets: i686, x86_64.</p>
 
 <h3>ATAPI.LIB</h3>
 <p>Read-only CD/DVD driver with native IDE PIO and AHCI PACKET transports. It
@@ -244,6 +245,7 @@ the running kernel uses its own built-in FAT32 code.</p>
 <tr><td><code>MOUNT ADD &lt;id&gt; [/mnt/name] [RO]</code>, <code>MOUNT REMOVE &lt;id&gt;</code></td><td>Mount or unmount a volume (superadmin). <code>/</code> and <code>/data</code> cannot be changed.</td></tr>
 <tr><td><code>MOUNT RESCAN</code></td><td>Find new disks and media, calling each driver's <code>disk_media</code>.</td></tr>
 <tr><td><code>DISKCLI LIST</code>, <code>SPACE</code>, <code>REFRESH</code>, <code>MOUNT</code>, <code>UNMOUNT</code></td><td>The same storage operations, plus free-space reports.</td></tr>
+<tr><td><code>DISKCLI CREATE</code>, <code>FORMAT</code>, <code>DELETE</code></td><td>Partition changes (<code>STORAGE_PARTITION_CREATE</code>, <code>_FORMAT</code>, <code>_DELETE</code>). The kernel checks the affected range, not the whole disk: the system, data and bootable partitions and anything mounted are refused.</td></tr>
 <tr><td><code>DISKCLI READER [-o file]</code></td><td>Print cached card-reader diagnostics from <code>rtsx_info</code>.</td></tr>
 </table>
 <p>Both tools use <code>KernelApi.storage_control</code>

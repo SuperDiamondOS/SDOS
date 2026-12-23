@@ -1661,6 +1661,22 @@ int fat32_set_mount_path(usize index,const char* path,u32 flags){
     if(volume_mount_changed)volume_mount_changed(index);
     return 0;
 }
+int fat32_forget_volume(usize index){
+    FAT_IO_SCOPE;
+    if(!index||index>=g_mount_count||(int)index==g_data_mount||g_mounts[index].backend||
+       g_mounts[index].required_fault||g_mounts[index].mount_path[0])return -1;
+    if(!g_mounts[index].ready)return 0;
+    if(!flush_fat_cache())return -1;
+    u32 disk=g_mounts[index].disk_id;
+    for(u32 i=0;i<8;i++){
+        if(fat_cache[i].disk==disk)fat_cache[i].valid=0;
+        if(read_cursors[i].mount==&g_mounts[index])read_cursors[i].mount=0;
+    }
+    invalidate_chain_hints();fat32_space_invalidate_mount(&g_mounts[index]);
+    g_mounts[index].ready=0;next_free[index]=0;
+    if(volume_mount_changed)volume_mount_changed(index);
+    return 0;
+}
 int fat32_mount_details(usize index,u32* sectors,u32* flags){
     if(index>=g_mount_count)return -1;
     if(sectors)*sectors=g_mounts[index].total_sectors;

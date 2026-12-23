@@ -49,6 +49,8 @@ static u32 config_revision,tray_revision,tray_next_id;
 struct TraySlot {struct TrayItem item;int owner;u8* popup;int w,h;struct TrayEvent events[16];u32 read,write;};
 static struct TraySlot tray[DESK_TRAY_MAX];
 static struct MouseState mouse;
+static int pointer_lock=-1;static struct DeskPointer pointer_moved;
+static int pointer_locked(void){return pointer_lock>=0&&pointer_lock==focus;}
 /* Read-only diagnostic counters for automated compositor smoke tests. */
 volatile u32 desktop_debug[10];
 /* Read-only snapshot for QEMU: native-width address of 80x25 u16 cells, or 0. */
@@ -212,11 +214,11 @@ static void compose(void) {
             frame[y*width+x]=pixel;
         }
     }
-    for(int y=0;y<SDOS_MOUSE_CURSOR_HEIGHT;y++)for(int x=0;x<SDOS_MOUSE_CURSOR_WIDTH;x++) {
+    if(!pointer_locked())for(int y=0;y<SDOS_MOUSE_CURSOR_HEIGHT;y++)for(int x=0;x<SDOS_MOUSE_CURSOR_WIDTH;x++) {
         if(!(sdos_mouse_cursor_bitmap[y]&(1U<<(7-x))))continue;
         for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++)cursor_pixel(mouse.x+x+dx,mouse.y+y+dy,196);
     }
-    for(int y=0;y<SDOS_MOUSE_CURSOR_HEIGHT;y++)for(int x=0;x<SDOS_MOUSE_CURSOR_WIDTH;x++)
+    if(!pointer_locked())for(int y=0;y<SDOS_MOUSE_CURSOR_HEIGHT;y++)for(int x=0;x<SDOS_MOUSE_CURSOR_WIDTH;x++)
         if(sdos_mouse_cursor_bitmap[y]&(1U<<(7-x)))cursor_pixel(mouse.x+x,mouse.y+y,0);
     monitors_present(frame,width,x0,y0,x1-x0,y1-y0);dirty=0;frame_ready=1;desktop_debug[3]++;
 }
@@ -499,7 +501,14 @@ void desktop_pump(void) {
         invalidate(0,0,width,height);
     }
     struct MouseState state;
-    if(!desktop_raw_mouse(&state)) {
+    if(pointer_locked()) {
+        /* A driver may queue single reports: take what there is. */
+        for(int i=0;i<64&&!desktop_raw_mouse(&state);i++) {
+            pointer_moved.dx+=state.dx;pointer_moved.dy+=state.dy;pointer_moved.buttons|=state.buttons;
+            if(!state.dx&&!state.dy&&state.buttons==mouse.buttons)break;
+            mouse.buttons=state.buttons;
+        }
+    } else if(!desktop_raw_mouse(&state)) {
         monitors_constrain_pointer(&state.x,&state.y);
         if(state.x!=mouse.x || state.y!=mouse.y || state.buttons!=mouse.buttons) {
             desktop_debug[4]++;
@@ -605,6 +614,7 @@ int desktop_share_console(int child,int parent) {
     return 0;
 }
 void desktop_release(int id) {
+    if(pointer_lock==id)pointer_lock=-1;
     for(int i=0;i<DESK_TRAY_MAX;i++)if(tray[i].item.id&&tray[i].owner==id){
         if(tray[i].popup)kernel_api_mem_free(tray[i].popup);
         tray[i]=(struct TraySlot){0};tray_revision++;}
@@ -654,6 +664,20 @@ int desktop_control(u32 op,void* data,usize size){
     if(op==DESK_TRAY_REVISION)return (int)tray_revision;
     if(op==DESK_CHANGED){config_revision++;return 0;}
     if(op==DESK_VOLUME){if(!data||size!=sizeof(int))return -1;int* v=data;int rc=kernel_api_audio_volume(*v);if(rc<0)return rc;*v=rc;return 0;}
+    if(op==DESK_POINTER_LOCK){
+        if(!data||size!=sizeof(int))return -1;
+        if(!*(int*)data){if(pointer_lock!=caller)return -1;pointer_lock=-1;}
+        else{
+            struct Window* w=window_find(caller);
+            if(!active||!w||!w->visible||caller==owner||caller==shell||caller!=focus)return -1;
+            pointer_lock=caller;pointer_moved=(struct DeskPointer){0,0,mouse.buttons};
+        }
+        invalidate(mouse.x-1,mouse.y-1,12,18);return 0;
+    }
+    if(op==DESK_POINTER_READ){
+        if(!data||size!=sizeof(struct DeskPointer)||!active||pointer_lock!=caller||!pointer_locked())return -1;
+        *(struct DeskPointer*)data=pointer_moved;pointer_moved=(struct DeskPointer){0,0,mouse.buttons};return 0;
+    }
     if(op==DESK_WINDOW_FOCUS){
         if(!active||!data||size!=sizeof(int))return -1;
         int id=*(int*)data;struct Window* w=window_find(id);

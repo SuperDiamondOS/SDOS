@@ -104,7 +104,7 @@ static inline int diskmgr_confirm(struct DiskManager* m,const struct KernelApi* 
         rc=diskui_rename(api,m->confirm_id,m->confirm_label);
     m->confirm_operation=m->confirm_id=0;
     if(!rc){u32 kind=m->kind;diskmgr_begin(m,kind,0);}
-    m->status=rc?diskui_error(rc):"Saved. No formatting was performed.";
+    m->status=rc?diskui_error(rc):"Saved. To use a new partition: DISKCLI FORMAT";
     return rc;
 }
 static inline int diskmgr_action(struct DiskManager* m,const struct KernelApi* api,u32 operation){

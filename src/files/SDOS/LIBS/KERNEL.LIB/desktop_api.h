@@ -13,6 +13,8 @@
 #define DESK_GLASS 9U
 #define DESK_WINDOW_LIST 10U
 #define DESK_WINDOW_FOCUS 11U
+#define DESK_POINTER_LOCK 23U
+#define DESK_POINTER_READ 24U
 #define TRAY_PUT 16U
 #define TRAY_REMOVE 17U
 #define TRAY_LIST 18U
@@ -35,6 +37,12 @@ struct DeskWindow {int task,pid,x,y,w,h;};
    after it; resume at returned task+1. Both return 0 on success, -1 if absent.
    WINDOW_FOCUS takes an int task id. These typed operations are not limited by
    desktop_start's legacy 0x1000-wide encoded selector ranges. */
+/* POINTER_LOCK takes an int: 1 hides the pointer and stops it while the caller's
+   window has the focus, 0 ends that. Only the focused window can lock it.
+   POINTER_READ gives the movement since the last call, not limited by the edges
+   of the screen, and the buttons, with those pressed only between two calls;
+   it returns -1 while the pointer is not locked for the caller. */
+struct DeskPointer {int dx,dy;u8 buttons;};
 /* A copied style, never a function pointer into an unloadable application. */
 /* DESK_CHROME_TEXT: light title bars. White/black title text pixels take
    text (focused) or inactive_text, everything else in the title band,

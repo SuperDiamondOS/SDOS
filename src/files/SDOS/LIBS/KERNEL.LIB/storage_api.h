@@ -17,7 +17,13 @@
    partition.first_sector/start + sectors/count,
    partition.type="0C". Creates an unformatted MBR primary entry only.
    RENAME: id=volume ID, volume.label=NUL-terminated FAT32 label.
-   Both require superadmin and an unmounted, non-protected disk. */
+   DELETE, FORMAT: id=partition ID, index=its disk's generation; FORMAT also
+   partition.label=FAT32 label, for type 0B/0C only, and mounts the new volume.
+   All require superadmin. The range or volume must not be mounted, and the
+   system, data and any bootable partition are always refused; other partitions
+   of the system disk are not. */
+#define STORAGE_PARTITION_DELETE 31U
+#define STORAGE_PARTITION_FORMAT 32U
 #define STORAGE_CONFIRM_WRITE 0x80000000U
 #define STORAGE_BLOCK 1U
 #define STORAGE_REMOVABLE 2U

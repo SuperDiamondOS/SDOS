@@ -7,6 +7,7 @@
 #include "fs_metadata.h"
 #include "storage_space.h"
 #include "partition_manage.h"
+#include "fat32_format.h"
 #include "storage_crypto.h"
 extern int sdfs_data_security(unsigned,void*,usize) __attribute__((weak));
 extern int storage_crypto_control(unsigned,void*,usize) __attribute__((weak));
@@ -17,6 +18,7 @@ extern int fat32_volume_space(struct StorageSpaceRequest*) __attribute__((weak))
 extern int fat32_create_file(const char*) __attribute__((weak));
 extern int fat32_set_volume_label(usize,const char*) __attribute__((weak));
 extern const char* fat32_mount_filesystem(usize) __attribute__((weak));
+extern int fat32_forget_volume(usize) __attribute__((weak));
 
 #define VOLUMES 64U
 #define TABLES 16U
@@ -296,9 +298,33 @@ static u32 disk_usage(u32 disk){
     }
     return flags;
 }
-static int mutation_disk(u32 disk,u32 generation){
+/* A length of 0 means unknown: up to the end of the disk. */
+static int extents_meet(unsigned long long a,unsigned long long an,unsigned long long b,unsigned long long bn){
+    return (!an||b<a||b-a<an)&&(!bn||a<b||a-b<bn);
+}
+/* Like disk_usage, for what lies in one range of the disk. Partitions next to the
+   system and data partitions may change; those two never. */
+static u32 extent_usage(u32 disk,unsigned long long first,unsigned long long count){
+    u32 flags=0;
+    for(u32 i=0;i<volume_count;i++){
+        const struct Volume* v=&volumes[i];
+        if(v->info.disk_id!=disk||!extents_meet(first,count,v->info.first_sector,v->info.sectors))continue;
+        flags|=v->info.flags&STORAGE_PROTECTED;
+        if(!v->retired&&*v->info.mount_path)flags|=STORAGE_IN_USE;
+    }
+    for(usize i=0;i<fat32_get_mount_count();i++){
+        struct FsMountInfo m;u32 sectors=0,ignored=0;
+        if(!fat32_get_mount_info(i,&m)||m.disk_id!=disk)continue;
+        fat32_mount_details(i,&sectors,&ignored);
+        if(!extents_meet(first,count,m.partition_start_lba,sectors))continue;
+        if(equal(m.mount_path,"/")||equal(m.mount_path,"/data"))flags|=STORAGE_PROTECTED;
+        if(*m.mount_path)flags|=STORAGE_IN_USE;
+    }
+    return flags;
+}
+static int mutation_extent(u32 disk,u32 generation,unsigned long long first,unsigned long long count){
     if(disk>=disk_get_count())return STORAGE_INVALID;
-    u32 usage=disk_usage(disk);
+    u32 usage=extent_usage(disk,first,count);
     if(usage&STORAGE_PROTECTED)return STORAGE_DENIED;
     if(usage&STORAGE_IN_USE)return STORAGE_BUSY;
     struct DiskMedia media;
@@ -314,7 +340,8 @@ static int create_partition(struct StorageRequest* r){
     if(p->type[0]!='0'||lower(p->type[1])!='c'||p->type[2])return STORAGE_UNSUPPORTED;
     u32 generation=r->index,number=0;
     if(!generation)return STORAGE_INVALID;
-    int rc=mutation_disk(r->id,generation);if(rc)return rc;
+    if(!p->sectors)return STORAGE_INVALID;
+    int rc=mutation_extent(r->id,generation,p->first_sector,p->sectors);if(rc)return rc;
     if(partition_generation[r->id]!=generation)return STORAGE_BUSY;
     if(part_count>=PARTITION_MAX_ENTRIES||!next_partition_id)return STORAGE_LIMIT;
     if(disk_table_status[r->id]<0)return STORAGE_UNSUPPORTED;
@@ -335,17 +362,49 @@ static int create_partition(struct StorageRequest* r){
     partition_generation[r->id]=generation;r->info.partition=added;
     return STORAGE_OK;
 }
+static int fat_label(const char* s,usize cap){
+    usize n=0;while(n<cap&&s[n])n++;
+    if(!n||n>11||s[0]==' '||s[n-1]==' ')return 0;
+    for(usize i=0;i<n;i++){
+        if((u8)s[i]<32||(u8)s[i]>=127)return 0;
+        for(const char* bad="\"*+,./:;<=>?[\\]|";*bad;bad++)if(s[i]==*bad)return 0;
+    }
+    return 1;
+}
+/* Delete or format one partition that is neither mounted, bootable nor data. */
+static int change_partition(struct StorageRequest* r,int format){
+    if(r->flags!=STORAGE_CONFIRM_WRITE||!r->id)return STORAGE_INVALID;
+    if(format&&!fat_label(r->info.partition.label,sizeof(r->info.partition.label)))return STORAGE_INVALID;
+    u32 at=0;while(at<part_count&&partitions[at].id!=r->id)at++;
+    if(at==part_count)return STORAGE_INVALID;
+    struct StoragePartitionInfo p=partitions[at];u32 disk=p.disk_id,generation=r->index;
+    if(!generation||partition_generation[disk]!=generation)return STORAGE_BUSY;
+    int rc=mutation_extent(disk,generation,p.first_sector,p.sectors);if(rc)return rc;
+    if(!equal(p.table,"MBR")||(p.flags&STORAGE_UNSUPPORTED_LBA))return STORAGE_UNSUPPORTED;
+    u8 mbr[512];rc=partition_check_mbr(disk,generation,p.number,p.first_sector,p.sectors,mbr);if(rc)return rc;
+    if(format&&!equal(p.type,"0c")&&!equal(p.type,"0b"))return STORAGE_UNSUPPORTED;
+    u8* work=format?kernel_api_mem_alloc(DISK_BATCH_SECTORS*512U):0;if(format&&!work)return STORAGE_LIMIT;
+    /* The volumes in it are gone from here on, whatever happens next. */
+    for(u32 i=0;i<volume_count;i++){
+        struct Volume* v=&volumes[i];
+        if(v->retired||v->info.disk_id!=disk||!extents_meet(p.first_sector,p.sectors,v->info.first_sector,v->info.sectors))continue;
+        if(v->fat_index>=0&&(!fat32_forget_volume||fat32_forget_volume((usize)v->fat_index))){rc=STORAGE_IO;break;}
+        if(v->context&&v->driver&&v->driver->close)v->driver->close(v->context);
+        v->context=0;v->retired=1;
+    }
+    if(!rc&&!format){
+        rc=partition_delete_mbr(disk,generation,p.number,p.first_sector,p.sectors);
+        if(!rc){part_count--;for(u32 i=at;i<part_count;i++)partitions[i]=partitions[i+1];}
+    }else if(!rc)rc=fat32_format_extent(disk,generation,(u32)p.first_sector,(u32)p.sectors,r->info.partition.label,work);
+    if(work)kernel_api_mem_free(work);
+    if(!rc&&format)probe_volume(&p); /* Mounts it under /mnt. */
+    if(!rc)r->info.partition=p;
+    return rc;
+}
 static int rename_volume(struct StorageRequest* r,struct Volume* v){
     if(r->flags!=STORAGE_CONFIRM_WRITE)return STORAGE_INVALID;
-    usize n=0;
-    while(n<sizeof(r->info.volume.label)&&r->info.volume.label[n])n++;
-    if(!n||n>11||r->info.volume.label[0]==' '||r->info.volume.label[n-1]==' ')return STORAGE_INVALID;
-    for(usize i=0;i<n;i++){
-        unsigned char c=(unsigned char)r->info.volume.label[i];
-        if(c<32||c>=127)return STORAGE_INVALID;
-        for(const char* bad="\"*+,./:;<=>?[\\]|";*bad;bad++)if(c==(unsigned char)*bad)return STORAGE_INVALID;
-    }
-    int rc=mutation_disk(v->info.disk_id,v->generation);if(rc)return rc;
+    if(!fat_label(r->info.volume.label,sizeof(r->info.volume.label)))return STORAGE_INVALID;
+    int rc=mutation_extent(v->info.disk_id,v->generation,v->info.first_sector,v->info.sectors);if(rc)return rc;
     if(v->info.flags&STORAGE_PROTECTED)return STORAGE_DENIED;
     if(v->info.flags&STORAGE_READ_ONLY)return STORAGE_MEDIA_READ_ONLY;
     if(v->fat_index<0||!fat32_set_volume_label)return STORAGE_UNSUPPORTED;
@@ -459,6 +518,9 @@ int storage_control(u32 operation,void* data,usize size){
     if(operation==STORAGE_RESCAN)return discover();
     if(operation==STORAGE_PARTITION_CREATE){
         int rc=create_partition(r);if(!rc)output->info=r->info;return rc;
+    }
+    if(operation==STORAGE_PARTITION_DELETE||operation==STORAGE_PARTITION_FORMAT){
+        int rc=change_partition(r,operation==STORAGE_PARTITION_FORMAT);if(!rc)output->info=r->info;return rc;
     }
     u32 slot=volume_count;
     for(u32 i=0;i<volume_count;i++)if(!volumes[i].retired&&volumes[i].info.id==r->id){slot=i;break;}

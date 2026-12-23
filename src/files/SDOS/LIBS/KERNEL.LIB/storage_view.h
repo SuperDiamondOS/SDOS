@@ -88,6 +88,12 @@ static inline int diskui_create(const struct KernelApi* api,u32 disk,u32 generat
     diskui_copy(r.info.partition.type,"0C",sizeof(r.info.partition.type));
     return api->storage_control?api->storage_control(STORAGE_PARTITION_CREATE,&r,sizeof(r)):STORAGE_UNSUPPORTED;
 }
+/* DELETE or FORMAT; label: the new volume's name (FORMAT). */
+static inline int diskui_partition(const struct KernelApi* api,u32 operation,u32 id,u32 generation,const char* label){
+    struct StorageRequest r={.size=sizeof(r),.id=id,.index=generation,.flags=STORAGE_CONFIRM_WRITE};
+    if(label)diskui_copy(r.info.partition.label,label,sizeof(r.info.partition.label));
+    return api->storage_control?api->storage_control(operation,&r,sizeof(r)):STORAGE_UNSUPPORTED;
+}
 static inline int diskui_rename(const struct KernelApi* api,u32 volume,const char* label){
     struct StorageRequest r={.size=sizeof(r),.id=volume,.flags=STORAGE_CONFIRM_WRITE};
     usize n=0;if(!label||!*label)return STORAGE_INVALID;

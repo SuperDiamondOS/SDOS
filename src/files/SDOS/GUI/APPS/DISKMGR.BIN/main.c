@@ -113,13 +113,11 @@ static void draw_partitions(struct GuiCanvas* c,int x,int y,int w,int h,int top,
         }
     }
     if(!m->count){text(c,rx,y+48,cols,229,m->loading?"Loading disks...":"No disks");return;}
-    const struct StorageDiskInfo* d=&m->rows[m->selected].info.disk;
     if(l->extent_count&&!l->loading&&!l->status){
         const struct DiskExtent* e=&l->extents[l->selected];char size[32];
         diskui_capacity(size,e->sectors,1);
         field(c,x+8,y+h-91,(w-16)/8,e->partition==DISKMGR_FREE?"Unallocated: ":"Partition size: ",size);
-        text(c,x+8,y+h-77,(w-16)/8,229,d->flags&STORAGE_PROTECTED?"System/data disk is protected from partition changes.":
-            d->flags&STORAGE_IN_USE?"Unmount volumes before changing this disk.":"Select a region. Right-click black space to create a partition.");
+        text(c,x+8,y+h-77,(w-16)/8,229,"Select a region. Right-click black space to create a partition.");
     }
 }
 static void draw(struct GuiCanvas* c,int x,int y,int w,int h,int top,int visible){
@@ -187,7 +185,7 @@ footer:
     text(c,x+8,y+h-47-13,cols,229,m->status?m->status:"");
     button(c,x+8,y+h-47,72,"Refresh",0);button(c,x+84,y+h-47,64,"Rescan",0);
     button(c,x+w-144,y+h-47,64,"< Prev",0);button(c,x+w-76,y+h-47,68,"Next >",0);
-    text(c,x+8,y+h-22,cols,229,m->kind==STORAGE_PARTITIONS?"Up/Down: disk  Left/Right: region  C: create":"Mutations require superadmin; no format/delete");
+    text(c,x+8,y+h-22,cols,229,m->kind==STORAGE_PARTITIONS?"Up/Down: disk  Left/Right: region  C: create":"Changes need superadmin. Format/delete: DISKCLI");
     if(m->menu_open){
         gui_fill_rect(c,m->menu_x,m->menu_y,160,24,60);
         int rc=disklayout_writable(&m->layout,&m->rows[m->selected].info.disk);
