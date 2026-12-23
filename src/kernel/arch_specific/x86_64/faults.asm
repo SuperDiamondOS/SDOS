@@ -38,11 +38,27 @@ fault_common64:
     push r14
     push r15
     mov rdi,rsp
+    mov rbx,rsp
     and rsp,-16
-    call panic64
-    cli
-.halt: hlt
-    jmp .halt
+    call panic64        ; returns only if the program handles its fault itself
+    mov rsp,rbx
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp,16          ; vector, error code
+    iretq
 section .data
 align 8
 isr64_no_error_rsp: dq 0

@@ -892,6 +892,14 @@ static int api_thread_set_tls(void* base){
     (void)base;return -1;
 #endif
 }
+static int api_thread_set_fault_handler(void (*handler)(struct CpuFault*)){
+#ifdef SDOS_X86_64
+    return ring3_set_fault_handler((usize)handler);
+#else
+    (void)handler;return -1;
+#endif
+}
+static int kernel_api_mem_protect(void* address,usize size,u32 mode);
 static int api_semireboot(u32 flags){return remote_power()?-1:kernel_api_power_semireboot(flags);}
 static void api_suspend(void){if(!remote_refused("SUSPEND"))kernel_api_power_suspend();}
 static void api_hibernate(void){if(!remote_refused("HIBERNATE"))kernel_api_power_hibernate();}
@@ -1936,7 +1944,9 @@ static const struct KernelApi g_kernel_api = {
     api_pty_control,
     api_semireboot,
     api_thread_set_tls,
-    driver_control
+    driver_control,
+    api_thread_set_fault_handler,
+    kernel_api_mem_protect
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -3192,9 +3202,57 @@ void kernel_api_owned_usage(int pid,struct ProcessUsage* out) {
         out->heap_owned_bytes+=b->size;out->heap_allocations++;
     }
 }
+/* ---- pages a program has blocked (KernelApi.mem_protect) ---------------
+   One entry per page. They are normal again before their block returns to the
+   heap: its free lists and headers live in that memory. */
+#define BLOCKED_PAGES_MAX 8192U
+#define BLOCKED_BYTES_MAX (1024U*1024U)   /* larger requests are not guards */
+struct BlockedPage { usize page; struct HeapBlock* block; };
+static struct BlockedPage* g_blocked;
+static usize g_blocked_count,g_blocked_capacity;
+__attribute__((weak)) int paging_guard_page(unsigned long address,int guard);
+static void blocked_remove(usize index) {
+    (void)paging_guard_page((unsigned long)g_blocked[index].page,0);
+    g_blocked[index]=g_blocked[--g_blocked_count];
+}
+static void blocked_release(void* pointer) {
+    for(usize i=g_blocked_count;i--;)if((void*)(g_blocked[i].block+1)==pointer)blocked_remove(i);
+}
+static int kernel_api_mem_protect(void* address,usize size,u32 mode) {
+    if(!paging_guard_page||mode>MEM_PROTECT_RESUME)return -1;
+    if(mode>=MEM_PROTECT_SUSPEND) {
+        for(usize i=0;i<g_blocked_count;i++)if(g_blocked[i].block->owner_pid==g_current_pid)
+            (void)paging_guard_page((unsigned long)g_blocked[i].page,mode==MEM_PROTECT_RESUME);
+        return 0;
+    }
+    usize start=(usize)address,end=start+size;
+    if(((start|size)&4095U)||end<start)return -1;
+    for(usize i=g_blocked_count;i--;)
+        if(g_blocked[i].page>=start&&g_blocked[i].page<end&&g_blocked[i].block->owner_pid==g_current_pid)blocked_remove(i);
+    if(mode==MEM_PROTECT_NONE||!size)return 0;
+    struct Heap* h=heap_of(address);
+    struct HeapBlock* b=h->first;
+    while(b&&b->next&&(usize)b->next<=start)b=b->next;
+    if(size>BLOCKED_BYTES_MAX||!b||!b->used||g_current_pid<=0||b->owner_pid!=g_current_pid||
+       start<(usize)(b+1)||end>(usize)(b+1)+b->size)return -1;
+    usize pages=size/4096U;
+    if(g_blocked_count+pages>g_blocked_capacity) {
+        usize capacity=g_blocked_capacity?g_blocked_capacity*2U:512U;
+        struct BlockedPage* grown=capacity>BLOCKED_PAGES_MAX?0:kernel_api_mem_realloc(g_blocked,capacity*sizeof(*grown));
+        if(!grown||g_blocked_count+pages>capacity){if(grown){g_blocked=grown;g_blocked_capacity=capacity;}return -1;}
+        g_blocked=grown;g_blocked_capacity=capacity;
+    }
+    for(usize page=start;page<end;page+=4096U) {
+        if(paging_guard_page((unsigned long)page,1))return -1;
+        g_blocked[g_blocked_count++]=(struct BlockedPage){page,b};
+    }
+    return 0;
+}
+
 void kernel_api_mem_release_owner(int pid) {
     if(pid<=0)return;
     heaps_init();
+    for(usize i=g_blocked_count;i--;)if(g_blocked[i].block->owner_pid==pid)blocked_remove(i);
     heap_release_owner_core(&g_kheap,pid);
     heap_release_owner_core(&g_uheap,pid);
 }
@@ -3220,11 +3278,14 @@ void* kernel_api_mem_alloc(usize size) {
 }
 
 void kernel_api_mem_free(void* pointer) {
-    if(pointer)heap_free_core(heap_of(pointer),pointer);
+    if(!pointer)return;
+    if(g_blocked_count)blocked_release(pointer);
+    heap_free_core(heap_of(pointer),pointer);
 }
 
 void* kernel_api_mem_realloc(void* pointer, usize size) {
     if(!pointer)return kernel_api_mem_alloc(size);
+    if(g_blocked_count)blocked_release(pointer);
     struct Heap* h=heap_of(pointer);
     void* r=heap_realloc_core(h,pointer,size);
     if(!r&&size&&h==&g_kheap&&g_uheap.size) {

@@ -264,7 +264,7 @@ int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_s
     sp = (usize*)(top - 20);         /* esp = 12 mod 16 at function entry */
     sp[0] = g_exit_stub; sp[1] = arg;
 #endif
-    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault, 0, 0, args_area};
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault, 0, 0, args_area, 0};
     if (fault) fault->vector = 0xffffffffU;
     usize tls = task_set_tls(0);     /* a program run inside another one's task */
     usize rc = ring3_enter((usize)entry, arg, (usize)sp, &frame);
@@ -286,7 +286,7 @@ int ring0_run(const void* entry, usize arg, usize code_low, usize code_high, int
        fault vectors that check CPL). */
     (void)ring3_init();
     if (bsod) { ((void (*)(usize))entry)(arg); return 0; }
-    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING0), 0, 0, fault, code_low, code_high, 0};
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING0), 0, 0, fault, code_low, code_high, 0, 0};
     task_set_data(task_current(), TASK_DATA_RING0, &frame);
     usize rc = ring0_enter((usize)entry, arg, &frame);
     task_set_data(task_current(), TASK_DATA_RING0, frame.prev);
@@ -313,6 +313,26 @@ int ring3_arch_init(void) {
     return 1;
 }
 void ring3_arch_set_stack(usize top) { ring3_kernel_rsp = top; x86_64_set_rsp0(top); }
+int ring3_set_fault_handler(usize handler) {
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+    if (!frame || handler >> 47) return -1;
+    frame->fault_handler = handler;
+    return 0;
+}
+int ring3_fault_deliver(usize* f) {
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+    usize vector = f[15];
+    if (!frame || !frame->fault_handler || !(vector == 0 || vector == 6 || (vector >= 12 && vector <= 14))) return 0;
+    struct CpuFault* out = (struct CpuFault*)((f[20] - 128U - sizeof(*out)) & ~(usize)15);
+    if (!paging_user_writable((unsigned long)out, sizeof(*out))) return 0;
+    for (unsigned i = 0; i < 22U; i++) ((usize*)out)[i] = f[i];
+    out->address = 0;
+    if (vector == 14) __asm__ volatile("mov %%cr2,%0" : "=r"(out->address));
+    f[9] = (usize)out;                                   /* rdi */
+    f[17] = frame->fault_handler; f[20] = (usize)out;
+    f[19] = 0x202U;                                      /* IF; DF, TF, NT and AC clear */
+    return 1;
+}
 /* regs: nr, rdi, rsi, rdx, r10, r8, r9, rflags, rip, user rsp. */
 r3_u64 ring3_syscall64(const usize* regs) {
     usize a[14];

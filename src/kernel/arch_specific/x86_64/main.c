@@ -26,7 +26,9 @@ static void interrupts_init(void) {
 }
 /* Kernel stack for interrupts arriving from CPL 3 (core/ring3). */
 void x86_64_set_rsp0(usize top){tss.rsp[0]=top;}
-void panic64(const u64* f) {
+/* Returns when the frame was changed so that the program handles its fault. */
+void panic64(u64* f) {
+    if((f[18]&3)==3&&ring3_fault_deliver((usize*)f))return;
     /* A CPL 3 fault stops only that app, never the kernel. */
     if((f[18]&3)==3)ring3_fault((unsigned)f[15],(usize)f[17],(usize)f[16],(usize)f[20],(const usize*)f);
     /* A ring 0 app faulting in its own code: stop only that app (unless it

@@ -15,5 +15,7 @@ int paging_get_current_context(void);
 /* x86_64: makes [start, end) (2 MiB aligned) supervisor-only. 0 on success. */
 int paging_kernel_only(unsigned long start, unsigned long end);
 int paging_guard_page(unsigned long address, int guard);
+/* x86_64: 1 if CPL 3 code may write all of [address, address + size). */
+int paging_user_writable(unsigned long address, unsigned long size);
 
 #endif

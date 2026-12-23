@@ -38,6 +38,7 @@ struct Ring3Frame {
     struct Ring3Fault* fault;        /* optional report destination */
     usize code_low, code_high;       /* ring 0 runs: the app image */
     usize args_area;                 /* ring 3: get_command_line copy (user memory) */
+    usize fault_handler;             /* x86_64 ring 3: KernelApi.thread_set_fault_handler */
 };
 
 /* Runs entry(api) at CPL 3 on a private user stack. Returns 0 when the app
@@ -80,6 +81,10 @@ void ring3_arch_set_stack(usize top);
 /* Called by fault handlers for a CPL 3 fault; does not return. regs holds
    the general registers (x86_64: R15..RAX as pushed; i686: pushad order). */
 void ring3_fault(unsigned vector, usize ip, usize error, usize sp, const usize* regs) __attribute__((noreturn));
+/* x86_64: hands a CPL 3 fault to the program's own handler, by changing the
+   pushed frame f (faults.asm) that the CPU then resumes. 0: it has none. */
+int ring3_fault_deliver(usize* f);
+int ring3_set_fault_handler(usize handler);
 /* "page fault", "general protection fault", ... */
 const char* ring3_fault_name(unsigned vector);
 #endif

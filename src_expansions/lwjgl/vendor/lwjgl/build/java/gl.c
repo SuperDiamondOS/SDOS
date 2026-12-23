@@ -6,6 +6,7 @@
 
    Not there (calls are accepted and do nothing): evaluators, selection and feedback,
    stencil, accumulation, stipple, texture coordinate generation, specular light. */
+#include <emmintrin.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -104,11 +105,11 @@ static int wrap(int i, int n, GLenum mode) {
 static uint32_t texel(const Tex* t, const Level* l, float u, float v, int linear) {
     if (!linear) return l->px[wrap((int)floorf(v * (float)l->h), l->h, t->wt) * l->w + wrap((int)floorf(u * (float)l->w), l->w, t->ws)];
     float x = u * (float)l->w - .5f, y = v * (float)l->h - .5f, fx = floorf(x), fy = floorf(y); int ix = (int)fx, iy = (int)fy;
-    int ax = (int)((x - fx) * 256), ay = (int)((y - fy) * 256), x0 = wrap(ix, l->w, t->ws), x1 = wrap(ix + 1, l->w, t->ws);
+    int ax = (int)((x - fx) * 128), ay = (int)((y - fy) * 128), x0 = wrap(ix, l->w, t->ws), x1 = wrap(ix + 1, l->w, t->ws);
     const uint32_t *r0 = l->px + wrap(iy, l->h, t->wt) * l->w, *r1 = l->px + wrap(iy + 1, l->h, t->wt) * l->w; uint32_t out = 0;
     for (int k = 0; k < 32; k += 8) {
-        int a = (int)(r0[x0] >> k & 255) * (256 - ax) + (int)(r0[x1] >> k & 255) * ax, b = (int)(r1[x0] >> k & 255) * (256 - ax) + (int)(r1[x1] >> k & 255) * ax;
-        out |= (uint32_t)((a * (256 - ay) + b * ay) >> 16) << k;
+        int a = (int)(r0[x0] >> k & 255) * (128 - ax) + (int)(r0[x1] >> k & 255) * ax, b = (int)(r1[x0] >> k & 255) * (128 - ax) + (int)(r1[x1] >> k & 255) * ax;
+        out |= (uint32_t)((a * (128 - ay) + b * ay) >> 14) << k;
     }
     return out;
 }
@@ -129,7 +130,58 @@ static void choose_level(int u, float area_ratio) {
     while (area_ratio > 2 && n + 1 < LEVELS && t->level[n + 1].px) { area_ratio /= 4; n++; }
     ras.l[u] = &t->level[n];
 }
+/* The usual cases of span(), with the same results: textures that multiply, "over" or no
+   blending, all colours written. Colours are four 16-bit numbers. */
+static int fast;
+static void choose_span(void) {
+    fast = s.cmask[0] && s.cmask[1] && s.cmask[2] && s.cmask[3] && (!s.depth || s.dfunc == GL_LEQUAL) && (!s.alpha || s.afunc == GL_GREATER);
+    if (s.blend && !(s.bsrc == GL_SRC_ALPHA && s.bdst == GL_ONE_MINUS_SRC_ALPHA && ((s.bsrca == GL_ONE && s.bdsta == GL_ZERO) || (s.bsrca == GL_SRC_ALPHA && s.bdsta == GL_ONE_MINUS_SRC_ALPHA)))) fast = 0;
+    for (int u = 0; u < UNITS; u++) if (ras.t[u] && s.env[u] != GL_MODULATE) fast = 0;
+}
+static inline __m128i div255x(__m128i x) { x = _mm_add_epi16(x, _mm_set1_epi16(128)); return _mm_srli_epi16(_mm_add_epi16(x, _mm_srli_epi16(x, 8)), 8); }
+static inline int wrap_at(int i, int n, int mask, int repeat) { return repeat && mask ? i & mask : wrap(i, n, repeat ? GL_REPEAT : GL_CLAMP); }
+static void span_fast(int y, int x0, int x1, float z, float dz, const float* a, const float* da) {
+    uint32_t* c = fb + (size_t)y * (size_t)W + x0; float* d = zb + (size_t)y * (size_t)W + x0; const __m128i zero = _mm_setzero_si128();
+    const Level* l[UNITS]; int mx[UNITS], my[UNITS], rx[UNITS], ry[UNITS]; float half[4] = {0}, size[4] = {0}; int textures = 0;
+    for (int u = 0; u < UNITS; u++) { l[u] = ras.t[u] ? ras.l[u] : 0; if (!l[u]) continue;
+        int w = l[u]->w, h = l[u]->h; textures = 1; mx[u] = w & (w - 1) ? 0 : w - 1; my[u] = h & (h - 1) ? 0 : h - 1; rx[u] = ras.t[u]->ws == GL_REPEAT; ry[u] = ras.t[u]->wt == GL_REPEAT;
+        if (rx[u] && w == 1) mx[u] = 0; if (ry[u] && h == 1) my[u] = 0;
+        size[2*u] = (float)w; size[2*u+1] = (float)h; if (ras.lin[u]) half[2*u] = half[2*u+1] = .5f; }
+    __m128 col = _mm_loadu_ps(a + A_R), dcol = _mm_loadu_ps(da + A_R), tc = _mm_loadu_ps(a + A_S0), dtc = _mm_loadu_ps(da + A_S0), sz = _mm_loadu_ps(size), hf = _mm_loadu_ps(half);
+    float q = a[A_W], dq = da[A_W], f = a[A_FOG], df = da[A_FOG]; int aref = s.alpha ? (int)(s.aref * 255 + .5f) : -1, depth = s.depth, write = s.depth && s.dmask, over = s.bsrca == GL_SRC_ALPHA;
+    __m128i fogc = _mm_set_epi16(0, 0, 0, 0, 0, (short)(s.fogc[2]*255 + .5f), (short)(s.fogc[1]*255 + .5f), (short)(s.fogc[0]*255 + .5f));
+    for (int x = x0; x < x1; x++, c++, d++, z += dz, q += dq, f += df, col = _mm_add_ps(col, dcol), tc = _mm_add_ps(tc, dtc)) {
+        if (depth && !(z <= *d)) continue;
+        float w = 1.f / q; __m128 ww = _mm_set1_ps(w);
+        __m128i v = _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(col, ww), _mm_set1_ps(.5f)));
+        v = _mm_unpacklo_epi8(_mm_packus_epi16(_mm_packs_epi32(v, v), zero), zero);
+        if (textures) {
+            __m128 st = _mm_sub_ps(_mm_mul_ps(_mm_mul_ps(tc, ww), sz), hf); __m128i it = _mm_cvttps_epi32(st); it = _mm_add_epi32(it, _mm_castps_si128(_mm_cmplt_ps(st, _mm_cvtepi32_ps(it))));
+            int at[4]; _mm_storeu_si128((__m128i*)at, it);
+            for (int u = 0; u < UNITS; u++) if (l[u]) {
+                const Level* e = l[u]; int i = at[2*u], j = at[2*u+1]; __m128i t; const uint32_t* r0 = e->px + wrap_at(j, e->h, my[u], ry[u]) * e->w; int i0 = wrap_at(i, e->w, mx[u], rx[u]);
+                if (!ras.lin[u]) t = _mm_unpacklo_epi8(_mm_cvtsi32_si128((int)r0[i0]), zero);
+                else {
+                    float st4[4]; _mm_storeu_ps(st4, st); int ax = (int)((st4[2*u] - (float)i) * 128), ay = (int)((st4[2*u+1] - (float)j) * 128), i1 = wrap_at(i + 1, e->w, mx[u], rx[u]);
+                    const uint32_t* r1 = e->px + wrap_at(j + 1, e->h, my[u], ry[u]) * e->w;
+                    __m128i p = _mm_unpacklo_epi8(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)r0[i0]), _mm_cvtsi32_si128((int)r0[i1])), zero), b = _mm_unpacklo_epi8(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)r1[i0]), _mm_cvtsi32_si128((int)r1[i1])), zero);
+                    p = _mm_madd_epi16(p, _mm_set1_epi32(((128 - ax) * (128 - ay)) | (ax * (128 - ay)) << 16)); b = _mm_madd_epi16(b, _mm_set1_epi32(((128 - ax) * ay) | (ax * ay) << 16));
+                    t = _mm_srli_epi32(_mm_add_epi32(p, b), 14); t = _mm_packs_epi32(t, t);
+                }
+                v = div255x(_mm_mullo_epi16(v, t));
+            }
+        }
+        int sa = _mm_extract_epi16(v, 3); if (sa <= aref) continue;
+        if (s.fog) { int g = (int)(f * w * 256); if (g < 0) g = 0; if (g > 256) g = 256; __m128i k = _mm_set1_epi16((short)g), n = _mm_set1_epi16((short)(256 - g)); k = _mm_insert_epi16(k, 256, 3); v = _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(v, k), _mm_mullo_epi16(fogc, n)), 8); }
+        if (s.blend && sa != 255) {
+            __m128i o = _mm_unpacklo_epi8(_mm_cvtsi32_si128((int)*c), zero), k = _mm_set1_epi16((short)sa), n = _mm_set1_epi16((short)(255 - sa));
+            v = div255x(_mm_add_epi16(_mm_mullo_epi16(v, k), _mm_mullo_epi16(o, n))); if (!over) v = _mm_insert_epi16(v, sa, 3);
+        }
+        *c = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(v, v)); if (write) *d = z;
+    }
+}
 static void span(int y, int x0, int x1, float z, float dz, float* a, const float* da) {
+    if (fast) { span_fast(y, x0, x1, z, dz, a, da); return; }
     uint32_t* c = fb + (size_t)y * (size_t)W + x0; float* d = zb + (size_t)y * (size_t)W + x0;
     int fog[3] = {(int)(s.fogc[0]*255 + .5f), (int)(s.fogc[1]*255 + .5f), (int)(s.fogc[2]*255 + .5f)}, all = s.cmask[0] && s.cmask[1] && s.cmask[2] && s.cmask[3];
     int aref = (int)(s.aref * 255 + .5f);
@@ -171,6 +223,8 @@ static Scr to_screen(const Out* o) {
     Scr r; float i = 1.f / o->w; r.x = (o->x * i + 1) * .5f * (float)s.vp[2] + (float)s.vp[0]; r.y = (o->y * i + 1) * .5f * (float)s.vp[3] + (float)s.vp[1];
     r.z = (o->z * i + 1) * .5f * (s.far_ - s.near_) + s.near_; r.a[A_W] = i; for (int k = 1; k < ATTRS; k++) r.a[k] = o->a[k] * i; return r;
 }
+/* Exact for the sizes that triangle() lets through as "small". */
+static inline int64_t down_small(int64_t a, int64_t b) { double q = (double)a / (double)b; int64_t i = (int64_t)q; return i - ((double)i > q); }
 static int64_t down(int64_t a, int64_t b) { int64_t q = a / b; return q * b > a ? q - 1 : q; }   /* b > 0 */
 static void triangle(const Scr* p, const Scr* q, const Scr* r) {
     float area = (q->x - p->x) * (r->y - p->y) - (r->x - p->x) * (q->y - p->y);
@@ -178,6 +232,7 @@ static void triangle(const Scr* p, const Scr* q, const Scr* r) {
     if (area < 0) { const Scr* t = q; q = r; r = t; area = -area; }
     const Scr* v[3] = {p, q, r}; int64_t X[3], Y[3];
     for (int i = 0; i < 3; i++) { if (fabsf(v[i]->x) > 1e6f || fabsf(v[i]->y) > 1e6f) return; X[i] = lrintf(v[i]->x * 256); Y[i] = lrintf(v[i]->y * 256); }
+    int small = 1; for (int i = 0; i < 3; i++) if (fabsf(v[i]->x) > 4096 || fabsf(v[i]->y) > 4096) small = 0;
     int64_t lo = Y[0], hi = Y[0]; for (int i = 1; i < 3; i++) { if (Y[i] < lo) lo = Y[i]; if (Y[i] > hi) hi = Y[i]; }
     int y0 = (int)down(lo + 127, 256), y1 = (int)down(hi + 127, 256) + 1; if (y0 < ras.y0) y0 = ras.y0; if (y1 > ras.y1) y1 = ras.y1; if (y0 >= y1) return;
     /* Every value is a plane over the screen: value at p plus slopes. */
@@ -196,8 +251,8 @@ static void triangle(const Scr* p, const Scr* q, const Scr* r) {
             /* inside: ax*(cy-Yi) - ay*(cx-Xi) > 0, or = 0 on a left or top edge */
             int64_t e = ax * (cy - Y[i]) + ay * X[i] - (ay < 0 || (!ay && ax < 0) ? 0 : 1);      /* e - ay*cx >= 0 */
             if (!ay) { if (e < 0) right = left - 1; continue; }
-            if (ay > 0) { int64_t m = down(down(e, ay) - 128, 256); if (m < right) right = m; }
-            else { int64_t m = -down(down(e, -ay) + 128, 256); if (m > left) left = m; }
+            if (ay > 0) { int64_t m = ((small ? down_small(e, ay) : down(e, ay)) - 128) >> 8; if (m < right) right = m; }
+            else { int64_t m = -(((small ? down_small(e, -ay) : down(e, -ay)) + 128) >> 8); if (m > left) left = m; }
         }
         if (left > right) continue;
         float a[ATTRS], ox = (float)left + .5f - p->x, oy = (float)y + .5f - p->y;
@@ -238,19 +293,25 @@ static void point(const Out* a) {
     if (a->w <= 0) return;
     Scr p = to_screen(a), q = p; float w = s.ps < 1 ? 1 : s.ps; p.x -= w * .5f; q.x += w * .5f; quad_between(p, q, w);
 }
+static int outside(const Out* o) { return (o->x < -o->w) | (o->x > o->w) << 1 | (o->y < -o->w) << 2 | (o->y > o->w) << 3 | (o->z < -o->w) << 4 | (o->z > o->w) << 5; }
+/* Orientation from the clip coordinates, so that it also holds behind the eye. */
+static int is_front(const Out* t, int n) {
+    float area = 0; for (int i = 1; i + 1 < n; i++) { const Out *a = &t[0], *b = &t[i], *d = &t[i+1];
+        area += a->x * (b->y * d->w - d->y * b->w) - b->x * (a->y * d->w - d->y * a->w) + d->x * (a->y * b->w - b->y * a->w); }
+    return (area > 0) == (s.front == GL_CCW);
+}
+static int culled(const Out* t, int n) { return s.cull && (s.cullface == GL_FRONT_AND_BACK || (s.cullface == GL_FRONT) == is_front(t, n)); }
+/* Needs only the positions. */
+static int hidden(const Out* t, int n) { int all = 63; for (int i = 0; i < n; i++) all &= outside(&t[i]); return all || culled(t, n); }
 static void polygon(const Out* v, int n) {      /* 3 or 4 corners, last one gives the flat colour */
     Out t[16]; Scr c[16]; memcpy(t, v, (size_t)n * sizeof(Out));
     if (s.shade == GL_FLAT) for (int i = 0; i < n; i++) memcpy(t[i].a + A_R, v[n-1].a + A_R, 16);
     if (s.cull || s.poly != GL_FILL) {
-        /* Orientation from the clip coordinates, so that it also holds behind the eye. */
-        float area = 0; for (int i = 1; i + 1 < n; i++) { const Out *a = &t[0], *b = &t[i], *d = &t[i+1];
-            area += a->x * (b->y * d->w - d->y * b->w) - b->x * (a->y * d->w - d->y * a->w) + d->x * (a->y * b->w - b->y * a->w); }
-        int front = (area > 0) == (s.front == GL_CCW);
-        if (s.cull && (s.cullface == GL_FRONT_AND_BACK || (s.cullface == GL_FRONT) == front)) return;
+        if (culled(t, n)) return;
         if (s.poly == GL_LINE) { for (int i = 0; i < n; i++) line(&t[i], &t[i + 1 == n ? 0 : i + 1]); return; }
         if (s.poly == GL_POINT) { for (int i = 0; i < n; i++) point(&t[i]); return; }
     }
-    n = clip(t, n); if (n < 3) return;
+    int any = 0; for (int i = 0; i < n; i++) any |= outside(&t[i]); if (any) n = clip(t, n); if (n < 3) return;
     for (int i = 0; i < n; i++) { if (t[i].w <= 0) return; c[i] = to_screen(&t[i]); }
     for (int i = 1; i + 1 < n; i++) triangle(&c[0], &c[i], &c[i+1]);
 }
@@ -276,31 +337,44 @@ static void shade_vertex(const Vert* v, const float* eye, const float* color, Ou
     for (int k = 0; k < 3; k++) o->a[A_R+k] = clamp01(r[k]) * 255;
     o->a[A_A] = clamp01(dif[3]) * 255;
 }
-static Out transform(const Vert* v) {
-    Out o; float eye[4], t[4], c[4]; apply(&mv[mvi], v->p, eye); apply(&pr[pri], eye, &o.x); o.a[A_W] = 1;
-    shade_vertex(v, eye, v->own_color ? v->c : s.color, &o); o.a[A_FOG] = 1;
+static Mat both; static int plain_tx[UNITS];       /* set by draw() */
+static void position(const Vert* v, Out* o) {
+    const float *m = both.m, *p = v->p;
+    _mm_storeu_ps(&o->x, _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(m), _mm_set1_ps(p[0])), _mm_mul_ps(_mm_loadu_ps(m + 4), _mm_set1_ps(p[1]))),
+                                    _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(m + 8), _mm_set1_ps(p[2])), _mm_mul_ps(_mm_loadu_ps(m + 12), _mm_set1_ps(p[3])))));
+}
+static void attributes(const Vert* v, Out* to) {
+    float eye[4] = {0}, t[4], c[4]; if (s.light || s.fog) apply(&mv[mvi], v->p, eye); to->a[A_W] = 1;
+    shade_vertex(v, eye, v->own_color ? v->c : s.color, to); to->a[A_FOG] = 1;
+#define o (*to)
     if (s.fog) { float z = fabsf(eye[2]), f = s.fogmode == GL_LINEAR ? (s.foge - z) / (s.foge - s.fogs) : s.fogmode == GL_EXP ? expf(-s.fogd * z) : expf(-(s.fogd * z) * (s.fogd * z)); o.a[A_FOG] = clamp01(f); }
     for (int u = 0; u < UNITS; u++) { t[0] = v->t[u][0]; t[1] = v->t[u][1]; t[2] = 0; t[3] = 1;
-        if (ras.t[u]) { apply(&tx[u][txi[u]], t, c); if (c[3] != 0 && c[3] != 1) { c[0] /= c[3]; c[1] /= c[3]; } } else c[0] = c[1] = 0;
+        if (ras.t[u] && plain_tx[u]) { c[0] = t[0]; c[1] = t[1]; } else if (ras.t[u]) { apply(&tx[u][txi[u]], t, c); if (c[3] != 0 && c[3] != 1) { c[0] /= c[3]; c[1] /= c[3]; } } else c[0] = c[1] = 0;
         o.a[A_S0+2*u] = c[0]; o.a[A_T0+2*u] = c[1]; }
-    return o;
+#undef o
 }
 static Out* outs; static int outs_room;
 static void draw(GLenum mode, const Vert* v, int n) {
     if (!fb || n <= 0) return;
     if (n > outs_room) { Out* o = realloc(outs, (size_t)n * sizeof(Out)); if (!o) { fail(GL_OUT_OF_MEMORY); return; } outs = o; outs_room = n; }
     raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return;
-    for (int i = 0; i < n; i++) outs[i] = transform(&v[i]);
+    choose_span(); both = mul(&pr[pri], &mv[mvi]); for (int u = 0; u < UNITS; u++) plain_tx[u] = !memcmp(&tx[u][txi[u]], &identity, sizeof(Mat));
+    for (int i = 0; i < n; i++) position(&v[i], &outs[i]);
+    if (mode == GL_QUADS || mode == GL_TRIANGLES) {       /* most of a scene faces away or lies outside */
+        int k = mode == GL_QUADS ? 4 : 3;
+        for (int i = 0; i + k <= n; i += k) if (!hidden(&outs[i], k)) { for (int j = i; j < i + k; j++) attributes(&v[j], &outs[j]); polygon(&outs[i], k); }
+        return;
+    }
+    for (int i = 0; i < n; i++) attributes(&v[i], &outs[i]);
     const Out* o = outs; Out q[4];
 #define THREE(a, b, c) do { q[0] = o[a]; q[1] = o[b]; q[2] = o[c]; polygon(q, 3); } while (0)
     switch (mode) {
     case GL_POINTS: for (int i = 0; i < n; i++) point(&o[i]); break;
     case GL_LINES: for (int i = 0; i + 1 < n; i += 2) line(&o[i], &o[i+1]); break;
     case GL_LINE_STRIP: case GL_LINE_LOOP: for (int i = 0; i + 1 < n; i++) line(&o[i], &o[i+1]); if (mode == GL_LINE_LOOP && n > 2) line(&o[n-1], &o[0]); break;
-    case GL_TRIANGLES: for (int i = 0; i + 2 < n; i += 3) polygon(&o[i], 3); break;
+
     case GL_TRIANGLE_STRIP: for (int i = 0; i + 2 < n; i++) { if (i & 1) THREE(i+1, i, i+2); else THREE(i, i+1, i+2); } break;
     case GL_TRIANGLE_FAN: case GL_POLYGON: for (int i = 1; i + 1 < n; i++) THREE(0, i, i+1); break;
-    case GL_QUADS: for (int i = 0; i + 3 < n; i += 4) polygon(&o[i], 4); break;
     case GL_QUAD_STRIP: for (int i = 0; i + 3 < n; i += 2) { q[0] = o[i]; q[1] = o[i+1]; q[2] = o[i+3]; q[3] = o[i+2]; polygon(q, 4); } break;
     default: fail(GL_INVALID_ENUM);
     }
@@ -497,13 +571,17 @@ API void glMaterialfv(GLenum face, GLenum p, const GLfloat* v) {
 API void glColorMaterial(GLenum face, GLenum m) { REC_I(O_CMAT, 0, (int)face, (int)m); s.cm_mode = m; }
 API void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { REC_F(O_CLEARC, 0, r, g, b, a); s.clearc[0] = clamp01(r); s.clearc[1] = clamp01(g); s.clearc[2] = clamp01(b); s.clearc[3] = clamp01(a); }
 API void glClearDepth(GLdouble d) { REC_F(O_CLEARD, 0, (float)d); s.cleard = clamp01((float)d); }
+static void fill(void* to, int n, uint32_t v) {
+    char* p = to; __m128i k = _mm_set1_epi32((int)v); for (; n >= 4; n -= 4, p += 16) _mm_storeu_si128((__m128i*)p, k);
+    for (; n > 0; n--, p += 4) memcpy(p, &v, 4);
+}
 API void glClear(GLbitfield m) {
     REC_I(O_CLEAR, 0, (int)m); if (!fb) return;
     raster_state(); uint32_t c = 0, keep = 0; for (int k = 0; k < 4; k++) { c |= (uint32_t)(s.clearc[k] * 255 + .5f) << 8*k; if (!s.cmask[k]) keep |= 0xffu << 8*k; }
     for (int y = ras.y0; y < ras.y1; y++) {
         uint32_t* p = fb + (size_t)y * (size_t)W; float* d = zb + (size_t)y * (size_t)W;
-        if (m & GL_COLOR_BUFFER_BIT) for (int x = ras.x0; x < ras.x1; x++) p[x] = (c & ~keep) | (p[x] & keep);
-        if (m & GL_DEPTH_BUFFER_BIT && s.dmask) for (int x = ras.x0; x < ras.x1; x++) d[x] = s.cleard;
+        if (m & GL_COLOR_BUFFER_BIT) { if (!keep) fill(p + ras.x0, ras.x1 - ras.x0, c); else for (int x = ras.x0; x < ras.x1; x++) p[x] = (c & ~keep) | (p[x] & keep); }
+        if (m & GL_DEPTH_BUFFER_BIT && s.dmask) { uint32_t z; memcpy(&z, &s.cleard, 4); fill(d + ras.x0, ras.x1 - ras.x0, z); }
     }
 }
 /* All state is kept whatever the mask says; what the mask leaves out is put back from the present. */

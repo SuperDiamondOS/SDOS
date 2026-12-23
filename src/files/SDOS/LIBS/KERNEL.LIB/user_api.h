@@ -206,6 +206,17 @@ struct TextDisplayInfo {char name[32];int available,active;};
 #endif
 /* Entry point of a thread started with KernelApi.thread_create. */
 typedef void (*sdos_thread_entry_t)(void* arg);
+/* A CPU fault of an x86_64 ring 3 program, as thread_set_fault_handler gets it:
+   regs is R15..R8, RBP, RDI, RSI, RDX, RCX, RBX, RAX. address: page faults only. */
+struct CpuFault {
+    usize regs[15], vector, error, ip, cs, flags, sp, ss, address;
+};
+typedef void (*sdos_fault_handler_t)(struct CpuFault* fault);
+/* mem_protect modes. */
+#define MEM_PROTECT_NONE 0U      /* normal memory again */
+#define MEM_PROTECT_FAULT 1U     /* any access is a page fault */
+#define MEM_PROTECT_SUSPEND 2U   /* all of this program's blocked pages: usable for now */
+#define MEM_PROTECT_RESUME 3U    /* ... and blocked again (address and size: 0) */
 
 /* power_semireboot: also start a kernel whose /SDOS/MODULES are of another build. */
 #define SEMIREBOOT_ANY_BUILD 1U
@@ -357,6 +368,18 @@ struct KernelApi {
     int (*thread_set_tls)(void* base);
     /* Lists the loaded hardware drivers and resets one of them: driver_api.h. */
     int (*driver_control)(u32 operation,void* request,usize size);
+    /* x86_64 ring 3: invalid memory accesses, bad instructions and divisions by
+       zero of the calling thread go to handler instead of ending the program (0:
+       end it again). The handler starts at the fault with all registers in
+       *fault, which lies on the stack below the red zone, 16-byte aligned and
+       with rsp pointing to it; it never returns to its caller but reloads the
+       registers and leaves with iretq (ss is the last word it needs). Every
+       thread sets its own. A stack without room for *fault ends the program.
+       -1 on other targets. */
+    int (*thread_set_fault_handler)(sdos_fault_handler_t handler);
+    /* x86_64: blocks whole pages of memory from mem_alloc (MEM_PROTECT_*), for
+       stack guards and stop signals. Freeing the memory ends it. 0 or -1. */
+    int (*mem_protect)(void* address,usize size,u32 mode);
 };
 
 typedef void (*user_entry_t)(const struct KernelApi* api);

@@ -54,6 +54,20 @@ done:
     return result;
 }
 
+int paging_user_writable(unsigned long address, unsigned long size) {
+    const unsigned long long wanted = 7ULL;   /* present, writable, user */
+    unsigned long end = address + size;
+    if (!size || end < address || end > PD64_ENTRIES << 21) return 0;
+    for (unsigned long at = address & ~4095UL; at < end; at += 4096UL) {
+        unsigned long long entry = ((volatile unsigned long long*)PD64_BASE)[at >> 21];
+        if ((entry & wanted) != wanted) return 0;
+        if (entry & PTE_SIZE) continue;
+        entry = ((volatile unsigned long long*)(unsigned long)(entry & 0x000ffffffffff000ULL))[(at >> 12) & 511UL];
+        if ((entry & wanted) != wanted) return 0;
+    }
+    return 1;
+}
+
 /* Clears U/S for [start, end) (2 MiB aligned): CPL 3 can no longer read or
    write it, ring 0 is unaffected. Used for the kernel heap. */
 #define PTE_USER 4ULL

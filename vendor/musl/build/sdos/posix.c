@@ -30,6 +30,7 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
+#include <ucontext.h>
 #include <elf.h>
 #include "user_api.h"
 #include "fs_metadata.h"
@@ -82,6 +83,11 @@ struct Exec {
     unsigned long magic; volatile int done; int status, pid; char **argv, **envp, path[512];
     struct { struct Open open, *from; } fd[FDS];
 };
+/* The file written last, kept in memory for a moment: SDOS can append to a file or
+   write all of it, each time as one transaction on the disk. data holds the bytes
+   from base on: only new ones at the end, or (base 0) everything. */
+#define HOT_MAX (32UL << 20)
+struct Hot { volatile int on, lock; int rewrite, late; char path[512]; char* data; size_t room; off_t base, disk, size; unsigned long since; };
 /* A child: run is set while its program runs, depth tells whose child it is (-1: nobody waits). */
 struct Child { struct Child* next; int pid, depth, status, real, signal, busy; struct Exec* run; };
 struct Shared {
@@ -91,6 +97,7 @@ struct Shared {
     struct Exec* exec; struct Context leave; char* helper_stack; volatile int lock;
     u32 last_ms; unsigned long wraps; long epoch;
     struct Child *children, *started; struct Pipe* pipes; unsigned ticks;
+    struct Hot hot; int guards;
     void* volatile stop; volatile int parked, ending; char rest_stack[4096] __attribute__((aligned(16)));
 };
 static struct Shared* S;
@@ -395,7 +402,60 @@ static long do_open(int dir, const char* given, int flags) {
 static int await(struct Open* o, int write, long ms);
 static long socket_read(struct Open* o, char* s, size_t n, struct sockaddr_in* from, int flags);
 static long socket_write(struct Open* o, const char* s, size_t n, const struct sockaddr_in* to, int flags);
-static long file_size(struct Open* o) { usize n = 0; return api->fs_get_file_size(o->path, &n) ? -EIO : (long)n; }
+static void hot_lock(void) { while (__sync_lock_test_and_set(&S->hot.lock, 1)) api->yield(); }
+static void hot_unlock(void) { __sync_lock_release(&S->hot.lock); }
+static int hot_is(const struct Open* o) { return S->hot.on && o->type == F_FILE && !strcmp(S->hot.path, o->path); }
+static void hot_save(void) {                     /* with hot_lock() */
+    struct Hot* h = &S->hot; if (!h->on) return;
+    if (h->rewrite ? api->fs_write_file(h->path, h->data, (usize)h->size) : h->size > h->disk && api->fs_append_file(h->path, h->data + (h->disk - h->base), (usize)(h->size - h->disk)))
+        h->late = h->rewrite ? -EIO : -ENOSPC;
+    h->on = 0; if (h->room > 4UL << 20) { api->mem_free(h->data); h->data = 0; h->room = 0; }
+}
+static void flush(void) { if (S->hot.on) { hot_lock(); hot_save(); hot_unlock(); } }
+static int late(void) { int e = S->hot.late; S->hot.late = 0; return e; }
+static void hot_tick(void) { if (S->hot.on && now_ms() - S->hot.since > (S->hot.rewrite ? 5000 : 1000)) flush(); }
+static int hot_grow(size_t n) {
+    struct Hot* h = &S->hot; if (n <= h->room) return 1;
+    size_t room = h->room ? h->room : 65536; while (room < n) room *= 2;
+    char* p = api->mem_realloc(h->data, room); if (!p) return 0;
+    h->data = p; h->room = room; return 1;
+}
+static int hot_load(void) {
+    struct Hot* h = &S->hot; if (!h->base) return 1;
+    if (h->size > (off_t)HOT_MAX || !hot_grow((size_t)h->size)) return 0;
+    memmove(h->data + h->base, h->data, (size_t)(h->size - h->base));
+    for (off_t at = 0; at < h->base;) { usize got = 0, part = h->base - at > FS_IO_MAX ? FS_IO_MAX : (usize)(h->base - at); if (api->fs_read_area(h->path, (usize)at, h->data + at, part, &got) || !got) { memmove(h->data, h->data + h->base, (size_t)(h->size - h->base)); return 0; } at += (off_t)got; }
+    h->base = 0; return 1;
+}
+/* 0: too large, write it directly. */
+static long hot_write(struct Open* o, const char* s, size_t n, off_t* pos) {
+    struct Hot* h = &S->hot; long done = 0; hot_lock();
+    if (!hot_is(o)) {
+        hot_save(); usize size = 0; if (api->fs_get_file_size(o->path, &size)) { hot_unlock(); return -EIO; }
+        strcpy(h->path, o->path); h->base = h->disk = h->size = (off_t)size; h->rewrite = 0; h->since = now_ms(); h->on = 1;
+    }
+    if (o->flags & O_APPEND) *pos = h->size;
+    off_t at = *pos, end = at + (off_t)n;
+    if (n < 1UL << 20 && (at >= h->base || hot_load()) && end - h->base <= (off_t)HOT_MAX && hot_grow((size_t)(end - h->base))) {
+        if (at > h->size) memset(h->data + (h->size - h->base), 0, (size_t)(at - h->size));
+        memcpy(h->data + (at - h->base), s, n); if (at < h->disk) h->rewrite = 1;
+        if (end > h->size) h->size = end;
+        *pos = end; done = (long)n;
+        if (!h->rewrite && h->size - h->disk >= 1L << 20) hot_save();
+    } else hot_save();
+    hot_unlock(); return done;
+}
+/* -1: read it from the disk. */
+static long hot_read(struct Open* o, char* s, size_t n, off_t* pos) {
+    struct Hot* h = &S->hot; long done = -1; hot_lock();
+    if (hot_is(o)) {
+        if (*pos >= h->size) done = 0;
+        else if (*pos >= h->base) { done = h->size - *pos < (off_t)n ? h->size - *pos : (long)n; memcpy(s, h->data + (*pos - h->base), (size_t)done); *pos += done; }
+        else if (*pos + (off_t)n > h->disk) hot_save();
+    }
+    hot_unlock(); return done;
+}
+static long file_size(struct Open* o) { usize n = 0; if (hot_is(o)) flush(); return api->fs_get_file_size(o->path, &n) ? -EIO : (long)n; }
 static long do_read(struct Open* o, char* s, size_t n, off_t* pos) {
     if (o->type == F_DIR) return -EISDIR;
     if (o->type == F_TTY) return tty_read(s, n, o->flags & O_NONBLOCK);
@@ -403,6 +463,7 @@ static long do_read(struct Open* o, char* s, size_t n, off_t* pos) {
     if (o->type == F_PIPE) { int rc = await(o, 0, -1); return rc ? rc : pipe_read(o->pipe, s, n); }
     if (o->type == F_NULL) return 0;
     if (o->type == F_ZERO) { memset(s, 0, n); return (long)n; }
+    if (hot_is(o)) { long r = hot_read(o, s, n, pos); if (r >= 0) return r; }
     size_t done = 0;
     while (done < n) {
         usize got = 0, part = n - done > FS_IO_MAX ? FS_IO_MAX : n - done;
@@ -423,6 +484,7 @@ static long do_write(struct Open* o, const char* s, size_t n, off_t* pos) {
     if (o->type == F_PIPE) return pipe_write(o->pipe, s, n, o->flags & O_NONBLOCK);
     if (o->type != F_FILE) return (long)n;
     if (!n) return 0;
+    long hot = late(); if (!hot) hot = hot_write(o, s, n, pos); if (hot) return hot;
     long size = file_size(o); if (size < 0) return size;
     if (o->flags & O_APPEND) *pos = size;
     if (*pos == size) { if (api->fs_append_file(o->path, s, n)) return -ENOSPC; }
@@ -476,6 +538,32 @@ static int deliver(void) {
     return ran;
 }
 
+/* A fault of the CPU: the kernel starts __sdos_fault at the faulting instruction,
+   with the registers in *f on the stack (KernelApi.thread_set_fault_handler). The
+   program's signal handler may change them; without one the instruction runs again
+   and the kernel ends the program with its usual report. */
+void __sdos_fault(struct CpuFault* f);
+__asm__(".text\n__sdos_fault: mov %rdi,%rbx; sub $512,%rsp; fxsave (%rsp); mov %rsp,%rsi; call __sdos_faulted; fxrstor (%rsp); mov %rbx,%rsp\n"
+" pop %r15; pop %r14; pop %r13; pop %r12; pop %r11; pop %r10; pop %r9; pop %r8; pop %rbp; pop %rdi; pop %rsi; pop %rdx; pop %rcx; pop %rbx; pop %rax\n"
+" add $16,%rsp; iretq\n");
+__attribute__((used)) void __sdos_faulted(struct CpuFault* f, void* fpu) {
+    static const signed char at[15] = {REG_R15, REG_R14, REG_R13, REG_R12, REG_R11, REG_R10, REG_R9, REG_R8, REG_RBP, REG_RDI, REG_RSI, REG_RDX, REG_RCX, REG_RBX, REG_RAX};
+    /* A fault inside a handler lies further down the stack; one after a longjmp() out of it does not. */
+    static _Thread_local int depth; static _Thread_local struct CpuFault* inner; struct CpuFault* outer = inner; int s = f->vector == 0 ? SIGFPE : f->vector == 6 ? SIGILL : SIGSEGV; void (*h)(int) = actions[s].handler;
+    if (!outer || f >= outer) { depth = 0; outer = 0; }
+    if (h == SIG_DFL || h == SIG_IGN || depth > 8) { (void)api->thread_set_fault_handler(0); return; }
+    ucontext_t c; siginfo_t i; memset(&c, 0, sizeof(c)); memset(&i, 0, sizeof(i)); greg_t* g = c.uc_mcontext.gregs;
+    for (int k = 0; k < 15; k++) g[at[k]] = (greg_t)f->regs[k];
+    g[REG_RSP] = (greg_t)f->sp; g[REG_RIP] = (greg_t)f->ip; g[REG_EFL] = (greg_t)f->flags; g[REG_ERR] = (greg_t)f->error; g[REG_TRAPNO] = (greg_t)f->vector; g[REG_CR2] = (greg_t)f->address;
+    c.uc_mcontext.fpregs = fpu; i.si_signo = s;
+    i.si_code = s == SIGFPE ? FPE_INTDIV : s == SIGILL ? ILL_ILLOPN : f->vector != 14 ? SI_KERNEL : f->error & 1 ? SEGV_ACCERR : SEGV_MAPERR;
+    i.si_addr = s == SIGSEGV ? (void*)f->address : (void*)f->ip;
+    int was = depth++; inner = f; if (actions[s].flags & SA_SIGINFO) ((void (*)(int, siginfo_t*, void*))h)(s, &i, &c); else h(s);
+    depth = was; inner = outer;
+    for (int k = 0; k < 15; k++) f->regs[k] = (usize)g[at[k]];
+    f->sp = (usize)g[REG_RSP]; f->ip = (usize)g[REG_RIP]; f->flags = (usize)g[REG_EFL];
+}
+
 /* ---- processes -------------------------------------------------------- */
 static int halt(unsigned long limit); static void resume(void); static void service(void);
 static struct Saved* keep(struct Saved* list, char* at, size_t size) {
@@ -485,6 +573,8 @@ static struct Saved* keep(struct Saved* list, char* at, size_t size) {
 }
 static char* stack_top;
 static void child_add(struct Child* c, int pid, int depth) { c->pid = pid; c->depth = depth; lock(); c->next = S->children; S->children = c; unlock(); }
+/* Pages that mprotect() blocked would stop the copying of memory. */
+static void guards(int on) { if (S->guards) (void)api->mem_protect(0, 0, on ? MEM_PROTECT_RESUME : MEM_PROTECT_SUSPEND); }
 static void unfreeze(int undo) { for (int i = 0; i < FDS; i++) if (fds[i].open) { fds[i].open->frozen--; if (undo) fds[i].open->refs--; } }
 static int do_fork(void) {
     if (halt(10000)) { resume(); return -EAGAIN; }
@@ -496,13 +586,15 @@ static int do_fork(void) {
         f = S->fork; int pid = f->pid; S->fork = f->up; (void)api->cwd_set(f->cwd); unfreeze(0);
         if (S->started) S->started = 0;
         else { f->child->status = S->status; child_add(f->child, pid, S->depth); pending |= 1UL << (SIGCHLD - 1); }
+        if (!S->fork) guards(1);
         api->mem_free(f); resume(); return pid;
     }
+    guards(0);
     struct Saved* m = keep(0, __data_start, (size_t)(__bss_end - __data_start));
     /* A thread's stack is a region; only the first thread has this one. */
     char* low = (char*)f->back.rsp - 256; if (low < stack_top && low > stack_top - STACK_SIZE) m = keep(m, low, (size_t)(stack_top - low));
     for (struct Region* r = S->regions.next; r; r = r->next) if (!r->dead) m = keep(m, r->base, r->size);
-    if (m == (void*)-1) { unfreeze(1); api->mem_free(f); api->mem_free(c); resume(); return -ENOMEM; }
+    if (m == (void*)-1) { unfreeze(1); if (!S->fork) guards(1); api->mem_free(f); api->mem_free(c); resume(); return -ENOMEM; }
     f->memory = m; S->fork = f; S->depth++;
     parent_pid = self_pid; self_pid = f->pid; pending = 0; return 0;
 }
@@ -513,7 +605,7 @@ static void put_back(void* unused) {             /* on the helper stack: the pro
     __sdos_resume(&f->back, 1);
 }
 static void leave(int status) {                  /* status as wait() reports it */
-    lock();
+    flush(); lock();
     for (struct Child **q = &S->children, *c; (c = *q);) {
         if (c->depth == S->depth) { if (!c->run && !c->busy) { *q = c->next; api->mem_free(c); continue; } c->depth = -1; }
         q = &c->next;
@@ -679,10 +771,11 @@ static int halt(unsigned long limit) {
     }
 }
 static void resume(void) { if (!S->fork) S->stop = 0; }
-static void rest(void) { api->yield(); park(); service(); }
+static void rest(void) { api->yield(); park(); service(); hot_tick(); }
 static void thread_call(void* p) { struct Thread* t = p; (void)t->call(t->arg); __sdos_resume(&t->back, 1); }
 static void thread_entry(void* p) {
     struct Thread* t = p; while (!t->tid) api->yield();
+    (void)api->thread_set_fault_handler(__sdos_fault);
     if (!api->thread_set_tls(t->tls) && !__sdos_save(&t->back)) __sdos_on_stack(t->stack, thread_call, t);
     lock(); for (struct Thread** q = &threads; *q; q = &(*q)->next) if (*q == t) { *q = t->next; break; }
     if (t->unmap) unmap(t->unmap, t->unmap_size);
@@ -1003,6 +1096,12 @@ static long two_paths(int d1, const char* a, int d2, const char* b) {
 }
 static long sys(long n, long a, long b, long c, long d, long e, long f) {
     char path[512]; struct Open* o; int rc; (void)f;
+    if (S->hot.on) switch (n) {     /* calls that see files by name, or other programs */
+    case SYS_open: case SYS_creat: case SYS_openat: case SYS_stat: case SYS_lstat: case SYS_newfstatat: case SYS_access: case SYS_faccessat: case SYS_faccessat2:
+    case SYS_getdents64: case SYS_dup2: case SYS_dup3: case SYS_mkdir: case SYS_mkdirat: case SYS_rmdir: case SYS_unlink: case SYS_unlinkat: case SYS_rename:
+    case SYS_renameat: case SYS_renameat2: case SYS_symlink: case SYS_readlink: case SYS_truncate: case SYS_ftruncate: case SYS_fsync: case SYS_fdatasync: case SYS_sync:
+    case SYS_fork: case SYS_vfork: case SYS_execve: case SYS_wait4: case SYS_kill: flush();
+    }
     switch (n) {
     case SYS_read: if (!(o = at_fd((int)a))) return -EBADF; return do_read(o, (char*)b, (size_t)c, o->at);
     case SYS_write: {
@@ -1019,10 +1118,10 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_open: return do_open(AT_FDCWD, (char*)a, (int)b);
     case SYS_creat: return do_open(AT_FDCWD, (char*)a, O_CREAT | O_WRONLY | O_TRUNC);
     case SYS_openat: return do_open((int)a, (char*)b, (int)c);
-    case SYS_close: return fd_close((int)a);
+    case SYS_close: if ((o = at_fd((int)a)) && hot_is(o)) { flush(); (void)fd_close((int)a); return late(); } return fd_close((int)a);
     case SYS_stat: case SYS_lstat: rc = absolute(AT_FDCWD, (char*)a, path); return rc ? rc : stat_path(path, (void*)b);
     case SYS_newfstatat: if ((d & AT_EMPTY_PATH) && !*(char*)b) return sys(SYS_fstat, a, c, 0, 0, 0, 0); rc = absolute((int)a, (char*)b, path); return rc ? rc : stat_path(path, (void*)c);
-    case SYS_fstat: if (!(o = at_fd((int)a))) return -EBADF; if (o->type == F_FILE || o->type == F_DIR) { strcpy(path, o->path); return stat_path(path, (void*)b); } stat_fill((void*)b, o->type, "", 0); if (o->pipe) ((struct kstat*)b)->st_ino = (ino_t)o->pipe; return 0;
+    case SYS_fstat: if (!(o = at_fd((int)a))) return -EBADF; if (hot_is(o)) flush(); if (o->type == F_FILE || o->type == F_DIR) { strcpy(path, o->path); return stat_path(path, (void*)b); } stat_fill((void*)b, o->type, "", 0); if (o->pipe) ((struct kstat*)b)->st_ino = (ino_t)o->pipe; return 0;
     case SYS_access: case SYS_faccessat: case SYS_faccessat2: { struct kstat k; rc = n == SYS_access ? absolute(AT_FDCWD, (char*)a, path) : absolute((int)a, (char*)b, path); return rc ? rc : stat_path(path, &k); }
     case SYS_lseek: {
         if (!(o = at_fd((int)a))) return -EBADF; if (o->type != F_FILE && o->type != F_DIR) return -ESPIPE;
@@ -1033,7 +1132,7 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
         void* p; o = (d & MAP_ANONYMOUS) ? 0 : at_fd((int)e); if (!(d & MAP_ANONYMOUS) && !o) return -EBADF;
         /* The Java VM reserves address space with MAP_NORESERVE and takes it into use with
            MAP_FIXED, which clears it. Thread stacks (PROT_NONE, then mprotect) must be zero. */
-        if (d & MAP_FIXED) { if (c) memset((void*)a, 0, (size_t)b); p = (void*)a; } else { lock(); p = map((size_t)b, c != PROT_NONE || !(d & MAP_NORESERVE)); unlock(); }
+        if (d & MAP_FIXED) { if (S->guards && !S->fork) (void)api->mem_protect((void*)a, ((size_t)b + 4095) & ~4095UL, MEM_PROTECT_NONE); if (c) memset((void*)a, 0, (size_t)b); p = (void*)a; } else { lock(); p = map((size_t)b, c != PROT_NONE || !(d & MAP_NORESERVE)); unlock(); }
         if (!p) return -ENOMEM;
         if (o) { off_t at = f; if (do_read(o, p, (size_t)b, &at) < 0) return -EIO; }
         return (long)p; }
@@ -1046,7 +1145,11 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
         else if ((d & MREMAP_MAYMOVE) && (p = map((size_t)c, 1))) { memcpy(p, (void*)a, (size_t)(b < c ? b : c)); unmap((void*)a, (size_t)b); }
         unlock(); return p ? (long)p : -ENOMEM; }
     case SYS_brk: return 0;
-    case SYS_mprotect: case SYS_madvise: case SYS_msync: case SYS_mlock: case SYS_munlock: return 0;
+    case SYS_mprotect:              /* only "no access" exists, for guard pages */
+        if (c == PROT_NONE) S->guards = 1;
+        if (S->guards && !S->fork) (void)api->mem_protect((void*)a, ((size_t)b + 4095) & ~4095UL, c == PROT_NONE ? MEM_PROTECT_FAULT : MEM_PROTECT_NONE);
+        return 0;
+    case SYS_madvise: case SYS_msync: case SYS_mlock: case SYS_munlock: return 0;
     case SYS_ioctl: return do_ioctl((int)a, (unsigned long)b, (void*)c);
     case SYS_fcntl:
         if (!(o = at_fd((int)a))) return -EBADF;
@@ -1079,7 +1182,8 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_getcwd: if (api->cwd_get(path, sizeof(path))) return -ENOENT; if (strlen(path) + 1 > (size_t)b) return -ERANGE; strcpy((char*)a, path); return (long)strlen(path) + 1;
     case SYS_chdir: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; rc = api->cwd_set(path); return rc == -2 ? -ENOTDIR : rc ? -ENOENT : 0;
     case SYS_fchdir: if (!(o = at_fd((int)a))) return -EBADF; return o->type != F_DIR ? -ENOTDIR : api->cwd_set(o->path) ? -ENOENT : 0;
-    case SYS_fsync: case SYS_fdatasync: case SYS_flock: case SYS_chmod: case SYS_fchmod: case SYS_fchmodat: case SYS_chown: case SYS_fchown: case SYS_lchown: case SYS_fchownat: case SYS_utimensat: case SYS_sync: return 0;
+    case SYS_fsync: case SYS_fdatasync: return late();
+    case SYS_flock: case SYS_chmod: case SYS_fchmod: case SYS_fchmodat: case SYS_chown: case SYS_fchown: case SYS_lchown: case SYS_fchownat: case SYS_utimensat: case SYS_sync: return 0;
     case SYS_umask: { unsigned old = umask_value; umask_value = (unsigned)a & 0777; return old; }
     case SYS_fork: case SYS_vfork: return do_fork();
     case SYS_execve: return do_exec((char*)a, (void*)b, (void*)c);
@@ -1128,7 +1232,7 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
 }
 long __sdos_syscall(long n, long a, long b, long c, long d, long e, long f) {
     if (S->stop) park();
-    long r = sys(n, a, b, c, d, e, f); service();
+    long r = sys(n, a, b, c, d, e, f); service(); hot_tick();
     if (pending & ~blocked) (void)deliver();
     return r;
 }
@@ -1184,7 +1288,7 @@ void app_main(const struct KernelApi* given) {
         struct Open* t = open_new(F_TTY, O_RDWR); if (!t) return;
         t->refs = 3; for (int i = 0; i < 3; i++) fds[i].open = t;
     }
-    if (!api->thread_set_tls || api->thread_set_tls(0)) { api->print("This program needs a newer SDOS kernel.\n"); return; }
+    if (!api->thread_set_tls || api->thread_set_tls(0) || api->thread_set_fault_handler(__sdos_fault)) { api->print("This program needs a newer SDOS kernel.\n"); return; }
     /* The stack a Linux kernel would hand over: argc, argv, envp, auxv. */
     int nenv = 0; while (envp[nenv]) nenv++;
     static unsigned char seed[16]; usize got = 0; (void)api->fs_read_area("/dev/urandom", 0, seed, 16, &got);
@@ -1197,5 +1301,5 @@ void app_main(const struct KernelApi* given) {
     if (!__sdos_save(&s->leave)) __sdos_on_stack(top, begin, top);
     if (threads) return;                         /* they still stand on this memory; the system frees it */
     s = S; for (struct Region* r = s->regions.next; r;) { struct Region* next = r->next; api->mem_free(r); r = next; }
-    (void)api->thread_set_tls(0); api->mem_free(s->helper_stack); api->mem_free(stack); api->mem_free(s);
+    (void)api->thread_set_tls(0); (void)api->thread_set_fault_handler(0); api->mem_free(s->hot.data); api->mem_free(s->helper_stack); api->mem_free(stack); api->mem_free(s);
 }
