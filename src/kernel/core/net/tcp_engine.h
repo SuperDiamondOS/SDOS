@@ -16,6 +16,7 @@
 #define TCP_BACKLOG_MAX 32U                   /* connections waiting for accept */
 #define TCP_HANDSHAKE_TIMEOUT 15000U
 #define TCP_KEEPALIVE_IDLE 60000U
+#define TCP_IDLE_CREDIT 1000U                 /* then a window no longer counts against the pool */
 #define TCP_KEEPALIVE_EVERY 15000U
 #define TCP_KEEPALIVE_LIMIT 180000U
 enum { TCP_FREE, TCP_CONFIGURING, TCP_RESOLVING, TCP_ROUTING, TCP_SYN_SENT, TCP_ESTABLISHED, TCP_FAILED,
@@ -181,7 +182,16 @@ static void tcp_prepare_buffer(struct TcpContext* c,usize largest) {
 struct TcpTotals {unsigned live,used,fallback_used;};
 static struct TcpTotals tcp_totals(void) {
     struct TcpTotals t={0,0,0};
-    TCP_EACH(c)if(c->state&&c->state!=TCP_LISTENING){t.live++;t.used+=c->credit;if(!c->heap_bytes)t.fallback_used+=c->credit;}
+    u32 now=tcp_now();
+    TCP_EACH(c)if(c->state&&c->state!=TCP_LISTENING) {
+        t.live++;
+        /* A promise is never taken back, so four finished keep-alive connections
+           could hold the whole pool for good. Idle ones do not count: their own
+           buffer covers what they were promised. */
+        if(!c->heap_bytes)t.fallback_used+=c->credit;
+        else if(c->state==TCP_ESTABLISHED&&tcp_since(now,c->heard)>=TCP_IDLE_CREDIT)continue;
+        t.used+=c->credit;
+    }
     return t;
 }
 /* t is computed once per service pass, so a pass stays linear. */
