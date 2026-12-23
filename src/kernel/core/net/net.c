@@ -1104,13 +1104,16 @@ void net_init(void) {
     g_net.io_base = io_base;
 
     command_reg = pci_config_read_dword(bus, slot, func, 0x04);
-    command_reg |= 0x00000005U;
+    /* No DMA before the reset: after a SEMIREBOOT the card still receives into
+       the previous kernel's ring. */
+    command_reg = (command_reg & 0x0000FFFFU & ~0x4U) | 0x1U;
     pci_config_write_dword(bus, slot, func, 0x04, command_reg);
 
     outb((u16)(io_base + REG_CONFIG1), 0x00);
     outb((u16)(io_base + REG_CR), CR_RESET);
     while (inb((u16)(io_base + REG_CR)) & CR_RESET) {
     }
+    pci_config_write_dword(bus, slot, func, 0x04, command_reg | 0x4U);
 
     outl((u16)(io_base + REG_RBSTART), (u32)(usize)g_rx_buffer);
     for (i = 0; i < 4; i++) {

@@ -713,6 +713,15 @@ class Builder:
             flags += ['-fpie', '-mno-movt']
         vendor_flags, libraries = self.vendor(cfg.get('SDOS_VENDOR') or '')
         flags += vendor_flags
+        if mode == 'vendor':
+            # The vendor recipe links the whole program itself.
+            if len(libraries) != 1:
+                raise ValueError(relative + ': SDOS_MODE=vendor needs a recipe that returns one finished program')
+            self.copy(libraries[0], output)
+            self.installed[relative] = output
+            self.install_sources(image, unit)
+            self.generate_unit_files(unit, cfg)
+            return
         if cfg.get('SDOS_USB_HOST_NAME'):
             flags += ['-DUSB_HOST_PROGIF=' + cfg['SDOS_USB_HOST_PROGIF'], '-DUSB_HOST_NAME="' + cfg['SDOS_USB_HOST_NAME'] + '"']
         exclude = words(cfg.get('SDOS_EXCLUDE_SOURCES'))

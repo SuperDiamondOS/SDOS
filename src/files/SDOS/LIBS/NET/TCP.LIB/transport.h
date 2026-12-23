@@ -18,8 +18,12 @@ enum NetTransportOperation {
     NET_UDP_OPEN, NET_UDP_SEND, NET_UDP_RECV, NET_UDP_CLOSE,
     NET_TCP_START, NET_TCP_POLL, NET_TCP_SELECT,
     NET_DNS_GET, NET_DNS_SET, NET_DNS_AUTO,
-    NET_TCP_LISTEN, NET_TCP_ACCEPT
+    NET_TCP_LISTEN, NET_TCP_ACCEPT,
+    NET_TCP_SHARE, NET_TCP_DRAIN
 };
+/* SHARE hands a connection or UDP socket to the whole program: every thread may
+   use it, it outlives the thread that opened it, and SEND no longer waits (2 =
+   try again). DRAIN returns 2 while sent data is not yet acknowledged. */
 /* Servers. LISTEN takes port (0 picks a free one, returned in port) and returns
    a listener in handle; ports below 1024 need an administrator or the system.
    ACCEPT waits up to timeout_ms and returns 2 when nobody called. On 0, handle

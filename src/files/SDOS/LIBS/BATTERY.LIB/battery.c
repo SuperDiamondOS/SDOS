@@ -72,6 +72,8 @@ static uacpi_iteration_decision find_ec(void* user,uacpi_namespace_node* node,ua
     return UACPI_ITERATION_DECISION_CONTINUE;
 }
 
+void battery_connect_ec(void){ec_count=0;(void)uacpi_find_devices("PNP0C09",find_ec,0);}
+
 static u32 integer(const uacpi_object_array* a,u32 at) {
     uacpi_u64 n;if(at>=a->count || uacpi_object_get_integer(a->objects[at],&n) || n>0xffffffffULL)return BATTERY_UNKNOWN;
     return (u32)n;
@@ -153,7 +155,7 @@ int battery_read(const struct KernelApi* api,u32 index,struct BatteryInfo* info,
     if(status){info->method_error=status;battery_copy(info->stage,sizeof(info->stage),"ACPI namespace load failed.");goto reset;}
     /* No global namespace initialization: avoid running unrelated GPU, USB,
        power, or sleep methods while obtaining a battery snapshot. */
-    (void)uacpi_find_devices("PNP0C09",find_ec,0);
+    battery_connect_ec();
     info->ec_count=ec_count;
     (void)uacpi_find_devices("ACPI0003",find_ac,0);
     status=uacpi_find_devices("PNP0C0A",find_battery,0);

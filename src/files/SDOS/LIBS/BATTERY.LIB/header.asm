@@ -4,9 +4,9 @@
 [BITS SDOS_BITS]
 section .text
 global _start
-extern battery_api, battery_read
+extern battery_api, battery_read, acpi_power_off
 db 'KLIB'
-dw 2,2
+dw 2,3
 dw 1,0
 dd battery_api-$$
 db 'battery_api',0
@@ -15,5 +15,9 @@ dw 2,0
 dd battery_read-$$
 db 'battery_read',0
 times 24-13 db 0
+dw 2,0
+dd acpi_power_off-$$
+db 'acpi_power_off',0
+times 24-15 db 0
 _start: jmp battery_api
 section .note.GNU-stack noalloc noexec nowrite progbits

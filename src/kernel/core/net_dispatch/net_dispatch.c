@@ -34,7 +34,7 @@ struct TcpHandle {
     /* accepted: a connection from a listener; sends return once queued and
        closing still delivers them. listener: port is what it is bound to; it is
        not counted in tcp_active and driver_socket is 0 while no driver has it. */
-    int accepted,listener;u16 port;
+    int accepted,listener,shared;u16 port;
 };
 static int tcp_listeners;
 static void tcp_detach_listeners(void);
@@ -42,7 +42,7 @@ static void tcp_detach_listeners(void);
 static struct TcpHandle* tcp_handles[TCP_HANDLE_HASH];
 static u32 transport_clock(void){return task_ticks()*10U;}
 static u32 owner_generation(int id){u32 cpu=0,total=0,generation=0;task_usage(id,&cpu,&total,&generation);return generation;}
-static struct {int owner,driver_socket;u32 handle;} udp_handles[8];
+static struct {int owner,driver_socket,shared;u32 handle;} udp_handles[8];
 static struct WifiScanResult scan_result;
 static struct NetRouteApi g_route,previous_route;
 #include "hotspot_service.inc"
@@ -313,7 +313,8 @@ static u32 new_handle(void);
 static struct TcpHandle* tcp_owned(u32 handle) {
     int owner=task_current();u32 generation=owner_generation(owner);
     if(handle)for(struct TcpHandle* t=tcp_handles[handle%TCP_HANDLE_HASH];t;t=t->next)
-        if(t->handle==handle&&t->owner==owner&&t->generation==generation)return t;
+        if(t->handle==handle&&((t->owner==owner&&t->generation==generation)||
+           (t->shared&&t->owner==kernel_api_process_task(owner)&&t->generation==owner_generation(t->owner))))return t;
     return 0;
 }
 static struct TcpHandle* tcp_selected(void) {
@@ -520,10 +521,17 @@ int net_transport(u32 operation,void* request,usize size) {
     }
     if(operation==NET_TCP_LISTEN)return tcp_listen_owned(r);
     if(operation==NET_TCP_ACCEPT)return tcp_accept_owned(r);
-    if((operation>=NET_TCP_SEND&&operation<=NET_TCP_CLOSE)||operation==NET_TCP_POLL||operation==NET_TCP_SELECT) {
+    if((operation>=NET_TCP_SEND&&operation<=NET_TCP_CLOSE)||operation==NET_TCP_POLL||operation==NET_TCP_SELECT||
+       (operation==NET_TCP_DRAIN||(operation==NET_TCP_SHARE&&!r->port))) {
         struct TcpHandle* t=tcp_owned(r->handle);if(!t)return NET_TRANSPORT_OWNER;
         if(operation==NET_TCP_CLOSE)return tcp_drop(t);
+        if(operation==NET_TCP_SHARE) {
+            int process=kernel_api_process_task(task_current());
+            if(!t->driver_socket)return NET_TRANSPORT_UNSUPPORTED;
+            t->owner=process;t->generation=owner_generation(process);t->shared=t->async=1;t->selected=0;return 0;
+        }
         if(t->listener)return NET_TRANSPORT_INVALID;
+        if(operation==NET_TCP_DRAIN)return t->driver_socket?g_tcp_driver.drain(t->driver_socket):0;
         if(operation==NET_TCP_SELECT) {
             for(unsigned i=0;i<TCP_HANDLE_HASH;i++)for(struct TcpHandle* o=tcp_handles[i];o;o=o->next)
                 if(o->owner==t->owner)o->selected=0;
@@ -545,12 +553,15 @@ int net_transport(u32 operation,void* request,usize size) {
         int socket=g_udp_driver.udp_open(&r->port);
         if(socket<=0)return socket?socket:NET_TRANSPORT_IO;
         udp_handles[index].handle=new_handle();udp_handles[index].owner=task_current();
-        udp_handles[index].driver_socket=socket;r->handle=udp_handles[index].handle;udp_count++;return 0;
+        udp_handles[index].driver_socket=socket;udp_handles[index].shared=0;r->handle=udp_handles[index].handle;udp_count++;return 0;
     }
-    if(operation<NET_UDP_SEND||operation>NET_UDP_CLOSE)return NET_TRANSPORT_INVALID;
+    /* SHARE with a port set names a UDP socket. */
+    if((operation<NET_UDP_SEND||operation>NET_UDP_CLOSE)&&operation!=NET_TCP_SHARE)return NET_TRANSPORT_INVALID;
     int index=-1;
-    for(int i=0;i<8;i++)if(r->handle&&udp_handles[i].handle==r->handle&&udp_handles[i].owner==task_current()){index=i;break;}
+    for(int i=0;i<8;i++)if(r->handle&&udp_handles[i].handle==r->handle&&(udp_handles[i].owner==task_current()||
+        (udp_handles[i].shared&&udp_handles[i].owner==kernel_api_process_task(task_current())))){index=i;break;}
     if(index<0)return NET_TRANSPORT_OWNER;
+    if(operation==NET_TCP_SHARE){udp_handles[index].owner=kernel_api_process_task(task_current());udp_handles[index].shared=1;return 0;}
     int socket=udp_handles[index].driver_socket;
     if(operation==NET_UDP_CLOSE) {
         int rc=g_udp_driver.udp_close(socket);udp_handles[index].handle=0;udp_count--;prefer_wired();return rc;

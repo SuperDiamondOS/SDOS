@@ -1,0 +1,10 @@
+{
+  "license_directory": "licenses",
+  "folder": "bash",
+  "repo": "https://git.savannah.gnu.org/git/bash.git",
+  "version": "5.3.20 (5.3 with the official patches 001-020)",
+  "source": "https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz",
+  "archive_sha256": "0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba",
+  "license": "GPL-3.0-or-later",
+  "integration": "/SDOS/TERM/TOOLS/BASH.BIN, x86_64, ring 3, on vendor/musl. Unmodified; doc/, po/, examples/, tests/ and CWRU/ were removed except the makefile templates configure needs. build/sdos/build.sh builds it without job control and /dev/tcp."
+}

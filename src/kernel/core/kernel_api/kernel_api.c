@@ -1,3 +1,4 @@
+#include "disk.h"
 #include "kernel_api.h"
 #include "fs_dispatch.h"
 #include "audio.h"
@@ -874,8 +875,17 @@ static int remote_power(void){
     if(!pty_active()||(users_identity(&uid,&groups)&&(groups&1U)))return 0;
     (void)pty_print("POWER: administrators only.\n");return 1;
 }
-static void api_shutdown(void){if(!remote_power())kernel_api_power_shutdown();}
+static void power_off(void);
+static void api_shutdown(void){if(!remote_power()){power_off();kernel_api_power_shutdown();}}
 static void api_reboot(void){if(!remote_power())kernel_api_power_reboot();}
+static int api_thread_set_tls(void* base){
+#ifdef SDOS_X86_64
+    if((usize)base>>47)return -1;                /* not canonical: would fault here */
+    (void)task_set_tls((usize)base);return 0;
+#else
+    (void)base;return -1;
+#endif
+}
 static int api_semireboot(u32 flags){return remote_power()?-1:kernel_api_power_semireboot(flags);}
 static void api_suspend(void){if(!remote_refused("SUSPEND"))kernel_api_power_suspend();}
 static void api_hibernate(void){if(!remote_refused("HIBERNATE"))kernel_api_power_hibernate();}
@@ -1918,12 +1928,29 @@ static const struct KernelApi g_kernel_api = {
     kernel_api_cwd_get,
     kernel_api_cwd_set,
     api_pty_control,
-    api_semireboot
+    api_semireboot,
+    api_thread_set_tls
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
 
 static int video_set_mode_physical(int mode, int width, int height);
+/* Returns if the computer has no usable ACPI; the caller then asks for the power
+   button. Not used when startup failed: its messages must stay readable. */
+static void power_off(void) {
+    static struct KernelApi quiet;static char why[96];
+    int handle=kernel_api_lib_open("/SDOS/LIBS/BATTERY.LIB");
+    int (*off)(const struct KernelApi*,char*,usize)=handle>0?kernel_api_lib_get_export(handle,"acpi_power_off"):0;
+    if(!off)return;
+    terminal_print("Switching off...\n");
+    task_kernel_enter();                                   /* no other task writes from here on */
+    for(usize i=0;i<disk_get_count();i++)(void)disk_flush(disk_get_id(i));
+    quiet=g_user_api;quiet.yield=0;
+    (void)off(&quiet,why,sizeof(why));
+    __asm__ volatile("sti");
+    terminal_print("ACPI: ");terminal_print(why);terminal_print("\n");
+}
+
 static void shutdown_graphics_status(void) {
     if (g_video_mode != VIDEO_MODE_GFX_320X200X256) return;
     if (!g_gui_font_valid) derive_gui_font_from_text();
@@ -2709,7 +2736,11 @@ static int launch_binary_internal(const char* path, const char* args, int reload
 
 #ifdef SDOS_X86_64
     struct Image64 image={0};
-    if(image_load64(path,&image,0)) {
+    int load_error=image_load64(path,&image,0);
+    if(load_error) {
+        /* -1: size not readable, -2: memory, -3: read failed or not a valid program. */
+        terminal_print("Cannot load ");terminal_print(path);
+        terminal_print(load_error==-1?": cannot read its size.\n":load_error==-2?": not enough memory.\n":": read error or not a valid program.\n");
 #else
     /* i686: a relocatable ELF app in its own heap allocation, sized to the
        image (no fixed slot, so no app size limit beyond free memory). */
@@ -2870,8 +2901,10 @@ static void thread_task(void) {
     task_finish();
 }
 int kernel_api_thread_create(void (*entry)(void*),void* arg,usize stack_size) {
-    int owner=task_current();
-    if(!entry||task_termination_requested(owner)||g_next_pid<=0)return -1;
+    /* The owner is the process, also when one of its threads starts another:
+       threads_stop() must find all of them when the process ends. */
+    int owner=kernel_api_process_task(task_current());
+    if(!entry||task_termination_requested(owner)||task_termination_requested(task_current())||g_next_pid<=0)return -1;
     if(!stack_size)stack_size=128U*1024U;
     if(stack_size<16384U||stack_size>8U*1024U*1024U)return -1;
     int ring3=ring3_task_active();

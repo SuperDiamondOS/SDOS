@@ -100,10 +100,16 @@ static int ata_identify_present(struct AtaDisk* disk) {
     return 1;
 }
 
+/* Status reads take about a microsecond, less in emulators. A sleeping disk
+   needs several seconds to spin up, a busy one may take long as well. */
+#define ATA_WAIT 15000000U
+/* FLUSH CACHE may legitimately take up to 30 seconds (ATA specification). */
+#define ATA_FLUSH_WAIT 30000000U
+
 static int ata_wait_ready(const struct AtaDisk* disk) {
     usize i;
 
-    for (i = 0; i < 1000000U; i++) {
+    for (i = 0; i < ATA_WAIT; i++) {
         u8 status = inb((u16)(disk->io_base + 7U));
         if (status == 0x00U || status == 0xFFU) {
             return 0;
@@ -125,7 +131,7 @@ static int ata_wait_ready(const struct AtaDisk* disk) {
 static int ata_wait_drq(const struct AtaDisk* disk) {
     usize i;
 
-    for (i = 0; i < 1000000U; i++) {
+    for (i = 0; i < ATA_WAIT; i++) {
         u8 status = inb((u16)(disk->io_base + 7U));
         if (status == 0x00U || status == 0xFFU ||
             (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) != 0U) {
@@ -139,10 +145,6 @@ static int ata_wait_drq(const struct AtaDisk* disk) {
     return 0;
 }
 
-/* Status reads take about a microsecond. */
-#define ATA_WAIT 1000000U
-/* FLUSH CACHE may legitimately take up to 30 seconds (ATA specification). */
-#define ATA_FLUSH_WAIT 30000000U
 static int ata_wait_idle(const struct AtaDisk* disk, usize limit) {
     usize i;
 

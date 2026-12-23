@@ -1,0 +1,116 @@
+#!/bin/bash
+# build.sh SYSROOT.tar OUTPUT.tar: OpenJDK 21 for SDOS (x86_64). Runs in the repository root.
+#
+# The output has JAVA.BIN (the commands JAVA and JAVAC) and home/ for
+# /SDOS/PROGRAMS/OPENJDK. Java runs on the Zero VM: HotSpot's interpreter without
+# generated machine code. The VM, the native libraries of java.base and the launcher
+# are one static program, home/bin/java; glue.cpp replaces the dynamic linker.
+#
+# Needs Debian (or a system with apt-get and dpkg-deb), gcc, g++, make, about 3 GB
+# and, the first time, the internet: the source and the packages the OpenJDK build
+# wants are downloaded, checked and unpacked in $SDOS_OPENJDK_WORK (default
+# ~/.cache/sdos-openjdk). Nothing is installed on the build machine.
+set -e
+root=$PWD; sysroot=$(realpath "$1"); output=$(realpath -m "$2"); here=$root/vendor/openjdk/build/sdos; musl=$root/vendor/musl/build/sdos
+W=${SDOS_OPENJDK_WORK:-$HOME/.cache/sdos-openjdk}; H=$W/host; T=$W/tools; O=$W/out; B=$W/build
+version=21.0.13.1+2; modules="java.base java.compiler jdk.compiler jdk.internal.opt jdk.zipfs"
+source_name=openjdk-21_$version.orig.tar.xz; source_sha=a92fb3c8db108ba36471f441ee61c829cfb22c03999dfd26977c88132eeb6349
+zlib_sha=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+mkdir -p "$W/debs" "$W/tree" "$H" "$T/bin" "$T/kernel" "$O" "$B"
+fail() { echo "OpenJDK: $*" >&2; exit 1; }
+get() { # FILE SHA256 URL...
+  file=$1 sha=$2; shift 2
+  for u in "$@"; do echo "$sha  $file" | sha256sum -c --status 2>/dev/null && return; curl -fsSL -o "$file" "$u" || true; done
+  echo "$sha  $file" | sha256sum -c --status 2>/dev/null || fail "cannot download $(basename "$file") with the expected checksum; put it in $W yourself"
+}
+
+# ---- source -------------------------------------------------------------------
+get "$W/$source_name" $source_sha https://deb.debian.org/debian/pool/main/o/openjdk-21/$source_name https://security.debian.org/debian-security/pool/updates/main/o/openjdk-21/$source_name
+get "$W/zlib-1.3.1.tar.gz" $zlib_sha https://zlib.net/fossils/zlib-1.3.1.tar.gz https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+if [ ! -e "$W/tree/ready" ]; then
+  rm -rf "$W/tree"; mkdir "$W/tree"; tar -xJf "$W/$source_name" -C "$W/tree" --strip-components=1
+  # Debian removes the bundled zlib: put it back under the names OpenJDK uses.
+  z=$W/tree/src/java.base/share/native/libzip/zlib; mkdir -p "$z"; tar -xzf "$W/zlib-1.3.1.tar.gz" -C "$W"
+  cp "$W"/zlib-1.3.1/*.c "$W"/zlib-1.3.1/*.h "$z/"; mv "$z/adler32.c" "$z/zadler32.c"; mv "$z/crc32.c" "$z/zcrc32.c"
+  # A mapping is a copy in SDOS: read only the needed classes of lib/modules.
+  f=$W/tree/src/java.base/share/native/libjimage/imageFile.cpp
+  sed -i 's/^bool ImageFileReader::memory_map_image = .*/bool ImageFileReader::memory_map_image = false;/' "$f"; grep -q 'memory_map_image = false' "$f" || fail "imageFile.cpp has changed"
+  touch "$W/tree/ready"
+fi
+S=$W/tree
+
+# ---- tools of the build machine -------------------------------------------------
+if [ ! -e "$H/ready" ]; then
+  command -v apt-get > /dev/null && command -v dpkg-deb > /dev/null || fail "needs apt-get and dpkg-deb"
+  cd "$W/debs"
+  for p in openjdk-21-jdk-headless openjdk-21-jre-headless ca-certificates-java java-common autoconf automake autotools-dev m4 zip libffi-dev libcups2-dev libcupsimage2-dev \
+      libfontconfig-dev libfreetype-dev libasound2-dev libasound2t64 libnss3 libnspr4 liblcms2-2 libjpeg62-turbo libpcsclite1 libcups2t64 libharfbuzz0b libfreetype6 libfontconfig1 \
+      libgraphite2-3 libglib2.0-0t64 libpng16-16t64 libavahi-client3 libavahi-common3 libbrotli1 libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libxi-dev \
+      libxfixes-dev x11proto-dev libsm-dev libice-dev libxau-dev; do
+    ls ${p}_*.deb > /dev/null 2>&1 || apt-get -qq download $p || fail "cannot download the package $p"
+    dpkg-deb -x ${p}_*.deb "$H"
+  done
+  # Their links to /etc and /usr lead into the unpacked tree instead.
+  find "$H/usr/lib/jvm" "$H/etc" -type l | while read -r l; do t=$(readlink "$l"); case $t in /*) if [ -e "$H$t" ]; then ln -sfn "$H$t" "$l"; fi;; esac; done
+  cp -r "$H/usr/share/autoconf" "$T/autoconf"; sed -i "s#/usr/share/autoconf#$T/autoconf#g" "$T/autoconf/autom4te.cfg"
+  touch "$H/ready"
+fi
+J=$H/usr/lib/jvm/java-21-openjdk-amd64; "$J/bin/javac" -version > /dev/null || fail "the downloaded JDK does not run"
+for d in linux asm-generic; do ln -sfn /usr/include/$d "$T/kernel/$d"; done; ln -sfn "/usr/include/$(gcc -print-multiarch)/asm" "$T/kernel/asm"
+
+# ---- compiler for SDOS ----------------------------------------------------------
+cp "$musl/sdos-gcc" "$musl/posix64.ld" "$T/"
+export SDOS_SYSROOT=$W/sys; new=$(sha256sum < "$sysroot"); mkdir -p "$W/sys"
+[ "$(cat "$W/sys.sha" 2>/dev/null)" = "$new" ] || { tar -xf "$sysroot" -C "$W/sys"; echo "$new" > "$W/sys.sha"; }
+for t in gcc g++; do
+  printf '#!/bin/sh\nexport SDOS_SYSROOT=%s SDOS_DRIVER=sdos-%s\nexec sh %s/sdos-gcc "$@" -idirafter%s/kernel\n' "$W/sys" $t "$T" "$T" > "$T/bin/x86_64-linux-musl-$t"; chmod +x "$T/bin/x86_64-linux-musl-$t"
+done
+for t in ar nm strip objcopy objdump ranlib ld as readelf; do ln -sf "$(command -v $t)" "$T/bin/x86_64-linux-musl-$t"; done
+CC=$T/bin/x86_64-linux-musl-gcc CXX=$T/bin/x86_64-linux-musl-g++
+
+# ---- OpenJDK's own build ----------------------------------------------------------
+cd "$B"
+( export PATH=$T/bin:$H/usr/bin:$PATH; unset CC CXX CFLAGS CXXFLAGS LDFLAGS
+  if [ ! -s spec.gmk ]; then
+    export M4=$H/usr/bin/m4 AC_MACRODIR=$T/autoconf autom4te_perllibdir=$T/autoconf AUTOM4TE_CFG=$T/autoconf/autom4te.cfg AUTOM4TE=$H/usr/bin/autom4te AUTOCONF=$H/usr/bin/autoconf \
+      AUTOHEADER=$H/usr/bin/autoheader trailer_m4=$T/autoconf/autoconf/trailer.m4; l=$H/usr/lib/$(gcc -print-multiarch) i=$H/usr/include
+    bash "$S/configure" --with-boot-jdk="$J" --with-build-jdk="$J" --build=x86_64-unknown-linux-gnu --openjdk-target=x86_64-linux-musl --with-jvm-variants=zero \
+      --with-jvm-features=-shenandoahgc,-zgc,-g1gc,-parallelgc,-jfr,-jvmti,-dtrace,-cds,-services,-management,-epsilongc,-vm-structs,-jni-check \
+      --with-debug-level=release --with-native-debug-symbols=none --enable-headless-only --disable-warnings-as-errors --disable-precompiled-headers \
+      --with-libffi-include="$i/$(gcc -print-multiarch)" --with-libffi-lib="$l" --with-cups-include="$i" --with-fontconfig-include="$i" --with-alsa="$H/usr" --x-includes="$i" --x-libraries="$l" \
+      --with-freetype=bundled --with-zlib=bundled --with-libjpeg=bundled --with-giflib=bundled --with-libpng=bundled --with-lcms=bundled --with-harfbuzz=bundled --with-stdc++lib=static \
+      --with-version-string=$version --with-vendor-name=SDOS > configure.out 2>&1 || { rm -f spec.gmk; grep -A3 'rror' configure.out >&2; fail "configure failed: $B/configure.out"; }
+  fi
+  make LOG=warn JOBS="${SDOS_OPENJDK_JOBS:-$(nproc)}" java.base-java java.compiler-java jdk.compiler-java jdk.zipfs-java hotspot java.base-static-libs java.base-copy java.base-gendata > make.out 2>&1 ||
+    { grep -E 'error:|\*\*\*' make.out >&2; fail "make failed: $B/make.out"; } )
+
+# ---- one program ------------------------------------------------------------------
+cd "$O"; rm -rf ./*; mkdir home
+jvm=$(find "$B/support/modules_libs" -name libjvm.so); libs=
+for l in java jimage jli net nio verify zip; do libs="$libs $(find "$B/support/native/java.base/lib$l/static" -name "lib$l.a")"; done
+wanted='^(Java_|JNI_|JVM_|JDK_Canonicalize$|ZIP_|JIMAGE_|JNU_NewStringPlatform$|GetStringPlatformChars$|VerifyClassForMajorVersion$|VerifyFixClassname$|jio_)'
+# Of the VM only the names that others look for stay visible.
+nm -g --defined-only "$jvm" | awk '{print $3}' | grep -E "$wanted" > vm.names; objcopy --keep-global-symbols=vm.names "$jvm" vm.o
+{ cat vm.names; nm -g --defined-only $libs 2>/dev/null | awk 'NF==3 && $2=="T"{print $3}' | grep -E "$wanted"; } | LC_ALL=C sort -u > names
+{ echo 'extern "C" {'; sed 's/.*/extern char &[];/' names; echo '}'; echo 'static const Name names[] = {'; sed 's/.*/{"&", (void*)\&&},/' names; echo '};'; } > names.h
+"$CXX" -O2 -w -fno-exceptions -fno-rtti -fno-builtin -I. -c "$here/glue.cpp" -o glue.o
+n=$S/src/java.base; "$CC" -O2 -w "-DVERSION_STRING=\"${version%+*}\"" '-DDOT_VERSION="21.0"' '-DPROGNAME="java"' '-DLAUNCHER_NAME="openjdk"' -I$n/share/native/launcher -I$n/share/native/libjli \
+  -I$n/unix/native/libjli -I$n/share/native/include -I$n/unix/native/include -I"$B/support/modules_include/java.base" -I"$B/support/modules_include/java.base/linux" -I$S/src/hotspot/share/include \
+  -I$S/src/hotspot/os/posix/include -c $n/share/native/launcher/main.c -o main.o
+"$CC" -Wl,--no-gc-sections main.o glue.o vm.o -Wl,--start-group $libs "$(find "$H/usr/lib" -name libffi.a)" -Wl,--end-group -o java.elf
+objcopy --strip-debug java.elf java.stripped; python3 "$musl/postlink.py" java.stripped java
+"$CC" -O2 -Wall "$here/command.c" -o command.elf; python3 "$musl/postlink.py" command.elf JAVA.BIN
+
+# ---- classes and settings -----------------------------------------------------------
+# jlink accepts only modules of its own version.
+mv=$("$J/bin/java" -XshowSettings:properties -version 2>&1 | awk '/ java.version = /{print $3}'); mkdir jmods
+for m in $modules; do
+  conf=; [ -d "$B/support/modules_conf/$m" ] && conf="--config $B/support/modules_conf/$m"
+  "$J/bin/jmod" create --class-path "$B/jdk/modules/$m" $conf --module-version "$mv" --target-platform linux-amd64 "jmods/$m.jmod"
+done
+rmdir home; "$J/bin/jlink" --module-path jmods --add-modules java.compiler,jdk.compiler,jdk.zipfs --strip-debug --compress zip-0 --output home
+rm -rf home/bin home/include home/man home/legal; cp -r "$B/support/modules_libs/java.base/." home/lib/; rm -rf home/lib/zero home/lib/*.so home/lib/jspawnhelper home/lib/jexec
+printf -- '-server KNOWN\n' > home/lib/jvm.cfg; mkdir -p home/lib/server home/bin; cp java home/bin/java
+for f in server/libjvm libjava libjimage libnet libnio libverify libzip; do echo "This library is part of bin/java." > home/lib/$f.so; done
+cp "$here/README.TXT" home/; chmod -R u+w home
+tar --sort=name --mtime=@0 --owner=0 --group=0 --mode=u+rw,go+r -cf "$output" JAVA.BIN home

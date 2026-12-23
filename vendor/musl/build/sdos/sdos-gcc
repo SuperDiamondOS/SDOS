@@ -1,0 +1,41 @@
+#!/bin/sh
+# C compiler for SDOS programs that use the C library in vendor/musl.
+# Behaves like gcc for configure scripts and makefiles; linked programs still
+# need postlink.py. SDOS_SYSROOT: the installed library (include/, lib/).
+# Called as sdos-g++ (or SDOS_DRIVER=sdos-g++) it compiles C++ with the headers of
+# the build machine's GCC. There is no C++ library to link: a program brings the
+# few functions it needs.
+# SDOS has no shared libraries: -shared makes one relocatable object instead.
+here=$(dirname "$(readlink -f "$0")")
+root=${SDOS_SYSROOT:?set SDOS_SYSROOT to the installed C library}
+gcc=gcc plus=
+case ${SDOS_DRIVER:-$0} in
+  *g++)
+    gcc=g++; v=$(g++ -dumpversion); v=${v%%.*}
+    plus="-nostdinc++ -isystem /usr/include/c++/$v -isystem /usr/include/$(g++ -print-multiarch)/c++/$v -D__GLIBC_PREREQ(a,b)=0";;
+esac
+link=1 shared=
+for a in "$@"; do
+  case "$a" in
+    --print-multiarch|-print-multiarch) echo x86_64-linux-musl; exit;;
+    -dumpmachine) echo x86_64-linux-musl; exit;;
+    -shared) shared=1;;
+  esac
+  case "$a" in -c|-S|-E|-M|-MM|--version|-v|-V|-dumpmachine|-dumpversion|-print-*) link=0;; esac
+done
+if [ $link$shared = 11 ]; then
+  for a in "$@"; do
+    shift
+    case "$a" in
+      -o) set -- "$@" -o;;
+      -*) ;;
+      *) set -- "$@" "$a";;
+    esac
+  done
+  exec gcc -r -nostdlib "$@"
+fi
+flags="-fPIE -mno-red-zone -mno-avx -fno-stack-protector -fno-asynchronous-unwind-tables -ftls-model=local-exec -U_FORTIFY_SOURCE"
+inc="-nostdinc $plus -isystem $root/include -isystem $(gcc -print-file-name=include)"
+[ $link = 0 ] && exec $gcc $flags $inc "$@"
+exec $gcc $flags $inc -nostdlib -nostartfiles -static -no-pie -Wl,-T,"$here/posix64.ld" -Wl,--emit-relocs,--gc-sections,--build-id=none,-z,norelro,--no-warn-rwx-segments \
+  "$root/lib/entry.o" "$@" "$root/lib/posix.o" -L"$root/lib" -Wl,--start-group -lc -lgcc -Wl,--end-group

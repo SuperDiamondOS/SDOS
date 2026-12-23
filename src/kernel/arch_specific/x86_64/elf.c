@@ -201,8 +201,24 @@ int image_load64(const char* path,struct Image64* out,int library) {
     if(fat32_get_file_size(path,&length) || length<sizeof(Elf64_Ehdr) || length>LIMIT)return -1;
     u8* file=alloc64(length);if(!file)return -2;
     int rc=-3;
-    if(!fat32_read_file(path,file,length,&got) && got==length)
+    /* A disk that fails one read must not stop startup or lose an app: try
+       again, and say so. */
+    u64 before=0;
+    for(int attempt=0;attempt<3;attempt++) {
+        got=0;
+        if(fat32_read_file(path,file,length,&got) || got!=length) {
+            terminal_print("Disk read error: ");terminal_print(path);terminal_print("\n");
+            rc=-3;before=0;continue;
+        }
         rc=image_from_memory64(file,length,out,library);
+        if(rc!=-3)break;
+        /* Not a valid program: only a second read with other data is a disk fault. */
+        u64 sum=1469598103934665603UL;
+        for(usize i=0;i<length;i++)sum=(sum^file[i])*1099511628211UL;
+        if(before==sum)break;
+        if(before){terminal_print("Disk returned damaged data: ");terminal_print(path);terminal_print("\n");}
+        before=sum;
+    }
     free64(file);return rc;
 }
 void* image_export64(const struct Image64* image,const char* name) {

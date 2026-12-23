@@ -16,4 +16,8 @@ typedef u32 (*battery_api_fn)(void);
 typedef int (*battery_read_fn)(const struct KernelApi*,u32,struct BatteryInfo*,usize);
 u32 battery_api(void);
 int battery_read(const struct KernelApi*,u32,struct BatteryInfo*,usize);
+/* Switches the computer off (ACPI S5). Returns only when that failed, with the
+   reason in why. For the kernel: disks must be flushed and all other work stopped. */
+typedef int (*acpi_power_off_fn)(const struct KernelApi*,char* why,usize size);
+int acpi_power_off(const struct KernelApi*,char*,usize);
 #endif

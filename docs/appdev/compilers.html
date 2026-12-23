@@ -121,6 +121,33 @@ members are available at once.</p>
 <p>The SDC tools can also build SDOS itself (<code>TOOLCHAIN=sdc</code>); see
 <a href="../build/building.html">Building</a>.</p>
 
+<h2 id="porting">Porting Unix programs</h2>
+<p><code>vendor/musl</code> is a C library for x86_64 ring 3 programs. Its
+system calls are functions in <code>vendor/musl/build/sdos/posix.c</code> on
+top of <code>KernelApi</code>. <code>sdos-gcc</code> in the same folder
+compiles and links with it, so it works as <code>CC</code> for a
+<code>configure</code> script, and <code>postlink.py</code> turns the result
+into a program that SDOS loads. <code>vendor/bash</code> and
+<code>vendor/cpython</code> are built this way.</p>
+<ul>
+<li>Files, directories, pipes, terminal input, time, threads, TCP and UDP
+sockets, <code>select</code>/<code>poll</code>, <code>fork</code>,
+<code>exec</code> and <code>wait</code> work.</li>
+<li>All programs share one address space, so a child made by
+<code>fork</code> runs in its parent's memory: the parent and its threads
+stand still until the child calls <code>exec</code> or exits, then get their
+memory back. After <code>exec</code> both run side by side. A child that
+waits for its parent before that waits forever.</li>
+<li>A program ends only after the programs it started have ended.</li>
+<li>Signals are delivered during system calls. Signals to other programs only
+end them.</li>
+<li>There is no <code>dlopen</code>, no shared <code>mmap</code> and no
+<code>epoll</code>.</li>
+<li>Programs of this library that start each other pass on arguments,
+environment and open files. Ordinary SDOS programs get their arguments as one
+line, and their output is captured when it does not go to the console.</li>
+</ul>
+
 <p class="sources">Source: <code>src/static_files/SDOS/PROGRAMS/SDCUTILS/README.TXT</code>,
 <code>src/static_files/SDOS/PROGRAMS/SDCUTILS/EXAMPLES/</code>,
 <code>vendor/sdcutils/</code>, <code>sdcutils_build.sh</code>,

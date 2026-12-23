@@ -266,7 +266,9 @@ int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_s
 #endif
     struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault, 0, 0, args_area};
     if (fault) fault->vector = 0xffffffffU;
+    usize tls = task_set_tls(0);     /* a program run inside another one's task */
     usize rc = ring3_enter((usize)entry, arg, (usize)sp, &frame);
+    (void)task_set_tls(tls);
     usize flags = irq_off();
     task_set_data(task_current(), TASK_DATA_RING3, frame.prev);
     if (frame.prev) ring3_arch_set_stack(frame.prev->kstack_top);

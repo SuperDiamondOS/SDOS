@@ -101,6 +101,17 @@ fi</code></pre>
 including kernel and driver keys, is in
 <a href="../build/building.html">Building</a>.</p>
 
+<h3>Whole programs from vendor/</h3>
+<p>With <code>SDOS_MODE=vendor</code> a <code>.BIN</code> folder contains only
+<code>build.conf</code>. The recipe of <code>SDOS_VENDOR</code> builds the
+finished program, and may install more files through
+<code>b.installed</code>. Bash works this way:</p>
+<pre><code>SDOS_MODE=vendor
+SDOS_VENDOR=bash
+SDOS_ARCHS="x86_64"
+SDOS_RING=3</code></pre>
+<p>See <a href="compilers.html#porting">Porting Unix programs</a>.</p>
+
 <h2>Compiler flags you get</h2>
 <table>
 <tr><th>Target</th><th>Base flags (your <code>SDOS_CFLAGS</code> follow)</th></tr>
@@ -128,6 +139,9 @@ src_expansions/myapps/files/SDOS/TERM/TOOLS/HELLO.BIN/user_bin.ld
 
 export EXPANSIONS='myapps'
 ARCH=x86_64 ./build.sh</code></pre>
+<p>CPython is such an expansion: <code>EXPANSIONS='cpython'</code>. When the
+checkout is on a disk without symbolic links (exFAT), the combined tree is
+kept in <code>~/.cache/sdos-source-views</code>.</p>
 <p>Details are in <a href="../build/building.html">Building</a>.</p>
 
 <p class="sources">Source: <code>src/build/build.py</code> (<code>KEYS</code>,

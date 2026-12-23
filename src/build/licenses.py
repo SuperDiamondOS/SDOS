@@ -57,6 +57,10 @@ class Collector:
         self.destinations = set()
         self.notice_owners = set()
 
+    def inside(self, path):
+        # source_tree.py puts src outside the repository when its disk has no links.
+        return path.is_relative_to(self.root) or path.is_relative_to(self.source_root)
+
     def local_path(self, path):
         path = Path(path)
         # Preserve dependency manifests written before the toolchain reorganization.
@@ -65,7 +69,7 @@ class Collector:
         if not path.is_absolute() and path.parts and path.parts[0] == 'src':
             path = self.source_root.joinpath(*path.parts[1:])
         path = (self.root / path).resolve()
-        if not path.is_relative_to(self.root):
+        if not self.inside(path):
             raise ValueError('License input escapes repository: ' + str(path))
         return path
 
@@ -74,7 +78,7 @@ class Collector:
             return
         self.notice_owners.add((owner, destination))
         folder = owner / 'licenses'
-        if not folder.resolve().is_relative_to(self.root):
+        if not self.inside(folder.resolve()):
             raise ValueError('License folder escapes repository: ' + str(folder))
         files = sorted(p for p in folder.rglob('*') if p.is_file())
         if required and not files:

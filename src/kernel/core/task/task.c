@@ -14,6 +14,7 @@ struct Task {
     const char* kernel_call_name;
     u32 kernel_call_started, kernel_call_cpu, kernel_run_cpu, kernel_max_run;
     void* data[TASK_DATA_COUNT];
+    usize tls;
     u8 fx[512] __attribute__((aligned(16)));
 };
 struct TaskBlock {
@@ -22,6 +23,13 @@ struct TaskBlock {
     struct Task tasks[TASK_BOOT_CAPACITY];
 };
 static struct TaskBlock seed;
+static void load_tls(usize base) {
+#if defined(SDOS_X86_64) && !defined(SDOS_TASK_HOST_TEST)
+    __asm__ volatile("wrmsr"::"c"(0xc0000100U),"a"((u32)base),"d"((u32)(base>>32)));
+#else
+    (void)base;
+#endif
+}
 static struct TaskBlock* last_block=&seed;
 static int capacity=TASK_BOOT_CAPACITY;
 static struct Task* task_at(int id) {
@@ -223,6 +231,7 @@ int task_create(int id,void* stack,usize size,void (*entry)(void)) {
     TASK(id).cpu_ticks=0;
     TASK(id).kernel_call_name=0;
     TASK(id).fs_internal_depth=0;
+    TASK(id).tls=0;
     TASK(id).uid=TASK(current).uid;
     TASK(id).parent=current;
     TASK(id).parent_generation=TASK(current).generation;
@@ -234,6 +243,11 @@ int task_create(int id,void* stack,usize size,void (*entry)(void)) {
     return 0;
 }
 int task_current(void) { return current; }
+usize task_set_tls(usize base) {
+    usize flags=irq_save(),old=TASK(current).tls;
+    TASK(current).tls=base;load_tls(base);
+    irq_restore(flags);return old;
+}
 u32 task_uid(int id){init();return id>=0&&id<task_capacity()?TASK(id).uid:0xffffffffU;}
 int task_set_uid(int id,u32 uid){init();if(!task_live(id))return -1;TASK(id).uid=uid;return 0;}
 int task_parent(int id){
@@ -304,6 +318,7 @@ void task_yield(void) {
 #endif
     current=next;
     task_select(next);
+    if(TASK(next).tls!=TASK(previous).tls)load_tls(TASK(next).tls);
 #ifndef SDOS_ARM32
     __asm__ volatile("fxrstor %0"::"m"(TASK(next).fx));
 #endif

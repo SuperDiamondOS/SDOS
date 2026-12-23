@@ -99,8 +99,21 @@ int ethernet_init(u8 mac[6]) {
         break;
     }
     if(!bar) return 0;
-    drv_pci_enable(&device.address); drv_delay_us(1000);
     hw.pdev=&device; hw.hw_addr=(u8*)(usize)bar; hw.mtu=1500;
+    /* The chip may still be receiving for an earlier driver (SEMIREBOOT, boot
+       ROM). Stop its queues while DMA is off, or it would write to RAM that
+       belongs to somebody else by now. */
+    drv_pci_write16(&device.address,4,(u16)((drv_pci_read(&device.address,4)|0x402U)&~4U));
+    u8 power=drv_pci_cap(&device.address,1);
+    if(power&&(drv_pci_read(&device.address,(u8)(power+4))&3U)) {
+        drv_pci_write16(&device.address,(u8)(power+4),(u16)(drv_pci_read(&device.address,(u8)(power+4))&~0x8003U));
+        drv_delay_us(10000);
+    }
+    alx_write_mem32(&hw,ALX_RXQ0,alx_read_mem32(&hw,ALX_RXQ0)&~ALX_RXQ0_EN);
+    alx_write_mem32(&hw,ALX_TXQ0,alx_read_mem32(&hw,ALX_TXQ0)&~ALX_TXQ0_EN);
+    alx_write_mem32(&hw,ALX_MAC_CTRL,alx_read_mem32(&hw,ALX_MAC_CTRL)&~(ALX_MAC_CTRL_RX_EN|ALX_MAC_CTRL_TX_EN));
+    drv_delay_us(1000);
+    drv_pci_enable(&device.address); drv_delay_us(1000);
     hw.imt=200; hw.dma_chnl=hw.max_dma_chnl=4; hw.ith_tpd=8; hw.smb_timer=400;
     hw.link_speed=SPEED_UNKNOWN; hw.duplex=DUPLEX_UNKNOWN;
     hw.rx_ctrl=ALX_MAC_CTRL_WOLSPED_SWEN|ALX_MAC_CTRL_MHASH_ALG_HI5B|

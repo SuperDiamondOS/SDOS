@@ -56,6 +56,23 @@ def source_files(folder):
                 yield path.relative_to(folder).as_posix(), path
 
 
+def links_work(folder):
+    """Whether this file system has symbolic links (exFAT and FAT do not)."""
+    probe = folder / ('.link-test-%d' % os.getpid())
+    try:
+        probe.symlink_to('target')
+    except OSError:
+        return False
+    probe.unlink()
+    return True
+
+
+def view_outside(root):
+    """The place for source views when the project's own disk cannot hold them."""
+    cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
+    return cache / 'sdos-source-views' / hashlib.sha256(str(root).encode()).hexdigest()[:20]
+
+
 def compose(root, names):
     root = Path(root).resolve()
     selected = layers(root, names)
@@ -69,6 +86,8 @@ def compose(root, names):
     view = root / 'build/source_views' / key
     if not view.resolve().is_relative_to(root / 'build'):
         raise ValueError('Source-view cache escapes build directory')
+    if not links_work(root / 'build'):
+        view = view_outside(root) / key
     view.mkdir(parents=True, exist_ok=True)
     # Relative includes and existing build.conf paths continue to see a complete
     # project. Only src is copied; large vendor caches and outputs stay shared.

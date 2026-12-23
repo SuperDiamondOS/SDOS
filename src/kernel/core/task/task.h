@@ -43,6 +43,9 @@ void task_terminate_cleanup(int id);
 void task_reap_resources(void);
 void task_termination_point(int enabled);
 void task_select(int id);
+/* x86_64: FS base of the current task's ring 3 code (thread-local storage).
+   set returns the previous base. Other targets keep the value only. */
+usize task_set_tls(usize base);
 void task_kernel_enter(void);
 void task_kernel_enter_named(const char* name);
 void task_kernel_leave(void);

@@ -352,6 +352,9 @@ struct KernelApi {
        RAM and loads the files now on the boot disk. Only returns if that is not
        possible (-1, with the reason printed); SDOS then keeps running. */
     int (*power_semireboot)(u32 flags);
+    /* Thread-local storage of the calling thread: x86_64 loads base into FS.
+       New threads and programs start with 0. -1 on other targets. */
+    int (*thread_set_tls)(void* base);
 };
 
 typedef void (*user_entry_t)(const struct KernelApi* api);

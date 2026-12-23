@@ -168,6 +168,29 @@ static void out16(u16 port,u16 value){__asm__ volatile("outw %0,%1"::"a"(value),
 static void wait_bits(volatile u32* reg,u32 mask,u32 wanted){
     for(u32 i=0;i<200U&&(*reg&mask)!=wanted;i++)drv_delay_us(100);
 }
+/* Network and sound chips keep running on their own: with DMA merely switched
+   off they would go on with their old descriptors, over the new kernel's
+   memory, as soon as the next driver allows DMA again. A trip through D3 (or a
+   function level reset) puts them back into their power-on state. */
+static void reset_function(const struct DriverPci* d){
+    u8 pm=drv_pci_cap(d,1),pcie=drv_pci_cap(d,0x10);
+    u32 saved[16],control=pcie?drv_pci_read(d,(u8)(pcie+8))&0xffffU:0,link=pcie?drv_pci_read(d,(u8)(pcie+16))&0xffffU:0;
+    for(u32 i=0;i<16U;i++)saved[i]=drv_pci_read(d,(u8)(i*4U));
+    u32 state=pm?drv_pci_read(d,(u8)(pm+4)):0;
+    if(pm&&!(state&8U)){                                   /* loses its state in D3 */
+        drv_pci_write16(d,(u8)(pm+4),(u16)((state&~0x8103U)|3U));drv_delay_us(20000);
+        drv_pci_write16(d,(u8)(pm+4),(u16)(state&~0x8103U));drv_delay_us(20000);
+    }else if(pcie&&(drv_pci_read(d,(u8)(pcie+4))&(1U<<28))){
+        drv_pci_write16(d,(u8)(pcie+8),(u16)(control|0x8000U));drv_delay_us(100000);
+    }else return;
+    for(u32 i=4;i<16U;i++)if(i!=11U)drv_pci_write(d,(u8)(i*4U),saved[i]);
+    drv_pci_write(d,12,saved[3]&0xffffU);
+    if(pcie){
+        drv_pci_write16(d,(u8)(pcie+8),(u16)(control&~0x8000U));
+        drv_pci_write16(d,(u8)(pcie+16),(u16)link);
+    }
+    drv_pci_write16(d,4,(u16)(saved[1]&~4U));
+}
 /* Stops the engines whose next driver expects them idle, then takes away DMA
    from every device: nothing may write to RAM once it has been cleared.
    Display adapters keep it; the firmware's picture stays on. */
@@ -191,6 +214,7 @@ static void stop_device(const struct DriverPci* d){
         }
     }
     drv_pci_write16(d,4,(u16)(command&~4U));
+    if((kind>>16)==2U||(kind>>16)==4U){drv_delay_us(1000);reset_function(d);}
 }
 static void stop_devices(void){
     for(u32 bus=0;bus<256U;bus++)for(u32 slot=0;slot<32U;slot++)for(u32 f=0;f<8U;f++){

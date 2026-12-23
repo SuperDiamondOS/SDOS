@@ -1,0 +1,10 @@
+{
+  "license_directory": "licenses",
+  "folder": "musl",
+  "repo": "https://git.musl-libc.org/git/musl",
+  "version": "1.2.5 with the fixes of Debian 1.2.5-3.1~deb13u1",
+  "source": "https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.5.orig.tar.gz",
+  "archive_sha256": "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4",
+  "license": "MIT",
+  "integration": "C library for programs ported to SDOS (x86_64, ring 3). Other architectures were removed from arch and crt. System calls are functions in build/sdos/posix.c on top of KernelApi; build/sdos/build.sh makes the static library, sdos-gcc compiles and links with it, postlink.py makes the file loadable."
+}
