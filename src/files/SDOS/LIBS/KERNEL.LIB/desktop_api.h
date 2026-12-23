@@ -18,6 +18,7 @@
 #define DESK_SURFACE32 25U
 #define DESK_PRESENT32 26U
 #define DESK_SURFACE_SIZE 27U
+#define DESK_COUNTERS 28U /* u32[10], for tests: [2] pictures shown by windows, [3] screen updates */
 #define TRAY_PUT 16U
 #define TRAY_REMOVE 17U
 #define TRAY_LIST 18U

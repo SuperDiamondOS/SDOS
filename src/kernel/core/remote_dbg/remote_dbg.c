@@ -14,6 +14,14 @@ char remote_dbg_take_key(void){
     if(dbg.key_tail==dbg.key_head)return 0;
     char c=dbg.keys[dbg.key_tail%sizeof(dbg.keys)];dbg.key_tail++;return c;
 }
+int remote_dbg_take_scan(void){
+    if(dbg.scan_tail==dbg.scan_head)return -1;
+    int c=dbg.scans[dbg.scan_tail%sizeof(dbg.scans)];dbg.scan_tail++;return c;
+}
+int remote_dbg_take_mouse(struct RemoteMouse* out){
+    if(dbg.mouse_tail==dbg.mouse_head)return 0;
+    *out=dbg.mouse[dbg.mouse_tail%64U];dbg.mouse_tail++;return 1;
+}
 void remote_dbg_configure(const char* text,usize n){
     dbg.host[0]=0;dbg.port=7777;
     usize colon=n;for(usize i=0;i<n;i++)if(text[i]==':')colon=i;

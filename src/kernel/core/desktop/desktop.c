@@ -700,6 +700,11 @@ int desktop_control(u32 op,void* data,usize size){
         if(!data||size!=sizeof(struct DeskPointer)||!active||pointer_lock!=caller||!pointer_locked())return -1;
         *(struct DeskPointer*)data=pointer_moved;pointer_moved=(struct DeskPointer){0,0,mouse.buttons};return 0;
     }
+    if(op==DESK_COUNTERS){
+        if(!data||size!=sizeof(desktop_debug))return -1;
+        for(int i=0;i<10;i++)((u32*)data)[i]=desktop_debug[i];
+        return 0;
+    }
     if(op==DESK_SURFACE_SIZE){
         if(!active||!data||size!=sizeof(struct DeskRect))return -1;
         struct DeskRect* r=data;

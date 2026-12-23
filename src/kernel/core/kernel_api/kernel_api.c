@@ -19,6 +19,7 @@
 #include "users.h"
 #include "volume.h"
 #include "desktop.h"
+#include "../remote_dbg/remote_dbg.h"
 #include "monitors.h"
 #include "textdisp.h"
 #include "rtc_snapshot.h"
@@ -648,6 +649,9 @@ static struct Heap g_kheap, g_uheap;
 static int g_heaps_ready;
 __attribute__((weak)) int paging_kernel_only(unsigned long start, unsigned long end);
 extern char remote_dbg_take_key(void) __attribute__((weak));   /* remote_dbg.c */
+extern int remote_dbg_take_scan(void) __attribute__((weak));
+void mouse_driver_usb_event(int dx,int dy,u8 buttons);
+extern int remote_dbg_take_mouse(struct RemoteMouse* out) __attribute__((weak));
 #define HEAP_SPLIT_ALIGN 0x200000UL
 #define HEAP_MIB (1024UL * 1024UL)
 static void heaps_init(void) {
@@ -1806,6 +1810,7 @@ static char api_read_char_impl(void) {
 }
 
 static void keyboard_drain(void) {
+    if(remote_dbg_take_scan)for(int c;(c=remote_dbg_take_scan())>=0;)(void)decode_keyboard_scancode((u8)c);
     /* Same shared i8042 router as text and mouse input, never competing reads. */
     for (int i=0;i<PS2_INPUT_DRAIN_LIMIT;i++) {
         if (!(inb(0x64)&1U)) break;
@@ -2586,6 +2591,14 @@ int desktop_raw_mouse(struct MouseState* out_state) {
 
     if (mouse_driver_init() != 0) {
         return -1;
+    }
+
+    struct RemoteMouse remote;
+    if(remote_dbg_take_mouse&&remote_dbg_take_mouse(&remote)) {
+        /* One at a time: a click must be seen before its release. */
+        if(remote.absolute)mouse_driver_usb_event(-32767,-32767,remote.buttons);
+        mouse_driver_usb_event(remote.x,remote.y,remote.buttons);
+        return mouse_driver_get_state(out_state);
     }
 
     while (guard < PS2_INPUT_DRAIN_LIMIT) {

@@ -13,10 +13,13 @@
    Server -> device, one command per line:
      PING                    -> MSG PONG
      KEYS <text>             type keys; escapes \n \r \t \b \e \\ \xHH
+     SCAN <hex bytes>        raw keyboard bytes (set 1), for games: 1f = S down, 9f = S up
+     MOUSE <x> <y> <buttons> pointer to a place on the screen; buttons 1 left 2 right 4 middle
+     MOVE <dx> <dy> <buttons>  moves it, also while a game holds the pointer
      SCREEN                  -> TXT (text console cells)
      SHOT                    -> SHOT (linear framebuffer)
      PEEK <hex addr> <len>   -> MEM (len <= 65536; bad addresses fault!)
-     INFO                    -> MSG uptime / ticks
+     INFO                    -> MSG uptime, pictures shown by windows, screen updates
      REBOOT                  reboots the machine
      SEMIREBOOT              restarts SDOS without a hardware reset
    If HOST does not resolve, the client broadcasts "SDOS_RDBG?" on UDP to
@@ -24,6 +27,7 @@
 #include "remote_dbg.h"
 #include "../kernel_api/kernel_api.h"
 #include "../desktop/desktop.h"
+#include "desktop_api.h"
 #include "../textdisp/textdisp.h"
 #include "../monitors/monitors.h"
 #include "../terminal/terminal.h"
@@ -115,14 +119,33 @@ static void cmd_keys(const char* s){
             else c=e;}
         push_key(c);}
 }
+static void cmd_scan(const char* s){
+    for(;;){while(*s==' ')s++;
+        if(hexval(*s)<0)return;
+        u8 v=(u8)parse_hex(&s);
+        if(dbg->scan_head-dbg->scan_tail<sizeof(dbg->scans)){dbg->scans[dbg->scan_head%sizeof(dbg->scans)]=v;dbg->scan_head++;}}
+}
+static int signed_number(const char** s){while(**s==' ')++*s;int minus=**s=='-';if(minus)++*s;int v=(int)parse_dec(s);return minus?-v:v;}
+static void cmd_mouse(const char* s,int absolute){
+    int x=signed_number(&s),y=signed_number(&s),b=signed_number(&s);
+    if(dbg->mouse_head-dbg->mouse_tail>=64U)return;
+    dbg->mouse[dbg->mouse_head%64U]=(struct RemoteMouse){absolute,x,y,(u8)(b&7)};dbg->mouse_head++;
+}
 static int command(const char* line){
+    if(starts(line,"SCAN")){cmd_scan(line+4);return 0;}
+    if(starts(line,"MOUSE")){cmd_mouse(line+5,1);return 0;}
+    if(starts(line,"MOVE")){cmd_mouse(line+4,0);return 0;}
     if(starts(line,"PING"))return send_line("MSG PONG\n");
     if(starts(line,"KEYS")){cmd_keys(line[4]?line+5:line+4);return 0;}
     if(starts(line,"SCREEN"))return cmd_screen();
     if(starts(line,"SHOT"))return cmd_shot();
     if(starts(line,"PEEK"))return cmd_peek(line+4);
     if(starts(line,"INFO")){char m[128]="MSG uptime_ms=";append_u(m,sizeof(m),api->uptime_ms(),10);
-        append(m,sizeof(m)," console_bytes=");append_u(m,sizeof(m),dbg->ring_head,10);append(m,sizeof(m),"\n");return send_line(m);}
+        append(m,sizeof(m)," console_bytes=");append_u(m,sizeof(m),dbg->ring_head,10);
+        u32 counters[10];
+        if(api->desktop_control&&!api->desktop_control(DESK_COUNTERS,counters,sizeof(counters))){
+            append(m,sizeof(m)," pictures=");append_u(m,sizeof(m),counters[2],10);append(m,sizeof(m)," updates=");append_u(m,sizeof(m),counters[3],10);}
+        append(m,sizeof(m),"\n");return send_line(m);}
     if(starts(line,"REBOOT")){send_line("MSG rebooting\n");sleep_ms(200);if(api->power_reboot)api->power_reboot();return 0;}
     if(starts(line,"SEMIREBOOT")){send_line("MSG restarting\n");sleep_ms(200);
         return api->power_semireboot&&!api->power_semireboot(0)?0:send_line("ERR restart refused; see the console\n");}
