@@ -232,11 +232,11 @@ def download(files, version, say):
 
 # ---- start ---------------------------------------------------------------------
 def first_settings(folder):
-    """A new game folder starts with a short view distance: "Far", the game's own choice, is slow here."""
+    """A new game folder starts with a short view distance and "Fast" graphics: "Far" and "Fancy", the game's own choice, are slow here."""
     file = os.path.join(folder, "options.txt")
     if os.path.exists(file): return
     os.makedirs(folder, exist_ok=True)
-    with open(file, "w", newline="\n") as f: f.write("viewDistance:2\nrenderDistance:4\n")    # before 1.7, since 1.7
+    with open(file, "w", newline="\n") as f: f.write("viewDistance:2\nrenderDistance:4\nfancyGraphics:false\ngraphicsMode:0\n")    # before 1.7, since 1.7; before 1.16, since 1.16
 
 
 def java_arguments(files, version):

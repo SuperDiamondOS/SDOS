@@ -58,9 +58,10 @@ per OpenGL demo, not globally, and does not accelerate every GUI window.
 ## OpenGL for programs
 
 `radeon_gl_open`, `radeon_gl_raster`, `radeon_gl_copy` and `radeon_gl_close` (see
-`radeon_gl.h`) give a program 96 MiB of the card's memory and run the shaders of
-`raster_shader.h`. LWJGL uses them; Minecraft 1.8.9 draws its world correctly with
-them on the Lenovo, at about 19 pictures per second (427x240).
+`radeon_gl.h`) give a program 120 of the 128 MiB of the card's memory that the processor
+can see and run the shaders of `raster_shader.h`. LWJGL uses them; Minecraft 1.8.9 and 1.16.5
+draw their worlds correctly with them on the Lenovo. At 650 MHz and 427x240 1.8.9 drew 60 to 72
+pictures per second in a forest and 1.16.5 about 19.
 
 `radeon_gl_begin` starts a run and returns at once; `radeon_gl_done` says whether it has
 ended. LWJGL collects the next picture meanwhile and shows the one before it.

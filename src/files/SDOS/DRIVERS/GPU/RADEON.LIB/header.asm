@@ -8,6 +8,7 @@ extern radeon_api, radeon_probe, radeon_query
 extern radeon_hw_query, radeon_hw_test, radeon_hw_open, radeon_hw_status
 extern radeon_shader_open, radeon_shader_test
 extern radeon_gl_open, radeon_gl_raster, radeon_gl_copy, radeon_gl_close, driver_shutdown, radeon_clock
+extern radeon_gl_begin, radeon_gl_done
 %macro EXPORT 3
  dw %1,0
  dd %3-$$
@@ -15,7 +16,7 @@ extern radeon_gl_open, radeon_gl_raster, radeon_gl_copy, radeon_gl_close, driver
  times 24-($-%%name) db 0
 %endmacro
 db 'KLIB'
-dw 2,15
+dw 2,17
 EXPORT 1,'gpu_driver_api',radeon_api
 EXPORT 2,'gpu_probe',radeon_probe
 EXPORT 3,'gpu_query',radeon_query
@@ -31,6 +32,8 @@ EXPORT 12,'radeon_gl_copy',radeon_gl_copy
 EXPORT 13,'radeon_gl_close',radeon_gl_close
 EXPORT 14,'driver_shutdown',driver_shutdown
 EXPORT 15,'radeon_clock',radeon_clock
+EXPORT 16,'radeon_gl_begin',radeon_gl_begin
+EXPORT 17,'radeon_gl_done',radeon_gl_done
 _start: jmp radeon_api
 section .rodata
 align 4

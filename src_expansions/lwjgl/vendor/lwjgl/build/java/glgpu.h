@@ -1,7 +1,8 @@
 /* The graphics card's part of gl.c, which includes this file. The processor transforms, clips
    and sorts triangles into tiles of 8 x 8 pixels; a shader of the card draws the tiles when the
    picture is needed. The program goes on while the card draws: triangles are collected in one
-   set of buffers while the card works on the other, a texture that changes while the card may
+   of two pools of memory while the card works on the other; short runs share a pool (a picture
+   with framebuffer objects takes about five), a texture that changes while the card may
    still read it gets a new place, and sdgl_present() shows the picture before the last one.
    If the card fails, what it has drawn is taken over and drawing goes on in
    software. The pixels in memory (fb, zb) are old while gpu_ahead is set. */
@@ -9,12 +10,15 @@
 #define GPU_TRIANGLES 65536u
 #define GPU_STATES 4096u
 #define GPU_LEVELS 8192u
-#define GPU_BINS (2u << 20)
+#define GPU_BINS (1u << 20)
 #define GPU_PIXELS (2u << 20)
 #define GPU_BLOCKS 4096
+#define GPU_RUNS 8              /* given to the card and not finished */
+#define GPU_STARTS ((GPU_PIXELS / 64 + 1024) * 4)
 static struct RadeonGl* gpu; static int gpu_ahead, soft_ahead;      /* soft_ahead: the pixels in memory are newer than the card's (glwide.h) */
 static struct { uint32_t copy, levels, color, depth, textures; } at;
-static struct { uint32_t params, starts, bins, tris, states, batch, ticket; int busy; } sets[2], *to = sets;      /* to: being filled */
+static struct { uint32_t batch, ticket; int busy, pool; } sets[GPU_RUNS], *to = sets;      /* to: being filled */
+static struct { uint32_t params, starts, bins, tris, states; } pools[2], used; static int pool, unready;      /* used: how much of pools[pool] earlier runs have, in records */
 static uint32_t colors[2], ended; static int leaving;                         /* batches up to ended are drawn */
 static struct { uint32_t off, batch; int valid; } shown;                      /* the last picture given to sdgl_present() */
 static struct { uint32_t off, size, batch; uint16_t slot; } old[GPU_LEVELS]; static int olds;      /* texture memory that a batch may still read */
@@ -73,11 +77,23 @@ static int gpu_wait(int i, int wait) {
 }
 /* Until everything up to a batch is drawn. */
 static int gpu_until(uint32_t batch) {
-    int bad = 0; for (int i = 0; i < 2; i++) if (sets[i].busy && !later(sets[i].batch, batch)) bad |= gpu_wait(i, 1);
+    int bad = 0; for (int i = 0; i < GPU_RUNS; i++) if (sets[i].busy && !later(sets[i].batch, batch)) bad |= gpu_wait(i, 1);
     if (bad) gpu_leave();
     return bad;
 }
 static int gpu_idle(void) { return gpu_until(epoch); }
+/* Before the first record of a run: its place in memory is free. */
+static int gpu_ready(void) {
+    if (to->busy && gpu_wait((int)(to - sets), 1)) return -1;
+    int busy = 0; for (int i = 0; i < GPU_RUNS; i++) { if (sets[i].busy && sets[i].pool == pool && !used.params && gpu_wait(i, 1)) return -1; busy |= sets[i].busy; }
+    if (!busy) memset(&used, 0, sizeof(used));
+    unready = 0; return 0;
+}
+static void gpu_next(uint32_t n_starts, uint32_t n_bins, uint32_t n_tris, uint32_t n_states) {
+    to->pool = pool; to = &sets[(to - sets + 1) % GPU_RUNS]; unready = 1;
+    used.params++; used.starts += n_starts; used.bins += n_bins; used.tris += n_tris; used.states += n_states;
+    if (used.params >= 64 || used.starts * 4 > GPU_STARTS || used.bins > GPU_BINS / 4 * 3 || used.tris > GPU_TRIANGLES / 4 * 3 || used.states > GPU_STATES / 4 * 3) { memset(&used, 0, sizeof(used)); pool = !pool; }
+}
 static void gpu_drop(void) { bins = tris = states = 0; state_known = 0; if (tile_count) memset(tile_count, 0, (size_t)(tiles_x * tiles_y + 1) * 4); }
 static void gpu_restart(void) { gpu_drop(); epoch++; }
 /* Has everything drawn that is waiting. 0: the card works on it (or nothing to do). */
@@ -85,13 +101,14 @@ static int gpu_flush(void) {
     if (!gpu || !tris) return 0;
     int n = tiles_x * tiles_y, was = sdgl_stage(T_SORT), bad; uint32_t sum = 0; (void)was; COUNT(1, tris); COUNT(2, bins); COUNT(3, 1);
     for (int i = 0; i <= n; i++) { uint32_t c = i < n ? tile_count[i] : 0; tile_count[i] = sum; sum += c; }
-    to_card(to->starts, tile_count, (size_t)(n + 1) * 4);
+    uint32_t starts = pools[pool].starts + used.starts * 4, list = pools[pool].bins + used.bins * 4, params = pools[pool].params + used.params * 64, all_bins = bins, all_tris = tris, all_states = states;
+    to_card(starts, tile_count, (size_t)(n + 1) * 4);
     for (uint32_t i = 0; i < bins; i++) bin_out[tile_count[bin[i][0]]++] = bin[i][1];
-    to_card(to->bins, bin_out, (size_t)bins * 4);
-    uint32_t p[16] = {[RGL_P_WIDTH] = (uint32_t)W, [RGL_P_HEIGHT] = (uint32_t)H, [RGL_P_TILES_X] = (uint32_t)tiles_x, [RGL_P_STARTS] = to->starts, [RGL_P_BINS] = to->bins, [RGL_P_TRIANGLES] = to->tris, [RGL_P_STATES] = to->states, [RGL_P_LEVELS] = at.levels, [RGL_P_COLOR] = at.color, [RGL_P_DEPTH] = at.depth};
-    to_card(to->params, p, sizeof(p)); _mm_sfence(); to->batch = epoch; gpu_restart(); (void)sdgl_stage(T_WAIT);
-    if (gpu->begin && gpu->done) { bad = gpu->begin(gpu->state, to->params, (unsigned)tiles_x, (unsigned)tiles_y, &to->ticket); if (!bad) { to->busy = 1; to = &sets[to == sets]; } }
-    else { bad = gpu->raster(gpu->state, to->params, (unsigned)tiles_x, (unsigned)tiles_y); if (!bad) gpu_ended(to->batch); }
+    to_card(list, bin_out, (size_t)bins * 4);
+    uint32_t p[16] = {[RGL_P_WIDTH] = (uint32_t)W, [RGL_P_HEIGHT] = (uint32_t)H, [RGL_P_TILES_X] = (uint32_t)tiles_x, [RGL_P_STARTS] = starts, [RGL_P_BINS] = list, [RGL_P_TRIANGLES] = pools[pool].tris + used.tris * RGL_TRIANGLE_BYTES, [RGL_P_STATES] = pools[pool].states + used.states * RGL_STATE_BYTES, [RGL_P_LEVELS] = at.levels, [RGL_P_COLOR] = at.color, [RGL_P_DEPTH] = at.depth};
+    to_card(params, p, sizeof(p)); _mm_sfence(); to->batch = epoch; gpu_restart(); (void)sdgl_stage(T_WAIT);
+    if (gpu->begin && gpu->done) { bad = gpu->begin(gpu->state, params, (unsigned)tiles_x, (unsigned)tiles_y, &to->ticket); if (!bad) { to->busy = 1; gpu_next((uint32_t)n + 1, all_bins, all_tris, all_states); } }
+    else { bad = gpu->raster(gpu->state, params, (unsigned)tiles_x, (unsigned)tiles_y); if (!bad) gpu_ended(to->batch); }
     (void)sdgl_stage(was);
     if (bad) { gpu_leave(); return -1; }
     return 0;
@@ -132,7 +149,7 @@ static void gpu_changed(Level* l, int y, int h) { if (l->from >= l->to) { l->fro
 /* 0: the card has the texture as it is now. */
 static int gpu_level(Level* l) {
     if (l->slot && l->from >= l->to) { l->used = epoch; return 0; }
-    if (l->slot && later(l->used, ended)) { if (l->used != epoch) for (int i = 0; i < 2; i++) (void)gpu_wait(i, 0); if (later(l->used, ended)) gpu_forget(l); } /* the old pixels are still needed */
+    if (l->slot && later(l->used, ended)) { if (l->used != epoch) for (int i = 0; i < GPU_RUNS; i++) (void)gpu_wait(i, 0); if (later(l->used, ended)) gpu_forget(l); } /* the old pixels are still needed */
     if (!l->slot) {
         uint32_t n = (uint32_t)(l->w * l->h * 4), o = free_slots ? gpu_take(n) : 0;
         if (!o && olds) { if (gpu_flush() || gpu_idle()) return -1; o = free_slots ? gpu_take(n) : 0; }
@@ -170,10 +187,10 @@ static void gpu_put(void) {
 static void gpu_add(uint32_t* r, int x0, int y0, int x1, int y1, double (*e)[3]) {
     x0 >>= 3; y0 >>= 3; x1 = (x1 - 1) >> 3; y1 = (y1 - 1) >> 3; uint32_t n = (uint32_t)((x1 - x0 + 1) * (y1 - y0 + 1));
     if (soft_ahead) { gpu_put(); if (!gpu) return; }
-    if (tris == GPU_TRIANGLES || bins + n > GPU_BINS || states == GPU_STATES) { if (gpu_flush()) return; }
-    if (to->busy && gpu_wait((int)(to - sets), 1)) { gpu_leave(); return; }
-    if (!state_known || memcmp(now_state, last_state, sizeof(now_state))) { to_card(to->states + states * RGL_STATE_BYTES, now_state, sizeof(now_state)); memcpy(last_state, now_state, sizeof(now_state)); states++; state_known = 1; }
-    r[0] |= states - 1; to_card(to->tris + tris * RGL_TRIANGLE_BYTES, r, RGL_TRIANGLE_BYTES);
+    if (used.tris + tris == GPU_TRIANGLES || used.bins + bins + n > GPU_BINS || used.states + states == GPU_STATES) { if (gpu_flush()) return; }
+    if (unready && gpu_ready()) { gpu_leave(); return; }
+    if (!state_known || memcmp(now_state, last_state, sizeof(now_state))) { to_card(pools[pool].states + (used.states + states) * RGL_STATE_BYTES, now_state, sizeof(now_state)); memcpy(last_state, now_state, sizeof(now_state)); states++; state_known = 1; }
+    r[0] |= states - 1; to_card(pools[pool].tris + (used.tris + tris) * RGL_TRIANGLE_BYTES, r, RGL_TRIANGLE_BYTES);
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
         if (e && n > 4) { int out = 0; for (int i = 0; i < 3; i++) out |= e[i][0] * (x * 8 + (e[i][0] > 0 ? 8 : 0)) + e[i][1] * (y * 8 + (e[i][1] > 0 ? 8 : 0)) + e[i][2] < 0; if (out) continue; }
         uint32_t t = (uint32_t)(y * tiles_x + x); bin[bins][0] = t; bin[bins++][1] = tris; tile_count[t]++;
@@ -223,7 +240,7 @@ static void gpu_leave(void) {
     struct RadeonGl* g = gpu; if (!g) return;
     if (leaving) return;
     leaving = 1; if (!gpu_flush() && fb) gpu_look(1);
-    for (int i = 0; i < 2; i++) { (void)gpu_wait(i, 1); sets[i].busy = 0; } olds = 0; shown.valid = 0;
+    for (int i = 0; i < GPU_RUNS; i++) { (void)gpu_wait(i, 1); sets[i].busy = 0; } olds = 0; shown.valid = 0;
     for (int i = 0; i < 256; i++) for (Tex* t = table[i]; t; t = t->next) for (int k = 0; k < LEVELS; k++) { Level* l = &t->level[k]; if (l->stale) { from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); l->stale = 0; } l->slot = 0; l->from = 0; l->to = l->h; }
     fbo_rescue(); if (!closing && sdgl_card_lost) sdgl_card_lost();
     gpu = 0; gpu_ahead = soft_ahead = 0; g->close(g->state); leaving = 0; free(bin); free(bin_out); free(tile_count); bin = 0; bin_out = 0; tile_count = 0;
@@ -233,7 +250,9 @@ static int start_card(struct RadeonGl* g) {
     if (!g || g->version != 1) return -1;
     uint32_t o = (g->first + 65535) & ~65535u;
 #define PLACE(f, n) do { f = o; o += ((uint32_t)(n) + 4095) & ~4095u; } while (0)
-    for (int i = 0; i < 2; i++) { PLACE(sets[i].params, 64); PLACE(sets[i].starts, (GPU_PIXELS / 64 + 1024) * 4); PLACE(sets[i].states, GPU_STATES * RGL_STATE_BYTES); PLACE(sets[i].tris, GPU_TRIANGLES * RGL_TRIANGLE_BYTES); PLACE(sets[i].bins, GPU_BINS * 4); PLACE(colors[i], GPU_PIXELS * 4); sets[i].busy = 0; }
+    for (int i = 0; i < 2; i++) PLACE(colors[i], GPU_PIXELS * 4);
+    for (int i = 0; i < 2; i++) { PLACE(pools[i].params, 64 * 64); PLACE(pools[i].starts, 2 * GPU_STARTS); PLACE(pools[i].states, GPU_STATES * RGL_STATE_BYTES); PLACE(pools[i].tris, GPU_TRIANGLES * RGL_TRIANGLE_BYTES); PLACE(pools[i].bins, GPU_BINS * 4); }
+    memset(sets, 0, sizeof(sets)); memset(&used, 0, sizeof(used)); pool = unready = 0;
     PLACE(at.copy, 64); PLACE(at.levels, GPU_LEVELS * RGL_LEVEL_BYTES); PLACE(at.depth, GPU_PIXELS * 4); at.textures = o; at.color = colors[0]; to = sets; olds = 0; ended = epoch++; shown.valid = 0;
     if (o + (8u << 20) > g->size) return -1;
     bin = malloc((size_t)GPU_BINS * 8); bin_out = malloc((size_t)GPU_BINS * 4); if (!bin || !bin_out) { free(bin); free(bin_out); bin = 0; bin_out = 0; return -1; }

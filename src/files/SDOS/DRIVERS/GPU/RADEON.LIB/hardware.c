@@ -24,7 +24,7 @@ static struct Hardware {
 } hw;
 /* What a user needs at the end of the visible memory; the first RADEON_DMA_REGION bytes are the driver's. */
 static unsigned region_size=RADEON_DMA_REGION;
-#define GL_REGION (96U*1024U*1024U)
+#define GL_REGION (120U*1024U*1024U)       /* of 128 MiB that the processor can see */
 #define GL_RASTER_CODE 0x140000U
 #define GL_COPY_CODE 0x180000U
 static void zero(void* p,unsigned n){for(unsigned i=0;i<n;i++)((unsigned char*)p)[i]=0;}

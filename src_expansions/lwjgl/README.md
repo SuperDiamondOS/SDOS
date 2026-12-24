@@ -31,10 +31,11 @@ What there is:
 - One window of a fixed size, one OpenGL context. Exact colours where the display adapter can
   show them, otherwise the 256 colours of the SDOS desktop.
 - Keyboard, mouse with three buttons, mouse grabbing. No wheel, no own cursor shapes.
-- OpenAL 1.1 with one device and one context, 256 sources. No recording, no EFX.
+- OpenAL 1.1 with one device and one context, 256 sources, and the extensions for the linear,
+  the exponential and each source's own distance model. No recording, no EFX.
 - No OpenCL, OpenGL ES, pbuffers, AWT canvas or game controllers.
 
 A Radeon HD 8570M (Lenovo G510) draws the triangles; on every other computer the processor does,
-so expect few pictures per second there. The card does what games of the time of Minecraft 1.0
-to 1.8 draw. Anything else (shader programs, stencil, a third texture) is drawn by the processor
+so expect few pictures per second there. The card does what Minecraft up
+to 1.16 draws. Anything else (shader programs, stencil, a third texture) is drawn by the processor
 on every computer, and changing between the two in one picture costs time.
