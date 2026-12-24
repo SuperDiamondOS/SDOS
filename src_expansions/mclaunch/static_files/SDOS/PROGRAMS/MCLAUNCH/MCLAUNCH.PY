@@ -40,7 +40,7 @@ SHOW = ["all", "release", "snapshot", "beta", "alpha", "installed"]
 SIZES = ["427x240", "640x360", "854x480", "1280x720"]
 OPENGL3 = "2021-03-10"          # snapshot 21w10a: the first one that wants OpenGL 3.2
 # SDOS has its own LWJGL; the others are programs for other systems.
-OWN = ("org.lwjgl", "net.java.jinput", "net.java.jutils", "com.mojang:text2speech", "net.minecraft:launchwrapper", "ca.weblite:java-objc-bridge")
+OWN = ("org.lwjgl", "net.java.jinput", "net.java.jutils", "net.minecraft:launchwrapper", "ca.weblite:java-objc-bridge")
 
 
 class Problem(Exception): pass
@@ -183,7 +183,7 @@ def lay_out(files, data):
 
 
 def stop(*_):
-    """Ctrl+C during a download. Waiting for its threads could take minutes."""
+    """Esc or Ctrl+C during a download. Waiting for its threads could take minutes."""
     print("\nStopped. What has arrived is kept.", flush=True)
     os._exit(1)
 
@@ -195,7 +195,9 @@ def waiting(work):
         try: work()
         except BaseException as e: failed.append(e)
     t = threading.Thread(target=run, daemon=True); t.start()
-    while t.is_alive(): t.join(0.3)
+    while t.is_alive():
+        t.join(0.3)
+        if sdos.get_key(0) == "\x1b": stop()
     if failed: raise failed[0]
 
 
@@ -203,7 +205,7 @@ def download(files, version, say):
     """All files of a version. What is there and right stays."""
     v = files.find(version)
     version = v["id"]
-    say("Downloading %s to %s" % (version, files.root))
+    say("Downloading %s to %s (Esc stops)" % (version, files.root))
     libraries, java = install.install_libraries, install.install_jvm_runtime
     install.install_libraries = lambda id, l, path, callback, *a: libraries(id, wanted(l), path, callback, *a)
     install.install_jvm_runtime = lambda *a, **k: None      # SDOS brings its Java
@@ -268,7 +270,9 @@ def play(files, version, say):
     v = files.find(version)
     version = v["id"]
     if runs(v): raise Problem("%s %s, which SDOS does not have yet. Versions up to 1.16.5 can run." % (version, runs(v)))
-    if not files.installed(version): download(files, version, say)
+    # The list of libraries may have changed with the launcher.
+    if not files.installed(version) or not all(os.path.exists(_helper.get_library_path(l["name"], files.root)) for l in wanted(files.data(version)["libraries"])):
+        download(files, version, say)
     # In a file: the command line of SDOS is too short for the class path.
     arguments = files.path("start.txt")
     with open(arguments, "w", encoding="utf-8", newline="\n") as f:

@@ -271,7 +271,7 @@ static const struct EfiBootModuleSpec g_boot_module_specs[BOOT_MODULE_COUNT] = {
     { "/SDOS/DRIVERS/USB/EHCI.LIB", g_ehci_path, 0x00310000U, 32768U },
     { "/SDOS/DRIVERS/USB/UHCI.LIB", g_uhci_path, 0x00320000U, 32768U },
     { "/SDOS/DRIVERS/USB/OHCI.LIB", g_ohci_path, 0x00340000U, 8192U },
-    { "/SDOS/DRIVERS/FS/FAT32.LIB", g_fat32_path, 0x001A0000U, 65536U }
+    { "/SDOS/DRIVERS/FS/FAT32.LIB", g_fat32_path, 0x001A0000U, 131072U }
 };
 static struct KernelBootModule g_boot_modules[BOOT_MODULE_COUNT];
 static struct EfiSystemTable* g_system_table;

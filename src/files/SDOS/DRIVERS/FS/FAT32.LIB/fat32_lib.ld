@@ -24,4 +24,5 @@ SECTIONS
         *(COMMON)
         *(.bss*)
     }
+    ASSERT(. <= 0x200000, "FAT32.LIB runs into the kernel")
 }

@@ -17,7 +17,7 @@
 set -e
 root=$PWD; sysroot=$(realpath "$1"); output=$(realpath -m "$2"); here=$root/vendor/openjdk/build/sdos; musl=$root/vendor/musl/build/sdos
 W=${SDOS_OPENJDK_WORK:-$HOME/.cache/sdos-openjdk}; H=$W/host; T=$W/tools; O=$W/out; B=$W/build
-version=21.0.13.1+2; chosen="java.compiler jdk.compiler jdk.zipfs java.desktop java.logging java.management java.naming java.prefs java.sql java.xml jdk.unsupported"
+version=21.0.13.1+2; chosen="java.compiler jdk.compiler jdk.zipfs java.desktop java.logging java.management java.naming java.prefs java.rmi java.scripting java.sql java.xml jdk.unsupported"
 modules="java.base $chosen jdk.internal.opt java.datatransfer java.security.sasl java.transaction.xa" # with what these need
 native="java.base/java java.base/jimage java.base/jli java.base/net java.base/nio java.base/verify java.base/zip java.management/management java.prefs/prefs
   java.desktop/awt java.desktop/awt_headless java.desktop/fontmanager java.desktop/freetype java.desktop/javajpeg java.desktop/lcms java.desktop/mlib_image"

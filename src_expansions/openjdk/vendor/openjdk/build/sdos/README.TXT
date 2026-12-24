@@ -10,7 +10,7 @@ for example -Xmx512m.
 
 There: java.base (collections, streams, files, threads, sockets, time ...), the
 compiler (java.compiler, jdk.compiler, jdk.zipfs), java.xml, java.logging, java.naming,
-java.prefs, java.sql, java.management, jdk.unsupported, and java.desktop for work with
+java.prefs, java.rmi, java.scripting, java.sql, java.management, jdk.unsupported, and java.desktop for work with
 pictures (BufferedImage, ImageIO).
 Not there: windows of AWT and Swing, printing, javax.sound, database drivers,
 java.net.http, debugging and monitoring (jdb, jcmd, JFR), and loading of native
