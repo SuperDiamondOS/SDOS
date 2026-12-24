@@ -28,7 +28,7 @@ def sysroot(b):
     output = Path('build/vendor/musl/x86_64/sysroot.tar')
     inputs = [ROOT / 'Makefile', ROOT / 'configure', ROOT / 'VERSION', *files(ROOT / 'arch'), *files(ROOT / 'crt'),
               *files(ROOT / 'include'), *files(ROOT / 'ldso'), *files(ROOT / 'src'), *files(ROOT / 'tools'),
-              SDOS / 'build.sh', SDOS / 'posix.c', SDOS / 'syscall_arch.h', SDOS / 'syscall_cp.c',
+              SDOS / 'build.sh', SDOS / 'posix.c', SDOS / 'filecache.h', SDOS / 'syscall_arch.h', SDOS / 'syscall_cp.c',
               *sorted(Path('src/files/SDOS/LIBS/KERNEL.LIB').glob('*.h')), Path('src/files/SDOS/LIBS/NET/TCP.LIB/transport.h'), Path('src/kernel/arch_specific/x86_64/bin_entry.asm')]
     b.license_inputs.add(ROOT / 'Makefile')
     return b.cached_command(output, inputs, ['sh', str(SDOS / 'build.sh'), str(output)], 'Building vendor musl')

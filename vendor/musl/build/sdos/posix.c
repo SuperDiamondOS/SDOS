@@ -368,8 +368,13 @@ static void stat_fill(struct kstat* k, int type, const char* path, off_t size) {
     if (type == F_TTY || type == F_NULL) { k->st_rdev = (unsigned)type + 1024; k->st_ino = (unsigned)type; }
     k->st_uid = k->st_gid = 0;
 }
+#include "filecache.h"
 static int stat_path(char* path, struct kstat* k) {
     int d = device(path); if (d) { stat_fill(k, d, path, 0); return 0; }
+    if (c_on()) {
+        struct CInfo i; size_t n = strlen(path); int type = c_stat(path, &i); if (!type) { add_bin(path); if (path[n]) type = c_stat(path, &i); } if (!type) return -ENOENT;
+        stat_fill(k, type, path, i.size); k->st_mtime_sec = k->st_ctime_sec = k->st_atime_sec = i.mtime; return 0;
+    }
     add_bin(path);
     int dir = api->fs_is_dir(path); if (!dir && !api->fs_is_file(path)) return -ENOENT;
     usize size = 0; if (!dir) (void)api->fs_get_file_size(path, &size);
@@ -395,13 +400,13 @@ static long do_open(int dir, const char* given, int flags) {
     }
     int type = device(path), write = (flags & O_ACCMODE) != O_RDONLY;
     if (!type) {
-        if (api->fs_is_dir(path)) { if (write) return -EISDIR; type = F_DIR; }
+        struct CInfo known; int cached = c_on(), is = cached ? c_stat(path, &known) : 0;
+        if (cached ? is == F_DIR : api->fs_is_dir(path)) { if (write) return -EISDIR; type = F_DIR; }
         else {
-            if (flags & O_DIRECTORY) return api->fs_is_file(path) ? -ENOTDIR : -ENOENT;
-            int there = api->fs_is_file(path);
+            int there = cached ? is == F_FILE : api->fs_is_file(path); if (flags & O_DIRECTORY) return there ? -ENOTDIR : -ENOENT;
             if (there && (flags & O_CREAT) && (flags & O_EXCL)) return -EEXIST;
             if (!there && !(flags & O_CREAT)) return -ENOENT;
-            if ((!there || ((flags & O_TRUNC) && write)) && api->fs_write_file(path, "", 0)) return -EACCES;
+            if (!there || ((flags & O_TRUNC) && write)) { c_drop(path, 0); int bad = api->fs_write_file(path, "", 0); c_changed(path); if (bad) return -EACCES; } else if (cached) c_look(path, &known);
             type = F_FILE;
         }
     }
@@ -420,10 +425,10 @@ static void hot_save(void) {                     /* with hot_lock() */
         h->late = h->rewrite ? -EIO : -ENOSPC;
     h->on = 0; if (h->room > 4UL << 20) { api->mem_free(h->data); h->data = 0; h->room = 0; }
 }
-static void flush(void) { if (S->hot.on) { hot_lock(); hot_save(); hot_unlock(); } }
+static void flush(void) { c_sync_all(1); if (S->hot.on) { hot_lock(); hot_save(); hot_unlock(); } }
 static int late(void) { int e = S->hot.late; S->hot.late = 0; return e; }
 /* In programs with threads one of their own saves, so that no other waits for the disk. */
-static void saver(void* unused) { (void)unused; for (;;) { (void)api->thread_wait(0, 0, 250); if (S->hot.on && now_ms() - S->hot.since > (S->hot.rewrite ? 5000 : 1000)) flush(); } }
+static void saver(void* unused) { (void)unused; for (;;) { (void)api->thread_wait(0, 0, 250); if (!S->stop) c_sync_all(0); if (S->hot.on && now_ms() - S->hot.since > (S->hot.rewrite ? 5000 : 1000)) flush(); } }
 static void hot_tick(void) { if (!S->saver && S->hot.on && now_ms() - S->hot.since > (S->hot.rewrite ? 5000 : 1000)) flush(); }
 static int hot_grow(size_t n) {
     struct Hot* h = &S->hot; if (n <= h->room) return 1;
@@ -475,7 +480,7 @@ static long hot_read(struct Open* o, char* s, size_t n, off_t* pos) {
     }
     hot_unlock(); return done;
 }
-static long file_size(struct Open* o) { usize n = 0; if (hot_is(o)) flush(); return api->fs_get_file_size(o->path, &n) ? -EIO : (long)n; }
+static long file_size(struct Open* o) { usize n = 0; if (c_on() && o->type == F_FILE) return c_size(o->path); if (hot_is(o)) flush(); return api->fs_get_file_size(o->path, &n) ? -EIO : (long)n; }
 /* eventfd(): the count is in Open.pos, path[0] is set for EFD_SEMAPHORE. */
 static long event_read(struct Open* o, char* s, size_t n) {
     if (n < 8) return -EINVAL;
@@ -499,7 +504,8 @@ static long do_read(struct Open* o, char* s, size_t n, off_t* pos) {
     if (o->type == F_PIPE) { int rc = await(o, 0, -1); return rc ? rc : pipe_read(o->pipe, s, n); }
     if (o->type == F_NULL) return 0;
     if (o->type == F_ZERO) { memset(s, 0, n); return (long)n; }
-    if (hot_is(o)) { long r = hot_read(o, s, n, pos); if (r >= 0) return r; }
+    if (c_on() && o->type == F_FILE) { long r = c_read(o->path, s, n, pos); if (r != -1) return r; }
+    else if (hot_is(o)) { long r = hot_read(o, s, n, pos); if (r >= 0) return r; }
     size_t done = 0;
     while (done < n) {
         usize got = 0, part = n - done > FS_IO_MAX ? FS_IO_MAX : n - done;
@@ -521,7 +527,7 @@ static long do_write(struct Open* o, const char* s, size_t n, off_t* pos) {
     if (o->type == F_PIPE) return pipe_write(o->pipe, s, n, o->flags & O_NONBLOCK);
     if (o->type != F_FILE) return (long)n;
     if (!n) return 0;
-    long hot = late(); if (!hot) hot = hot_write(o, s, n, pos); if (hot) return hot;
+    long hot = late(); if (!hot && c_on()) return c_write(o->path, s, n, pos, o->flags & O_APPEND); if (!hot) hot = hot_write(o, s, n, pos); if (hot) return hot;
     long size = file_size(o); if (size < 0) return size;
     if (o->flags & O_APPEND) *pos = size;
     if (*pos == size) { if (api->fs_append_file(o->path, s, n)) return -ENOSPC; }
@@ -535,11 +541,11 @@ static long do_write(struct Open* o, const char* s, size_t n, off_t* pos) {
     *pos += (off_t)n; return (long)n;
 }
 static long truncate_path(const char* path, long size) {
-    usize old = 0, got = 0; if (size < 0) return -EINVAL; if (api->fs_get_file_size(path, &old)) return -ENOENT;
+    usize old = 0, got = 0; if (size < 0) return -EINVAL; c_drop(path, 1); if (api->fs_get_file_size(path, &old)) return -ENOENT;
     char* b = api->mem_alloc((usize)size + 1); if (!b) return -ENOMEM; memset(b, 0, (size_t)size + 1);
     int bad = size && old && api->fs_read_area(path, 0, b, old < (usize)size ? old : (usize)size, &got);
     if (!bad) bad = api->fs_write_file(path, b, (usize)size);
-    api->mem_free(b); return bad ? -EIO : 0;
+    c_changed(path); api->mem_free(b); return bad ? -EIO : 0;
 }
 static long list(struct Open* o, char* out, size_t room) {
     size_t used = 0;
@@ -615,6 +621,7 @@ static void guards(int on) { if (S->guards) (void)api->mem_protect(0, 0, on ? ME
 static void unfreeze(int undo) { for (int i = 0; i < FDS; i++) if (fds[i].open) { fds[i].open->frozen--; if (undo) fds[i].open->refs--; } }
 static int do_fork(void) {
     if (halt(10000)) { resume(); return -EAGAIN; }
+    c_drop("", 1);
     struct Fork* f = api->mem_alloc(sizeof(*f)); struct Child* c = api->mem_alloc(sizeof(*c));
     if (!f || !c) { api->mem_free(f); api->mem_free(c); resume(); return -EAGAIN; }
     memset(c, 0, sizeof(*c)); f->child = c; f->up = S->fork; f->pid = S->next_pid++; (void)api->cwd_get(f->cwd, sizeof(f->cwd));
@@ -837,6 +844,7 @@ int __clone(int (*call)(void*), void* stack, int flags, void* arg, ...) {
     int* parent = __builtin_va_arg(ap, int*); void* tls = __builtin_va_arg(ap, void*); int* clear = __builtin_va_arg(ap, int*); __builtin_va_end(ap);
     if (!(flags & 0x10000 /* CLONE_THREAD */)) { int pid = do_fork(); if (!pid) leave((call(arg) & 255) << 8); return pid; }
     park(); struct Thread* t = api->mem_alloc(sizeof(*t)); if (!t) return -EAGAIN;
+    if (!K && !S->fork) { flush(); c_start(); }
     memset(t, 0, sizeof(*t)); t->call = call; t->arg = arg; t->stack = stack; t->tls = tls; t->clear = clear;
     int id = api->thread_create(thread_entry, t, 65536); if (id <= 0) { api->mem_free(t); return -EAGAIN; }
     lock(); t->next = threads; threads = t; unlock();
@@ -1199,13 +1207,16 @@ static long do_ioctl(int fd, unsigned long op, void* p) {
 }
 static long two_paths(int d1, const char* a, int d2, const char* b) {
     char from[512], to[512]; int rc = absolute(d1, a, from); if (!rc) rc = absolute(d2, b, to); if (rc) return rc;
-    if (!api->fs_is_file(from) && !api->fs_is_dir(from)) return -ENOENT;
+    c_drop(from, 1); c_drop(to, 0); if (!api->fs_is_file(from) && !api->fs_is_dir(from)) return -ENOENT;
     if (api->fs_is_file(to) && strcasecmp(from, to) && api->fs_delete_file(to)) return -EACCES;
-    return api->fs_rename(from, to) ? -EACCES : 0;
+    rc = api->fs_rename(from, to); c_changed(from); c_changed(to); return rc ? -EACCES : 0;
 }
 static long sys(long n, long a, long b, long c, long d, long e, long f) {
     char path[512]; struct Open* o; int rc; (void)f;
-    if (S->hot.on) switch (n) {     /* calls that see files by name, or other programs */
+    if (c_on()) switch (n) {        /* other programs may look */
+    case SYS_sync: case SYS_execve: case SYS_wait4: case SYS_kill: flush();
+    }
+    else if (S->hot.on) switch (n) {     /* calls that see files by name, or other programs */
     case SYS_open: case SYS_creat: case SYS_openat: case SYS_stat: case SYS_lstat: case SYS_newfstatat: case SYS_access: case SYS_faccessat: case SYS_faccessat2:
     case SYS_getdents64: case SYS_dup2: case SYS_dup3: case SYS_mkdir: case SYS_mkdirat: case SYS_rmdir: case SYS_unlink: case SYS_unlinkat: case SYS_rename:
     case SYS_renameat: case SYS_renameat2: case SYS_symlink: case SYS_readlink: case SYS_truncate: case SYS_ftruncate: case SYS_fsync: case SYS_fdatasync: case SYS_sync:
@@ -1230,7 +1241,7 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_close: if ((o = at_fd((int)a)) && hot_is(o)) { flush(); (void)fd_close((int)a); return late(); } return fd_close((int)a);
     case SYS_stat: case SYS_lstat: rc = absolute(AT_FDCWD, (char*)a, path); return rc ? rc : stat_path(path, (void*)b);
     case SYS_newfstatat: if ((d & AT_EMPTY_PATH) && !*(char*)b) return sys(SYS_fstat, a, c, 0, 0, 0, 0); rc = absolute((int)a, (char*)b, path); return rc ? rc : stat_path(path, (void*)c);
-    case SYS_fstat: if (!(o = at_fd((int)a))) return -EBADF; if (hot_is(o)) flush(); if (o->type == F_FILE || o->type == F_DIR) { strcpy(path, o->path); return stat_path(path, (void*)b); } stat_fill((void*)b, o->type, "", 0); if (o->pipe) ((struct kstat*)b)->st_ino = (ino_t)o->pipe; return 0;
+    case SYS_fstat: if (!(o = at_fd((int)a))) return -EBADF; if (!c_on() && hot_is(o)) flush(); if (o->type == F_FILE || o->type == F_DIR) { strcpy(path, o->path); return stat_path(path, (void*)b); } stat_fill((void*)b, o->type, "", 0); if (o->pipe) ((struct kstat*)b)->st_ino = (ino_t)o->pipe; return 0;
     case SYS_access: case SYS_faccessat: case SYS_faccessat2: { struct kstat k; rc = n == SYS_access ? absolute(AT_FDCWD, (char*)a, path) : absolute((int)a, (char*)b, path); return rc ? rc : stat_path(path, &k); }
     case SYS_lseek: {
         if (!(o = at_fd((int)a))) return -EBADF; if (o->type != F_FILE && o->type != F_DIR) return -ESPIPE;
@@ -1287,20 +1298,20 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_ppoll: return do_poll((void*)a, (unsigned long)b, c ? ((struct timespec*)c)->tv_sec * 1000 + ((struct timespec*)c)->tv_nsec / 1000000 : -1);
     case SYS_select: return do_select((int)a, (void*)b, (void*)c, (void*)d, e ? ((struct timeval*)e)->tv_sec * 1000 + ((struct timeval*)e)->tv_usec / 1000 : -1);
     case SYS_pselect6: return do_select((int)a, (void*)b, (void*)c, (void*)d, e ? ((struct timespec*)e)->tv_sec * 1000 + ((struct timespec*)e)->tv_nsec / 1000000 : -1);
-    case SYS_mkdir: case SYS_mkdirat: rc = n == SYS_mkdir ? absolute(AT_FDCWD, (char*)a, path) : absolute((int)a, (char*)b, path); if (rc) return rc; if (api->fs_is_dir(path) || api->fs_is_file(path)) return -EEXIST; return api->fs_mkdir(path) ? -EACCES : 0;
-    case SYS_rmdir: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; if (!api->fs_is_dir(path)) return api->fs_is_file(path) ? -ENOTDIR : -ENOENT; return api->fs_rmdir(path) ? -ENOTEMPTY : 0;
-    case SYS_unlink: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; if (api->fs_is_dir(path)) return -EISDIR; if (!api->fs_is_file(path)) return -ENOENT; return api->fs_delete_file(path) ? -EACCES : 0;
+    case SYS_mkdir: case SYS_mkdirat: rc = n == SYS_mkdir ? absolute(AT_FDCWD, (char*)a, path) : absolute((int)a, (char*)b, path); if (rc) return rc; if (api->fs_is_dir(path) || api->fs_is_file(path)) return -EEXIST; rc = api->fs_mkdir(path); c_changed(path); return rc ? -EACCES : 0;
+    case SYS_rmdir: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; if (!api->fs_is_dir(path)) return api->fs_is_file(path) ? -ENOTDIR : -ENOENT; rc = api->fs_rmdir(path); c_changed(path); return rc ? -ENOTEMPTY : 0;
+    case SYS_unlink: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; if (api->fs_is_dir(path)) return -EISDIR; if (!api->fs_is_file(path)) return -ENOENT; c_drop(path, 0); rc = api->fs_delete_file(path); c_changed(path); return rc ? -EACCES : 0;
     case SYS_unlinkat: rc = absolute((int)a, (char*)b, path); return rc ? rc : sys((c & AT_REMOVEDIR) ? SYS_rmdir : SYS_unlink, (long)path, 0, 0, 0, 0, 0);
     case SYS_rename: return two_paths(AT_FDCWD, (char*)a, AT_FDCWD, (char*)b);
     case SYS_renameat: case SYS_renameat2: return two_paths((int)a, (char*)b, (int)c, (char*)d);
-    case SYS_symlink: rc = absolute(AT_FDCWD, (char*)b, path); return rc ? rc : api->fs_symlink((char*)a, path) ? -EPERM : 0;
-    case SYS_readlink: if (!strcmp((char*)a, "/proc/self/exe")) { size_t l = strlen(self_path); if (l > (size_t)c) l = (size_t)c; memcpy((void*)b, self_path, l); return (long)l; } rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; { char t[512]; if (api->fs_readlink(path, t, sizeof(t)) < 0) return -EINVAL; size_t l = strlen(t); if (l > (size_t)c) l = (size_t)c; memcpy((void*)b, t, l); return (long)l; }
+    case SYS_symlink: rc = absolute(AT_FDCWD, (char*)b, path); if (rc) return rc; rc = api->fs_symlink((char*)a, path); c_changed(path); return rc ? -EPERM : 0;
+    case SYS_readlink: if (!strcmp((char*)a, "/proc/self/exe")) { size_t l = strlen(self_path); if (l > (size_t)c) l = (size_t)c; memcpy((void*)b, self_path, l); return (long)l; } rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; { char t[512]; if (c_on() && c_plain(path)) return -EINVAL; if (api->fs_readlink(path, t, sizeof(t)) < 0) { if (c_on()) c_no_link(path); return -EINVAL; } size_t l = strlen(t); if (l > (size_t)c) l = (size_t)c; memcpy((void*)b, t, l); return (long)l; }
     case SYS_truncate: rc = absolute(AT_FDCWD, (char*)a, path); return rc ? rc : truncate_path(path, b);
     case SYS_ftruncate: if (!(o = at_fd((int)a))) return -EBADF; return o->type == F_FILE ? truncate_path(o->path, b) : -EINVAL;
     case SYS_getcwd: if (api->cwd_get(path, sizeof(path))) return -ENOENT; if (strlen(path) + 1 > (size_t)b) return -ERANGE; strcpy((char*)a, path); return (long)strlen(path) + 1;
     case SYS_chdir: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; rc = api->cwd_set(path); return rc == -2 ? -ENOTDIR : rc ? -ENOENT : 0;
     case SYS_fchdir: if (!(o = at_fd((int)a))) return -EBADF; return o->type != F_DIR ? -ENOTDIR : api->cwd_set(o->path) ? -ENOENT : 0;
-    case SYS_fsync: case SYS_fdatasync: return late();
+    case SYS_fsync: case SYS_fdatasync: if (!(o = at_fd((int)a))) return -EBADF; if (o->type == F_FILE) c_sync(o->path); return late();
     case SYS_flock: case SYS_chmod: case SYS_fchmod: case SYS_fchmodat: case SYS_chown: case SYS_fchown: case SYS_lchown: case SYS_fchownat: case SYS_utimensat: case SYS_sync: return 0;
     case SYS_umask: { unsigned old = umask_value; umask_value = (unsigned)a & 0777; return old; }
     case SYS_fork: case SYS_vfork: return do_fork();

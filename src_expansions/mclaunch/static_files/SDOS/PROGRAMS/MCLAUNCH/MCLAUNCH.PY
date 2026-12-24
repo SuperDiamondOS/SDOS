@@ -44,6 +44,9 @@ BLOCKS = "2025-04-01"           # about the first snapshots of 1.21.6: uniform b
 OWN = ("org.lwjgl", "net.java.jinput", "net.java.jutils", "net.minecraft:launchwrapper", "ca.weblite:java-objc-bridge")
 
 
+LARGE = "2018-07-01"            # 1.13: from then on 512 MiB are too few, Java would clean up all the time
+
+
 class Problem(Exception): pass
 
 
@@ -243,6 +246,7 @@ def first_settings(folder):
 def java_arguments(files, version):
     data = files.data(version)
     size = files.size.split("x")
+    memory = 700 if files.memory == 512 and data.get("releaseTime", "") >= LARGE else files.memory      # SDOS has about 770 MiB in one piece at most
     old = "launchwrapper" in data["mainClass"]
     world = files.path("play", "pre-1.6" if old else version)
     # The folder from before there was this launcher.
@@ -254,7 +258,7 @@ def java_arguments(files, version):
     jars.append(files.path("versions", version, version + ".jar"))
     options = {"username": files.name, "token": "0", "executablePath": "JAVA", "nativesDirectory": "/", "gameDirectory": world,
                "uuid": uuid.uuid3(types.SimpleNamespace(bytes=b""), "OfflinePlayer:" + files.name).hex,     # like offline servers
-               "jvmArguments": ["-Xmx%dm" % files.memory, "-Djava.awt.headless=true"],
+               "jvmArguments": ["-Xms%dm" % (memory // 3), "-Xmx%dm" % memory, "-Djava.awt.headless=true"],
                "customResolution": True, "resolutionWidth": size[0], "resolutionHeight": size[1]}
     if not os.path.exists(JARS + "mcstart.jar"): raise Problem("mcstart.jar is missing: build openjdk, lwjgl and mclaunch together")
     if old:
