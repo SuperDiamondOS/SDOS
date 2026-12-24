@@ -76,7 +76,7 @@ public class McStart {
     public static void main(String[] a) throws Throwable {
         String[] size = a[2].split("x"); int w = Integer.parseInt(size[0]), h = Integer.parseInt(size[1]);
         // The game keeps its files in .minecraft of the home folder; "linux" is the system it finds that for.
-        System.setProperty("user.home", a[3]); System.setProperty("os.name", "Linux");
+        sdos.McRun.settings(); System.setProperty("user.home", a[3]); System.setProperty("os.name", "Linux");
         Class<?> found = null;
         for (String n : new String[]{"net.minecraft.client.Minecraft", "com.mojang.minecraft.Minecraft", "net.minecraft.client.MinecraftApplet", "com.mojang.minecraft.MinecraftApplet"}) {
             Class<?> k; try { k = Class.forName(n, false, McStart.class.getClassLoader()); } catch (ClassNotFoundException e) { continue; }
@@ -94,13 +94,42 @@ public class McStart {
             values[i] = types[i] == int.class ? (Object) (numbers++ == 0 ? w : h) : types[i] == boolean.class ? (Object) false : types[i].isAssignableFrom(Screen.class) ? screen : null;
         best.setAccessible(true); Object minecraft = best.newInstance(values);
 
-        // The player: the one field whose class is made from two strings. Its name differs in every version.
+        // The player: the field whose class is made from two strings and holds only strings (the entry of a
+        // server is made from two strings too, but it also has numbers). Its name differs in every version.
         for (Class<?> k = found; k != null && k != Object.class; k = k.getSuperclass()) for (Field f : k.getDeclaredFields()) {
             if (Modifier.isStatic(f.getModifiers()) || Modifier.isFinal(f.getModifiers()) || f.getType().isPrimitive() || f.getType().getName().startsWith("java")) continue;
             Constructor<?> c; try { c = f.getType().getDeclaredConstructor(String.class, String.class); } catch (NoSuchMethodException | NoClassDefFoundError e) { continue; }
+            boolean strings = true;
+            for (Field g : f.getType().getDeclaredFields()) if (!Modifier.isStatic(g.getModifiers()) && g.getType() != String.class) strings = false;
+            if (!strings) continue;
             f.setAccessible(true); c.setAccessible(true);
             if (f.get(minecraft) == null && !Throwable.class.isAssignableFrom(f.getType())) { f.set(minecraft, c.newInstance(a[0], a[1])); System.out.println("McStart: player " + a[0]); }
         }
         Thread t = new Thread((Runnable) minecraft, "Minecraft main thread"); t.setPriority(Thread.MAX_PRIORITY); t.start();
+        closing(found, minecraft);
+    }
+
+    /**
+     * A game with a canvas believes it is an applet and never looks at the close button. Its main
+     * loop runs while a volatile field is true; cleared, the game saves the world and ends itself.
+     */
+    static void closing(Class<?> found, Object minecraft) throws Exception {
+        java.util.List<Field> running = new ArrayList<>();
+        for (Class<?> k = found; k != null && k != Object.class; k = k.getSuperclass()) for (Field f : k.getDeclaredFields())
+            if (f.getType() == boolean.class && Modifier.isVolatile(f.getModifiers()) && !Modifier.isStatic(f.getModifiers())) { f.setAccessible(true); running.add(f); }
+        Class<?> display = Class.forName("org.lwjgl.opengl.Display");
+        Method created = display.getMethod("isCreated"), close = display.getMethod("isCloseRequested");
+        Thread w = new Thread(() -> {
+            try {
+                while (true) {
+                    Thread.sleep(200);
+                    if (!(Boolean) created.invoke(null) || !(Boolean) close.invoke(null)) continue;
+                    System.out.println("McStart: closing");
+                    if (running.isEmpty()) System.exit(0);
+                    for (Field f : running) f.setBoolean(minecraft, false);
+                }
+            } catch (InterruptedException | ReflectiveOperationException e) { e.printStackTrace(); }
+        }, "Close button");
+        w.setDaemon(true); w.start();
     }
 }

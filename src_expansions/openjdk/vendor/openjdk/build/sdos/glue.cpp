@@ -42,7 +42,9 @@ static void* find(const char* name) {
 const char* sdos_name_prefix;
 void* dlsym(void*, const char* name) {
     if (!strcmp(name, "sched_getcpu")) return (void*)first_cpu;
-    if (sdos_name_prefix && !strncmp(name, "Java_", 5)) { char full[512]; snprintf(full, sizeof(full), "%s%s", sdos_name_prefix, name); if (void* at = find(full)) return at; }
+    if (sdos_name_prefix && !strncmp(name, "Java_", 5)) { char full[512]; snprintf(full, sizeof(full), "%s%s", sdos_name_prefix, name); if (void* at = find(full)) return at;
+        /* Not the other library's: Java asks for the short name first, and it may have one where this library has a long one. */
+        if (!strncmp(name, "Java_org_lwjgl_", 15)) { snprintf(error_text, sizeof(error_text), "%s: not found", name); error = true; return nullptr; } }
     if (void* at = find(name)) return at;
     snprintf(error_text, sizeof(error_text), "%s: not found", name); error = true; return nullptr;
 }

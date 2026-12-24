@@ -249,20 +249,21 @@ def java_arguments(files, version):
     os.makedirs(world, exist_ok=True)
     first_settings(os.path.join(world, ".minecraft") if old else world)
     own = ["lwjgl3.jar"] if any(l["name"].startswith("org.lwjgl:lwjgl:3") for l in data["libraries"]) else ["lwjgl.jar", "lwjgl_util.jar"]
-    jars = [JARS + j for j in own] + [_helper.get_library_path(l["name"], files.root) for l in wanted(data["libraries"])]
+    jars = [JARS + j for j in ["mcstart.jar"] + own] + [_helper.get_library_path(l["name"], files.root) for l in wanted(data["libraries"])]
     jars.append(files.path("versions", version, version + ".jar"))
     options = {"username": files.name, "token": "0", "executablePath": "JAVA", "nativesDirectory": "/", "gameDirectory": world,
                "uuid": uuid.uuid3(types.SimpleNamespace(bytes=b""), "OfflinePlayer:" + files.name).hex,     # like offline servers
                "jvmArguments": ["-Xmx%dm" % files.memory, "-Djava.awt.headless=true"],
                "customResolution": True, "resolutionWidth": size[0], "resolutionHeight": size[1]}
+    if not os.path.exists(JARS + "mcstart.jar"): raise Problem("mcstart.jar is missing: build openjdk, lwjgl and mclaunch together")
     if old:
-        if not os.path.exists(JARS + "mcstart.jar"): raise Problem("mcstart.jar is missing: build openjdk, lwjgl and mclaunch together")
         return options["jvmArguments"] + ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED",
-            "-cp", ":".join([JARS + "mcstart.jar"] + jars), "McStart", files.name, "-", files.size, world]
+            "-cp", ":".join(jars), "McStart", files.name, "-", files.size, world]
     libraries, command.get_libraries = command.get_libraries, lambda *a: ":".join(dict.fromkeys(jars))
     try: line = command.get_minecraft_command(version, files.root, options)[1:]
     finally: command.get_libraries = libraries
     line = ["legacy" if before == "--userType" else a for before, a in zip([""] + line, line)]
+    line.insert(line.index(data["mainClass"]), "sdos.McRun")
     return [a for a in line if not a.startswith("-Djava.library.path")]
 
 

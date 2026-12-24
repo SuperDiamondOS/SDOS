@@ -2,6 +2,7 @@
    Mouse and AL, and the loaders of the built-in OpenGL (gl.c) and OpenAL (al.c). */
 #include <jni.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +76,9 @@ static void back_to_text(void) {
     if (!k->desktop_start(DESKTOP_CONNECT)) k->desktop_start(DESKTOP_REQUEST_TEXT);
     k->desktop_start(DESKTOP_DISCONNECT);
 }
+/* The same when Java gives up with abort(), which skips the functions of atexit. */
+static void card_off(void); void sdwin_close(void);
+static void aborted(int s) { signal(s, SIG_DFL); card_off(); sdwin_close(); back_to_text(); }
 int sdwin_open(int w, int h, const char* title) {
     const struct KernelApi* k = win.k = __sdos_kernel(); int rc = 1;
     if (win.open) return 0;
@@ -98,7 +102,7 @@ int sdwin_open(int w, int h, const char* title) {
     win.f.x = (win.c.view_w - win.f.w) / 2; win.f.y = (win.c.view_h - win.f.h) / 2;
     struct DeskSurface32 s; win.exact = win.c.screen_w == win.c.view_w && win.c.screen_h == win.c.view_h && !k->desktop_control(DESK_SURFACE32, &s, sizeof(s)) && s.width == win.c.screen_w && s.height == win.c.screen_h ? s.pixels : 0;
     if (k->keyboard_capture) k->keyboard_capture(1);
-    if (started) atexit(back_to_text);
+    if (started) { atexit(back_to_text); signal(SIGABRT, aborted); }
     win.framed = 0; win.open = 1; return 1;
 }
 void sdwin_close(void) {
@@ -160,7 +164,7 @@ void sdwin_swap(void) { if (win.open) { int was = sdgl_stage(6); show(0); times(
 void sdwin_swap(void) { if (win.open) show(0); }
 #endif
 /* Triangles are filled by a graphics card that SDOS can use, else by the processor. */
-static void card_off(void) { sdgl_device(0); }
+static int with_card; static void card_off(void) { if (with_card) sdgl_device(0); with_card = 0; }
 static void find_card(void) {
     static struct RadeonGl card; static struct RadeonHwReport report; static int tried; const struct KernelApi* k = __sdos_kernel(); if (tried) return; tried = 1;
     int lib = k->lib_open("/SDOS/DRIVERS/GPU/RADEON.LIB"); if (lib <= 0) return;
@@ -168,7 +172,7 @@ static void find_card(void) {
     card.raster = k->lib_get_export(lib, "radeon_gl_raster"); card.copy = k->lib_get_export(lib, "radeon_gl_copy"); card.close = k->lib_get_export(lib, "radeon_gl_close");
     card.begin = k->lib_get_export(lib, "radeon_gl_begin"); card.done = k->lib_get_export(lib, "radeon_gl_done");
     if (open && card.raster && card.copy && card.close && !open(k, &card, &report, sizeof(report))) {
-        if (!sdgl_device(&card)) { atexit(card_off); k->print("OpenGL: drawing with the AMD Radeon\n"); return; }
+        if (!sdgl_device(&card)) { with_card = 1; atexit(card_off); k->print("OpenGL: drawing with the AMD Radeon\n"); return; }
         card.close(card.state);
     }
     if (report.pci.found) { k->print("OpenGL: drawing in software ("); k->print(report.stage); k->print(")\n"); }

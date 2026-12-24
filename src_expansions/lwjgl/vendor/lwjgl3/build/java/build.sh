@@ -47,7 +47,7 @@ sed -e 's/return JNI_VERSION_1_6;/return JNI_VERSION_1_8;/' -e 's/JNICALL JNI_On
 grep -q 'lwjgl3_load(' "$W/common_tools.c" || { echo "LWJGL 3: common_tools.c has changed" >&2; exit 1; }
 { echo "$W/common_tools.c"; echo "$here/glfw.c"; ls "$c"/main/c/org_*.c "$c"/generated/c/org_*.c "$c"/generated/c/linux/org_lwjgl_system_linux_DynamicLinkLoader.c "$M"/stb/src/generated/c/*.c
   grep -LE 'Windows|macos|MacOS|GLX|WGL|CGL' "$M"/opengl/src/generated/c/*.c; } > "$W/sources"
-flags="${LWJGL_FLAGS:-} -O2 -w -fno-strict-aliasing -DLWJGL_LINUX -DLWJGL_x64 -include string.h -I$c/main/c -I$c/main/c/linux -I$c/main/c/libffi -I$c/main/c/libffi/x86 -I$M/opengl/src/main/c -I$M/stb/src/main/c -I$here/../../../lwjgl/build/java"
+flags="${LWJGL_FLAGS:-} -O2 -w -fno-strict-aliasing -DLWJGL_LINUX -DLWJGL_x64 -DX86_64 -include string.h -I$c/main/c -I$c/main/c/linux -I$c/main/c/libffi -I$c/main/c/libffi/x86 -I$M/opengl/src/main/c -I$M/stb/src/main/c -I$here/../../../lwjgl/build/java"
 export CC flags O; xargs -P "${SDOS_JOBS:-6}" -I{} sh -c '$CC $flags -c "$1" -o "$O/$(basename "$1" .c).o"' _ {} < "$W/sources"
 # Functions that LWJGL looks up when its classes load, but nobody has here: they return 0
 # (GLFW) or "unimplemented" (FreeType).
