@@ -195,15 +195,18 @@ static void session(void){
     char hello[64]="HELLO SDOS-RDBG 1 ";append(hello,sizeof(hello),arch);append(hello,sizeof(hello),"\n");
     if(send_line(hello))return;
     u32 sent=dbg->ring_head>RDBG_RING_SIZE?dbg->ring_head-RDBG_RING_SIZE:0;   /* whole backlog */
-    static char line[1024];usize used=0;
+    static char line[1024];usize used=0;u32 told=api->uptime_ms();
     for(;;){
         while(sent!=dbg->ring_head){
             u32 head=dbg->ring_head,n=head-sent;
             if(n>RDBG_RING_SIZE){sent=head-RDBG_RING_SIZE;n=RDBG_RING_SIZE;}
             u32 at=sent%RDBG_RING_SIZE;if(n>RDBG_RING_SIZE-at)n=RDBG_RING_SIZE-at;if(n>4096)n=4096;
-            if(send_block("OUT",dbg->ring+at,n))return;
+            if(send_block("OUT",dbg->ring+at,n))return;told=api->uptime_ms();
             sent+=n;
         }
+        /* A server whose computer froze or lost its power never says that it is gone, and an idle
+           device would wait for it for ever. An empty OUT now and then finds out. */
+        if(api->uptime_ms()-told>=10000U){if(send_line("OUT 0\n"))return;told=api->uptime_ms();}
         char in[512];
         struct NetTransportRequest r={NET_TRANSPORT_VERSION,handle,0,0,{0},in,sizeof(in),0,30};
         int rc=api->net_transport(NET_TCP_RECV,&r,sizeof(r));

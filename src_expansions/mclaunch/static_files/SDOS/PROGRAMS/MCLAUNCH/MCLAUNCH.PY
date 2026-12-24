@@ -243,10 +243,15 @@ def first_settings(folder):
     with open(file, "w", newline="\n") as f: f.write("viewDistance:2\nrenderDistance:4\nfancyGraphics:false\ngraphicsMode:0\n")    # before 1.7, since 1.7; before 1.16, since 1.16
 
 
-def java_arguments(files, version):
+def memory_choices(files, version):
+    """MiB for Java. A new version gets more, if SDOS has that much in one piece: after long use it may not."""
+    if files.memory == 512 and files.data(version).get("releaseTime", "") >= LARGE: return [700, 600, 512]
+    return [files.memory]
+
+
+def java_arguments(files, version, memory):
     data = files.data(version)
     size = files.size.split("x")
-    memory = 700 if files.memory == 512 and data.get("releaseTime", "") >= LARGE else files.memory      # SDOS has about 770 MiB in one piece at most
     old = "launchwrapper" in data["mainClass"]
     world = files.path("play", "pre-1.6" if old else version)
     # The folder from before there was this launcher.
@@ -282,11 +287,15 @@ def play(files, version, say):
         download(files, version, say)
     # In a file: the command line of SDOS is too short for the class path.
     arguments = files.path("start.txt")
-    with open(arguments, "w", encoding="utf-8", newline="\n") as f:
-        for a in java_arguments(files, version): f.write('"%s"\n' % a.replace("\\", "\\\\").replace('"', '\\"'))
+    choices = memory_choices(files, version)
     say("Starting Minecraft %s as %s. The first picture takes about a minute." % (version, files.name))
     sys.stdout.flush()
-    code = subprocess.run(["JAVA", "@" + arguments]).returncode
+    for memory in choices:
+        with open(arguments, "w", encoding="utf-8", newline="\n") as f:
+            for a in java_arguments(files, version, memory): f.write('"%s"\n' % a.replace("\\", "\\\\").replace('"', '\\"'))
+        began = time.time(); code = subprocess.run(["JAVA", "@" + arguments]).returncode
+        if code != 1 or time.time() - began > 15 or memory == choices[-1]: break      # Java without its memory ends at once
+        say("Java did not start with %d MiB, trying less." % memory); sys.stdout.flush()
     say("Minecraft %s has ended%s" % (version, " (code %d)" % code if code else ""))
     return code
 
