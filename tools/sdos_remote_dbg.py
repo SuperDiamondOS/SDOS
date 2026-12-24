@@ -10,6 +10,8 @@ Server (run on the machine named in remote_debug, e.g. laptop.alexidians):
   - Answers the UDP discovery broadcast (used when HOST does not resolve).
   - Type commands at the prompt (see below), or drive it from another
     terminal with the client commands, which talk to 127.0.0.1:<control>.
+  - Serves one device. A second one from another address (such as a virtual
+    machine with the same KERNEL.INI) is refused while the first one answers.
 
 Client commands (to a running server):
     python tools/sdos_remote_dbg.py keys "MOUNT DISKS\\n"   type on the device
@@ -37,11 +39,29 @@ class Device:
         self.lock = threading.Lock()
         self.sock = None
         self.peer = None
+        self.heard = 0                       # when the device last sent something
+        self.refused = set()                 # addresses already reported
         self.hello = ""
         self.console = bytearray()           # all console text this run
         self.replies = []                    # (kind, header, payload)
         self.reply_cv = threading.Condition(self.lock)
         self.log_file = open(os.path.join(out_dir, "console.log"), "ab")
+
+    def answers(self, wait=3):
+        """Whether the device of now is still there."""
+        with self.lock:
+            sock, since = self.sock, time.time()
+            if not sock:
+                return False
+        try: self.send("PING")
+        except OSError: return False
+        while time.time() - since < wait:
+            if self.sock is not sock:
+                return self.sock is not None
+            if self.heard >= since:
+                return True
+            time.sleep(0.05)
+        return False
 
     def attach(self, sock, peer):
         with self.lock:
@@ -50,6 +70,8 @@ class Device:
                 except OSError: pass
             self.sock, self.peer, self.hello = sock, peer, ""
             self.replies = []
+            self.heard = time.time()
+            self.refused.discard(peer[0])
         say("[rdbg] device connected from %s:%d" % peer)
 
     def detach(self, sock):
@@ -68,7 +90,7 @@ class Device:
         with self.lock:
             self.console += data
         self.log_file.write(data); self.log_file.flush()
-        sys.stdout.write(data.decode("latin-1")); sys.stdout.flush()
+        show(data.decode("latin-1"))
 
     def add_reply(self, kind, header, payload):
         with self.reply_cv:
@@ -92,8 +114,17 @@ class Device:
                 self.reply_cv.wait(left)
 
 
+def show(text):
+    """A character that the console cannot show, or a console that is gone, must not end a connection."""
+    try:
+        code = sys.stdout.encoding or "ascii"
+        sys.stdout.write(text.encode(code, "replace").decode(code)); sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
+
+
 def say(text):
-    sys.stdout.write("\n" + text + "\n"); sys.stdout.flush()
+    show("\n" + text + "\n")
 
 
 def read_line(f):
@@ -115,6 +146,7 @@ def device_reader(dev, sock):
     try:
         while True:
             line = read_line(f)
+            dev.heard = time.time()
             parts = line.split(" ")
             kind = parts[0]
             if kind == "HELLO":
@@ -135,6 +167,18 @@ def device_reader(dev, sock):
         dev.detach(sock)
         try: sock.close()
         except OSError: pass
+
+
+def welcome(dev, sock, peer):
+    """The same address: it restarted. Another one: only if the first does not answer."""
+    if dev.sock is not None and dev.peer[0] != peer[0] and dev.answers():
+        if peer[0] not in dev.refused:
+            dev.refused.add(peer[0])
+            say("[rdbg] refused %s: %s is connected" % (peer[0], dev.peer[0]))
+        sock.close()
+        return
+    dev.attach(sock, peer)
+    device_reader(dev, sock)
 
 
 def png_bytes(width, height, rgb):
@@ -295,8 +339,7 @@ def serve(args):
     while True:
         sock, peer = listener.accept()
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        dev.attach(sock, peer)
-        threading.Thread(target=device_reader, args=(dev, sock), daemon=True).start()
+        threading.Thread(target=welcome, args=(dev, sock, peer), daemon=True).start()
 
 # ---------------------------------------------------------------- client ---
 def call(port, **req):
