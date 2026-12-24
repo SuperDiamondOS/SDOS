@@ -21,6 +21,7 @@ int radeon_compute_run(struct RadeonCompute*,unsigned code,unsigned rsrc1,unsign
    1 the run has ended, 0 not yet, negative: the card does not work any more. */
 #define RADEON_COMPUTE_WAITING 8U
 int radeon_compute_begin(struct RadeonCompute*,unsigned code,unsigned rsrc1,unsigned size,unsigned params,unsigned x,unsigned y,unsigned* ticket);
+int radeon_compute_copy(struct RadeonCompute*,RadeonAddress from,RadeonAddress to,unsigned bytes,unsigned* ticket);
 int radeon_compute_done(struct RadeonCompute*,unsigned ticket);
 int radeon_compute_test(struct RadeonCompute*);
 int radeon_compute_stop(struct RadeonCompute*);

@@ -144,19 +144,35 @@ int radeon_compute_done(struct RadeonCompute* c,unsigned ticket) {
     return (int)(c->fence-ticket)>=0;
 }
 /* A few runs may wait in the ring: each takes less than 128 of its words. */
+static int room(struct RadeonCompute* c) {
+    if(c->sequence-c->fence<RADEON_COMPUTE_WAITING)return 0;
+    for(unsigned i=0;;i++) {
+        int rc=radeon_compute_done(c,c->sequence-RADEON_COMPUTE_WAITING+1);
+        if(rc)return rc<0?rc:0;
+        if(i>=20000){c->failed=1;return -31;}
+        c->io.delay_us(c->io.opaque,50);
+    }
+}
 int radeon_compute_begin(struct RadeonCompute* c,unsigned code,unsigned rsrc1,unsigned size,unsigned params,unsigned x,unsigned y,unsigned* ticket) {
     if(!c || !ticket || !c->active || c->failed)return -1;
-    if(c->sequence-c->fence>=RADEON_COMPUTE_WAITING) {
-        for(unsigned i=0;;i++) {
-            int rc=radeon_compute_done(c,c->sequence-RADEON_COMPUTE_WAITING+1);
-            if(rc<0)return rc;
-            if(rc)break;
-            if(i>=20000){c->failed=1;return -31;}
-            c->io.delay_us(c->io.opaque,50);
-        }
-    }
-    int rc=run(c,code,rsrc1,size,params,x,y);if(rc)return rc;
+    int rc=room(c);if(!rc)rc=run(c,code,rsrc1,size,params,x,y);
+    if(rc)return rc;
     give(c,1);*ticket=c->sequence;return 0;
+}
+/* The command processor copies by itself (CP_DMA, confirmed writes). Unlike what a shader does,
+   this goes through the page table of si_gart.c. */
+#define COPY_MOST 0x1fff00U
+int radeon_compute_copy(struct RadeonCompute* c,RadeonAddress from,RadeonAddress to,unsigned bytes,unsigned* ticket) {
+    if(!c || !ticket || !c->active || c->failed || !bytes || bytes>16U*1024U*1024U || ((from|to|bytes)&3) ||
+       from>0x10000000000ULL-bytes || to>0x10000000000ULL-bytes)return -1;
+    int rc=room(c);if(rc)return rc;
+    while(bytes) {
+        unsigned n=bytes<COPY_MOST?bytes:COPY_MOST;
+        emit(c,PACKET(0x41,4));emit(c,(unsigned)from);emit(c,(1U<<31)|(unsigned)(from>>32));  /* the next packet waits */
+        emit(c,(unsigned)to);emit(c,(unsigned)(to>>32));emit(c,n);
+        from+=n;to+=n;bytes-=n;
+    }
+    give(c,0);*ticket=c->sequence;return 0;
 }
 int radeon_compute_test(struct RadeonCompute* c) {
     int rc=radeon_compute_frame(c,64,64,0,0,0x004369ab);if(rc)return rc;

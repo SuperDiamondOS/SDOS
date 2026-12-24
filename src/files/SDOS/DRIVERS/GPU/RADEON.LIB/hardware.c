@@ -2,6 +2,7 @@
 #include "si_dma.h"
 #include "si_compute.h"
 #include "si_clock.h"
+#include "si_gart.h"
 #include "user_api.h"
 #include "driver_pci.h"
 #include "radeon_gl.h"
@@ -15,11 +16,16 @@ static struct Hardware {
     const struct KernelApi* api;
     struct RadeonDma dma;
     struct RadeonCompute compute;
+    struct RadeonGart gart;
+    RadeonAddress fb,fb_end;
+    unsigned char* pages;      /* from mem_alloc: the spare page and those of the test */
+    unsigned wrong_at,wrong_is,seen[12];       /* what the test of direct writing found */
     struct RadeonTriangle triangles[RADEON_SHADER_TRIANGLES];
     unsigned triangle_count,background;
     struct RadeonHwReport report;
     unsigned mmio,vram,width,height,cache_line;
     unsigned char* backup;
+    unsigned mapped;           /* bytes of the window that lead to the program's memory */
     int acquired;
 } hw;
 /* What a user needs at the end of the visible memory; the first RADEON_DMA_REGION bytes are the driver's. */
@@ -27,6 +33,7 @@ static unsigned region_size=RADEON_DMA_REGION;
 #define GL_REGION (120U*1024U*1024U)       /* of 128 MiB that the processor can see */
 #define GL_RASTER_CODE 0x140000U
 #define GL_COPY_CODE 0x180000U
+#define GL_PAGE_TABLE 0x1c0000U
 static void zero(void* p,unsigned n){for(unsigned i=0;i<n;i++)((unsigned char*)p)[i]=0;}
 static void stage(struct RadeonHwReport* r,int error,const char* s) {
     r->error=error;unsigned i=0;for(;s[i] && i+1<sizeof(r->stage);i++)r->stage[i]=s[i];r->stage[i]=0;
@@ -145,6 +152,8 @@ static int close_device(void* state) {
     if(state!=&hw)return -1;
     int rc=radeon_compute_stop(&hw.compute);
     int dma_rc=radeon_dma_stop(&hw.dma);if(!rc)rc=dma_rc;counters();
+    radeon_gart_stop(&hw.gart);
+    if(hw.pages && !hw.compute.active){hw.api->mem_free(hw.pages);hw.pages=0;}
     if(hw.backup) {
         if(!hw.dma.active && !hw.compute.active && hw.acquired) {
             for(unsigned i=0;i<RADEON_DMA_REGION;i+=4)mem_write(0,i,*(unsigned*)(hw.backup+i));
@@ -222,7 +231,7 @@ int radeon_hw_open(const struct KernelApi* api,unsigned width,unsigned height,st
     if(top<=fb || cpu_fb<fb || cpu_fb+visible>top) {
         stage(&hw.report,-22,"BIOS CPU aperture and GPU framebuffer addresses disagree");goto failure;
     }
-    hw.vram=hw.report.aperture_base+region;hw.width=width;hw.height=height;
+    hw.vram=hw.report.aperture_base+region;hw.width=width;hw.height=height;hw.fb=fb;hw.fb_end=top;
     hw.backup=api->mem_alloc(RADEON_DMA_REGION);
     if(!hw.backup){stage(&hw.report,-23,"Not enough RAM to preserve the VRAM test area");goto failure;}
     sync_vram(0,0,RADEON_DMA_REGION);
@@ -307,8 +316,8 @@ fail:
 static int take_over(const struct KernelApi* api) {
     struct RadeonHwReport r;
     if(radeon_hw_query(&r,sizeof(r)))return 0;           /* the open that follows says why */
-    hw.api=api;hw.mmio=r.mmio_base;
-    if((mmio_read(0,0x86d8)&0x15000000U)==0x15000000U && !mmio_read(0,0xc104))return 0;
+    hw.api=api;hw.mmio=r.mmio_base;struct RadeonDmaIo io=card_io();
+    if((mmio_read(0,0x86d8)&0x15000000U)==0x15000000U && !mmio_read(0,0xc104)){radeon_gart_forget(&io);return 0;}
     unsigned write=mmio_read(0,0xc114);
     for(unsigned i=0;i<40;i++) {
         if(mmio_read(0,0xc114)!=write || (mmio_read(0,0x8010)&0x80000000U))return -1;
@@ -316,7 +325,7 @@ static int take_over(const struct KernelApi* api) {
     }
     mmio_write(0,0x86d8,0x15000000U);delay(0,1000);
     if(mmio_read(0,0x8010)&0x80000000U)return -1;
-    mmio_write(0,0xc104,0);return 0;
+    mmio_write(0,0xc104,0);radeon_gart_forget(&io);return 0;
 }
 /* The speed now, and the temperature; mhz=0 changes nothing, else it becomes the setting. */
 int radeon_clock(const struct KernelApi* api,unsigned mhz,unsigned* now,unsigned* degrees) {
@@ -376,12 +385,111 @@ int radeon_gl_done(void* state,unsigned ticket) {
     if(rc>0){mmio_write(0,0x5480,1);(void)mmio_read(0,0x5480);__sync_synchronize();}
     return rc;
 }
+/* ---- the card writes into the computer's memory ---- */
+#define DIRECT "/SDOS/CONFIG/RADEON.MEM"
+#define TEST_PAGES 4U
+/* From one address of the card to another; what the processor reads next is not an old copy. */
+static int test_copy(RadeonAddress from,RadeonAddress to,unsigned pages) {
+    unsigned ticket;int rc=radeon_compute_copy(&hw.compute,from,to,pages*4096,&ticket);if(rc)return rc;
+    for(unsigned i=0;!(rc=radeon_compute_done(&hw.compute,ticket));i++) {
+        if(i>=20000){hw.compute.failed=1;return -31;}
+        delay(0,5);
+    }
+    mmio_write(0,0x5480,1);(void)mmio_read(0,0x5480);__sync_synchronize();return rc<0?rc:0;
+}
+/* Every step is one that does no harm if the one before it did not do what it should: first the
+   card only reads (its table forbids writing), then it writes between two pages it must leave alone. */
+static int test_direct(void) {
+    unsigned* spare=(unsigned*)(((usize)hw.pages+4095)&~(usize)4095),*t=spare+1024;
+    RadeonAddress window=hw.gart.window,surface=hw.compute.base+RADEON_DMA_SURFACE;unsigned memory=(unsigned)(usize)t;
+    for(unsigned i=0;i<1024;i++)spare[i]=0x51a7e000U+i;
+    for(unsigned i=0;i<TEST_PAGES*1024;i++)t[i]=i*2654435761U^0x3c5a0f69U;
+    if(radeon_compute_test(&hw.compute))return -1;       /* its own memory is where it was */
+    if(radeon_gart_map(&hw.gart,0,memory,TEST_PAGES,RADEON_GART_READ))return -2;
+    for(unsigned i=0;i<(TEST_PAGES+1)*1024;i++)mem_write(0,RADEON_DMA_SURFACE+i*4,0);
+    sync_vram(0,RADEON_DMA_SURFACE,(TEST_PAGES+1)*4096);
+    if(test_copy(window,surface,TEST_PAGES+1))return -3;
+    sync_vram(0,RADEON_DMA_SURFACE,(TEST_PAGES+1)*4096);
+    for(unsigned i=0;i<(TEST_PAGES+1)*1024;i++)
+        if(mem_read(0,RADEON_DMA_SURFACE+i*4)!=(i<TEST_PAGES*1024?i*2654435761U^0x3c5a0f69U:0x51a7e000U+(i&1023))){hw.wrong_at=i;hw.wrong_is=mem_read(0,RADEON_DMA_SURFACE+i*4);return -4;}
+    if(radeon_gart_map(&hw.gart,1,memory+4096,2,RADEON_GART_WRITE))return -5;
+    for(unsigned round=0;round<32;round++) {
+        for(unsigned i=0;i<2048;i++)mem_write(0,RADEON_DMA_SURFACE+i*4,(i+round*77)*40503U+0x1357U);
+        sync_vram(0,RADEON_DMA_SURFACE,8192);
+        if(test_copy(surface,window+4096,2))return -6;
+        for(unsigned i=0;i<2048;i++)if(((volatile unsigned*)t)[1024+i]!=(i+round*77)*40503U+0x1357U){hw.wrong_at=i;hw.wrong_is=t[1024+i];return -7;}
+        for(unsigned i=0;i<1024;i++)if(t[i]!=(i*2654435761U^0x3c5a0f69U) || t[3072+i]!=((3072+i)*2654435761U^0x3c5a0f69U) || spare[i]!=0x51a7e000U+i)return -8;
+    }
+    return 0;
+}
+/* The bridge above the card must let it reach memory. */
+static void open_bridge(void) {
+    for(unsigned slot=0;slot<32;slot++)for(unsigned f=0;f<8;f++) {
+        struct DriverPci d={0,(u8)slot,(u8)f,0,0};
+        if(drv_pci_read(&d,0)==0xffffffffU || ((drv_pci_read(&d,0xc)>>16)&127)!=1 || ((drv_pci_read(&d,0x18)>>8)&255)!=hw.report.pci.bus)continue;
+        unsigned command=drv_pci_read(&d,4)&65535U;if(!(command&4))drv_pci_write16(&d,4,(u16)(command|4));
+    }
+}
+/* What the card's memory controller says, before it is switched off again. */
+static const unsigned looked_at[12]={0x2024,0x2028,0x202c,0x2030,0x2034,0x2038,0x155c,0x153c,0x1410,0x2064,0x14fc,0x14dc};
+/* "off", the step that failed, where and what the first wrong word was, the registers above. */
+static void write_off(int rc) {
+    char s[256];unsigned n=0,v[15]={(unsigned)-rc,hw.wrong_at,hw.wrong_is};
+    for(unsigned i=0;i<12;i++)v[3+i]=hw.seen[i];
+    for(const char* a="off";*a;)s[n++]=*a++;
+    for(unsigned i=0;i<15;i++){s[n++]=' ';for(int b=28;b>=0;b-=4)s[n++]="0123456789abcdef"[(v[i]>>b)&15];}
+    s[n++]='\n';hw.api->fs_write_file(DIRECT,s,n);
+}
+/* The file says "trying" while the card does this for the first time: if that froze the computer,
+   the next start finds it and never tries again. */
+static int start_direct(void) {
+    char s[512];usize n=0;int known=0;
+    if(!hw.api->fs_read_file(DIRECT,s,sizeof(s)-1,&n) && n) {
+        if(s[0]!='w')return -20;                         /* trying, or off */
+        known=1;
+    }
+    if(!known && hw.api->fs_write_file(DIRECT,"trying\n",7))return -21;
+    hw.pages=hw.api->mem_alloc((TEST_PAGES+2)*4096);
+    if(!hw.pages)return -22;                             /* "trying" stays: harmless */
+    unsigned spare=((unsigned)(usize)hw.pages+4095)&~4095U;struct RadeonDmaIo io=card_io();open_bridge();
+    int rc=radeon_gart_start(&hw.gart,&io,hw.compute.base,GL_PAGE_TABLE,hw.fb,hw.fb_end,spare);
+    if(!rc){rc=test_direct();if(rc)rc-=30;}
+    if(rc) {
+        for(unsigned i=0;i<12;i++)hw.seen[i]=mmio_read(0,looked_at[i]);
+        radeon_gart_stop(&hw.gart);
+        if(!hw.compute.active || hw.compute.failed || radeon_compute_test(&hw.compute))hw.compute.failed=1;
+        write_off(rc);
+    } else if(!known)hw.api->fs_write_file(DIRECT,"works\n",6);
+    return rc;
+}
+int radeon_gl_map(void* state,void* memory,unsigned bytes) {
+    static int refused;
+    if(state!=&hw || !hw.acquired || !hw.compute.active || hw.compute.failed)return -1;
+    for(unsigned i=0;i<20000 && !radeon_compute_done(&hw.compute,hw.compute.sequence);i++)delay(0,50);
+    if(radeon_compute_done(&hw.compute,hw.compute.sequence)<=0)return -2;
+    hw.mapped=0;if(hw.gart.active && radeon_gart_map(&hw.gart,0,0,RADEON_GART_PAGES,RADEON_GART_READ))return -3;
+    if(!memory)return 0;
+    usize at=(usize)memory;unsigned count=bytes/4096;
+    if(!bytes || (bytes&4095) || (at&4095) || count>RADEON_GART_PAGES || at>0xffffffffU || bytes>0xffffffffU-(unsigned)at)return -4;
+    if(!hw.gart.active) {
+        if(refused)return refused;
+        int rc=start_direct();if(rc)return refused=rc;
+        if(radeon_gart_map(&hw.gart,0,0,RADEON_GART_PAGES,RADEON_GART_READ))return -3;
+    }
+    if(radeon_gart_map(&hw.gart,0,(unsigned)at,count,RADEON_GART_WRITE))return -3;
+    hw.mapped=bytes;return 0;
+}
+int radeon_gl_send(void* state,unsigned from,unsigned to,unsigned bytes,unsigned* ticket) {
+    if(state!=&hw || !hw.acquired || !hw.gart.active || from<RADEON_DMA_REGION || from>GL_REGION || bytes>GL_REGION-from || to>hw.mapped || bytes>hw.mapped-to)return -1;
+    return radeon_compute_copy(&hw.compute,hw.compute.base+from,hw.gart.window+to,bytes,ticket);
+}
 int radeon_gl_close(void* state){return close_device(state);}
 /* Before a restart or switching off (driver_manager.h): the engines finish what they do and
    stop. Interrupts are off and no other task may run: without hw.api delay() does not yield. */
 int driver_shutdown(void) {
     hw.api=0;
     int rc=radeon_compute_stop(&hw.compute),dma_rc=radeon_dma_stop(&hw.dma);
+    radeon_gart_stop(&hw.gart);
     if(!hw.compute.active)safe_clock();
     hw.acquired=0;return rc?rc:dma_rc;
 }

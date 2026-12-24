@@ -170,7 +170,7 @@ static void find_card(void) {
     int lib = k->lib_open("/SDOS/DRIVERS/GPU/RADEON.LIB"); if (lib <= 0) return;
     int (*open)(const struct KernelApi*, struct RadeonGl*, struct RadeonHwReport*, unsigned) = k->lib_get_export(lib, "radeon_gl_open");
     card.raster = k->lib_get_export(lib, "radeon_gl_raster"); card.copy = k->lib_get_export(lib, "radeon_gl_copy"); card.close = k->lib_get_export(lib, "radeon_gl_close");
-    card.begin = k->lib_get_export(lib, "radeon_gl_begin"); card.done = k->lib_get_export(lib, "radeon_gl_done");
+    card.begin = k->lib_get_export(lib, "radeon_gl_begin"); card.done = k->lib_get_export(lib, "radeon_gl_done"); card.map = k->lib_get_export(lib, "radeon_gl_map"); card.send = k->lib_get_export(lib, "radeon_gl_send");
     if (open && card.raster && card.copy && card.close && !open(k, &card, &report, sizeof(report))) {
         if (!sdgl_device(&card)) { with_card = 1; atexit(card_off); k->print("OpenGL: drawing with the AMD Radeon\n"); return; }
         card.close(card.state);

@@ -44,6 +44,8 @@ int radeon_gl_copy(void* state,unsigned params,unsigned x,unsigned y);
 int radeon_gl_begin(void* state,unsigned params,unsigned x,unsigned y,unsigned* ticket);
 int radeon_gl_done(void* state,unsigned ticket);
 int radeon_gl_close(void* state);
+int radeon_gl_map(void* state,void* memory,unsigned bytes);
+int radeon_gl_send(void* state,unsigned from,unsigned to,unsigned bytes,unsigned* ticket);
 
 /* The card for an OpenGL library. memory is slow to read except in order. */
 struct RadeonGl {
@@ -60,5 +62,10 @@ struct RadeonGl {
        may be 0. */
     int (*begin)(void* state, unsigned params, unsigned x, unsigned y, unsigned* ticket);
     int (*done)(void* state, unsigned ticket);
+    /* Lets the card write into the program's memory (whole pages, at most 16 MiB; memory=0: no
+       more). send copies bytes from the card's memory to that place in it; done tells when. Both
+       may be 0, and map may fail: read the card's memory then. */
+    int (*map)(void* state, void* memory, unsigned bytes);
+    int (*send)(void* state, unsigned from, unsigned to, unsigned bytes, unsigned* ticket);
 };
 #endif

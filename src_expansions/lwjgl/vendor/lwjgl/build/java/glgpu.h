@@ -89,6 +89,23 @@ static int gpu_ready(void) {
     if (!busy) memset(&used, 0, sizeof(used));
     unready = 0; return 0;
 }
+/* The card writes finished pictures into two places of our own memory, if its driver can do that:
+   reading them out of its memory takes ten times as long. */
+static struct { unsigned char* block; uint32_t* picture[2]; uint32_t off[2], ticket[2], batch[2]; int on, next, valid; } direct;
+static void direct_off(void) { if (direct.block) { if (gpu && gpu->map) (void)gpu->map(gpu->state, 0, 0); } }
+static void direct_size(void) {
+    direct_off(); free(direct.block); memset(&direct, 0, sizeof(direct)); if (!gpu || !gpu->map || !gpu->send || !gpu->begin) return;
+    size_t n = ((size_t)W * (size_t)H * 4 + 4095) & ~(size_t)4095; if (n * 2 > 16u << 20 || !(direct.block = malloc(n * 2 + 4096))) return;
+    unsigned char* p = (unsigned char*)(((uintptr_t)direct.block + 4095) & ~(uintptr_t)4095); if (gpu->map(gpu->state, p, (unsigned)(n * 2))) return;
+    for (int i = 0; i < 2; i++) { direct.picture[i] = (uint32_t*)(p + n * (size_t)i); direct.off[i] = (uint32_t)(n * (size_t)i); } direct.on = 1;
+}
+/* The picture at.color is on its way to place i; 0: yes. */
+static int direct_send(int i, uint32_t batch) { direct.batch[i] = batch; return gpu->send(gpu->state, at.color, direct.off[i], (unsigned)W * (unsigned)H * 4, &direct.ticket[i]); }
+static int direct_wait(int i) {
+    struct timespec a = {0, 0}, b; int was = sdgl_stage(T_WAIT), r; (void)was;
+    while (!(r = gpu->done(gpu->state, direct.ticket[i]))) { clock_gettime(CLOCK_MONOTONIC, &b); if (!a.tv_sec && !a.tv_nsec) a = b; if (b.tv_sec - a.tv_sec > 4) { r = -1; break; } if (sdgl_wait) sdgl_wait(); }
+    (void)sdgl_stage(was); return r > 0 ? 0 : -1;
+}
 static void gpu_next(uint32_t n_starts, uint32_t n_bins, uint32_t n_tris, uint32_t n_states) {
     to->pool = pool; to = &sets[(to - sets + 1) % GPU_RUNS]; unready = 1;
     used.params++; used.starts += n_starts; used.bins += n_bins; used.tris += n_tris; used.states += n_states;
@@ -127,6 +144,10 @@ static void gpu_present(void) {
     static struct timespec last; struct timespec t; if (!gpu || !gpu->begin || !(gpu_ahead & 1)) { shown.valid = 0; gpu_look(0); return; }
     clock_gettime(CLOCK_MONOTONIC, &t); double gap_ms = (double)(t.tv_sec - last.tv_sec) * 1e3 + (double)(t.tv_nsec - last.tv_nsec) / 1e6; last = t;
     if (gpu_flush()) return;
+    if (direct.on) {
+        int i = direct.next, look = gap_ms < 250 && direct.valid ? !i : i; if (direct_send(i, epoch - 1) || gpu_until(direct.batch[look]) || !gpu || direct_wait(look)) { gpu_leave(); return; }
+        int was = sdgl_stage(T_READ); (void)was; memcpy(fb, direct.picture[look], (size_t)W * (size_t)H * 4); (void)sdgl_stage(was); direct.next = !i; direct.valid = 1; shown.valid = 0; fbo_used = 0; return;
+    }
     if (gap_ms < 250 && shown.valid && shown.off != at.color) {
         if (gpu_until(shown.batch)) return;
         int was = sdgl_stage(T_READ); (void)was; from_card(shown.off, fb, (size_t)W * (size_t)H * 4); (void)sdgl_stage(was);
@@ -245,7 +266,7 @@ static int gpu_size(void) {
     if (!gpu) return 0;
     if ((uint32_t)W * (uint32_t)H > GPU_PIXELS) { gpu_leave(); return -1; }
     int tx = (W + 7) / 8, ty = (H + 7) / 8; uint32_t* t = calloc(GPU_PIXELS / 64 + 1024, 4); if (!t) { gpu_leave(); return -1; }
-    free(tile_count); tile_count = t; tiles_x = tx; tiles_y = ty; if (gpu_idle()) return -1; gpu_restart(); gpu_ahead = soft_ahead = 0; shown.valid = 0;
+    free(tile_count); tile_count = t; tiles_x = tx; tiles_y = ty; if (gpu_idle()) return -1; direct_size(); gpu_restart(); gpu_ahead = soft_ahead = 0; shown.valid = 0;
     to_card(at.color, fb, (size_t)W * (size_t)H * 4); to_card(at.depth, zb, (size_t)W * (size_t)H * 4); return 0;
 }
 /* Back to software. The picture is read if the card still answers. */
@@ -256,7 +277,7 @@ static void gpu_leave(void) {
     for (int i = 0; i < GPU_RUNS; i++) { (void)gpu_wait(i, 1); sets[i].busy = 0; } olds = 0; shown.valid = 0;
     for (int i = 0; i < 256; i++) for (Tex* t = table[i]; t; t = t->next) for (int k = 0; k < LEVELS; k++) { Level* l = &t->level[k]; if (l->stale) { from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); l->stale = 0; } l->slot = 0; l->from = 0; l->to = l->h; }
     fbo_rescue(); if (!closing && sdgl_card_lost) sdgl_card_lost();
-    gpu = 0; gpu_ahead = soft_ahead = 0; g->close(g->state); leaving = 0; free(bin); free(bin_out); free(tile_count); bin = 0; bin_out = 0; tile_count = 0;
+    direct_off(); gpu = 0; gpu_ahead = soft_ahead = 0; g->close(g->state); leaving = 0; free(direct.block); memset(&direct, 0, sizeof(direct)); free(bin); free(bin_out); free(tile_count); bin = 0; bin_out = 0; tile_count = 0;
 }
 static int start_card(struct RadeonGl* g) {
     fbo_leave(); if (gpu) { closing = 1; gpu_leave(); closing = 0; }
