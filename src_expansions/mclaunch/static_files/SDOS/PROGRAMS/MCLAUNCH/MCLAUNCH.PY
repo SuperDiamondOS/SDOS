@@ -38,7 +38,8 @@ MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 KINDS = {"release": "release", "snapshot": "snapshot", "beta": "old_beta", "alpha": "old_alpha"}
 SHOW = ["all", "release", "snapshot", "beta", "alpha", "installed"]
 SIZES = ["427x240", "640x360", "854x480", "1280x720"]
-OPENGL3 = "2021-03-10"          # snapshot 21w10a: the first one that wants OpenGL 3.2
+UNTRIED = "2021-03-10"          # snapshot 21w10a: the first one that wants OpenGL 3.2, which is new in SDOS
+BLOCKS = "2025-04-01"           # about the first snapshots of 1.21.6: uniform blocks, which SDOS does not have
 # SDOS has its own LWJGL; the others are programs for other systems.
 OWN = ("org.lwjgl", "net.java.jinput", "net.java.jutils", "net.minecraft:launchwrapper", "ca.weblite:java-objc-bridge")
 
@@ -119,7 +120,7 @@ class Files:
 
 def runs(v):
     """Why a version cannot run in SDOS yet, or ''."""
-    return "needs OpenGL 3" if v["releaseTime"][:10] >= OPENGL3 else ""
+    return "needs a newer OpenGL" if v["releaseTime"][:10] >= BLOCKS else ""
 
 
 # ---- download ---------------------------------------------------------------------
@@ -270,7 +271,8 @@ def java_arguments(files, version):
 def play(files, version, say):
     v = files.find(version)
     version = v["id"]
-    if runs(v): raise Problem("%s %s, which SDOS does not have yet. Versions up to 1.16.5 can run." % (version, runs(v)))
+    if runs(v): raise Problem("%s %s, which SDOS does not have yet. Versions up to 1.21.5 can be tried." % (version, runs(v)))
+    if v["releaseTime"][:10] >= UNTRIED: say("Versions from 1.17 on are new here: expect faults, and few pictures per second.")
     # The list of libraries may have changed with the launcher.
     if not files.installed(version) or not all(os.path.exists(_helper.get_library_path(l["name"], files.root)) for l in wanted(files.data(version)["libraries"])):
         download(files, version, say)

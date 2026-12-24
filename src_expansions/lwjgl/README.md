@@ -25,8 +25,12 @@ not both at once.
 What there is:
 
 - OpenGL 2.1 with shaders (GLSL 1.20), four texture units, buffer and query objects, stencil,
-  clip planes, 1D, 3D, cube and depth textures, framebuffer objects with one colour. Not there:
-  OpenGL 3 contexts, more than one draw buffer, multisampling, compressed textures; accumulation, evaluators, selection, feedback and stipples
+  clip planes, 1D, 3D, cube and depth textures, framebuffer objects with one colour.
+- OpenGL 3.2 with GLSL 1.50 for programs that ask for it (LWJGL 3, `glfwWindowHint`): vertex array
+  objects, whole-number attributes, instances, base vertex, mapped ranges, fences. The functions of
+  geometry shaders, transform feedback, uniform blocks, buffer and multisample textures are
+  missing or report an error, so it is less than a complete 3.2.
+- Not there: more than one draw buffer, multisampling, compressed textures; accumulation, evaluators, selection, feedback and stipples
   exist and do nothing. It is not certified: `glwide.h` lists the details.
 - One window of a fixed size, one OpenGL context. Exact colours where the display adapter can
   show them, otherwise the 256 colours of the SDOS desktop.
@@ -37,5 +41,7 @@ What there is:
 
 A Radeon HD 8570M (Lenovo G510) draws the triangles; on every other computer the processor does,
 so expect few pictures per second there. The card does what Minecraft up
-to 1.16 draws. Anything else (shader programs, stencil, a third texture) is drawn by the processor
-on every computer, and changing between the two in one picture costs time.
+to 1.16 draws, and shader programs whose fragment shader takes one texel at most and makes a sum
+`texel * a + b` of it (`glquick.h`); their vertex shaders run on the processor. Anything else (other
+shader programs, stencil, a third texture) is drawn by the processor on every computer, and
+changing between the two in one picture costs time.

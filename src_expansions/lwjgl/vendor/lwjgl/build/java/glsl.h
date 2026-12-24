@@ -27,4 +27,13 @@ void glsl_free(GlslShader*);
 int glsl_size(const GlslShader*, GlslType);                                         /* registers */
 /* lanes: which of the four count. Returns the lanes that have not been discarded. */
 int glsl_run(const GlslShader*, __m128* regs, int lanes, GlslTexture, void* user);
+/* The part of a shader that some static registers need at its end (wanted: one byte for each), for
+   glsl_run() with the same registers. discards 0: nothing is discarded. once: gets what depends
+   on uniforms only, to be run when they change, before the other; its results lie in registers
+   behind the shader's own, or from "from" on. Both need ->regs registers and
+   go to glsl_free(). 0: there are loops, use the whole shader. */
+GlslShader* glsl_part(const GlslShader*, const uint8_t* wanted, int discards, int from, GlslShader** once);
+int glsl_uses(const GlslShader*, int reg, int n);       /* does it read one of these registers? */
+enum { GLSL_TEXTURES, GLSL_SLOPES, GLSL_DISCARDS, GLSL_ALL };
+int glsl_count(const GlslShader*, int what);          /* instructions of a kind */
 #endif

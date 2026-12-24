@@ -19,7 +19,9 @@ typedef struct { char* name; GlslType t; int loc, reg; } Att;
 typedef struct Program {
     GLuint id; struct Program* next; Shader* part[2]; struct { char name[128]; int loc; } bind[32]; int binds, linked, deleted, locs, valid; char log[2048];
     GlslShader* code[2]; __m128* regs[2]; Uni* uni; int unis; Att* att; int atts;
-    struct { int reg, slot, n; } out[64], in[64]; int outs, ins, position, clipvertex, color, fragdepth;
+    struct { int reg, slot, n, flat; } out[64], in[64]; int outs, ins, position, clipvertex, color, fragdepth;
+    /* glquick.h: gl_Position alone, the other outputs, the colour without discard, all of the fragment shader; ...1: what runs once */
+    GlslShader *place, *place1, *rest, *rest1, *paint, *paint1, *test; int quick, dirty, flat, textures, looks, builtins, id_, turn; unsigned place_atts, rest_atts;
 } Program;
 static Shader* shaders; static Program *programs, *program; static GLuint next_object = 1;
 #define L1(f) static void r_##f(const int* i);
@@ -27,7 +29,9 @@ L1(attribute) L1(second) L1(fog_at) L1(glUseProgram) L1(glStencilFuncSeparate) L
 static Shader* shader(GLuint id) { Shader* p = shaders; while (p && p->id != id) p = p->next; if (!p) fail(GL_INVALID_VALUE); return p; }
 static Program* prog(GLuint id) { Program* p = programs; while (p && p->id != id) p = p->next; if (!p) fail(GL_INVALID_VALUE); return p; }
 static void drop_shader(Shader* p) { if (!p || --p->uses > 0 || !p->deleted) return; for (Shader** q = &shaders; *q; q = &(*q)->next) if (*q == p) { *q = p->next; break; } free(p->text); free(p->log); free(p); }
+static void drop_parts(Program* p); static void prepare_quick(Program* p);
 static void unlink_program(Program* p) {
+    drop_parts(p);
     for (int i = 0; i < 2; i++) { glsl_free(p->code[i]); p->code[i] = 0; _mm_free(p->regs[i]); p->regs[i] = 0; }
     for (int i = 0; i < p->unis; i++) free(p->uni[i].name); for (int i = 0; i < p->atts; i++) free(p->att[i].name);
     free(p->uni); free(p->att); p->uni = 0; p->att = 0; p->unis = p->atts = p->locs = p->outs = p->ins = p->linked = 0;
@@ -94,7 +98,7 @@ API void glLinkProgram(GLuint id) {
                 if (o->t.base != q->t.base || glsl_size(v, o->t) != n) LINK_ERROR("error: the varying %s has two types\n", q->name);
                 at = user; user += n; if (user > V_ALL) LINK_ERROR("error: more than %d numbers in varyings\n", V_ALL - V_USER);
                 if (p->outs < 64) { p->out[p->outs].reg = o->reg; p->out[p->outs].slot = at; p->out[p->outs++].n = n; } }
-            if (p->ins < 64) { p->in[p->ins].reg = q->reg; p->in[p->ins].slot = at; p->in[p->ins++].n = n > 16 && q->builtin ? 16 : n; }
+            if (p->ins < 64) { p->in[p->ins].reg = q->reg; p->in[p->ins].flat = q->flat; p->in[p->ins].slot = at; p->in[p->ins++].n = n > 16 && q->builtin ? 16 : n; }
         }
         for (int i = 0; i < f->outputs; i++) { const GlslVar* q = &f->output[i]; if (!strcmp(q->name, "gl_FragDepth")) p->fragdepth = q->reg; else if (p->color < 0 || !strcmp(q->name, "gl_FragColor")) p->color = q->reg; }
     }
@@ -104,12 +108,12 @@ API void glLinkProgram(GLuint id) {
         unsigned taken = 0; if (!(p->att = calloc((size_t)v->inputs + 1, sizeof(Att)))) LINK_ERROR("error: out of memory\n");
         for (int pass = 0; pass < 2; pass++) for (int i = 0; i < v->inputs; i++) {
             const GlslVar* q = &v->input[i]; if (q->builtin) { if (!pass && !strcmp(q->name, "gl_Vertex")) taken |= 1; continue; }
-            int at = -1; for (int k = 0; k < p->binds; k++) if (!strcmp(p->bind[k].name, q->name)) at = p->bind[k].loc; if ((at >= 0) == pass) continue;
+            int at = q->at; for (int k = 0; at < 0 && k < p->binds; k++) if (!strcmp(p->bind[k].name, q->name)) at = p->bind[k].loc; if ((at >= 0) == pass) continue;
             unsigned want = (1u << q->t.cols) - 1; if (pass) for (at = 0; at < 16 && taken & want << at; at++); if (at + q->t.cols > 16) LINK_ERROR("error: too many attributes\n");
             taken |= want << at; Att* a = &p->att[p->atts]; if (!(a->name = strdup(q->name))) LINK_ERROR("error: out of memory\n"); a->t = q->t; a->loc = at; a->reg = q->reg; p->atts++;
         }
     }
-    p->linked = 1;
+    p->linked = 1; prepare_quick(p);
 }
 API void glUseProgram(GLuint id) { LISTED(glUseProgram, (int)id); Program *was = program, *p = id ? prog(id) : 0; if (id && !p) return; if (p && !p->linked) { fail(GL_INVALID_OPERATION); return; } program = p; if (was != p) drop_program(was); }
 API void glValidateProgram(GLuint id) { Program* p = prog(id); if (p) p->valid = p->linked; }
@@ -139,7 +143,7 @@ API GLint glGetUniformLocation(GLuint id, const GLchar* name) {
 static Uni* uniform_at(Program* p, int loc, int* at) { for (int i = 0; p && i < p->unis; i++) if (loc >= p->uni[i].loc && loc < p->uni[i].loc + p->uni[i].count) { *at = loc - p->uni[i].loc; return &p->uni[i]; } return 0; }
 static void set_uniform(int loc, int rows, int cols, int n, const float* f, const int* i, int turned) {
     int at = 0; if (loc == -1) return; Uni* u = program ? uniform_at(program, loc, &at) : 0;
-    if (!u || n < 0 || u->t.rows != rows || u->t.cols != cols || (i && u->t.base == GB_FLOAT) || (f && u->t.base != GB_FLOAT && u->t.base != GB_BOOL) || (n > 1 && !u->t.array)) { fail(GL_INVALID_OPERATION); return; }
+    if (!u || n < 0 || u->t.rows != rows || u->t.cols != cols || (i && u->t.base == GB_FLOAT) || (f && u->t.base != GB_FLOAT && u->t.base != GB_BOOL) || (n > 1 && !u->t.array)) { fail(GL_INVALID_OPERATION); return; } program->dirty = 1;
     for (int e = 0; e < n && at + e < u->count; e++) for (int c = 0; c < cols; c++) for (int r = 0; r < rows; r++) {
         int k = turned ? r * cols + c : c * rows + r; float v = f ? f[e * rows * cols + k] : (float)i[e * rows + r]; if (u->t.base == GB_BOOL) v = v != 0;
         if (u->t.base >= GB_1D && (v < 0 || v >= XU)) { fail(GL_INVALID_VALUE); return; }
@@ -193,9 +197,10 @@ API void glGetVertexAttribfv(GLuint n, GLenum p, GLfloat* v) { double o[4]; int 
 API void glGetVertexAttribdv(GLuint n, GLenum p, GLdouble* v) { double o[4]; int k = get_attribute(n, p, o); while (k--) v[k] = o[k]; }
 API void glGetVertexAttribiv(GLuint n, GLenum p, GLint* v) { double o[4]; int k = get_attribute(n, p, o); while (k--) v[k] = (GLint)o[k]; }
 static void extra_element(int i, Extra* x) {
+    x->id = i;
     for (int u = 0; u < XU; u++) if (arr.t[u].on) { float* t = x->tc[u]; t[0] = t[1] = t[2] = 0; t[3] = 1; fetch(&arr.t[u], i, t, 0); }
     if (arr.sec.on) fetch(&arr.sec, i, x->sec, 1); if (arr.fog.on) fetch(&arr.fog, i, &x->fog, 0);
-    for (int k = 0; k < 16; k++) if (attr_on >> k & 1) { float* t = x->at[k]; t[0] = t[1] = t[2] = 0; t[3] = 1; fetch(&attr[k].a, i, t, attr[k].unit); }
+    for (int k = 0; k < 16; k++) if (attr_on >> k & 1) { float* t = x->at[k]; t[0] = t[1] = t[2] = 0; t[3] = 1; fetch(&attr[k].a, attr[k].div ? instance / attr[k].div : i, t, attr[k].unit); }
 }
 
 /* ---- textures of all kinds --------------------------------------------------- */
@@ -241,6 +246,21 @@ static void sample_quad(const Tex* t, int dims, const __m128* at, int slope, con
 static Tex* bound_tex(int unit, int dims) { return unit < 0 || unit >= XU ? 0 : dims == 2 ? cur[unit] : curx[unit][dims == 1 ? 0 : dims - 2]; }
 static void shader_texture(void* fragment, int unit, int mode, const __m128* at, __m128* out) {
     int dims = mode & 7; float m[4]; _mm_storeu_ps(m, at[3]); const Tex* t = bound_tex(unit, dims);
+    if (mode & 64) { int l = (int)m[0]; const Level* e = t && l >= 0 && l < LEVELS ? &t->level[l] : 0; out[0] = _mm_set1_ps(e ? (float)e->w : 0); out[1] = _mm_set1_ps(e ? (float)e->h : 0); out[2] = _mm_set1_ps(e ? (float)e->d : 0); out[3] = _mm_setzero_ps(); return; }
+    int plain_ = t && t->base != GL_DEPTH_COMPONENT;
+    if (mode & 128) {                                   /* whole texels */
+        float c[3][4], o[4][4] = {{0}}; for (int i = 0; i < 3; i++) _mm_storeu_ps(c[i], at[i]);
+        for (int k = 0; k < 4 && t; k++) { int x = (int)c[0][k], y = dims > 1 ? (int)c[1][k] : 0, z = dims == 3 ? (int)c[2][k] : 0, l = (int)m[k]; const Level* e = l >= 0 && l < LEVELS ? &t->level[l] : 0; if (e && e->px && x >= 0 && y >= 0 && z >= 0 && x < e->w && y < e->h && z < (e->d ? e->d : 1)) texel_at(t, e, x, y, z, 0, 1, o[k]); }
+        for (int i = 0; i < 4; i++) out[i] = _mm_setr_ps(o[0][i], o[1][i], o[2][i], o[3][i]); return;
+    }
+    if (dims == 2 && !fragment && !(mode & ~7) && plain_ && t->level[0].px && t->lodmin <= 0 && t->bias <= 0 && (t->ws == GL_REPEAT || t->ws == GL_CLAMP_TO_EDGE || t->ws == GL_CLAMP) && (t->wt == GL_REPEAT || t->wt == GL_CLAMP_TO_EDGE || t->wt == GL_CLAMP)) { /* light maps */
+        const Level* e = &t->level[0]; int linear = t->mag == GL_LINEAR; float u[4], v[4]; _mm_storeu_ps(u, at[0]); _mm_storeu_ps(v, at[1]); __m128 r[4]; const __m128i none = _mm_setzero_si128();
+        for (int k = 0; k < 4; k++) { float x = fabsf(u[k]) < 1e5f ? u[k] * (float)e->w : 0, y = fabsf(v[k]) < 1e5f ? v[k] * (float)e->h : 0; if (linear) { x -= .5f; y -= .5f; } float a = floorf(x), b = floorf(y); int i = (int)a, j = (int)b;
+#define UNPACK(p) _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)(p)), none), none))
+            const uint32_t* r0 = e->px + wrap(j, e->h, t->wt) * e->w; int i0 = wrap(i, e->w, t->ws); if (!linear) { r[k] = UNPACK(r0[i0]); continue; }
+            const uint32_t* r1 = e->px + wrap(j + 1, e->h, t->wt) * e->w; int i1 = wrap(i + 1, e->w, t->ws); __m128 fx = _mm_set1_ps(x - a), fy = _mm_set1_ps(y - b), p = UNPACK(r0[i0]), q = UNPACK(r1[i0]); p = _mm_add_ps(p, _mm_mul_ps(_mm_sub_ps(UNPACK(r0[i1]), p), fx)); q = _mm_add_ps(q, _mm_mul_ps(_mm_sub_ps(UNPACK(r1[i1]), q), fx)); r[k] = _mm_add_ps(p, _mm_mul_ps(_mm_sub_ps(q, p), fy)); }
+        _MM_TRANSPOSE4_PS(r[0], r[1], r[2], r[3]); for (int k = 0; k < 4; k++) out[k] = _mm_mul_ps(r[k], _mm_set1_ps(1 / 255.f)); return;
+    }
     if (mode & 8 && t && !t->cmp && t->base == GL_DEPTH_COMPONENT) { Tex c = *t; c.cmp = 1; sample_quad(&c, dims, at, fragment && !(mode & 32), m, out); return; }
     sample_quad(t, dims, at, fragment && !(mode & 32), m, out);
 }
@@ -391,7 +411,7 @@ static void program_vertices(const Vert* v, const Extra* x, WV* o, int n) {
 #define ONE(l, e) ({ const Vert* V_ = &v[(l) < n ? (l) : 0]; const Extra* X_ = &x[(l) < n ? (l) : 0]; (void)V_; (void)X_; (float)(e); })
     for (int i = 0; i < c->inputs; i++) { const GlslVar* q = &c->input[i]; if (!q->builtin) continue; const char* s_ = q->name + 3; __m128* d = r + q->reg;
         if (!strcmp(s_, "Vertex")) for (int k = 0; k < 4; k++) d[k] = LANES(V_->p[k]); else if (!strcmp(s_, "Normal")) for (int k = 0; k < 3; k++) d[k] = LANES(V_->n[k]); else if (!strcmp(s_, "Color")) for (int k = 0; k < 4; k++) d[k] = LANES((V_->own_color ? V_->c : s.color)[k]);
-        else if (!strcmp(s_, "SecondaryColor")) for (int k = 0; k < 4; k++) d[k] = LANES(X_->sec[k]); else if (!strcmp(s_, "FogCoord")) d[0] = LANES(X_->fog); else { int u = s_[13] - '0'; for (int k = 0; k < 4; k++) d[k] = u < XU ? LANES(X_->tc[u][k]) : _mm_set1_ps(k == 3); } }
+        else if (!strcmp(s_, "SecondaryColor")) for (int k = 0; k < 4; k++) d[k] = LANES(X_->sec[k]); else if (!strcmp(s_, "FogCoord")) d[0] = LANES(X_->fog); else if (!strcmp(s_, "VertexID")) d[0] = LANES(X_->id); else if (!strcmp(s_, "InstanceID")) d[0] = _mm_set1_ps((float)instance); else { int u = s_[13] - '0'; for (int k = 0; k < 4; k++) d[k] = u < XU ? LANES(X_->tc[u][k]) : _mm_set1_ps(k == 3); } }
     for (int i = 0; i < program->atts; i++) { const Att* a = &program->att[i]; for (int m = 0; m < a->t.cols; m++) for (int k = 0; k < a->t.rows; k++) r[a->reg + m * a->t.rows + k] = LANES(X_->at[a->loc + m][k]); }
     (void)glsl_run(c, r, (1 << (n < 4 ? n : 4)) - 1, shader_texture, 0); float f[4];
 #define TAKE_LANES(from, member) do { _mm_storeu_ps(f, from); for (int l = 0; l < 4 && l < n; l++) o[l].member = f[l]; } while (0)
@@ -531,7 +551,7 @@ static void wide_polygon(const WV* const* v, int n) {
     for (int i = 0; i < n; i++) { const WV* o = v[i]; out &= (o->x < -o->w) | (o->x > o->w) << 1 | (o->y < -o->w) << 2 | (o->y > o->w) << 3 | (o->z < -o->w) << 4 | (o->z > o->w) << 5; } if (out) return;
     for (int i = 1; i + 1 < n; i++) { const WV *a = v[0], *b = v[i], *d = v[i + 1]; area += a->x * (b->y * d->w - d->y * b->w) - b->x * (a->y * d->w - d->y * a->w) + d->x * (a->y * b->w - b->y * a->w); }
     facing = (area > 0) == (s.front == GL_CCW); if (s.cull && (s.cullface == GL_FRONT_AND_BACK || (s.cullface == GL_FRONT) == facing)) return;
-    w.back = !facing; for (int i = 0; i < n; i++) { memcpy(&c[i], v[i], (size_t)(4 + w.slots) * 4); if (s.shade == GL_FLAT) memcpy(c[i].v, v[n - 1]->v, 64); if (!facing && (program && program->code[0] ? s.ptwoside : s.light && s.twoside)) { memcpy(c[i].v + V_FC, c[i].v + V_BC, 16); memcpy(c[i].v + V_FS, c[i].v + V_BS, 16); } }
+    w.back = !facing; for (int i = 0; i < n; i++) { memcpy(&c[i], v[i], (size_t)(4 + w.slots) * 4); if (s.shade == GL_FLAT) memcpy(c[i].v, v[n - 1]->v, 64); if (program && program->code[1]) for (int k = 0; k < program->ins; k++) if (program->in[k].flat && program->in[k].slot >= 0) memcpy(c[i].v + program->in[k].slot, v[n - 1]->v + program->in[k].slot, (size_t)program->in[k].n * 4); if (!facing && (program && program->code[0] ? s.ptwoside : s.light && s.twoside)) { memcpy(c[i].v + V_FC, c[i].v + V_BC, 16); memcpy(c[i].v + V_FS, c[i].v + V_BS, 16); } }
     if (s.poly == GL_LINE) { for (int i = 0; i < n; i++) wide_line(&c[i], &c[i + 1 == n ? 0 : i + 1]); w.back = 0; return; }
     if (s.poly == GL_POINT) { for (int i = 0; i < n; i++) wide_point(&c[i]); w.back = 0; return; }
     for (int p = 0; p < PLANES; p++) if (plane_on(p)) {
@@ -662,7 +682,7 @@ API void glCompressedTexSubImage3D(GLenum a, GLint b, GLint c, GLint d, GLint e,
 API void glGetCompressedTexImage(GLenum a, GLint b, void* c) { (void)a; (void)b; (void)c; fail(GL_INVALID_OPERATION); }
 
 /* ---- buffers, queries ------------------------------------------------------------------------- */
-static Buf** buffer_place(GLenum t) { switch (t) { case GL_ARRAY_BUFFER: return &array_buf; case GL_ELEMENT_ARRAY_BUFFER: return &index_buf; case GL_PIXEL_PACK_BUFFER: return &pack_buf; case GL_PIXEL_UNPACK_BUFFER: return &unpack_buf; } fail(GL_INVALID_ENUM); return 0; }
+static Buf** buffer_place(GLenum t) { switch (t) { case GL_ARRAY_BUFFER: return &array_buf; case GL_ELEMENT_ARRAY_BUFFER: return &index_buf; case GL_PIXEL_PACK_BUFFER: return &pack_buf; case GL_PIXEL_UNPACK_BUFFER: return &unpack_buf; case GL_COPY_READ_BUFFER: return &other_buf[0]; case GL_COPY_WRITE_BUFFER: return &other_buf[1]; case GL_UNIFORM_BUFFER: return &other_buf[2]; case GL_TEXTURE_BUFFER: return &other_buf[3]; case GL_TRANSFORM_FEEDBACK_BUFFER: return &other_buf[4]; } fail(GL_INVALID_ENUM); return 0; }
 static Buf* buffers; static GLuint next_buffer = 1;
 static Buf* buffer(GLuint id) { Buf* b = buffers; while (b && b->id != id) b = b->next; return b; }
 static Buf* bound_buffer(GLenum t) { Buf** p = buffer_place(t); if (p && !*p) fail(GL_INVALID_OPERATION); return p ? *p : 0; }
@@ -672,7 +692,7 @@ API GLboolean glIsBuffer(GLuint id) { return id && buffer(id) != 0; }
 static void let_go(Array* a, const Buf* b) { if (a->buf == b) { a->buf = 0; a->p = 0; a->on = 0; } }
 API void glDeleteBuffers(GLsizei n, const GLuint* id) {
     for (int i = 0; i < n; i++) for (Buf** p = &buffers; *p; p = &(*p)->next) if ((*p)->id == id[i] && id[i]) {
-        Buf* b = *p; Buf** all[] = {&array_buf, &index_buf, &pack_buf, &unpack_buf}; for (int k = 0; k < 4; k++) if (*all[k] == b) *all[k] = 0;
+        Buf* b = *p; Buf** all[] = {&array_buf, &index_buf, &pack_buf, &unpack_buf}; for (int k = 0; k < 4; k++) if (*all[k] == b) *all[k] = 0; for (int k = 0; k < 5; k++) if (other_buf[k] == b) other_buf[k] = 0; vao_forget(b);
         let_go(&arr.v, b); let_go(&arr.n, b); let_go(&arr.c, b); let_go(&arr.sec, b); let_go(&arr.fog, b); for (int k = 0; k < XU; k++) let_go(&arr.t[k], b); for (int k = 0; k < 16; k++) if (attr[k].a.buf == b) { attr[k].a.buf = 0; attr[k].a.p = 0; attr_on &= ~(1 << k); }
         for (int j = 0; j < carrs; j++) { let_go(&carr[j].v, b); let_go(&carr[j].n, b); let_go(&carr[j].c, b); let_go(&carr[j].sec, b); let_go(&carr[j].fog, b); for (int k = 0; k < XU; k++) let_go(&carr[j].t[k], b); }
         *p = b->next; free(b->data); free(b); break;

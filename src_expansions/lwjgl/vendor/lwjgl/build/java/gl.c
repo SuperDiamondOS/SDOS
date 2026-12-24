@@ -34,7 +34,7 @@ typedef struct { float m[16]; } Mat;
 typedef struct { float p[4], n[3], c[4], t[VU][2]; unsigned char own_color; } Vert;   /* as given */
 enum { A_W, A_R, A_G, A_B, A_A, A_FOG, A_S0, A_T0, A_S1, A_T1, ATTRS };
 typedef struct { float x, y, z, w, a[ATTRS]; } Out;                                      /* clip space */
-typedef struct { float tc[XU][4], sec[4], fog, at[16][4]; } Extra;                       /* of a vertex, when it has more than Vert holds */
+typedef struct { float tc[XU][4], sec[4], fog, at[16][4]; int id; } Extra;                       /* of a vertex, when it has more than Vert holds */
 typedef struct { int w, h, d; GLenum base; int srgb; uint32_t* px; uint32_t off, used; int from, to, stale; uint16_t slot; } Level; /* from off on: glgpu.h */
 /* more: the other five sides of a cube. A depth texture has floats in px. */
 typedef struct Tex { GLuint id; struct Tex* next; Level level[LEVELS]; GLenum min, mag, ws, wt, wr, base, cmpfunc, dmode; int cmp, make_mips; float border[4], lodmin, lodmax, ownbias, bias; Level* more; } Tex;
@@ -58,8 +58,10 @@ typedef struct { int on, size, stride; GLenum type; const unsigned char* p; Buf*
 
 static State s; static State attrib[16]; static int attribs;
 static struct { Array v, n, c, t[XU], sec, fog; int unit; } arr, carr[16]; static int carrs;
-static struct { Array a; int unit; } attr[16]; static int attr_on;                       /* glVertexAttribPointer; unit: 1 for normalized */
-static Buf *array_buf, *index_buf, *pack_buf, *unpack_buf;
+static struct { Array a; int unit, div; } attr[16]; static int attr_on;                       /* glVertexAttribPointer; unit: 1 for normalized */
+static Buf *array_buf, *index_buf, *pack_buf, *unpack_buf, *other_buf[5];
+static int instance, base_vertex, restart_on; static GLuint restart_at;                /* gl3.h */
+static void vao_forget(const Buf* b); static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int base);
 static Mat mv[64], pr[8], tx[XU][8]; static int mvi, pri, txi[XU];
 static Tex* table[256]; static Tex *cur[XU], *curx[XU][3];                                /* curx: 1D, 3D, cube */ static GLuint next_tex = 1; static GLenum error;
 static uint32_t* fb; static float* zb; static unsigned char* sb; static int W, H;     /* where drawing goes; sb: the stencil, once it is used */
@@ -511,7 +513,8 @@ static void fetch(const Array* a, int i, float* o, int unit_range) {
     }
 }
 static void extra_element(int i, Extra* x);
-static void extra_arrays(void) { int more = attr_on || arr.sec.on || arr.fog.on; for (int u = 0; u < XU; u++) more |= arr.t[u].on && (u >= VU || arr.t[u].size > 2); if (more && !extras) start_extra(); }
+static int program_on(void);
+static void extra_arrays(void) { int more = attr_on || program_on() || arr.sec.on || arr.fog.on; for (int u = 0; u < XU; u++) more |= arr.t[u].on && (u >= VU || arr.t[u].size > 2); if (more && !extras) start_extra(); }
 static void read_element(int i, Vert* v) {
     v->p[0] = v->p[1] = v->p[2] = 0; v->p[3] = 1; present(v);
     if (attr_on & 1) fetch(&attr[0].a, i, v->p, attr[0].unit); else fetch(&arr.v, i, v->p, 0); if (arr.n.on) fetch(&arr.n, i, v->n, 1); if (arr.c.on) { v->c[3] = 1; fetch(&arr.c, i, v->c, 1); v->own_color = 1; }
@@ -546,14 +549,17 @@ static int draw_direct(GLenum mode, int first, int n) {
     (void)sdgl_stage(was); return 1;
 }
 API void glDrawArrays(GLenum mode, GLint first, GLsizei n) {
-    if (n < 0) { fail(GL_INVALID_VALUE); return; } if ((!arr.v.on && !(attr_on & 1)) || inside) return;
-    if (draw_direct(mode, first, n)) return;
+    if (n < 0) { fail(GL_INVALID_VALUE); return; } if ((!arr.v.on && !(attr_on & 1) && !program_on()) || inside) return;
+    if (quick_draw(mode, n, 0, 0, first) || draw_direct(mode, first, n)) return;
     count = extras = 0; extra_arrays(); for (int i = 0; i < n; i++) element(first + i); finish(mode);
 }
 API void glDrawElements(GLenum mode, GLsizei n, GLenum type, const void* p) {
-    if (n < 0) { fail(GL_INVALID_VALUE); return; } if ((!arr.v.on && !(attr_on & 1)) || inside) return;
+    if (n < 0) { fail(GL_INVALID_VALUE); return; } if ((!arr.v.on && !(attr_on & 1) && !program_on()) || inside) return; const void* given = p;
     if (index_buf) { size_t at_ = (size_t)p; if (!index_buf->data || at_ > index_buf->size || (index_buf->size - at_) / (size_t)type_size(type) < (size_t)n) { fail(GL_INVALID_OPERATION); return; } p = index_buf->data + at_; } else if (!p) return;
-    count = extras = 0; extra_arrays(); for (int i = 0; i < n; i++) element(type == GL_UNSIGNED_BYTE ? ((const GLubyte*)p)[i] : type == GL_UNSIGNED_SHORT ? ((const GLushort*)p)[i] : (int)((const GLuint*)p)[i]); finish(mode);
+#define NUMBER(i) (type == GL_UNSIGNED_BYTE ? ((const GLubyte*)p)[i] : type == GL_UNSIGNED_SHORT ? ((const GLushort*)p)[i] : ((const GLuint*)p)[i])
+    if (restart_on) { int from = 0; restart_on = 0; for (int i = 0; i <= n; i++) if (i == n || NUMBER(i) == restart_at) { if (i > from) glDrawElements(mode, i - from, type, (const char*)given + (size_t)from * (size_t)type_size(type)); from = i + 1; } restart_on = 1; return; }
+    if (quick_draw(mode, n, type, p, base_vertex)) return;
+    count = extras = 0; extra_arrays(); for (int i = 0; i < n; i++) element(base_vertex + (int)NUMBER(i)); finish(mode);
 }
 API void glArrayElement(GLint i) { if (inside && (arr.v.on || attr_on & 1)) { extra_arrays(); element(i); } }
 static void set(Array* a, int size, GLenum type, int stride, const void* p) { if (stride < 0 || size < 1 || size > 4) { fail(GL_INVALID_VALUE); return; } a->size = size; a->type = type; a->stride = stride; a->p = p; a->buf = array_buf; }
@@ -611,7 +617,7 @@ static int* flag(GLenum c) {
     return c >= GL_LIGHT0 && c < GL_LIGHT0 + 8 ? &s.l[c - GL_LIGHT0].on : 0;
 }
 static int* flag_bit(GLenum c, int* b) { if (c - GL_CLIP_PLANE0 < 6) { *b = 1 << (c - GL_CLIP_PLANE0); return &s.clipon; } if (c - GL_TEXTURE_GEN_S < 4) { *b = 1 << (c - GL_TEXTURE_GEN_S); return &s.genon[s.unit]; } return 0; }
-static void able(GLenum c, int on) { REC_I(O_ENABLE, on, (int)c); int* f = flag(c); if (f) *f = on; int b; if ((f = flag_bit(c, &b))) *f = on ? *f | b : *f & ~b; }
+static void able(GLenum c, int on) { REC_I(O_ENABLE, on, (int)c); if (c == GL_PRIMITIVE_RESTART) { restart_on = on; return; } int* f = flag(c); if (f) *f = on; int b; if ((f = flag_bit(c, &b))) *f = on ? *f | b : *f & ~b; }
 API void glEnable(GLenum c) { able(c, 1); }
 API void glDisable(GLenum c) { able(c, 0); }
 API GLboolean glIsEnabled(GLenum c) { int b, *f = flag(c); if (f) return *f != 0; if ((f = flag_bit(c, &b))) return (*f & b) != 0; return c == GL_SECONDARY_COLOR_ARRAY ? arr.sec.on : c == GL_FOG_COORDINATE_ARRAY ? arr.fog.on : c == GL_VERTEX_ARRAY ? arr.v.on : c == GL_NORMAL_ARRAY ? arr.n.on : c == GL_COLOR_ARRAY ? arr.c.on : c == GL_TEXTURE_COORD_ARRAY ? arr.t[arr.unit].on : 0; }
@@ -748,7 +754,7 @@ API void glTexEnvf(GLenum t, GLenum p, GLfloat v) { float f[4] = {v, 0, 0, 0}; g
 API void glTexEnvi(GLenum t, GLenum p, GLint v) { glTexEnvf(t, p, (float)v); }
 API void glTexEnviv(GLenum t, GLenum p, const GLint* v) { float f[4] = {(float)v[0], 0, 0, 0}; if (p == GL_TEXTURE_ENV_COLOR) for (int i = 0; i < 4; i++) f[i] = (float)v[i] / 2147483647.f; glTexEnvfv(t, p, f); }
 
-static int parts(GLenum f) { switch (f) { case GL_RGBA: case GL_BGRA: return 4; case GL_RGB: case GL_BGR: return 3; case GL_LUMINANCE_ALPHA: return 2; } return 1; }
+static int parts(GLenum f) { switch (f) { case GL_RGBA: case GL_BGRA: return 4; case GL_RGB: case GL_BGR: return 3; case GL_LUMINANCE_ALPHA: case GL_RG: return 2; } return 1; }
 /* Bytes of a type that holds a whole pixel, or 0. */
 static const struct { GLenum t; signed char bytes, turned, n[4]; } packs[] = {{GL_UNSIGNED_INT_8_8_8_8, 4, 0, {8,8,8,8}}, {GL_UNSIGNED_INT_8_8_8_8_REV, 4, 1, {8,8,8,8}}, {GL_UNSIGNED_BYTE_3_3_2, 1, 0, {3,3,2,0}}, {GL_UNSIGNED_BYTE_2_3_3_REV, 1, 1, {3,3,2,0}}, {GL_UNSIGNED_SHORT_5_6_5, 2, 0, {5,6,5,0}}, {GL_UNSIGNED_SHORT_5_6_5_REV, 2, 1, {5,6,5,0}},
     {GL_UNSIGNED_SHORT_4_4_4_4, 2, 0, {4,4,4,4}}, {GL_UNSIGNED_SHORT_4_4_4_4_REV, 2, 1, {4,4,4,4}}, {GL_UNSIGNED_SHORT_5_5_5_1, 2, 0, {5,5,5,1}}, {GL_UNSIGNED_SHORT_1_5_5_5_REV, 2, 1, {5,5,5,1}}, {GL_UNSIGNED_INT_10_10_10_2, 4, 0, {10,10,10,2}}, {GL_UNSIGNED_INT_2_10_10_10_REV, 4, 1, {10,10,10,2}}};
@@ -763,7 +769,7 @@ static uint32_t read_pixel(const unsigned char* p, GLenum f, GLenum t) {
     if (q >= 0) { uint32_t v = 0; memcpy(&v, p, (size_t)packs[q].bytes); int at_ = packs[q].turned ? 0 : 8 * packs[q].bytes; for (int k = 0; k < 4 && packs[q].n[k]; k++) { int b = packs[q].n[k]; if (!packs[q].turned) at_ -= b; uint32_t m = (1u << b) - 1, x = v >> at_ & m; c[k] = b == 8 ? x : (x * 255 + m / 2) / m; if (packs[q].turned) at_ += b; } }
     else for (int k = 0; k < n; k++) { if (t == GL_UNSIGNED_BYTE || t == GL_BYTE) c[k] = p[k]; else if (t == GL_FLOAT) { float x; memcpy(&x, p + 4*k, 4); c[k] = (unsigned)(clamp01(x) * 255 + .5f); } else if (type_size(t) == 2) c[k] = p[2*k+1]; else c[k] = p[4*k+3]; }
     switch (f) { case GL_BGRA: case GL_BGR: { unsigned x = c[0]; c[0] = c[2]; c[2] = x; break; } case GL_LUMINANCE: c[1] = c[2] = c[0]; break; case GL_LUMINANCE_ALPHA: c[3] = c[1]; c[1] = c[2] = c[0]; break;
-        case GL_ALPHA: c[3] = c[0]; c[0] = c[1] = c[2] = 0; break; case GL_RED: c[1] = c[2] = 0; break; case GL_GREEN: c[1] = c[0]; c[0] = c[2] = 0; break; case GL_BLUE: c[2] = c[0]; c[0] = c[1] = 0; break; }
+        case GL_ALPHA: c[3] = c[0]; c[0] = c[1] = c[2] = 0; break; case GL_RED: c[1] = c[2] = 0; break; case GL_RG: c[2] = 0; c[3] = 255; break; case GL_GREEN: c[1] = c[0]; c[0] = c[2] = 0; break; case GL_BLUE: c[2] = c[0]; c[0] = c[1] = 0; break; }
     return c[0] | c[1] << 8 | c[2] << 16 | c[3] << 24;
 }
 /* What a texture keeps of a pixel, by the format the program asked for. */
@@ -893,11 +899,14 @@ API void glCallLists(GLsizei n, GLenum t, const void* p) {
 
 #include "glwide.h"
 #include "glfbo.h"
+#include "gl3.h"
+#include "glquick.h"
+static int program_on(void) { return program != 0; }
 
 /* ---- questions --------------------------------------------------------- */
 API GLenum glGetError(void) { GLenum e = error; error = 0; return e; }
 API const GLubyte* glGetString(GLenum n) {
-    switch (n) { case GL_VENDOR: return (const GLubyte*)"SDOS"; case GL_RENDERER: return (const GLubyte*)(gpu ? "SDOS on AMD Radeon" : "SDOS software renderer"); case GL_VERSION: return (const GLubyte*)"2.1 SDOS"; case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte*)"1.20 SDOS";
+    switch (n) { case GL_VENDOR: return (const GLubyte*)"SDOS"; case GL_RENDERER: return (const GLubyte*)(gpu ? "SDOS on AMD Radeon" : "SDOS software renderer"); case GL_VERSION: return (const GLubyte*)(gl_major > 2 ? "3.2 SDOS" : "2.1 SDOS"); case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte*)(gl_major > 2 ? "1.50 SDOS" : "1.20 SDOS");
         case GL_EXTENSIONS: return (const GLubyte*)"GL_ARB_multitexture GL_EXT_blend_func_separate GL_EXT_bgra GL_EXT_texture_edge_clamp GL_EXT_rescale_normal GL_ARB_texture_env_add GL_ARB_texture_env_combine GL_ARB_texture_env_crossbar GL_ARB_texture_env_dot3 GL_EXT_texture_env_add GL_EXT_texture_env_combine "
             "GL_ARB_texture_cube_map GL_EXT_texture_cube_map GL_ARB_texture_border_clamp GL_ARB_texture_mirrored_repeat GL_ARB_texture_non_power_of_two GL_ARB_depth_texture GL_ARB_shadow GL_ARB_point_sprite GL_EXT_stencil_wrap GL_EXT_texture_lod_bias GL_EXT_packed_pixels GL_EXT_texture_sRGB GL_SGIS_generate_mipmap GL_ARB_shading_language_100 GL_ARB_framebuffer_object GL_EXT_framebuffer_object GL_EXT_framebuffer_blit"; }
     fail(GL_INVALID_ENUM); return 0;
@@ -922,6 +931,9 @@ static int values(GLenum p, double* o) {
     case GL_TRANSPOSE_MODELVIEW_MATRIX: { Mat a = turned(&mv[mvi]); GIVE(16, a.m[k_]); } case GL_TRANSPOSE_PROJECTION_MATRIX: { Mat a = turned(&pr[pri]); GIVE(16, a.m[k_]); } case GL_TRANSPOSE_TEXTURE_MATRIX: { Mat a = turned(&tx[s.unit][txi[s.unit]]); GIVE(16, a.m[k_]); }
     case GL_MAX_MODELVIEW_STACK_DEPTH: GIVE(1, 64); case GL_MAX_PROJECTION_STACK_DEPTH: case GL_MAX_TEXTURE_STACK_DEPTH: GIVE(1, 8); case GL_MAX_LIST_NESTING: GIVE(1, 64); case GL_MAX_ATTRIB_STACK_DEPTH: case GL_MAX_CLIENT_ATTRIB_STACK_DEPTH: GIVE(1, 16);
     case GL_FRAMEBUFFER_BINDING: GIVE(1, drawing ? drawing->id : 0); case GL_READ_FRAMEBUFFER_BINDING: GIVE(1, reading ? reading->id : 0); case GL_RENDERBUFFER_BINDING: GIVE(1, cur_rb ? cur_rb->id : 0); case GL_MAX_RENDERBUFFER_SIZE: GIVE(1, MAX_TEXTURE); case GL_MAX_COLOR_ATTACHMENTS: GIVE(1, 1); case GL_MAX_SAMPLES: GIVE(1, 0);
+    case GL_MAJOR_VERSION: GIVE(1, gl_major); case GL_MINOR_VERSION: GIVE(1, gl_minor); case GL_NUM_EXTENSIONS: GIVE(1, extension(-1, 0, 0)); case GL_CONTEXT_FLAGS: GIVE(1, 0); case GL_CONTEXT_PROFILE_MASK: GIVE(1, gl_major > 2 ? GL_CONTEXT_CORE_PROFILE_BIT : 0); case GL_VERTEX_ARRAY_BINDING: GIVE(1, vao->id);
+    case GL_COPY_READ_BUFFER: GIVE(1, other_buf[0] ? other_buf[0]->id : 0); case GL_COPY_WRITE_BUFFER: GIVE(1, other_buf[1] ? other_buf[1]->id : 0); case GL_UNIFORM_BUFFER_BINDING: GIVE(1, other_buf[2] ? other_buf[2]->id : 0); case GL_PRIMITIVE_RESTART: GIVE(1, restart_on); case GL_PRIMITIVE_RESTART_INDEX: GIVE(1, restart_at);
+    case GL_MAX_VERTEX_OUTPUT_COMPONENTS: case GL_MAX_FRAGMENT_INPUT_COMPONENTS: GIVE(1, 64); case GL_MAX_VERTEX_UNIFORM_VECTORS: case GL_MAX_FRAGMENT_UNIFORM_VECTORS: GIVE(1, 1024); case GL_MAX_ARRAY_TEXTURE_LAYERS: case GL_MAX_TEXTURE_BUFFER_SIZE: case GL_MAX_UNIFORM_BUFFER_BINDINGS: case GL_MAX_VERTEX_UNIFORM_BLOCKS: case GL_MAX_FRAGMENT_UNIFORM_BLOCKS: case GL_MAX_COMBINED_UNIFORM_BLOCKS: case GL_MAX_UNIFORM_BLOCK_SIZE: GIVE(1, 0); case GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT: GIVE(1, 256); case GL_PROVOKING_VERTEX: GIVE(1, GL_LAST_VERTEX_CONVENTION);
     case GL_MATRIX_MODE: GIVE(1, s.mode); case GL_MODELVIEW_STACK_DEPTH: GIVE(1, mvi + 1); case GL_PROJECTION_STACK_DEPTH: GIVE(1, pri + 1); case GL_TEXTURE_STACK_DEPTH: GIVE(1, txi[s.unit] + 1); case GL_TEXTURE_BINDING_2D: GIVE(1, s.bound[s.unit]);
     case GL_ACTIVE_TEXTURE_ARB: GIVE(1, GL_TEXTURE0 + s.unit); case GL_CLIENT_ACTIVE_TEXTURE_ARB: GIVE(1, GL_TEXTURE0 + arr.unit); case GL_DEPTH_FUNC: GIVE(1, s.dfunc); case GL_DEPTH_WRITEMASK: GIVE(1, s.dmask); case GL_DEPTH_CLEAR_VALUE: GIVE(1, s.cleard);
     case GL_BLEND_SRC: GIVE(1, s.bsrc); case GL_BLEND_DST: GIVE(1, s.bdst); case GL_ALPHA_TEST_FUNC: GIVE(1, s.afunc); case GL_ALPHA_TEST_REF: GIVE(1, s.aref); case GL_SHADE_MODEL: GIVE(1, s.shade); case GL_CULL_FACE_MODE: GIVE(1, s.cullface); case GL_FRONT_FACE: GIVE(1, s.front);

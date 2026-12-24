@@ -8,6 +8,7 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#include "sdgl.h"
 #include "sdwin.h"
 
 void* dlsym(void*, const char*);
@@ -24,7 +25,7 @@ struct window {
     void (*on_button)(struct window*, int, int, int); void (*on_pos)(struct window*, double, double); call_i on_enter, on_focus, on_iconify, on_maximize; void (*on_scroll)(struct window*, double, double);
     call on_close, on_refresh; call_ii on_size, on_framebuffer, on_place; void* on_scale; void* on_drop;
 };
-static struct window the; static struct window* current; static int ready, mods, buttons, got, major = 1; static char monitor, *monitors[1] = {&monitor}; static void* monitor_user; static char* clipboard;
+static struct window the; static struct window* current; static int ready, mods, buttons, got, major = 1, minor; static char monitor, *monitors[1] = {&monitor}; static void* monitor_user; static char* clipboard;
 static void (*on_error)(int, const char*); static int error; static const char* error_text; static uint64_t start;
 
 static void fail(int code, const char* text) { error = code; error_text = text; if (on_error) on_error(code, text); }
@@ -60,8 +61,8 @@ const struct mode* glfwGetVideoModes(void* m, int* n) {
 }
 
 /* ---- window ------------------------------------------------------------------------- */
-void glfwDefaultWindowHints(void) { major = 1; }
-void glfwWindowHint(int hint, int value) { if (hint == VERSION_MAJOR) major = value; }
+void glfwDefaultWindowHints(void) { major = 1; minor = 0; }
+void glfwWindowHint(int hint, int value) { if (hint == VERSION_MAJOR) major = value; if (hint == VERSION_MINOR) minor = value; }
 static int show(struct window* w, int width, int height, const char* title) {
     static char name[64] = "Java"; if (title) snprintf(name, sizeof(name), "%s", title);
     int sw, sh; sdwin_screen(&sw, &sh); if (width > sw) width = sw; if (height > sh) height = sh; if (width < 1) width = 1; if (height < 1) height = 1;
@@ -73,7 +74,8 @@ static int show(struct window* w, int width, int height, const char* title) {
 }
 struct window* glfwCreateWindow(int width, int height, const char* title, void* full, struct window* share) {
     (void)share; if (the.open) { fail(PLATFORM_ERROR, "SDOS gives a program one window"); return 0; }
-    if (major > 2) { fail(VERSION_UNAVAILABLE, "SDOS has OpenGL 2.1, this program asks for a newer one"); return 0; }
+    if (major > 3 || (major == 3 && minor > 2)) { fail(VERSION_UNAVAILABLE, "SDOS has OpenGL 3.2, this program asks for a newer one"); return 0; }
+    if (major == 3) sdgl_version(3, 2); else sdgl_version(2, 1);
     memset(&the, 0, sizeof(the)); the.cursor = CURSOR_NORMAL; the.full = full != 0; the.want_w = width; the.want_h = height; return show(&the, width, height, title) ? &the : 0;
 }
 static void resize(struct window* w, int width, int height) {
@@ -93,7 +95,7 @@ void glfwGetWindowSize(struct window* w, int* a, int* b) { if (a) *a = w->w; if 
 void glfwGetFramebufferSize(struct window* w, int* a, int* b) { glfwGetWindowSize(w, a, b); }
 void glfwGetWindowContentScale(struct window* w, float* x, float* y) { (void)w; glfwGetMonitorContentScale(0, x, y); }
 float glfwGetWindowOpacity(struct window* w) { (void)w; return 1; }
-int glfwGetWindowAttrib(struct window* w, int what) { return what == FOCUSED || what == VISIBLE || what == DECORATED ? w->open : what == HOVERED ? w->inside : what == CLIENT_API ? 0x30001 : what == VERSION_MAJOR ? 2 : what == VERSION_MINOR ? 1 : 0; }
+int glfwGetWindowAttrib(struct window* w, int what) { return what == FOCUSED || what == VISIBLE || what == DECORATED ? w->open : what == HOVERED ? w->inside : what == CLIENT_API ? 0x30001 : what == VERSION_MAJOR ? (major == 3 ? 3 : 2) : what == VERSION_MINOR ? (major == 3 ? 2 : 1) : 0; }
 void glfwSetWindowUserPointer(struct window* w, void* p) { w->user = p; }
 void* glfwGetWindowUserPointer(struct window* w) { return w->user; }
 

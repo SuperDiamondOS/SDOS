@@ -748,3 +748,89 @@ int glsl_run(const GlslShader* s, __m128* r, int lanes, GlslTexture texture, voi
         }
     }
 }
+
+/* ---- parts of a shader --------------------------------------------------------------------- */
+typedef struct { GlslOp* p; int n, room, bad; } Code;
+static void add_op(Code* c, GlslOp o) { if (c->n == c->room) { int r = c->room ? c->room * 2 : 256; GlslOp* q = realloc(c->p, (size_t)r * sizeof(GlslOp)); if (!q) { c->bad = 1; return; } c->p = q; c->room = r; } c->p[c->n++] = o; }
+/* The registers an instruction reads: up to three runs. */
+static int reads(const GlslOp* p, int** at, int* n) {
+    GlslOp* o = (GlslOp*)p; int k = p->n, a = p->ba ? 1 : k, b = p->bb ? 1 : k; at[0] = &o->a; at[1] = &o->b; at[2] = &o->c; n[0] = a; n[1] = b; n[2] = k;
+    switch (p->op) {
+    case OP_NOP: return 0; case OP_LOADI: n[0] = p->c + 1; n[1] = 1; return 2; case OP_STOREI: n[0] = n[1] = 1; return 2; case OP_DOT: n[0] = n[1] = p->c; return 2; case OP_TEX: n[0] = 4; n[1] = 1; return 2; case OP_MAD: return 3; case OP_SEL: n[2] = 1; return 3;
+    case OP_POW: case OP_MOD: case OP_ATAN2: case OP_BITS: case OP_MIN: case OP_MAX: return 2; case OP_IF: case OP_WHILE: n[0] = 1; return 1; }
+    return p->op >= OP_IF ? 0 : p->op >= OP_ADD && p->op <= OP_XOR ? 2 : 1;
+}
+static int written(const GlslOp* p) { return p->op == OP_NOP || p->op >= OP_IF ? 0 : p->op == OP_TEX ? 4 : p->op == OP_DOT ? 1 : p->op == OP_STOREI ? p->c + 1 : p->n; }
+/* Without what nobody needs at the end. live: registers, changed. No loops. */
+static Code needed(const GlslOp* code, int ops, uint8_t* live, int discards) {
+    Code out = {0}; uint8_t* keep_ = calloc(1, (size_t)ops + 1); int* pos = malloc(((size_t)ops + 1) * sizeof(int)); struct { int kept, end, other, call; } st[256]; int deep = 0, kept = 0;
+    if (!keep_ || !pos) { out.bad = 1; free(keep_); free(pos); return out; }
+    for (int i = ops - 1; i >= 0; i--) {
+        const GlslOp* p = &code[i];
+        switch (p->op) {
+        case OP_NOP: continue; case OP_END: keep_[i] = 1; continue;
+        case OP_ENDIF: case OP_CALLE: if (deep == 256) { out.bad = 1; goto end; } st[deep].kept = kept; st[deep].end = i; st[deep].other = -1; st[deep++].call = p->op == OP_CALLE; continue;
+        case OP_ELSE: st[deep - 1].other = i; continue;
+        case OP_IF: case OP_CALLB: deep--; if (kept > st[deep].kept) { keep_[i] = keep_[st[deep].end] = 1; if (st[deep].other >= 0) keep_[st[deep].other] = 1; if (p->op == OP_IF) live[p->a] = 1; } continue;
+        case OP_RET: { int k = deep - 1; while (k >= 0 && !st[k].call) k--; if (kept > (k < 0 ? 0 : st[k].kept)) { keep_[i] = 1; kept++; } continue; }
+        case OP_DISCARD: if (discards) { keep_[i] = 1; kept++; } continue;
+        }
+        int w = written(p), any = 0; for (int k = 0; k < w; k++) any |= live[p->d + k]; if (!any) continue;
+        keep_[i] = 1; kept++; if (p->op != OP_MOVM && p->op != OP_STOREI) memset(live + p->d, 0, (size_t)w);
+        int *at[3], n[3], r = reads(p, at, n); for (int k = 0; k < r; k++) memset(live + *at[k], 1, (size_t)n[k]);
+    }
+    for (int i = 0; i < ops; i++) { pos[i] = out.n; if (keep_[i]) add_op(&out, code[i]); }
+    for (int i = 0; i < out.n && !out.bad; i++) if (out.p[i].op == OP_IF || out.p[i].op == OP_ELSE) out.p[i].c = pos[out.p[i].c];
+end: free(keep_); free(pos); return out;
+}
+typedef struct { Code main, once; int* map; uint8_t* same; int regs, fresh; } Split;
+static void put_back(Split* s, int r) { if (s->map[r] >= 0) add_op(&s->main, (GlslOp){OP_MOV, 1, 0, 0, r, s->map[r], 0, 0}); s->map[r] = -1; if (r >= 0) s->same[r] = 0; }
+/* Where a run of registers that are the same for all vertices lies; gathered if it lies in pieces. */
+static int gathered(Split* s, int a, int n) {
+#define AT_(i) (s->map[a + (i)] >= 0 ? s->map[a + (i)] : a + (i))
+    int run = 1; for (int i = 1; i < n; i++) run &= AT_(i) == AT_(0) + i; if (run) return AT_(0);
+    int f = s->fresh; s->fresh += n; for (int i = 0; i < n; i++) add_op(&s->once, (GlslOp){OP_MOV, 1, 0, 0, f + i, AT_(i), 0, 0}); return f;
+}
+/* What depends on uniforms only is moved to code that runs once. */
+static Split split(const GlslShader* sh, const GlslOp* code, int ops, const uint8_t* live, int from) {
+    Split s = {0}; int* pos = malloc(((size_t)ops + 1) * sizeof(int)); s.regs = sh->regs; s.fresh = from > s.regs ? from : s.regs; s.map = malloc((size_t)sh->regs * sizeof(int) + 4); s.same = calloc(1, (size_t)sh->regs + 1); int deep = 0;
+    if (!pos || !s.map || !s.same) { s.main.bad = 1; free(pos); return s; }
+    for (int i = 0; i < sh->regs; i++) s.map[i] = -1; for (int i = 0; i < sh->constants; i++) s.same[sh->constant[i].reg] = 1;
+    for (int i = 0; i < sh->uniforms; i++) memset(s.same + sh->uniform[i].reg, 1, (size_t)glsl_size(sh, sh->uniform[i].t));
+    uint8_t* fixed_ = malloc((size_t)sh->regs + 1); if (!fixed_) { s.main.bad = 1; free(pos); return s; } memcpy(fixed_, s.same, (size_t)sh->regs);
+    for (int i = 0; i < ops; i++) {
+        GlslOp o = code[i]; pos[i] = s.main.n; int *at[3], n[3], r = reads(&o, at, n), w = written(&o), all = 1;
+        if (o.op == OP_IF) { deep++; for (int k = 0; k < s.regs; k++) if (s.map[k] >= 0) put_back(&s, k); }
+        if (o.op == OP_ENDIF) deep--;
+        for (int k = 0; k < r; k++) for (int j = 0; j < n[k]; j++) all &= s.same[*at[k] + j];
+        if (o.op == OP_END) for (int k = 0; k < sh->statics; k++) if (live[k] && s.map[k] >= 0) put_back(&s, k);
+        if (o.op == OP_MOVM || o.op == OP_STOREI) for (int k = 0; k < w; k++) if (s.map[o.d + k] >= 0) put_back(&s, o.d + k);
+        if (all && r && w && !deep && o.op != OP_MOVM && o.op != OP_STOREI && o.op != OP_TEX && o.op != OP_DDX && o.op != OP_DDY) {
+            for (int k = 0; k < r; k++) *at[k] = gathered(&s, *at[k], n[k]);
+            int d = o.d; o.d = s.fresh; s.fresh += w; add_op(&s.once, o); for (int k = 0; k < w; k++) { s.map[d + k] = o.d + k; s.same[d + k] = 1; } continue;
+        }
+        for (int k = 0; k < r; k++) {
+            int some = 0, same_ = 1; for (int j = 0; j < n[k]; j++) { some |= s.map[*at[k] + j] >= 0; same_ &= s.same[*at[k] + j]; } if (!some) continue;
+            if (same_) *at[k] = gathered(&s, *at[k], n[k]); else for (int j = 0; j < n[k]; j++) if (s.map[*at[k] + j] >= 0) put_back(&s, *at[k] + j);
+        }
+        for (int k = 0; k < w; k++) { s.map[o.d + k] = -1; s.same[o.d + k] = fixed_[o.d + k]; }
+        if (i < ops) add_op(&s.main, o);
+    }
+    for (int i = 0; i < s.main.n && !s.main.bad; i++) if (s.main.p[i].op == OP_IF || s.main.p[i].op == OP_ELSE) s.main.p[i].c = pos[s.main.p[i].c];
+    add_op(&s.once, (GlslOp){OP_END, 0, 0, 0, 0, 0, 0, 0}); free(fixed_); free(pos); return s;
+}
+static GlslShader* only_code(Code* c, int regs) { GlslShader* o = calloc(1, sizeof(*o)); if (!o || c->bad) { free(o); free(c->p); return 0; } o->ok = 1; o->code = c->p; o->ops = c->n; o->regs = regs; return o; }
+GlslShader* glsl_part(const GlslShader* s, const uint8_t* wanted, int discards, int from, GlslShader** once) {
+    if (once) *once = 0;
+    for (int i = 0; i < s->ops; i++) if (s->code[i].op >= OP_LOOP && s->code[i].op <= OP_ENDLOOP) return 0;
+    uint8_t* live = calloc(1, (size_t)s->regs + 1); if (!live) return 0; memcpy(live, wanted, (size_t)s->statics); Code a = needed(s->code, s->ops, live, discards); if (a.bad) { free(live); free(a.p); return 0; }
+    if (!once) { free(live); return only_code(&a, s->regs); }
+    Split p = split(s, a.p, a.n, wanted, from); free(a.p); free(p.map); free(p.same); if (p.main.bad || p.once.bad) { free(live); free(p.main.p); free(p.once.p); return 0; }
+    /* once more: what was put back for nothing goes */
+    uint8_t* l = realloc(live, (size_t)p.fresh + 1); if (!l) { free(live); free(p.main.p); free(p.once.p); return 0; } memset(l, 0, (size_t)p.fresh); memcpy(l, wanted, (size_t)s->statics);
+    Code b = needed(p.main.p, p.main.n, l, discards); free(p.main.p); free(l); GlslShader* o = only_code(&b, p.fresh); *once = only_code(&p.once, p.fresh); if (!o || !*once) { glsl_free(o); glsl_free(*once); *once = 0; return 0; } return o;
+}
+int glsl_uses(const GlslShader* s, int reg, int n) { for (int i = 0; i < s->ops; i++) { int *at[3], k[3], r = reads(&s->code[i], at, k); for (int j = 0; j < r; j++) if (*at[j] < reg + n && *at[j] + k[j] > reg) return 1; } return 0; }
+int glsl_count(const GlslShader* s, int what) {
+    int k = 0; for (int i = 0; i < s->ops; i++) { int o = s->code[i].op; k += what == GLSL_TEXTURES ? o == OP_TEX : what == GLSL_SLOPES ? o == OP_DDX || o == OP_DDY : what == GLSL_DISCARDS ? o == OP_DISCARD : 1; } return k;
+}

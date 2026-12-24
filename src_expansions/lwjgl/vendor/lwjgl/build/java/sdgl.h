@@ -10,4 +10,6 @@ const uint32_t* sdgl_shown(int* width, int* height);    /* what sdgl_present() g
 struct RadeonGl;
 int sdgl_device(struct RadeonGl* card);
 int sdgl_on_card(void);
+/* The version that the program asked for: 2.1 (also the start) or 3.2. */
+void sdgl_version(int major, int minor);
 #endif
