@@ -53,7 +53,7 @@ typedef struct {
     int stencil, logic, colorsum, sprite, psize_on, ptwoside, twoside, localviewer, sepspec, nodraw, clipon, clearst, texx[XU][3], genon[XU], replace[XU], rvalid; Sten sten[2]; Comb comb[XU]; Gen gen[XU][4]; GLuint boundx[XU][3];
     GLenum logicop, beq[2], fogsrc, pcorner; float bconst[4], lodbias[XU], clipp[6][4], pmin, pmax, pfade, patt[3], m_spec[4], shine, sec[4], fogat, at[16][4], rpos[4], rcolor[4];
 } State;
-typedef struct Buf { GLuint id; struct Buf* next; unsigned char* data; size_t size; GLenum usage, mapped; } Buf;
+typedef struct Buf { GLuint id; struct Buf* next; unsigned char* data; size_t size; GLenum usage, mapped; struct Faces* faces; } Buf;
 typedef struct { int on, size, stride; GLenum type; const unsigned char* p; Buf* buf; } Array;      /* with buf, p is a distance */
 
 static State s; static State attrib[16]; static int attribs;
@@ -253,7 +253,7 @@ static void span(int y, int x0, int x1, float z, float dz, float* a, const float
 typedef struct { float x, y, z, a[ATTRS]; } Scr;
 static Scr to_screen(const Out* o) {
     Scr r; float i = 1.f / o->w; r.x = (o->x * i + 1) * .5f * (float)s.vp[2] + (float)s.vp[0]; r.y = (o->y * i + 1) * .5f * (float)s.vp[3] + (float)s.vp[1];
-    r.z = (o->z * i + 1) * .5f * (s.far_ - s.near_) + s.near_; r.a[A_W] = i; for (int k = 1; k < ATTRS; k++) r.a[k] = o->a[k] * i; return r;
+    r.z = (o->z * i + 1) * .5f * (s.far_ - s.near_) + s.near_; __m128 q = _mm_set1_ps(i); r.a[A_W] = i; _mm_storeu_ps(r.a + 1, _mm_mul_ps(_mm_loadu_ps(o->a + 1), q)); _mm_storeu_ps(r.a + 5, _mm_mul_ps(_mm_loadu_ps(o->a + 5), q)); r.a[A_T1] = o->a[A_T1] * i; return r;
 }
 /* Where the time goes (with -DSDGL_TIMES): one stage at a time, the others stand still meanwhile. */
 #ifdef SDGL_TIMES
@@ -270,6 +270,7 @@ enum { T_REST, T_DRAW, T_SORT, T_WAIT, T_READ, T_TEXTURE, T_SHOW };
 static inline int64_t down_small(int64_t a, int64_t b) { double q = (double)a / (double)b; int64_t i = (int64_t)q; return i - ((double)i > q); }
 static int64_t down(int64_t a, int64_t b) { int64_t q = a / b; return q * b > a ? q - 1 : q; }   /* b > 0 */
 static void triangle(const Scr* p, const Scr* q, const Scr* r) {
+    if (gpu) { Scr t[3] = {*p, *q, *r}; if (gpu_polygon(t, 3)) return; }
     float area = (q->x - p->x) * (r->y - p->y) - (r->x - p->x) * (q->y - p->y);
     if (!(area != 0) || !isfinite(area)) return;
     if (area < 0) { const Scr* t = q; q = r; r = t; area = -area; }
@@ -287,7 +288,6 @@ static void triangle(const Scr* p, const Scr* q, const Scr* r) {
         float s0[3], t0[3]; for (int i = 0; i < 3; i++) { float w = 1.f / v[i]->a[A_W]; s0[i] = v[i]->a[A_S0+2*u] * w; t0[i] = v[i]->a[A_T0+2*u] * w; }
         float ta = fabsf((s0[1]-s0[0]) * (t0[2]-t0[0]) - (s0[2]-s0[0]) * (t0[1]-t0[0])) * (float)ras.t[u]->level[0].w * (float)ras.t[u]->level[0].h; choose_level(u, ta * ia);
     }
-    if (gpu && gpu_triangle(v, X, Y, zo)) return;
     for (int y = y0; y < y1; y++) {
         int64_t left = ras.x0, right = ras.x1 - 1, cy = ((int64_t)y << 8) + 128;
         for (int i = 0; i < 3 && left <= right; i++) {
@@ -337,7 +337,7 @@ static void point(const Out* a) {
     if (a->w <= 0) return;
     Scr p = to_screen(a), q = p; float w = s.ps < 1 ? 1 : s.ps; p.x -= w * .5f; q.x += w * .5f; quad_between(p, q, w);
 }
-static int outside(const Out* o) { return (o->x < -o->w) | (o->x > o->w) << 1 | (o->y < -o->w) << 2 | (o->y > o->w) << 3 | (o->z < -o->w) << 4 | (o->z > o->w) << 5; }
+static inline int outside(const Out* o) { __m128 v = _mm_loadu_ps(&o->x), w = _mm_shuffle_ps(v, v, 0xff); return (_mm_movemask_ps(_mm_cmplt_ps(v, _mm_xor_ps(w, _mm_set1_ps(-0.f)))) & 7) | (_mm_movemask_ps(_mm_cmpgt_ps(v, w)) & 7) << 3; }
 /* Orientation from the clip coordinates, so that it also holds behind the eye. */
 static int is_front(const Out* t, int n) {
     float area = 0; for (int i = 1; i + 1 < n; i++) { const Out *a = &t[0], *b = &t[i], *d = &t[i+1];
@@ -357,7 +357,7 @@ static void polygon(const Out* v, int n) {      /* 3 or 4 corners, last one give
     }
     int any = 0; for (int i = 0; i < n; i++) any |= outside(&t[i]); if (any) n = clip(t, n); if (n < 3) return;
     for (int i = 0; i < n; i++) { if (t[i].w <= 0) return; c[i] = to_screen(&t[i]); }
-    for (int i = 1; i + 1 < n; i++) triangle(&c[0], &c[i], &c[i+1]);
+    for (int i = gpu ? gpu_polygon(c, n) + 1 : 1; i + 1 < n; i++) triangle(&c[0], &c[i], &c[i+1]);
 }
 
 /* ---- vertices ---------------------------------------------------------- */
@@ -531,6 +531,7 @@ static int covers(const Array* a, int first, int n) {
     size_t bytes = (size_t)(a->size * type_size(a->type)), step = a->stride ? (size_t)a->stride : bytes, at_ = (size_t)a->p, size = a->buf->data ? a->buf->size : 0;
     return first >= 0 && at_ <= size && bytes <= size - at_ && (size_t)(first + (n - 1)) <= (size - at_ - bytes) / step;
 }
+#include "glfaces.h"
 /* Scenery: most of it faces away or lies outside, and only its places are read. 0: not for this way. */
 static int draw_direct(GLenum mode, int first, int n) {
     int k = mode == GL_QUADS ? 4 : 3; const Array* a = &arr.v;
@@ -541,10 +542,12 @@ static int draw_direct(GLenum mode, int first, int n) {
     int was = sdgl_stage(T_DRAW); (void)was; COUNT(0, n); if (!prepare()) { (void)sdgl_stage(was); return 1; }
     const unsigned char* p = (a->buf ? a->buf->data + (size_t)a->p : a->p) + (ptrdiff_t)first * (a->stride ? a->stride : 12); int step = a->stride ? a->stride : 12;
     __m128 m0 = _mm_loadu_ps(both.m), m1 = _mm_loadu_ps(both.m + 4), m2 = _mm_loadu_ps(both.m + 8), m3 = _mm_loadu_ps(both.m + 12);
-    for (int i = 0; i + k <= n; i += k) {
-        Out q[4]; for (int j = 0; j < k; j++, p += step) { float f[3]; memcpy(f, p, 12); _mm_storeu_ps(&q[j].x, _mm_add_ps(_mm_add_ps(_mm_mul_ps(m0, _mm_set1_ps(f[0])), _mm_mul_ps(m1, _mm_set1_ps(f[1]))), _mm_add_ps(_mm_mul_ps(m2, _mm_set1_ps(f[2])), m3))); }
+    Loader l; int easy_corners = loader(&l, first); struct Faces* faces = a->buf && !a->buf->mapped ? faces_of(a->buf, p, step, k, n / k) : 0; View view; if (faces) look_from(&view);
+    for (int i = 0, seen = 255; i + k <= n; i += k) {
+        if (faces) { int f = i / k; if (!(f & 7)) seen = in_sight(faces, f >> 3, &view); if (!(seen >> (f & 7))) { i = ((f | 7) * k); continue; } if (!(seen >> (f & 7) & 1)) continue; }
+        const unsigned char* at_ = p + (ptrdiff_t)i * step; Out q[4]; for (int j = 0; j < k; j++, at_ += step) { float f[3]; memcpy(f, at_, 12); _mm_storeu_ps(&q[j].x, _mm_add_ps(_mm_add_ps(_mm_mul_ps(m0, _mm_set1_ps(f[0])), _mm_mul_ps(m1, _mm_set1_ps(f[1]))), _mm_add_ps(_mm_mul_ps(m2, _mm_set1_ps(f[2])), m3))); }
         if (hidden(q, k)) continue;
-        for (int j = 0; j < k; j++) { Vert v; read_element(first + i + j, &v); attributes(&v, &q[j]); } polygon(q, k);
+        for (int j = 0; j < k; j++) { if (easy_corners) load_corner(&l, i + j, p + (ptrdiff_t)(i + j) * step, &q[j]); else { Vert v; read_element(first + i + j, &v); attributes(&v, &q[j]); } } polygon(q, k);
     }
     (void)sdgl_stage(was); return 1;
 }
@@ -791,7 +794,7 @@ static void write_pixel(unsigned char* p, uint32_t v, GLenum f, GLenum t) {
     for (int k = 0; k < n; k++) { if (t == GL_FLOAT) { float x = (float)c[k] / 255.f; memcpy(p + 4*k, &x, 4); } else if (type_size(t) == 1) p[k] = (unsigned char)c[k]; else { memset(p + type_size(t)*k, (int)c[k], (size_t)type_size(t)); } }
 }
 static const void* unpacked(const void* p) { if (!unpack_buf) return p; return unpack_buf->data && (size_t)p < unpack_buf->size ? unpack_buf->data + (size_t)p : 0; }     /* data may come from a buffer */
-static void* packed_to(void* p) { if (!pack_buf) return p; return pack_buf->data && (size_t)p < pack_buf->size ? pack_buf->data + (size_t)p : 0; }
+static void* packed_to(void* p) { if (!pack_buf) return p; buf_changed(pack_buf); return pack_buf->data && (size_t)p < pack_buf->size ? pack_buf->data + (size_t)p : 0; }
 static int up_rows, up_images;
 static void upload_any(Level* l, int x, int y, int z, int w, int h, int d, GLenum f, GLenum t, const void* data) {
     if (!data || w <= 0 || h <= 0 || d <= 0) return;

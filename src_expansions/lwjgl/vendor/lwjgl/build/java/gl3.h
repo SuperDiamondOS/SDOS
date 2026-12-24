@@ -34,9 +34,9 @@ API void glBindFragDataLocation(GLuint id, GLuint color, const GLchar* name) { (
 API GLint glGetFragDataLocation(GLuint id, const GLchar* name) { Program* p = prog(id); if (p && p->linked && p->code[1]) for (int i = 0; i < p->code[1]->outputs; i++) if (!strcmp(p->code[1]->output[i].name, name)) return p->code[1]->output[i].reg == p->color ? 0 : -1; return -1; }
 
 /* ---- buffers ----------------------------------------------------------------------------------- */
-API void* glMapBufferRange(GLenum t, GLintptr at_, GLsizeiptr n, GLbitfield how) { Buf* b = bound_buffer(t); if (!b || !in_buffer(b, at_, n)) return 0; if (b->mapped || !b->data) { fail(GL_INVALID_OPERATION); return 0; } b->mapped = (how & 3) == GL_MAP_READ_BIT ? GL_READ_ONLY : (how & 3) == GL_MAP_WRITE_BIT ? GL_WRITE_ONLY : GL_READ_WRITE; return b->data + at_; }
+API void* glMapBufferRange(GLenum t, GLintptr at_, GLsizeiptr n, GLbitfield how) { Buf* b = bound_buffer(t); if (!b || !in_buffer(b, at_, n)) return 0; if (b->mapped || !b->data) { fail(GL_INVALID_OPERATION); return 0; } buf_changed(b); b->mapped = (how & 3) == GL_MAP_READ_BIT ? GL_READ_ONLY : (how & 3) == GL_MAP_WRITE_BIT ? GL_WRITE_ONLY : GL_READ_WRITE; return b->data + at_; }
 API void glFlushMappedBufferRange(GLenum t, GLintptr at_, GLsizeiptr n) { (void)at_; (void)n; Buf* b = bound_buffer(t); if (b && !b->mapped) fail(GL_INVALID_OPERATION); }
-API void glCopyBufferSubData(GLenum from, GLenum to_, GLintptr a, GLintptr b, GLsizeiptr n) { Buf *x = bound_buffer(from), *y = bound_buffer(to_); if (x && y && in_buffer(x, a, n) && in_buffer(y, b, n) && n) memmove(y->data + b, x->data + a, (size_t)n); }
+API void glCopyBufferSubData(GLenum from, GLenum to_, GLintptr a, GLintptr b, GLsizeiptr n) { Buf *x = bound_buffer(from), *y = bound_buffer(to_); if (x && y && in_buffer(x, a, n) && in_buffer(y, b, n) && n) { buf_changed(y); memmove(y->data + b, x->data + a, (size_t)n); } }
 API void glGetBufferParameteri64v(GLenum t, GLenum p, GLint64* v) { GLint i = 0; glGetBufferParameteriv(t, p, &i); *v = i; }
 API void glBindBufferRange(GLenum t, GLuint n, GLuint id, GLintptr a, GLsizeiptr b) { (void)n; (void)a; (void)b; glBindBuffer(t, id); }
 API void glBindBufferBase(GLenum t, GLuint n, GLuint id) { (void)n; glBindBuffer(t, id); }

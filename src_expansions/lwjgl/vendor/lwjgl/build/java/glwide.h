@@ -695,14 +695,14 @@ API void glDeleteBuffers(GLsizei n, const GLuint* id) {
         Buf* b = *p; Buf** all[] = {&array_buf, &index_buf, &pack_buf, &unpack_buf}; for (int k = 0; k < 4; k++) if (*all[k] == b) *all[k] = 0; for (int k = 0; k < 5; k++) if (other_buf[k] == b) other_buf[k] = 0; vao_forget(b);
         let_go(&arr.v, b); let_go(&arr.n, b); let_go(&arr.c, b); let_go(&arr.sec, b); let_go(&arr.fog, b); for (int k = 0; k < XU; k++) let_go(&arr.t[k], b); for (int k = 0; k < 16; k++) if (attr[k].a.buf == b) { attr[k].a.buf = 0; attr[k].a.p = 0; attr_on &= ~(1 << k); }
         for (int j = 0; j < carrs; j++) { let_go(&carr[j].v, b); let_go(&carr[j].n, b); let_go(&carr[j].c, b); let_go(&carr[j].sec, b); let_go(&carr[j].fog, b); for (int k = 0; k < XU; k++) let_go(&carr[j].t[k], b); }
-        *p = b->next; free(b->data); free(b); break;
+        *p = b->next; buf_changed(b); free(b->data); free(b); break;
     }
 }
-API void glBufferData(GLenum t, GLsizeiptr n, const void* data, GLenum usage) { Buf* b = bound_buffer(t); if (!b) return; if (n < 0) { fail(GL_INVALID_VALUE); return; } if ((size_t)n != b->size || !b->data) { unsigned char* p = malloc(n ? (size_t)n : 1); if (!p) { fail(GL_OUT_OF_MEMORY); return; } free(b->data); b->data = p; b->size = (size_t)n; } if (data) memcpy(b->data, data, (size_t)n); b->usage = usage; b->mapped = 0; }
+API void glBufferData(GLenum t, GLsizeiptr n, const void* data, GLenum usage) { Buf* b = bound_buffer(t); if (!b) return; if (n < 0) { fail(GL_INVALID_VALUE); return; } buf_changed(b); if ((size_t)n != b->size || !b->data) { unsigned char* p = malloc(n ? (size_t)n : 1); if (!p) { fail(GL_OUT_OF_MEMORY); return; } free(b->data); b->data = p; b->size = (size_t)n; } if (data) memcpy(b->data, data, (size_t)n); b->usage = usage; b->mapped = 0; }
 static int in_buffer(const Buf* b, GLintptr at_, GLsizeiptr n) { if (at_ >= 0 && n >= 0 && (size_t)at_ <= b->size && (size_t)n <= b->size - (size_t)at_) return 1; fail(GL_INVALID_VALUE); return 0; }
-API void glBufferSubData(GLenum t, GLintptr at_, GLsizeiptr n, const void* data) { Buf* b = bound_buffer(t); if (b && in_buffer(b, at_, n) && n) memcpy(b->data + at_, data, (size_t)n); }
+API void glBufferSubData(GLenum t, GLintptr at_, GLsizeiptr n, const void* data) { Buf* b = bound_buffer(t); if (b && in_buffer(b, at_, n) && n) { buf_changed(b); memcpy(b->data + at_, data, (size_t)n); } }
 API void glGetBufferSubData(GLenum t, GLintptr at_, GLsizeiptr n, void* data) { Buf* b = bound_buffer(t); if (b && in_buffer(b, at_, n) && n) memcpy(data, b->data + at_, (size_t)n); }
-API void* glMapBuffer(GLenum t, GLenum access) { Buf* b = bound_buffer(t); if (!b) return 0; if (b->mapped || !b->data) { fail(GL_INVALID_OPERATION); return 0; } b->mapped = access; return b->data; }
+API void* glMapBuffer(GLenum t, GLenum access) { Buf* b = bound_buffer(t); if (!b) return 0; if (b->mapped || !b->data) { fail(GL_INVALID_OPERATION); return 0; } buf_changed(b); b->mapped = access; return b->data; }
 API GLboolean glUnmapBuffer(GLenum t) { Buf* b = bound_buffer(t); if (!b) return 0; if (!b->mapped) { fail(GL_INVALID_OPERATION); return 0; } b->mapped = 0; return 1; }
 API void glGetBufferParameteriv(GLenum t, GLenum p, GLint* v) { Buf* b = bound_buffer(t); if (!b) return; switch (p) { case GL_BUFFER_SIZE: *v = (GLint)b->size; break; case GL_BUFFER_USAGE: *v = (GLint)b->usage; break; case GL_BUFFER_ACCESS: *v = (GLint)(b->mapped ? b->mapped : GL_READ_WRITE); break; case GL_BUFFER_MAPPED: *v = b->mapped != 0; break; default: fail(GL_INVALID_ENUM); } }
 API void glGetBufferPointerv(GLenum t, GLenum p, void** v) { (void)p; Buf* b = bound_buffer(t); if (b) *v = b->mapped ? b->data : 0; }

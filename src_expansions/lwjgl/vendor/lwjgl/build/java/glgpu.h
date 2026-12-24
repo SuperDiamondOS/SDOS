@@ -197,22 +197,35 @@ static void gpu_add(uint32_t* r, int x0, int y0, int x1, int y1, double (*e)[3])
     }
     tris++; gpu_ahead = 3;
 }
-/* From triangle(), with corners in its order; 1: the card takes it. */
-static int gpu_triangle(const Scr* const* v, const int64_t* X, const int64_t* Y, float offset) {
-    for (int i = 0; i < 3; i++) if (X[i] > 1 << 22 || X[i] < -(1 << 22) || Y[i] > 1 << 22 || Y[i] < -(1 << 22)) return 1;
-    for (int u = 0; u < UNITS; u++) if (ras.t[u] && gpu_level((Level*)ras.l[u])) return 0;
-    if (ras.t[0] && ras.l[0]->used != epoch && gpu_level((Level*)ras.l[0])) return 0;  /* unit 1 made the first one wait no more */
-    int64_t lo = X[0], hi = X[0], top = Y[0], end = Y[0]; for (int i = 1; i < 3; i++) { if (X[i] < lo) lo = X[i]; if (X[i] > hi) hi = X[i]; if (Y[i] < top) top = Y[i]; if (Y[i] > end) end = Y[i]; }
-    int x0 = (int)(lo >> 8), x1 = (int)(hi >> 8) + 1, y0 = (int)(top >> 8), y1 = (int)(end >> 8) + 1; if (x0 < ras.x0) x0 = ras.x0; if (y0 < ras.y0) y0 = ras.y0; if (x1 > ras.x1) x1 = ras.x1; if (y1 > ras.y1) y1 = ras.y1; if (x0 >= x1 || y0 >= y1) return 1;
-    union { uint32_t u[32]; int32_t i[32]; float f[32]; } r; r.u[0] = 0; r.u[1] = 0;
-    for (int u = 0; u < UNITS; u++) if (ras.t[u]) { r.u[0] |= (uint32_t)(ras.lin[u] != 0) << (RGL_T_LINEAR_SHIFT + u); r.u[1] |= (uint32_t)ras.l[u]->slot << 16 * u; }
-    for (int i = 0; i < 3; i++) {
-        const float* a = v[i]->a; float w = 1.f / a[A_W]; r.i[2 + i] = (int32_t)X[i]; r.i[5 + i] = (int32_t)Y[i]; r.f[8 + i] = v[i]->z + offset; r.f[11 + i] = a[A_W]; r.f[14 + i] = a[A_FOG] * w; uint32_t c = 0;
-        for (int k = 0; k < 4; k++) { int b = (int)(a[A_R + k] * w + .5f); c |= (uint32_t)(b < 0 ? 0 : b > 255 ? 255 : b) << 8 * k; }
-        r.u[17 + i] = c; r.f[20 + i] = a[A_S0] * w; r.f[23 + i] = a[A_T0] * w; r.f[26 + i] = a[A_S1] * w; r.f[29 + i] = a[A_T1] * w;
+/* The triangles of a filled polygon; how many of its corners - 2 the card has taken (or nobody needs to draw). */
+static int gpu_polygon(const Scr* c, int n) {
+    struct { int X, Y, far_off; float z, w, fog, st[4]; uint32_t color; } k[16];
+    for (int i = 0; i < n; i++) {
+        const float* a = c[i].a; float w = 1.f / a[A_W]; __m128 ww = _mm_set1_ps(w); k[i].far_off = fabsf(c[i].x) > 1e6f || fabsf(c[i].y) > 1e6f; if (k[i].far_off) continue;
+        k[i].X = _mm_cvtss_si32(_mm_set_ss(c[i].x * 256)); k[i].Y = _mm_cvtss_si32(_mm_set_ss(c[i].y * 256)); k[i].z = c[i].z; k[i].w = a[A_W]; k[i].fog = a[A_FOG] * w; _mm_storeu_ps(k[i].st, _mm_mul_ps(_mm_loadu_ps(a + A_S0), ww));
+        __m128i v = _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(a + A_R), ww), _mm_set1_ps(.5f))); v = _mm_packs_epi32(v, v); k[i].color = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(v, v));
     }
-    double e[3][3]; for (int i = 0; i < 3; i++) { int j = i == 2 ? 0 : i + 1; double ax = (double)(X[j] - X[i]), ay = (double)(Y[j] - Y[i]); e[i][0] = -ay * 256; e[i][1] = ax * 256; e[i][2] = ay * (double)X[i] - ax * (double)Y[i]; }
-    gpu_add(r.u, x0, y0, x1, y1, e); return gpu != 0;
+    for (int i = 1; i + 1 < n; i++) {
+        const Scr *p = &c[0], *q = &c[i], *r_ = &c[i + 1]; int o[3] = {0, i, i + 1}; float area = (q->x - p->x) * (r_->y - p->y) - (r_->x - p->x) * (q->y - p->y);
+        if (!(area != 0) || !isfinite(area) || k[0].far_off || k[i].far_off || k[i + 1].far_off) continue;
+        if (area < 0) { const Scr* t = q; q = r_; r_ = t; o[1] = i + 1; o[2] = i; area = -area; }
+#define BOTH_ENDS(lo, hi, f) int lo = k[o[0]].f, hi = lo; if (k[o[1]].f < lo) lo = k[o[1]].f; else hi = k[o[1]].f; if (k[o[2]].f < lo) lo = k[o[2]].f; if (k[o[2]].f > hi) hi = k[o[2]].f
+        BOTH_ENDS(top, end, Y); { int y0 = (top + 127) >> 8, y1 = ((end + 127) >> 8) + 1; if (y0 < ras.y0) y0 = ras.y0; if (y1 > ras.y1) y1 = ras.y1; if (y0 >= y1) continue; }
+        float ia = 1.f / area, offset = 0;
+        if (s.offset_fill) { float ex = q->x - p->x, ey = q->y - p->y, fx = r_->x - p->x, fy = r_->y - p->y, za = q->z - p->z, zq = r_->z - p->z, zx = (za * fy - zq * ey) * ia, zy = (zq * ex - za * fx) * ia, m = fabsf(zx) > fabsf(zy) ? fabsf(zx) : fabsf(zy); offset = m * s.factor + s.units * (1.f / 16777216.f); }
+        for (int u = 0; u < UNITS; u++) if (ras.t[u]) { const float *a = k[o[0]].st + 2*u, *b = k[o[1]].st + 2*u, *d = k[o[2]].st + 2*u; choose_level(u, fabsf((b[0]-a[0]) * (d[1]-a[1]) - (d[0]-a[0]) * (b[1]-a[1])) * (float)ras.t[u]->level[0].w * (float)ras.t[u]->level[0].h * ia); }
+        BOTH_ENDS(lo, hi, X); if (hi > 1 << 22 || lo < -(1 << 22) || end > 1 << 22 || top < -(1 << 22)) continue;
+        for (int u = 0; u < UNITS; u++) if (ras.t[u] && gpu_level((Level*)ras.l[u])) return i - 1;
+        if (ras.t[0] && ras.l[0]->used != epoch && gpu_level((Level*)ras.l[0])) return i - 1;  /* unit 1 made the first one wait no more */
+        int x0 = lo >> 8, x1 = (hi >> 8) + 1, y0 = top >> 8, y1 = (end >> 8) + 1; if (x0 < ras.x0) x0 = ras.x0; if (y0 < ras.y0) y0 = ras.y0; if (x1 > ras.x1) x1 = ras.x1; if (y1 > ras.y1) y1 = ras.y1; if (x0 >= x1 || y0 >= y1) continue;
+        union { uint32_t u[32]; int32_t i[32]; float f[32]; } r; r.u[0] = 0; r.u[1] = 0;
+        for (int u = 0; u < UNITS; u++) if (ras.t[u]) { r.u[0] |= (uint32_t)(ras.lin[u] != 0) << (RGL_T_LINEAR_SHIFT + u); r.u[1] |= (uint32_t)ras.l[u]->slot << 16 * u; }
+        for (int j = 0; j < 3; j++) { __typeof__(k[0])* a = &k[o[j]]; r.i[2 + j] = a->X; r.i[5 + j] = a->Y; r.f[8 + j] = a->z + offset; r.f[11 + j] = a->w; r.f[14 + j] = a->fog; r.u[17 + j] = a->color; r.f[20 + j] = a->st[0]; r.f[23 + j] = a->st[1]; r.f[26 + j] = a->st[2]; r.f[29 + j] = a->st[3]; }
+        double e[3][3]; int large = (((x1 - 1) >> 3) - (x0 >> 3) + 1) * (((y1 - 1) >> 3) - (y0 >> 3) + 1) > 4;
+        if (large) for (int a = 0; a < 3; a++) { int b = a == 2 ? 0 : a + 1; double Xa = k[o[a]].X, Ya = k[o[a]].Y, ax = k[o[b]].X - Xa, ay = k[o[b]].Y - Ya; e[a][0] = -ay * 256; e[a][1] = ax * 256; e[a][2] = ay * Xa - ax * Ya; }
+        gpu_add(r.u, x0, y0, x1, y1, large ? e : 0); if (!gpu) return i - 1;
+    }
+    return n - 2;
 }
 static int gpu_clear(uint32_t color, int what) {
     if (!gpu) return 0;
