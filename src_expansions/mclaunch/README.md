@@ -24,7 +24,7 @@ version is first played and are not part of SDOS. Each version has its own world
 
 Esc stops a download; the next `get` or `play` continues it.
 
-What runs: versions up to 1.16.5. a1.2.6, b1.7.3, 1.5.2 (menu only), 1.8.9, 1.12.2, 1.13.2 and
+What runs: versions up to 1.16.5. a1.2.6, b1.7.3, 1.5.2, 1.7.10, 1.8.9, 1.12.2, 1.13.2 and
 1.16.5 were tried on a Lenovo G510. Versions from snapshot 17w43a on use LWJGL 3. From snapshot
 21w10a (1.17) on Minecraft needs OpenGL 3.2, which SDOS does not have. Versions before 1.6 were
 applets: `McStart` (`vendor/minecraft-launcher-lib/build/java`) starts them without AWT.
