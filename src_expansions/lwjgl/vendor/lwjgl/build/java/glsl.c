@@ -12,12 +12,12 @@
 #include <string.h>
 
 /* ---- words --------------------------------------------------------------------- */
-enum { K_END, K_ID = 256, K_INT, K_FLOAT, K_LE, K_GE, K_EQ, K_NE, K_AND, K_OR, K_XOR, K_INC, K_DEC, K_ADDA, K_SUBA, K_MULA, K_DIVA, K_SHL, K_SHR, K_PASTE };
+enum { K_END, K_ID = 256, K_INT, K_FLOAT, K_LE, K_GE, K_EQ, K_NE, K_AND, K_OR, K_XOR, K_INC, K_DEC, K_ADDA, K_SUBA, K_MULA, K_DIVA, K_SHL, K_SHR, K_PASTE, K_MODA };
 typedef struct { int k, line, first; char* s; float v; } Tok;                       /* first: starts a line */
 typedef struct { Tok* t; int n, room; } Toks;
 typedef struct Macro { struct Macro* next; char* name; int params, busy, line; char* param[16]; Toks body; } Macro;
 
-typedef struct { char* name; GlslType t; int reg, qual, konst, builtin; float cv; } Sym;
+typedef struct { char* name; GlslType t; int reg, qual, konst, builtin, flat, at; float cv; } Sym;
 enum { Q_NONE, Q_CONST, Q_ATTRIBUTE, Q_VARYING, Q_UNIFORM, Q_IN, Q_OUT, Q_INOUT, Q_OUTPUT };
 typedef struct { char* name; GlslType ret, t[24]; int qual[24], n, body, busy; char* pn[24]; } Func;
 typedef struct { GlslType t; int reg, idx, lim, lv, swz, konst; uint8_t sw[4]; float cv; Sym* sym; } E;
@@ -48,7 +48,7 @@ static void push(Toks* t, Tok k) {
 static int is_name(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 static int is_digit(int c) { return c >= '0' && c <= '9'; }
 static Toks words(const char* p) {
-    static const struct { char s[3]; int k; } two[] = {{"<=", K_LE}, {">=", K_GE}, {"==", K_EQ}, {"!=", K_NE}, {"&&", K_AND}, {"||", K_OR}, {"^^", K_XOR}, {"++", K_INC}, {"--", K_DEC}, {"+=", K_ADDA}, {"-=", K_SUBA}, {"*=", K_MULA}, {"/=", K_DIVA}, {"<<", K_SHL}, {">>", K_SHR}, {"##", K_PASTE}};
+    static const struct { char s[3]; int k; } two[] = {{"<=", K_LE}, {">=", K_GE}, {"==", K_EQ}, {"!=", K_NE}, {"&&", K_AND}, {"||", K_OR}, {"^^", K_XOR}, {"++", K_INC}, {"--", K_DEC}, {"+=", K_ADDA}, {"-=", K_SUBA}, {"*=", K_MULA}, {"/=", K_DIVA}, {"%=", K_MODA}, {"<<", K_SHL}, {">>", K_SHR}, {"##", K_PASTE}};
     Toks o = {0}; int line = 1, first = 1;
     for (;;) {
         C.line = line; Tok t = {.line = line, .first = first};
@@ -61,11 +61,12 @@ static Toks words(const char* p) {
         const char* q = p;
         if (is_name(*p)) { while (is_name(*p) || is_digit(*p)) p++; t.k = K_ID; t.s = text(q, (size_t)(p - q)); t.v = *p == '('; }      /* 1: for #define NAME( */
         else if (is_digit(*p) || (*p == '.' && is_digit(p[1]))) {
-            if (*p == '0' && (p[1] == 'x' || p[1] == 'X')) { t.k = K_INT; char* e; t.v = (float)strtoul(p, &e, 16); p = e; }
+            if (*p == '0' && (p[1] == 'x' || p[1] == 'X')) { t.k = K_INT; char* e; t.v = (float)strtoul(p, &e, 16); p = e; if (*p == 'u' || *p == 'U') p++; }
             else {
                 int f = 0; while (is_digit(*p)) p++; if (*p == '.') { f = 1; p++; while (is_digit(*p)) p++; }
                 if ((*p == 'e' || *p == 'E') && (is_digit(p[1]) || ((p[1] == '+' || p[1] == '-') && is_digit(p[2])))) { f = 1; p += 2; while (is_digit(*p)) p++; }
                 t.k = f ? K_FLOAT : K_INT; char* s = text(q, (size_t)(p - q)); t.v = !f && s[0] == '0' ? (float)strtoul(s, 0, 8) : strtof(s, 0); if (*p == 'f' || *p == 'F') { t.k = K_FLOAT; t.v = strtof(s, 0); p++; }
+                if (t.k == K_INT && (*p == 'u' || *p == 'U')) p++;
             }
             t.s = text(q, (size_t)(p - q));
         } else {
@@ -157,7 +158,7 @@ static void preprocess(const char* source, Toks* out) {
             m->next = C.macro; C.macro = m;
         } else if (!strcmp(w, "undef")) { if (n > 1) for (Macro** m = &C.macro; *m; m = &(*m)->next) if (a[1].k == K_ID && !strcmp((*m)->name, a[1].s)) { *m = (*m)->next; if (!macro(a[1].s)) break; m = &C.macro; if (!*m) break; } }
         else if (!strcmp(w, "error")) { char s[512] = ""; for (int k = 1; k < n; k++) { strncat(s, a[k].s, sizeof(s) - strlen(s) - 2); strcat(s, " "); } err("#error %s", s); }
-        else if (!strcmp(w, "version")) { C.version = n > 1 ? (int)a[1].v : 0; if (C.version != 110 && C.version != 120) err("version %d of the language is not supported (110 and 120 are)", C.version); for (Macro* m = C.macro; m; m = m->next) if (!strcmp(m->name, "__VERSION__")) m->body.t[0].v = (float)C.version; }
+        else if (!strcmp(w, "version")) { C.version = n > 1 ? (int)a[1].v : 0; if (C.version != 110 && C.version != 120 && C.version != 130 && C.version != 140 && C.version != 150 && C.version != 330) err("version %d of the language is not supported (110 to 150 and 330 are)", C.version); for (Macro* m = C.macro; m; m = m->next) if (!strcmp(m->name, "__VERSION__")) m->body.t[0].v = (float)C.version; }
         else if (!strcmp(w, "extension")) { if (n > 3 && a[3].k == K_ID && !strcmp(a[3].s, "require") && strcmp(a[1].s, "GL_ARB_shader_texture_lod")) err("the extension %s is not supported", a[1].s); }
         else if (strcmp(w, "pragma") && strcmp(w, "line")) err("unknown directive #%s", a->s);
     }
@@ -166,7 +167,7 @@ static void preprocess(const char* source, Toks* out) {
 
 /* ---- code -------------------------------------------------------------------------- */
 enum { OP_NOP, OP_MOV, OP_MOVM, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_IDIV, OP_MAD, OP_LT, OP_LE, OP_EQ, OP_NE, OP_AND, OP_OR, OP_XOR, OP_NOT, OP_SEL, OP_MIN, OP_MAX, OP_NEG, OP_ABS, OP_FLOOR, OP_CEIL, OP_FRACT, OP_TRUNC, OP_SIGN,
-       OP_SQRT, OP_RSQ, OP_EXP2, OP_LOG2, OP_EXP, OP_LOG, OP_POW, OP_SIN, OP_COS, OP_TAN, OP_ASIN, OP_ACOS, OP_ATAN, OP_ATAN2, OP_MOD, OP_DOT, OP_DDX, OP_DDY, OP_LOADI, OP_STOREI, OP_TEX,
+       OP_SQRT, OP_RSQ, OP_EXP2, OP_LOG2, OP_EXP, OP_LOG, OP_POW, OP_SIN, OP_COS, OP_TAN, OP_ASIN, OP_ACOS, OP_ATAN, OP_ATAN2, OP_MOD, OP_DOT, OP_DDX, OP_DDY, OP_LOADI, OP_STOREI, OP_TEX, OP_BITS,
        OP_IF, OP_ELSE, OP_ENDIF, OP_LOOP, OP_WHILE, OP_BREAK, OP_CONT, OP_NEXT, OP_ENDLOOP, OP_CALLB, OP_RET, OP_CALLE, OP_DISCARD, OP_END };
 static GlslOp* emit(int op, int n, int d, int a, int b, int c) {
     if (C.ops == C.op_room) { int r = C.op_room ? C.op_room * 2 : 1024; if (r > 1 << 20) err("the shader is too long"); GlslOp* p = realloc(C.code, (size_t)r * sizeof(GlslOp)); if (!p) longjmp(C.out, 1); C.code = p; C.op_room = r; }
@@ -229,12 +230,13 @@ static Sym* find(const char* s) {
     int g = C.in_fn ? C.globals : C.base; for (int i = g - 1; i >= 0; i--) if (!strcmp(C.sym[i].name, s)) return &C.sym[i];
     return 0;
 }
-static Sym* add_sym(const char* name, GlslType t, int qual) { if (C.syms == SYMS) err("too many names"); Sym* s = &C.sym[C.syms++]; memset(s, 0, sizeof(*s)); s->name = (char*)name; s->t = t; s->qual = qual; s->reg = -1; s->builtin = C.builtin; return s; }
+static Sym* add_sym(const char* name, GlslType t, int qual) { if (C.syms == SYMS) err("too many names"); Sym* s = &C.sym[C.syms++]; memset(s, 0, sizeof(*s)); s->name = (char*)name; s->t = t; s->qual = qual; s->reg = s->at = -1; s->builtin = C.builtin; return s; }
 static E expression(void); static E assignment(void); static E unary(void);
 static int type_word(GlslType* o) {
     static const struct { const char* s; GlslType t; } names[] = {{"void", {GB_VOID, 1, 1, 0, 0}}, {"float", {GB_FLOAT, 1, 1, 0, 0}}, {"int", {GB_INT, 1, 1, 0, 0}}, {"bool", {GB_BOOL, 1, 1, 0, 0}}, {"vec2", {GB_FLOAT, 2, 1, 0, 0}}, {"vec3", {GB_FLOAT, 3, 1, 0, 0}}, {"vec4", {GB_FLOAT, 4, 1, 0, 0}},
         {"ivec2", {GB_INT, 2, 1, 0, 0}}, {"ivec3", {GB_INT, 3, 1, 0, 0}}, {"ivec4", {GB_INT, 4, 1, 0, 0}}, {"bvec2", {GB_BOOL, 2, 1, 0, 0}}, {"bvec3", {GB_BOOL, 3, 1, 0, 0}}, {"bvec4", {GB_BOOL, 4, 1, 0, 0}}, {"mat2", {GB_FLOAT, 2, 2, 0, 0}}, {"mat3", {GB_FLOAT, 3, 3, 0, 0}}, {"mat4", {GB_FLOAT, 4, 4, 0, 0}},
         {"mat2x2", {GB_FLOAT, 2, 2, 0, 0}}, {"mat2x3", {GB_FLOAT, 3, 2, 0, 0}}, {"mat2x4", {GB_FLOAT, 4, 2, 0, 0}}, {"mat3x2", {GB_FLOAT, 2, 3, 0, 0}}, {"mat3x3", {GB_FLOAT, 3, 3, 0, 0}}, {"mat3x4", {GB_FLOAT, 4, 3, 0, 0}}, {"mat4x2", {GB_FLOAT, 2, 4, 0, 0}}, {"mat4x3", {GB_FLOAT, 3, 4, 0, 0}}, {"mat4x4", {GB_FLOAT, 4, 4, 0, 0}},
+        {"uint", {GB_INT, 1, 1, 0, 0}}, {"uvec2", {GB_INT, 2, 1, 0, 0}}, {"uvec3", {GB_INT, 3, 1, 0, 0}}, {"uvec4", {GB_INT, 4, 1, 0, 0}},
         {"sampler1D", {GB_1D, 1, 1, 0, 0}}, {"sampler2D", {GB_2D, 1, 1, 0, 0}}, {"sampler3D", {GB_3D, 1, 1, 0, 0}}, {"samplerCube", {GB_CUBE, 1, 1, 0, 0}}, {"sampler1DShadow", {GB_1DS, 1, 1, 0, 0}}, {"sampler2DShadow", {GB_2DS, 1, 1, 0, 0}}};
     if (T.k != K_ID) return 0;
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) if (!strcmp(names[i].s, T.s)) { *o = names[i].t; return 1; }
@@ -268,6 +270,17 @@ static E arith(int k, E a, E b) {
     if (!sa && !sb && (a.t.rows != b.t.rows || a.t.cols != b.t.cols)) err("%s and %s do not fit", type_name(a.t), type_name(b.t));
     GlslType t = sa ? b.t : a.t; t.base = (uint8_t)base; int n = size_of(t);
     return value(t, op2(k == '+' ? OP_ADD : k == '-' ? OP_SUB : k == '*' ? OP_MUL : base == GB_INT ? OP_IDIV : OP_DIV, n, ra, sa && n > 1, rb, sb && n > 1));
+}
+/* % & | ^ << >>: whole numbers are floats, so they are exact up to 24 bits. */
+static float bits_of(int k, float a, float b) {
+    if (k == '%') return b != 0 ? a - b * truncf(a / b) : 0;
+    int64_t x = (int64_t)a, y = (int64_t)b; return (float)(int32_t)(k == '&' ? x & y : k == '|' ? x | y : k == '^' ? x ^ y : k == K_SHL ? (int64_t)((uint64_t)x << (y & 31)) : x >> (y & 31));
+}
+static E whole(int k, E a, E b) {
+    need_plain(&a); need_plain(&b); if (a.t.base != GB_INT || b.t.base != GB_INT || a.t.cols > 1 || b.t.cols > 1) err("this needs whole numbers");
+    if (a.konst && b.konst) return number(bits_of(k, a.cv, b.cv), GB_INT);
+    int sa = scalar(a.t), sb = scalar(b.t); if (!sa && !sb && a.t.rows != b.t.rows) err("%s and %s do not fit", type_name(a.t), type_name(b.t));
+    GlslType t = sa ? b.t : a.t; int n = size_of(t), ra = load(&a), rb = load(&b); return value(t, op3(OP_BITS, n, ra, sa && n > 1, rb, sb && n > 1, k));
 }
 static E truth(int reg, int n) { return value((GlslType){GB_BOOL, (uint8_t)n, 1, 0, 0}, reg); }
 static E equal(E a, E b, int ne) {
@@ -345,20 +358,49 @@ static E sample(const char* s, E* a, int n) {            /* texture2DProjLod and
     mode = dim | shadow << 3 | (n == 3 ? lod ? 32 : 16 : 0); if (n == 3) move(t + 3, load(&a[2]), 1, 0); else emit(OP_MOV, 1, t + 3, constant(0), 0, 0);
     int r = temp(4); emit(OP_TEX, 4, r, t, load(&a[0]), mode); return value(REAL(4), r);
 }
+/* texture(), textureLod(), textureProj(), texelFetch(), textureSize(): the sampler says which kind. */
+static E sample_any(const char* s, E* a, int n) {
+    if (n < 1 || a[0].t.base < GB_1D || a[0].t.base > GB_2DS || a[0].t.array) err("wrong arguments of %s", s);
+    int base = a[0].t.base, shadow = base >= GB_1DS, dim = shadow ? base - GB_1DS + 1 : base - GB_1D + 1, coords = dim == 4 ? 3 : dim, unit = load(&a[0]);
+    int size = !strcmp(s, "textureSize"), fetch_ = !strcmp(s, "texelFetch"), lod = !strcmp(s, "textureLod") || !strcmp(s, "textureProjLod"), proj = !strncmp(s, "textureProj", 11);
+    if (!size && !fetch_ && !lod && !proj && strcmp(s, "texture")) err("%s is not supported", s);
+    int t = temp(4), r = temp(4); emit(OP_MOV, 4, t, constant(0), 0, 0)->ba = 1;
+    if (size) { if (n > 1) move(t + 3, load(&a[1]), 1, 0); emit(OP_TEX, 4, r, t, unit, dim | 64); return value((GlslType){GB_INT, (uint8_t)(dim == 4 ? 2 : dim), 1, 0, 0}, r); }
+    int least = 2 + lod + fetch_, parts = n > 1 ? size_of(a[1].t) : 0, wants = shadow ? 3 : coords; if (n < least || n > (lod || fetch_ ? least : 3) || parts < wants + proj) err("wrong arguments of %s", s);
+    int c = load(&a[1]); move(t, c, wants, 0); if (proj) emit(OP_DIV, 3, t, t, c + parts - 1, 0)->bb = 1;
+    if (n == 3) move(t + 3, load(&a[2]), 1, 0);
+    emit(OP_TEX, 4, r, t, unit, dim | shadow << 3 | (fetch_ ? 128 : n < 3 ? 0 : lod ? 32 : 16)); return value(REAL(shadow ? 1 : 4), r);
+}
+static E inverted(E m) {                 /* cofactors; good for 2 x 2 to 4 x 4 */
+    int n = m.t.rows, x = load(&m), r = temp(n * n), dst = temp(n * n); if (m.t.cols != n || n < 2) err("inverse needs a square matrix");
+#define AT(i, j) (x + (i) * n + (j))
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) {
+        int row[3], col[3], a_ = 0, b_ = 0, v; for (int k = 0; k < n; k++) { if (k != i) row[a_++] = k; if (k != j) col[b_++] = k; }
+#define M2(p, q, u, w) op2(OP_SUB, 1, op2(OP_MUL, 1, AT(p, u), 0, AT(q, w), 0), 0, op2(OP_MUL, 1, AT(p, w), 0, AT(q, u), 0), 0)
+        if (n == 2) v = AT(row[0], col[0]); else if (n == 3) v = M2(row[0], row[1], col[0], col[1]);
+        else { v = op2(OP_MUL, 1, AT(row[0], col[0]), 0, M2(row[1], row[2], col[1], col[2]), 0); v = op2(OP_SUB, 1, v, 0, op2(OP_MUL, 1, AT(row[0], col[1]), 0, M2(row[1], row[2], col[0], col[2]), 0), 0); v = op2(OP_ADD, 1, v, 0, op2(OP_MUL, 1, AT(row[0], col[2]), 0, M2(row[1], row[2], col[0], col[1]), 0), 0); }
+        emit((i + j) & 1 ? OP_NEG : OP_MOV, 1, r + j * n + i, v, 0, 0);
+    }
+    int det = temp(1); emit(OP_MUL, 1, det, AT(0, 0), r, 0); for (int j = 1; j < n; j++) det = op3(OP_MAD, 1, AT(0, j), 0, r + j * n, 0, det);
+    emit(OP_DIV, n * n, dst, r, det, 0)->bb = 1; return value(m.t, dst);
+}
 static int builtin_call(const char* s, E* a, int n, E* out) {
-    static const struct { const char* s; int op; } one[] = {{"sin", OP_SIN}, {"cos", OP_COS}, {"tan", OP_TAN}, {"asin", OP_ASIN}, {"acos", OP_ACOS}, {"exp", OP_EXP}, {"log", OP_LOG}, {"exp2", OP_EXP2}, {"log2", OP_LOG2}, {"sqrt", OP_SQRT}, {"inversesqrt", OP_RSQ}, {"abs", OP_ABS}, {"sign", OP_SIGN}, {"floor", OP_FLOOR}, {"ceil", OP_CEIL}, {"fract", OP_FRACT}, {"dFdx", OP_DDX}, {"dFdy", OP_DDY}, {"not", OP_NOT}},
+    static const struct { const char* s; int op; } one[] = {{"sin", OP_SIN}, {"cos", OP_COS}, {"tan", OP_TAN}, {"asin", OP_ASIN}, {"acos", OP_ACOS}, {"exp", OP_EXP}, {"log", OP_LOG}, {"exp2", OP_EXP2}, {"log2", OP_LOG2}, {"sqrt", OP_SQRT}, {"inversesqrt", OP_RSQ}, {"abs", OP_ABS}, {"sign", OP_SIGN}, {"floor", OP_FLOOR}, {"ceil", OP_CEIL}, {"fract", OP_FRACT}, {"trunc", OP_TRUNC}, {"dFdx", OP_DDX}, {"dFdy", OP_DDY}, {"not", OP_NOT}},
         pair[] = {{"pow", OP_POW}, {"mod", OP_MOD}, {"min", OP_MIN}, {"max", OP_MAX}, {"atan", OP_ATAN2}, {"lessThan", OP_LT}, {"lessThanEqual", OP_LE}, {"equal", OP_EQ}, {"notEqual", OP_NE}};
 #define IS(x) (!strcmp(s, x))
 #define ARGS(k) do { if (n != (k)) err("%s needs %d arguments", s, (k)); } while (0)
     if ((!strncmp(s, "texture", 7) && ((s[7] >= '1' && s[7] <= '3' && s[8] == 'D') || !strncmp(s + 7, "Cube", 4))) || (!strncmp(s, "shadow", 6) && (s[6] == '1' || s[6] == '2') && s[7] == 'D')) { *out = sample(s, a, n); return 1; }
+    if (!strncmp(s, "texture", 7) || IS("texelFetch")) { *out = sample_any(s, a, n); return 1; }
+    if (IS("inverse")) { ARGS(1); need_plain(&a[0]); *out = inverted(a[0]); return 1; }
     for (int i = 0; i < n; i++) if (!plain(a[i].t) && !IS("ftransform")) return 0;
     int c = n ? size_of(a[0].t) : 0; GlslType t = n ? a[0].t : REAL(1);
     if (n > 1 && size_of(a[1].t) > c && (IS("step") || IS("smoothstep"))) { E* w = &a[n - 1]; c = size_of(w->t); t = w->t; }
-    if (n == 1) for (size_t i = 0; i < sizeof(one) / sizeof(one[0]); i++) if (IS(one[i].s)) { if (t.base == GB_INT) t.base = GB_FLOAT; *out = value(t, op1(one[i].op, c, load(&a[0]))); return 1; }
+    if (n == 1) for (size_t i = 0; i < sizeof(one) / sizeof(one[0]); i++) if (IS(one[i].s)) { if (t.base == GB_INT && one[i].op != OP_ABS && one[i].op != OP_SIGN) t.base = GB_FLOAT; *out = value(t, op1(one[i].op, c, load(&a[0]))); return 1; }
     if (n == 1 && IS("atan")) { *out = value(t, op1(OP_ATAN, c, load(&a[0]))); return 1; }
     if (n == 2 && (IS("greaterThan") || IS("greaterThanEqual"))) { E x = a[0]; a[0] = a[1]; a[1] = x; s = s[11] ? "lessThanEqual" : "lessThan"; }
     if (n == 2) for (size_t i = 0; i < sizeof(pair) / sizeof(pair[0]); i++) if (IS(pair[i].s)) {
         E b = fit(a[1], c); int cmp = pair[i].op >= OP_LT && pair[i].op <= OP_NE; if (cmp) t.base = GB_BOOL; else if (b.t.base == GB_FLOAT) t.base = GB_FLOAT; int ra = load(&a[0]), rb = load(&b); *out = value(t, op2(pair[i].op, c, ra, 0, rb, c > 1 && size_of(b.t) == 1)); return 1; }
+    if (IS("round") || IS("roundEven")) { ARGS(1); int r = load(&a[0]); *out = value(t, op1(OP_FLOOR, c, op2(OP_ADD, c, r, 0, constant(.5f), c > 1))); return 1; }
     if (IS("radians") || IS("degrees")) { ARGS(1); int r = load(&a[0]); *out = value(t, op2(OP_MUL, c, r, 0, constant(s[0] == 'r' ? 0.017453292519943295f : 57.29577951308232f), c > 1)); return 1; }
     if (IS("clamp")) { ARGS(3); E l = fit(a[1], c), h = fit(a[2], c); int x = load(&a[0]), rl = load(&l), rh = load(&h); *out = value(t, op2(OP_MIN, c, op2(OP_MAX, c, x, 0, rl, c > 1 && size_of(l.t) == 1), 0, rh, c > 1 && size_of(h.t) == 1)); return 1; }
     if (IS("mix")) { ARGS(3); E y = fit(a[1], c), k = fit(a[2], c); int rx = load(&a[0]), ry = load(&y), rk = load(&k), w = c > 1 && size_of(k.t) == 1; int d = op2(OP_SUB, c, ry, c > 1 && size_of(y.t) == 1, rx, 0); t.base = GB_FLOAT; *out = value(t, op3(OP_MAD, c, d, 0, rk, w, rx)); return 1; }
@@ -440,18 +482,19 @@ static E unary(void) {
     if (peek(K_INC) || peek(K_DEC)) { int k = peek(K_INC) ? '+' : '-'; next(); E e = unary(), o = arith(k, e, number(1, e.t.base)); store(&e, load(&o)); e.lv = 0; return e; }
     if (take('+')) { E e = unary(); need_plain(&e); e.lv = 0; return e; }
     if (take('-')) { E e = unary(); need_plain(&e); if (e.konst) return number(-e.cv, e.t.base); return value(e.t, op1(OP_NEG, size_of(e.t), load(&e))); }
+    if (take('~')) { E e = unary(); return whole('^', e, number(-1, GB_INT)); }
     if (take('!')) { E e = unary(); int r = as_bool(&e); if (e.konst) return number(e.cv == 0, GB_BOOL); return truth(op1(OP_NOT, 1, r), 1); }
     return postfix();
 }
 static E binary(int level) {
-    static const struct { int k, level; } ops[] = {{K_OR, 1}, {K_XOR, 2}, {K_AND, 3}, {K_EQ, 4}, {K_NE, 4}, {'<', 5}, {'>', 5}, {K_LE, 5}, {K_GE, 5}, {'+', 6}, {'-', 6}, {'*', 7}, {'/', 7}};
+    static const struct { int k, level; } ops[] = {{K_OR, 1}, {K_XOR, 2}, {K_AND, 3}, {'|', 4}, {'^', 5}, {'&', 6}, {K_EQ, 7}, {K_NE, 7}, {'<', 8}, {'>', 8}, {K_LE, 8}, {K_GE, 8}, {K_SHL, 9}, {K_SHR, 9}, {'+', 10}, {'-', 10}, {'*', 11}, {'/', 11}, {'%', 11}};
     E a = unary();
     for (;;) {
         int k = T.k, l = 0; for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) if (ops[i].k == k) l = ops[i].level;
         if (!l || l <= level) return a;
         next(); E b = binary(l);
-        if (l >= 6) a = arith(k, a, b); else if (l == 4) a = equal(a, b, k == K_NE);
-        else if (l == 5) { if (!scalar(a.t) || !scalar(b.t) || a.t.base == GB_BOOL || b.t.base == GB_BOOL) err("%s and %s cannot be compared in this way", type_name(a.t), type_name(b.t)); if (k == '>' || k == K_GE) { E x = a; a = b; b = x; k = k == '>' ? '<' : K_LE; } if (a.konst && b.konst) a = number(k == '<' ? a.cv < b.cv : a.cv <= b.cv, GB_BOOL); else { int x = load(&a), y = load(&b); a = truth(op2(k == '<' ? OP_LT : OP_LE, 1, x, 0, y, 0), 1); } }
+        if (l >= 10 && k != '%') a = arith(k, a, b); else if (l >= 9 || (l >= 4 && l <= 6)) a = whole(k, a, b); else if (l == 7) a = equal(a, b, k == K_NE);
+        else if (l == 8) { if (!scalar(a.t) || !scalar(b.t) || a.t.base == GB_BOOL || b.t.base == GB_BOOL) err("%s and %s cannot be compared in this way", type_name(a.t), type_name(b.t)); if (k == '>' || k == K_GE) { E x = a; a = b; b = x; k = k == '>' ? '<' : K_LE; } if (a.konst && b.konst) a = number(k == '<' ? a.cv < b.cv : a.cv <= b.cv, GB_BOOL); else { int x = load(&a), y = load(&b); a = truth(op2(k == '<' ? OP_LT : OP_LE, 1, x, 0, y, 0), 1); } }
         else { int x = as_bool(&a), y = as_bool(&b); if (a.konst && b.konst) { int p = a.cv != 0, q = b.cv != 0; a = number(k == K_OR ? p || q : k == K_AND ? p && q : p != q, GB_BOOL); } else a = truth(op2(k == K_OR ? OP_OR : k == K_AND ? OP_AND : OP_XOR, 1, x, 0, y, 0), 1); }
         a.lv = 0;
     }
@@ -462,10 +505,10 @@ static E assignment(void) {
         int c = as_bool(&a); E x = expression(); want(':'); E y = assignment(); if (a.konst) return a.cv != 0 ? x : y; if (size_of(x.t) != size_of(y.t)) err("%s and %s in one ?:", type_name(x.t), type_name(y.t));
         int n = size_of(x.t), rx = load(&x), ry = load(&y), r = temp(n); emit(OP_SEL, n, r, ry, rx, c); if (y.t.base == GB_FLOAT) x.t = y.t; return value(x.t, r);
     }
-    int k = T.k; if (k != '=' && (k < K_ADDA || k > K_DIVA)) return a;
+    int k = T.k; if (k != '=' && k != K_MODA && (k < K_ADDA || k > K_DIVA)) return a;
     if (!a.lv) err("this cannot be assigned to");
     next(); E b = assignment();
-    if (k != '=') b = arith(k == K_ADDA ? '+' : k == K_SUBA ? '-' : k == K_MULA ? '*' : '/', a, b);
+    if (k == K_MODA) b = whole('%', a, b); else if (k != '=') b = arith(k == K_ADDA ? '+' : k == K_SUBA ? '-' : k == K_MULA ? '*' : '/', a, b);
     if (!same(a.t, b.t) && !(plain(a.t) && plain(b.t) && a.t.base == GB_FLOAT && b.t.base == GB_INT && a.t.rows == b.t.rows && a.t.cols == b.t.cols)) err("%s cannot be given to %s", type_name(b.t), type_name(a.t));
     store(&a, load(&b)); return a;
 }
@@ -475,7 +518,7 @@ static E expression(void) { E e = assignment(); while (take(',')) e = assignment
 static int declaration(int global);
 static void statement(void);
 static int starts_declaration(void) {
-    static const char* const q[] = {"const", "attribute", "varying", "uniform", "in", "out", "inout", "invariant", "centroid", "struct", "lowp", "mediump", "highp", "precision"}; GlslType t;
+    static const char* const q[] = {"const", "attribute", "varying", "uniform", "in", "out", "inout", "invariant", "centroid", "struct", "lowp", "mediump", "highp", "precision", "flat", "smooth", "noperspective", "layout"}; GlslType t;
     if (T.k != K_ID) return 0;
     for (size_t i = 0; i < sizeof(q) / sizeof(q[0]); i++) if (word(q[i])) return 1;
     return type_word(&t) && C.t.t[C.p + 1].k != '(' && !skip_array();
@@ -543,9 +586,15 @@ static void function(char* name, GlslType ret) {
     C.fn[me].busy = 1; C.f.t = ret; C.f.reg = temp(size_of(ret) + 1); C.f.returned = 0; C.f.depth = -1; C.f.end = -1; C.loop = 0; block();
     C.fn[me].busy = 0; C.f = old; C.in_fn = 0; C.base = base; C.syms = syms; C.ops = ops; C.top = top; C.masked = masked; C.discards = disc; C.barrier = bar;
 }
+/* layout(location = 1, ...): the place of an input or output; everything else is only read. */
+static int layout(void) {
+    int at = -1; want('('); for (int d = 0; d || !peek(')'); next()) { if (peek(K_END)) err("')' is missing"); if (peek('(')) d++; if (peek(')')) d--; if (word("location") && C.t.t[C.p + 1].k == '=' && C.t.t[C.p + 2].k == K_INT) at = (int)C.t.t[C.p + 2].v; } want(')'); return at;
+}
 static int declaration(int global) {
-    int q = Q_NONE, inv = 0; GlslType t; if (take_word("precision")) { while (!take(';')) next(); return 0; }
-    for (;;) { if (take_word("const")) q = Q_CONST; else if (take_word("attribute")) q = Q_ATTRIBUTE; else if (take_word("varying")) q = Q_VARYING; else if (take_word("uniform")) q = Q_UNIFORM; else if (take_word("gl_output")) q = Q_OUTPUT; else if (take_word("invariant")) inv = 1; else if (!take_word("centroid") && !take_word("lowp") && !take_word("mediump") && !take_word("highp")) break; }
+    int q = Q_NONE, inv = 0, flat = 0, at = -1; GlslType t; if (take_word("precision")) { while (!take(';')) next(); return 0; }
+    for (;;) { if (take_word("const")) q = Q_CONST; else if (take_word("attribute")) q = Q_ATTRIBUTE; else if (take_word("varying")) q = Q_VARYING; else if (take_word("uniform")) q = Q_UNIFORM; else if (take_word("gl_output")) q = Q_OUTPUT; else if (take_word("invariant")) inv = 1; else if (take_word("flat")) flat = 1; else if (take_word("layout")) at = layout();
+        else if (global && C.version >= 130 && take_word("in")) q = C.stage == GLSL_VERTEX ? Q_ATTRIBUTE : Q_VARYING; else if (global && C.version >= 130 && take_word("out")) q = C.stage == GLSL_VERTEX ? Q_VARYING : Q_OUTPUT;
+        else if (!take_word("smooth") && !take_word("noperspective") && !take_word("centroid") && !take_word("lowp") && !take_word("mediump") && !take_word("highp")) break; }
     if (q > Q_CONST && !global) err("this can only be declared outside of functions");
     if (q == Q_ATTRIBUTE && C.stage != GLSL_VERTEX) err("attributes are for vertex shaders");
     if (inv && q == Q_NONE && T.k == K_ID && find(T.s)) { while (!take(';')) next(); return 0; }
@@ -574,7 +623,7 @@ static int declaration(int global) {
                     if (q == Q_UNIFORM) { place(s); reg = s->reg; }       /* its start value: kept by the caller through a constant */
                     if (q == Q_UNIFORM && !e.konst) err("the start value of a uniform has to be a number"); if (q == Q_UNIFORM) { C.con[C.cons].reg = reg; C.con[C.cons++].v = e.cv; } else { E d = value(v, reg); d.lv = 1; store(&d, load(&e)); }
                     C.top = top;
-                } else { if (q == Q_CONST) err("%s needs a value", name); add_sym(name, v, q)->reg = reg; }
+                } else { if (q == Q_CONST) err("%s needs a value", name); Sym* n_ = add_sym(name, v, q); n_->reg = reg; n_->flat = flat; n_->at = at; }
             }
         }
         if (take(';')) return 0;
@@ -595,7 +644,7 @@ static const char common[] =
     "const int gl_MaxLights=8,gl_MaxClipPlanes=6,gl_MaxTextureUnits=4,gl_MaxTextureCoords=4,gl_MaxVertexAttribs=16,gl_MaxVertexUniformComponents=4096,gl_MaxVaryingFloats=64,gl_MaxVertexTextureImageUnits=4,gl_MaxCombinedTextureImageUnits=4,gl_MaxTextureImageUnits=4,gl_MaxFragmentUniformComponents=4096,gl_MaxDrawBuffers=1;"
     "varying vec4 gl_TexCoord[4];varying float gl_FogFragCoord;";
 static const char vertex[] =
-    "attribute vec4 gl_Vertex,gl_Color,gl_SecondaryColor,gl_MultiTexCoord0,gl_MultiTexCoord1,gl_MultiTexCoord2,gl_MultiTexCoord3,gl_MultiTexCoord4,gl_MultiTexCoord5,gl_MultiTexCoord6,gl_MultiTexCoord7;attribute vec3 gl_Normal;attribute float gl_FogCoord;"
+    "attribute vec4 gl_Vertex,gl_Color,gl_SecondaryColor,gl_MultiTexCoord0,gl_MultiTexCoord1,gl_MultiTexCoord2,gl_MultiTexCoord3,gl_MultiTexCoord4,gl_MultiTexCoord5,gl_MultiTexCoord6,gl_MultiTexCoord7;attribute vec3 gl_Normal;attribute float gl_FogCoord;attribute int gl_VertexID,gl_InstanceID;"
     "gl_output vec4 gl_Position,gl_ClipVertex;gl_output float gl_PointSize;varying vec4 gl_FrontColor,gl_BackColor,gl_FrontSecondaryColor,gl_BackSecondaryColor;";
 static const char fragment[] = "varying vec4 gl_FragCoord,gl_Color,gl_SecondaryColor;varying bool gl_FrontFacing;varying vec2 gl_PointCoord;gl_output vec4 gl_FragColor,gl_FragData[1];gl_output float gl_FragDepth;";
 
@@ -605,18 +654,18 @@ static void parse(const char* source, int builtin) {
     while (!peek(K_END)) if (!take(';')) declaration(1);
 }
 int glsl_size(const GlslShader* s, GlslType t) { return (t.base == GB_STRUCT ? s->st[t.st].size : t.rows * t.cols) * (t.array > 0 ? t.array : 1); }
-static int var(GlslVar** list, int* n, const Sym* s) { GlslVar* v = realloc(*list, (size_t)(*n + 1) * sizeof(GlslVar)); if (!v) return 0; *list = v; v[*n] = (GlslVar){keep(s->name), s->t, s->reg, s->builtin}; return v[(*n)++].name != 0; }
+static int var(GlslVar** list, int* n, const Sym* s) { GlslVar* v = realloc(*list, (size_t)(*n + 1) * sizeof(GlslVar)); if (!v) return 0; *list = v; v[*n] = (GlslVar){keep(s->name), s->t, s->reg, s->builtin, s->flat, s->at}; return v[(*n)++].name != 0; }
 static void mark(GlslShader* o, int r, int n) { for (int i = 0; i < n; i++) if (r + i >= 0 && r + i < o->statics) o->used[r + i] = 1; }
 /* Temporary registers follow the static ones; which inputs does the code read? */
 static int finish_code(GlslShader* o) {
 #define MOVE(x) if (x >= TEMP) x = x - TEMP + o->statics
     if (!(o->used = calloc(1, (size_t)o->statics + 1))) return 0;
     for (int i = 0; i < o->ops; i++) {
-        GlslOp* p = &o->code[i]; int n = p->n; MOVE(p->d); MOVE(p->a); MOVE(p->b); if (p->op != OP_LOADI && p->op != OP_STOREI && p->op < OP_IF) MOVE(p->c);
+        GlslOp* p = &o->code[i]; int n = p->n; MOVE(p->d); MOVE(p->a); MOVE(p->b); if (p->op != OP_LOADI && p->op != OP_STOREI && p->op != OP_BITS && p->op < OP_IF) MOVE(p->c);
         if (p->op == OP_NOP || p->op == OP_END) continue;
         if (p->op == OP_LOADI) { mark(o, p->a, p->c + 1); mark(o, p->b, 1); } else if (p->op == OP_STOREI) { mark(o, p->a, 1); mark(o, p->b, 1); } else if (p->op == OP_DOT) { mark(o, p->a, p->c); mark(o, p->b, p->c); } else if (p->op == OP_TEX) { mark(o, p->a, 4); mark(o, p->b, 1); }
         else if (p->op >= OP_IF) { if (p->op == OP_IF || p->op == OP_WHILE) mark(o, p->a, 1); }
-        else { mark(o, p->a, p->ba ? 1 : n); if ((p->op >= OP_ADD && p->op <= OP_XOR) || p->op == OP_SEL || p->op == OP_MIN || p->op == OP_MAX || p->op == OP_POW || p->op == OP_MOD || p->op == OP_ATAN2) mark(o, p->b, p->bb ? 1 : n); if (p->op == OP_MAD) mark(o, p->c, n); if (p->op == OP_SEL) mark(o, p->c, 1); }
+        else { mark(o, p->a, p->ba ? 1 : n); if ((p->op >= OP_ADD && p->op <= OP_XOR) || p->op == OP_SEL || p->op == OP_MIN || p->op == OP_MAX || p->op == OP_POW || p->op == OP_MOD || p->op == OP_ATAN2 || p->op == OP_BITS) mark(o, p->b, p->bb ? 1 : n); if (p->op == OP_MAD) mark(o, p->c, n); if (p->op == OP_SEL) mark(o, p->c, 1); }
     }
     return 1;
 }
@@ -683,6 +732,7 @@ int glsl_run(const GlslShader* s, __m128* r, int lanes, GlslTexture texture, voi
         case OP_DOT: { V t = _mm_mul_ps(a[0], b[0]); for (int i = 1; i < o->c; i++) t = _mm_add_ps(t, _mm_mul_ps(a[i], b[i])); *d = t; break; }
         case OP_DDX: UNARY(_mm_sub_ps(_mm_shuffle_ps(A, A, _MM_SHUFFLE(3, 3, 1, 1)), _mm_shuffle_ps(A, A, _MM_SHUFFLE(2, 2, 0, 0)))); case OP_DDY: UNARY(_mm_sub_ps(_mm_shuffle_ps(A, A, _MM_SHUFFLE(3, 2, 3, 2)), _mm_shuffle_ps(A, A, _MM_SHUFFLE(1, 0, 1, 0))));
         case OP_LOADI: case OP_STOREI: { float x[4], v[4]; _mm_storeu_ps(x, *b); int on = ACTIVE; if (o->op == OP_LOADI) { for (int k = 0; k < 4; k++) { int i = (int)x[k]; i = i < 0 ? 0 : i > o->c ? o->c : i; v[k] = ((const float*)&a[i])[k]; } *d = _mm_loadu_ps(v); } else { _mm_storeu_ps(v, *a); for (int k = 0; k < 4; k++) if (on >> k & 1) { int i = (int)x[k]; i = i < 0 ? 0 : i > o->c ? o->c : i; ((float*)&d[i])[k] = v[k]; } } break; }
+        case OP_BITS: for (int i = 0; i < n; i++) { float v[4], w[4]; _mm_storeu_ps(v, a[o->ba ? 0 : i]); _mm_storeu_ps(w, b[o->bb ? 0 : i]); for (int k = 0; k < 4; k++) v[k] = bits_of(o->c, v[k], w[k]); d[i] = _mm_loadu_ps(v); } break;
         case OP_TEX: { V out[4]; texture(user, (int)_mm_cvtss_f32(*b), o->c, a, out); memcpy(d, out, sizeof(out)); break; }
         case OP_IF: { if (deep == 256) return 0; int m = _mm_movemask_ps(_mm_cmpneq_ps(*a, _mm_setzero_ps())), now = ACTIVE; st[deep].cm = cm; st[deep].brk = now & ~m; deep++; cm = now & m; if (!cm) o = s->code + o->c - 1; break; }
         case OP_ELSE: cm = st[deep - 1].brk; if (!cm) o = s->code + o->c - 1; break;
