@@ -271,27 +271,48 @@ static int multiplies(int u, int unit, int first) {
 }
 static int has_tex(int u) { return s.tex2d[u] && cur[u] && cur[u]->level[0].px; }
 /* The combiners of Minecraft 1.8: 1 if the quick way can do them. A hurt creature: unit 1 mixes
-   in its constant colour, unit 2 multiplies with the texture of unit 1. */
+   in its constant colour, unit 2 multiplies with the texture of unit 1.
+   1.15 and 1.16: unit 2 has the light, unit 1 mixes in the colour of a texture that says how
+   hurt a creature is; all corners of a triangle have the same place in it. */
+static int is_overlay(void) {
+    const Comb* c = &s.comb[1]; if (!has_tex(1) || s.env[1] != GL_COMBINE || c->f[0] != GL_INTERPOLATE || c->src[0][2] != GL_TEXTURE || c->op[0][0] != GL_SRC_COLOR || c->op[0][1] != GL_SRC_COLOR || c->op[0][2] != GL_SRC_ALPHA) return 0;
+    if (c->scale[0] != 1 || c->scale[1] != 1 || c->f[1] != GL_REPLACE || c->src[1][0] != GL_PREVIOUS || c->op[1][0] != GL_SRC_ALPHA || !plain_tex(cur[1], GL_REPLACE)) return 0;
+    return c->src[0][0] == GL_PREVIOUS && c->src[0][1] == GL_TEXTURE ? 1 : c->src[0][0] == GL_TEXTURE && c->src[0][1] == GL_PREVIOUS ? 2 : 0;
+}
+static float overlay_place[2]; static int overlay_known;
+static void overlay_at(const Vert* v) {
+    if (overlay_known && v->t[1][0] == overlay_place[0] && v->t[1][1] == overlay_place[1]) return;
+    float t[4] = {v->t[1][0], v->t[1][1], 0, 1}, c[4]; apply(&tx[1][txi[1]], t, c); if (c[3] != 0 && c[3] != 1) { c[0] /= c[3]; c[1] /= c[3]; } memcpy(overlay_place, v->t[1], 8); overlay_known = 1;
+    uint32_t p = texel(cur[1], &cur[1]->level[0], c[0], c[1], cur[1]->mag == GL_LINEAR), a = p >> 24; easy.color = (p & 0xffffff) | (easy.overlay == 1 ? 255 - a : a) << 24;
+}
+/* Once easy_units() has found an overlay. 0: its place changes inside a triangle. */
+static int easy_overlay(GLenum mode, const Vert* v, int n) {
+    int same = 1, k = mode == GL_QUADS ? 4 : mode == GL_TRIANGLES ? 3 : n; overlay_known = 0; gpu_fetch(&cur[1]->level[0]);
+    for (int i = 1; i < n; i++) if (memcmp(v[i].t[1], v[i - 1].t[1], 8)) { if (i % k) return 0; same = 0; }
+    easy.tint = 1; easy.each = !same; overlay_at(v); if (same && !(easy.color >> 24)) easy.tint = 0;
+    return 1;
+}
 static int easy_units(void) {
-    easy.tint = easy.alpha[0] = easy.alpha[1] = 0; int on = 0;
+    easy.tint = easy.alpha[0] = easy.alpha[1] = easy.each = 0; easy.from[1] = 1; int on = 0;
+    if ((easy.overlay = is_overlay()) || (has_tex(2) && !has_tex(1))) { if (s.genon[1]) return 0; easy.from[1] = 2; }
     for (int u = 0; u < XU; u++) if (has_tex(u)) {
-        const Comb* c = &s.comb[u];
+        const Comb* c = &s.comb[u]; int to = !u ? 0 : u == easy.from[1] ? 1 : -1; if (u == 1 && easy.overlay) { on = 1; continue; }
         if (u == 1 && s.env[1] == GL_COMBINE && c->f[0] == GL_INTERPOLATE) {
             if (c->scale[0] != 1 || c->scale[1] != 1 || c->src[0][0] != GL_CONSTANT || c->src[0][1] != GL_PREVIOUS || c->src[0][2] != GL_CONSTANT || c->op[0][0] != GL_SRC_COLOR || c->op[0][1] != GL_SRC_COLOR || c->op[0][2] != GL_SRC_ALPHA || c->f[1] != GL_REPLACE || c->src[1][0] != GL_PREVIOUS || c->op[1][0] != GL_SRC_ALPHA) return 0;
             if (!has_tex(2) || s.env[2] != GL_COMBINE || multiplies(2, 1, 0) != 1 || has_tex(3) || !plain_tex(cur[1], GL_MODULATE)) return 0;
             for (int k = 1; k < 3; k++) if (s.genon[k] || s.texx[k][0] || s.texx[k][1] || s.texx[k][2]) return 0;
-            easy.tint = 1; easy.alpha[1] = 1; return 1;
+            easy.tint = 1; easy.color = gpu_color(s.envc[1], .5f); easy.alpha[1] = 1; return 1;
         }
-        if (u >= UNITS || s.genon[u] || !plain_tex(cur[u], s.env[u] == GL_COMBINE ? GL_MODULATE : s.env[u])) return 0;
-        if (s.env[u] == GL_COMBINE && (easy.alpha[u] = multiplies(u, u, !on)) < 0) return 0;
+        if (to < 0 || s.genon[u] || !plain_tex(cur[u], s.env[u] == GL_COMBINE ? GL_MODULATE : s.env[u])) return 0;
+        if (s.env[u] == GL_COMBINE && (easy.alpha[to] = multiplies(u, u, !on)) < 0) return 0;
         on = 1;
     }
     return 1;
 }
-static int wide_needed(GLenum mode) {
+static int wide_needed(GLenum mode, const Vert* v, int n) {
     if (program || samples_on || s.stencil || s.logic || s.colorsum || s.clipon || s.nodraw || (s.fog && s.fogsrc == GL_FOG_COORDINATE)) return 1;
     if (s.blend && (s.beq[0] != GL_FUNC_ADD || s.beq[1] != GL_FUNC_ADD || constant_factor(s.bsrc) || constant_factor(s.bdst) || constant_factor(s.bsrca) || constant_factor(s.bdsta))) return 1;
-    for (int u = 0; u < XU; u++) { if (s.texx[u][0] || s.texx[u][1] || s.texx[u][2]) return 1; } if (!easy_units()) return 1;
+    for (int u = 0; u < XU; u++) { if (s.texx[u][0] || s.texx[u][1] || s.texx[u][2]) return 1; } if (!easy_units() || (easy.overlay && !easy_overlay(mode, v, n))) return 1;
     if (s.light && shines()) return 1;
     return mode == GL_POINTS && (s.sprite || s.patt[0] != 1 || s.patt[1] != 0 || s.patt[2] != 0);
 }
@@ -532,7 +553,7 @@ static void wide_draw(GLenum mode, const Vert* v, const Extra* x, int n) {
     sdgl_wide++;
     static WV* o; static Extra* own; static int room_, own_room; if (!soft_ready()) return;
     if (n > room_) { WV* q = realloc(o, (size_t)n * sizeof(WV)); if (!q) { fail(GL_OUT_OF_MEMORY); return; } o = q; room_ = n; }
-    if (!x) { if (n > own_room) { Extra* q = realloc(own, (size_t)n * sizeof(Extra)); if (!q) { fail(GL_OUT_OF_MEMORY); return; } own = q; own_room = n; } for (int i = 0; i < n; i++) { fill_extra(&own[i]); for (int u = 0; u < UNITS; u++) { own[i].tc[u][0] = v[i].t[u][0]; own[i].tc[u][1] = v[i].t[u][1]; own[i].tc[u][2] = 0; own[i].tc[u][3] = 1; } } x = own; }
+    if (!x) { if (n > own_room) { Extra* q = realloc(own, (size_t)n * sizeof(Extra)); if (!q) { fail(GL_OUT_OF_MEMORY); return; } own = q; own_room = n; } for (int i = 0; i < n; i++) { fill_extra(&own[i]); for (int u = 0; u < VU; u++) { own[i].tc[u][0] = v[i].t[u][0]; own[i].tc[u][1] = v[i].t[u][1]; own[i].tc[u][2] = 0; own[i].tc[u][3] = 1; } } x = own; }
     raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return; wide_start(); w.back = 0; facing = 1;
     if (program && program->code[0]) for (int i = 0; i < n; i += 4) program_vertices(v + i, x + i, o + i, n - i); else for (int i = 0; i < n; i++) fixed_vertex(&v[i], &x[i], &o[i]);
 #define P3(a, b, c) do { const WV* q_[] = {&o[a], &o[b], &o[c]}; wide_polygon(q_, 3); } while (0)

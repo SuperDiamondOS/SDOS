@@ -12,7 +12,7 @@
 
 enum { MAX_SOURCES = 256, QUEUE_STEP = 16 };
 enum {
-    AL_SOURCE_RELATIVE = 0x202, AL_CONE_INNER_ANGLE = 0x1001, AL_CONE_OUTER_ANGLE, AL_PITCH, AL_POSITION, AL_DIRECTION, AL_VELOCITY, AL_LOOPING,
+    AL_SOURCE_DISTANCE_MODEL = 0x200, AL_SOURCE_RELATIVE = 0x202, AL_CONE_INNER_ANGLE = 0x1001, AL_CONE_OUTER_ANGLE, AL_PITCH, AL_POSITION, AL_DIRECTION, AL_VELOCITY, AL_LOOPING,
     AL_BUFFER = 0x1009, AL_GAIN = 0x100A, AL_MIN_GAIN = 0x100D, AL_MAX_GAIN, AL_ORIENTATION, AL_SOURCE_STATE,
     AL_INITIAL, AL_PLAYING, AL_PAUSED, AL_STOPPED, AL_BUFFERS_QUEUED, AL_BUFFERS_PROCESSED,
     AL_REFERENCE_DISTANCE = 0x1020, AL_ROLLOFF_FACTOR, AL_CONE_OUTER_GAIN, AL_MAX_DISTANCE, AL_SEC_OFFSET, AL_SAMPLE_OFFSET, AL_BYTE_OFFSET, AL_SOURCE_TYPE,
@@ -31,7 +31,7 @@ enum {
 
 struct buffer { int used, freq, bits, channels, bytes, frames, users; short* pcm; };
 struct source {
-    int used, state, relative, looping, type;
+    int used, state, relative, looping, type, model;
     float pos[3], dir[3], vel[3], gain, min_gain, max_gain, pitch, ref, rolloff, max_dist, inner, outer, outer_gain;
     unsigned* queue; int queued, room, current;   /* current: index in the queue; those before it are processed */
     double at;                                    /* frame in the current buffer */
@@ -40,7 +40,7 @@ struct source {
 static struct buffer* buffers; static int buffer_room;    /* name = index + 1 */
 static struct source sources[MAX_SOURCES];
 static struct { float pos[3], vel[3], orient[6], gain; } listener;
-static float doppler_factor, doppler_velocity, speed; static int model;
+static float doppler_factor, doppler_velocity, speed; static int common_model, own_models; /* own_models: each source has its distance model */
 static int al_error, alc_error, suspended, is_open, has_context, current;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int device_object, context_object;
@@ -57,7 +57,9 @@ static float dot(const float* a, const float* b) { return a[0] * b[0] + a[1] * b
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 static float unit(float* v) { float l = sqrtf(dot(v, v)); if (l > 0) for (int i = 0; i < 3; i++) v[i] /= l; return l; }
 
+static int is_model(int m) { return !m || (m >= AL_INVERSE_DISTANCE && m <= AL_EXPONENT_DISTANCE_CLAMPED); }
 static float distance_gain(const struct source* s, float d) {
+    int model = own_models ? s->model : common_model;
     float r = s->ref, m = s->max_dist, f = s->rolloff, g = 1;
     if (model == AL_INVERSE_DISTANCE_CLAMPED || model == AL_LINEAR_DISTANCE_CLAMPED || model == AL_EXPONENT_DISTANCE_CLAMPED) { if (m < r) return 1; d = clampf(d, r, m); }
     switch (model) {
@@ -151,7 +153,7 @@ static void release_queue(struct source* s) {
 }
 static void reset_source(struct source* s) {
     unsigned* q = s->queue; int room = s->room; memset(s, 0, sizeof(*s)); s->queue = q; s->room = room;
-    s->used = 1; s->state = AL_INITIAL; s->type = AL_UNDETERMINED; s->gain = s->max_gain = s->pitch = s->ref = s->rolloff = 1; s->max_dist = 3.4028235e38f; s->inner = s->outer = 360;
+    s->used = 1; s->state = AL_INITIAL; s->type = AL_UNDETERMINED; s->model = AL_INVERSE_DISTANCE_CLAMPED; s->gain = s->max_gain = s->pitch = s->ref = s->rolloff = 1; s->max_dist = 3.4028235e38f; s->inner = s->outer = 360;
 }
 API void alGenSources(int n, unsigned* out) {
     LOCK; int free = 0; for (int i = 0; i < MAX_SOURCES; i++) free += !sources[i].used;
@@ -212,6 +214,7 @@ static void set_source_i(unsigned name, int what, int v) {
     case AL_SOURCE_RELATIVE: case AL_LOOPING:
         if (v != 0 && v != 1) fail(AL_INVALID_VALUE); else if (what == AL_LOOPING) s->looping = v; else s->relative = v;
         break;
+    case AL_DISTANCE_MODEL: if (is_model(v)) s->model = v; else fail(AL_INVALID_VALUE); break;
     case AL_BUFFER:
         if (s->state == AL_PLAYING || s->state == AL_PAUSED) { fail(AL_INVALID_OPERATION); break; }
         if (v && (v < 0 || v > buffer_room || !buffers[v - 1].used)) { fail(AL_INVALID_VALUE); break; }
@@ -239,7 +242,7 @@ static int get_source(unsigned name, int what, double* v) { /* number of values,
     case AL_PITCH: *v = s->pitch; return 1; case AL_GAIN: *v = s->gain; return 1; case AL_MIN_GAIN: *v = s->min_gain; return 1; case AL_MAX_GAIN: *v = s->max_gain; return 1;
     case AL_REFERENCE_DISTANCE: *v = s->ref; return 1; case AL_ROLLOFF_FACTOR: *v = s->rolloff; return 1; case AL_MAX_DISTANCE: *v = s->max_dist; return 1;
     case AL_CONE_INNER_ANGLE: *v = s->inner; return 1; case AL_CONE_OUTER_ANGLE: *v = s->outer; return 1; case AL_CONE_OUTER_GAIN: *v = s->outer_gain; return 1;
-    case AL_SOURCE_RELATIVE: *v = s->relative; return 1; case AL_LOOPING: *v = s->looping; return 1; case AL_SOURCE_STATE: *v = s->state; return 1; case AL_SOURCE_TYPE: *v = s->type; return 1;
+    case AL_SOURCE_RELATIVE: *v = s->relative; return 1; case AL_LOOPING: *v = s->looping; return 1; case AL_SOURCE_STATE: *v = s->state; return 1; case AL_SOURCE_TYPE: *v = s->type; return 1; case AL_DISTANCE_MODEL: *v = s->model; return 1;
     case AL_BUFFERS_QUEUED: *v = s->queued; return 1; case AL_BUFFERS_PROCESSED: *v = s->type == AL_STATIC ? 0 : processed; return 1;
     case AL_BUFFER: *v = s->queued ? s->queue[s->current < s->queued ? s->current : s->queued - 1] : 0; return 1;
     case AL_SEC_OFFSET: case AL_SAMPLE_OFFSET: case AL_BYTE_OFFSET: {
@@ -405,17 +408,18 @@ API void alGetListener3f(int what, float* a, float* b, float* c) { double v[6]; 
 API void alGetListener3i(int what, int* a, int* b, int* c) { double v[6]; LOCK; if (get_listener(what, v) == 3) { *a = as_int(v[0]); *b = as_int(v[1]); *c = as_int(v[2]); } else fail(AL_INVALID_ENUM); UNLOCK; }
 
 /* ---- state --------------------------------------------------------------------- */
-API void alDistanceModel(int m) { LOCK; if (m && (m < AL_INVERSE_DISTANCE || m > AL_EXPONENT_DISTANCE_CLAMPED)) fail(AL_INVALID_VALUE); else model = m; UNLOCK; }
+API void alDistanceModel(int m) { LOCK; if (!is_model(m)) fail(AL_INVALID_VALUE); else common_model = m; UNLOCK; }
 #define STATE(name, var, good) API void name(float v) { LOCK; if (!(good) || !isfinite(v)) fail(AL_INVALID_VALUE); else var = v; UNLOCK; }
 STATE(alDopplerFactor, doppler_factor, v >= 0)
 STATE(alDopplerVelocity, doppler_velocity, v > 0)
 STATE(alSpeedOfSound, speed, v > 0)
-API void alEnable(int w) { (void)w; LOCK; fail(AL_INVALID_ENUM); UNLOCK; }
-API void alDisable(int w) { alEnable(w); }
-API char alIsEnabled(int w) { alEnable(w); return 0; }
+static void enable(int w, int on) { LOCK; if (w == AL_SOURCE_DISTANCE_MODEL) own_models = on; else fail(AL_INVALID_ENUM); UNLOCK; }
+API void alEnable(int w) { enable(w, 1); }
+API void alDisable(int w) { enable(w, 0); }
+API char alIsEnabled(int w) { LOCK; int r = 0; if (w == AL_SOURCE_DISTANCE_MODEL) r = own_models; else fail(AL_INVALID_ENUM); UNLOCK; return (char)r; }
 API double alGetDouble(int what) {
     double r = 0; LOCK;
-    switch (what) { case AL_DOPPLER_FACTOR: r = doppler_factor; break; case AL_DOPPLER_VELOCITY: r = doppler_velocity; break; case AL_SPEED_OF_SOUND: r = speed; break; case AL_DISTANCE_MODEL: r = model; break; default: fail(AL_INVALID_ENUM); }
+    switch (what) { case AL_DOPPLER_FACTOR: r = doppler_factor; break; case AL_DOPPLER_VELOCITY: r = doppler_velocity; break; case AL_SPEED_OF_SOUND: r = speed; break; case AL_DISTANCE_MODEL: r = common_model; break; default: fail(AL_INVALID_ENUM); }
     UNLOCK; return r;
 }
 API float alGetFloat(int w) { return (float)alGetDouble(w); }
@@ -426,15 +430,22 @@ API void alGetFloatv(int w, float* out) { *out = alGetFloat(w); }
 API void alGetIntegerv(int w, int* out) { *out = alGetInteger(w); }
 API void alGetBooleanv(int w, char* out) { *out = alGetBoolean(w); }
 API int alGetError(void) { LOCK; int e = al_error; al_error = 0; UNLOCK; return e; }
+#define EXTENSIONS "AL_EXT_EXPONENT_DISTANCE AL_EXT_LINEAR_DISTANCE AL_EXT_source_distance_model"
 API const char* alGetString(int what) {
     switch (what) {
     case 0: return "No Error"; case AL_INVALID_NAME: return "Invalid Name"; case AL_INVALID_ENUM: return "Invalid Enum"; case AL_INVALID_VALUE: return "Invalid Value";
     case AL_INVALID_OPERATION: return "Invalid Operation"; case AL_OUT_OF_MEMORY: return "Out of Memory";
-    case AL_VENDOR: return "SDOS"; case AL_VERSION: return "1.1 SDOS software mixer"; case AL_RENDERER: return "SDOS software mixer"; case AL_EXTENSIONS: return "";
+    case AL_VENDOR: return "SDOS"; case AL_VERSION: return "1.1 SDOS software mixer"; case AL_RENDERER: return "SDOS software mixer"; case AL_EXTENSIONS: return EXTENSIONS;
     }
     LOCK; fail(AL_INVALID_ENUM); UNLOCK; return 0;
 }
-API char alIsExtensionPresent(const char* n) { (void)n; return 0; }
+
+static int in_list(const char* list, const char* name) {
+    size_t n = strlen(name); if (!n) return 0;
+    for (const char* p = list; (p = strstr(p, name)); p += n) if ((p == list || p[-1] == ' ') && (!p[n] || p[n] == ' ')) return 1;
+    return 0;
+}
+API char alIsExtensionPresent(const char* n) { return n && in_list(EXTENSIONS, n); }
 
 /* ---- device and context -------------------------------------------------------- */
 #define DEVICE_NAME "SDOS audio"
@@ -461,7 +472,7 @@ API void* alcCreateContext(void* d, const int* attributes) {
     if (d != &device_object || !is_open) alc_error = ALC_INVALID_DEVICE; else if (has_context) alc_error = ALC_INVALID_VALUE;
     else {
         memset(&listener, 0, sizeof(listener)); listener.gain = 1; listener.orient[2] = -1; listener.orient[4] = 1;
-        doppler_factor = doppler_velocity = 1; speed = 343.3f; model = AL_INVERSE_DISTANCE_CLAMPED; al_error = suspended = 0; has_context = 1; r = &context_object;
+        doppler_factor = doppler_velocity = 1; speed = 343.3f; common_model = AL_INVERSE_DISTANCE_CLAMPED; al_error = suspended = own_models = 0; has_context = 1; r = &context_object;
     }
     UNLOCK; return r;
 }
@@ -492,11 +503,6 @@ API void alcGetIntegerv(void* d, int what, int size, int* out) {
     for (int i = 0; i + 1 < ALL; i += 2) if (all[i] == what) { *out = all[i + 1]; return; }
     LOCK; alc_error = what == ALC_ALL_ATTRIBUTES ? ALC_INVALID_VALUE : ALC_INVALID_ENUM; UNLOCK;
 }
-static int in_list(const char* list, const char* name) {
-    size_t n = strlen(name); if (!n) return 0;
-    for (const char* p = list; (p = strstr(p, name)); p += n) if ((p == list || p[-1] == ' ') && (!p[n] || p[n] == ' ')) return 1;
-    return 0;
-}
 API char alcIsExtensionPresent(void* d, const char* n) { (void)d; return n && in_list("ALC_ENUMERATE_ALL_EXT ALC_ENUMERATION_EXT", n); }
 /* No recording. */
 API void* alcCaptureOpenDevice(const char* n, unsigned f, int format, int size) { (void)n; (void)f; (void)format; (void)size; LOCK; alc_error = ALC_INVALID_VALUE; UNLOCK; return 0; }
@@ -507,7 +513,7 @@ API void alcCaptureSamples(void* d, void* b, int n) { (void)b; (void)n; alcCaptu
 
 static const struct { const char* name; int value; } enums[] = {
 #define E(x) {#x, x}
-    E(AL_SOURCE_RELATIVE), E(AL_CONE_INNER_ANGLE), E(AL_CONE_OUTER_ANGLE), E(AL_PITCH), E(AL_POSITION), E(AL_DIRECTION), E(AL_VELOCITY), E(AL_LOOPING), E(AL_BUFFER), E(AL_GAIN), E(AL_MIN_GAIN), E(AL_MAX_GAIN),
+    E(AL_SOURCE_DISTANCE_MODEL), E(AL_SOURCE_RELATIVE), E(AL_CONE_INNER_ANGLE), E(AL_CONE_OUTER_ANGLE), E(AL_PITCH), E(AL_POSITION), E(AL_DIRECTION), E(AL_VELOCITY), E(AL_LOOPING), E(AL_BUFFER), E(AL_GAIN), E(AL_MIN_GAIN), E(AL_MAX_GAIN),
     E(AL_ORIENTATION), E(AL_SOURCE_STATE), E(AL_INITIAL), E(AL_PLAYING), E(AL_PAUSED), E(AL_STOPPED), E(AL_BUFFERS_QUEUED), E(AL_BUFFERS_PROCESSED), E(AL_REFERENCE_DISTANCE), E(AL_ROLLOFF_FACTOR),
     E(AL_CONE_OUTER_GAIN), E(AL_MAX_DISTANCE), E(AL_SEC_OFFSET), E(AL_SAMPLE_OFFSET), E(AL_BYTE_OFFSET), E(AL_SOURCE_TYPE), E(AL_STATIC), E(AL_STREAMING), E(AL_UNDETERMINED), E(AL_FORMAT_MONO8),
     E(AL_FORMAT_MONO16), E(AL_FORMAT_STEREO8), E(AL_FORMAT_STEREO16), E(AL_FREQUENCY), E(AL_BITS), E(AL_CHANNELS), E(AL_SIZE), E(AL_INVALID_NAME), E(AL_INVALID_ENUM), E(AL_INVALID_VALUE), E(AL_INVALID_OPERATION),

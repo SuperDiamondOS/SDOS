@@ -155,10 +155,10 @@ static void gpu_state(void) {
     if (s.depth) f |= RGL_DEPTH; if (s.depth && s.dmask) f |= RGL_DEPTH_WRITE; if (s.blend) f |= RGL_BLENDING; if (s.alpha) f |= RGL_ALPHA; if (s.fog) f |= RGL_FOG;
     for (int u = 0; u < UNITS; u++) if (ras.t[u]) f |= RGL_TEXTURE0 << u | (uint32_t)(ras.t[u]->ws == GL_REPEAT) << (RGL_REPEAT_SHIFT + 2 * u) | (uint32_t)(ras.t[u]->wt == GL_REPEAT) << (RGL_REPEAT_SHIFT + 1 + 2 * u);
     if (easy.tint) f |= RGL_TINT; for (int u = 0; u < UNITS; u++) if (easy.alpha[u]) f |= (easy.alpha[u] == 1 ? RGL_KEEP_ALPHA0 : RGL_TAKE_ALPHA0) << u;
-    memset(now_state, 0, sizeof(now_state)); if (easy.tint) now_state[RGL_S_TINT] = gpu_color(s.envc[1], .5f); now_state[RGL_S_FLAGS] = f; now_state[RGL_S_MASK] = m;
-    now_state[RGL_S_FUNCS] = ((s.dfunc - GL_NEVER) & 7) | ((s.afunc - GL_NEVER) & 7) << 4 | gpu_env(s.env[0]) << 8 | gpu_env(s.env[1]) << 12;
+    memset(now_state, 0, sizeof(now_state)); if (easy.tint) now_state[RGL_S_TINT] = easy.color; now_state[RGL_S_FLAGS] = f; now_state[RGL_S_MASK] = m;
+    now_state[RGL_S_FUNCS] = ((s.dfunc - GL_NEVER) & 7) | ((s.afunc - GL_NEVER) & 7) << 4 | gpu_env(s.env[easy.from[0]]) << 8 | gpu_env(s.env[easy.from[1]]) << 12;
     now_state[RGL_S_BLEND] = gpu_factor(s.bsrc) | gpu_factor(s.bdst) << 8 | gpu_factor(s.bsrca) << 16 | gpu_factor(s.bdsta) << 24;
-    now_state[RGL_S_AREF] = (uint32_t)(s.aref * 255 + .5f); now_state[RGL_S_FOG] = gpu_color(s.fogc, .5f); now_state[RGL_S_ENV0] = gpu_color(s.envc[0], 0); now_state[RGL_S_ENV1] = gpu_color(s.envc[1], 0);
+    now_state[RGL_S_AREF] = (uint32_t)(s.aref * 255 + .5f); now_state[RGL_S_FOG] = gpu_color(s.fogc, .5f); now_state[RGL_S_ENV0] = gpu_color(s.envc[easy.from[0]], 0); now_state[RGL_S_ENV1] = gpu_color(s.envc[easy.from[1]], 0);
     now_state[RGL_S_FROM] = (uint32_t)ras.x0 | (uint32_t)ras.y0 << 16; now_state[RGL_S_TO] = (uint32_t)ras.x1 | (uint32_t)ras.y1 << 16;
 }
 /* The picture that was drawn in memory goes to the card. */

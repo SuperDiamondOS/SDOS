@@ -23,14 +23,15 @@
 #include <GL/glext.h>
 #include "sdgl.h"
 
-#define UNITS 2     /* of the quick way */
+#define UNITS 2     /* textures of the quick way; easy.from says which units they are */
+#define VU 3        /* texture coordinates in Vert */
 #define XU 4        /* of all */
 #define MAX_TEXTURE 2048
 #define LEVELS 12
 #define API __attribute__((visibility("default")))
 
 typedef struct { float m[16]; } Mat;
-typedef struct { float p[4], n[3], c[4], t[UNITS][2]; unsigned char own_color; } Vert;   /* as given */
+typedef struct { float p[4], n[3], c[4], t[VU][2]; unsigned char own_color; } Vert;   /* as given */
 enum { A_W, A_R, A_G, A_B, A_A, A_FOG, A_S0, A_T0, A_S1, A_T1, ATTRS };
 typedef struct { float x, y, z, w, a[ATTRS]; } Out;                                      /* clip space */
 typedef struct { float tc[XU][4], sec[4], fog, at[16][4]; } Extra;                       /* of a vertex, when it has more than Vert holds */
@@ -138,10 +139,14 @@ static uint32_t texel(const Tex* t, const Level* l, float u, float v, int linear
 
 typedef struct { Tex* t[UNITS]; const Level* l[UNITS]; int lin[UNITS]; int x0, x1, y0, y1; } Raster;
 static Raster ras;
+/* What combiners do that this way of drawing can do too: textures that multiply, the alpha
+   (1: as it was, 2: the texture's), and between them a tint: color, as much as its alpha says.
+   overlay: the tint comes from a texture at unit 1, for each: a colour for every triangle. */
+static struct { int tint, alpha[UNITS], from[UNITS], overlay, each; uint32_t color; } easy = {.from = {0, 1}};
 static void raster_state(void) {
     ras.x0 = 0; ras.y0 = 0; ras.x1 = W; ras.y1 = H;
     if (s.scissor) { int a = s.sc[0], b = s.sc[1], c = a + s.sc[2], d = b + s.sc[3]; if (a > 0) ras.x0 = a; if (b > 0) ras.y0 = b; if (c < W) ras.x1 = c; if (d < H) ras.y1 = d; }
-    for (int u = 0; u < UNITS; u++) { ras.t[u] = s.tex2d[u] && cur[u] && cur[u]->level[0].px ? cur[u] : 0; ras.l[u] = ras.t[u] ? &cur[u]->level[0] : 0; }
+    for (int u = 0; u < UNITS; u++) { int k = easy.from[u]; ras.t[u] = s.tex2d[k] && cur[k] && cur[k]->level[0].px ? cur[k] : 0; ras.l[u] = ras.t[u] ? &cur[k]->level[0] : 0; }
 }
 /* Smaller copies of a texture for surfaces that are far away. */
 static void choose_level(int u, float area_ratio) {
@@ -155,13 +160,10 @@ static void choose_level(int u, float area_ratio) {
 /* The usual cases of span(), with the same results: textures that multiply, "over" or no
    blending, all colours written. Colours are four 16-bit numbers. */
 static int fast;
-/* What combiners do that this way of drawing can do too: textures that multiply, the alpha
-   (1: as it was, 2: the texture's), and between them a tint with the constant colour of unit 1. */
-static struct { int tint, alpha[UNITS]; } easy;
 static void choose_span(void) {
     fast = s.cmask[0] && s.cmask[1] && s.cmask[2] && writes(3) && (!s.depth || s.dfunc == GL_LEQUAL) && (!s.alpha || s.afunc == GL_GREATER);
     if (s.blend && !(s.bsrc == GL_SRC_ALPHA && s.bdst == GL_ONE_MINUS_SRC_ALPHA && ((s.bsrca == GL_ONE && s.bdsta == GL_ZERO) || (s.bsrca == GL_SRC_ALPHA && s.bdsta == GL_ONE_MINUS_SRC_ALPHA)))) fast = 0;
-    for (int u = 0; u < UNITS; u++) if (ras.t[u] && ((s.env[u] != GL_MODULATE && s.env[u] != GL_COMBINE) || easy.alpha[u])) fast = 0;
+    for (int u = 0; u < UNITS; u++) { GLenum e = s.env[easy.from[u]]; if (ras.t[u] && ((e != GL_MODULATE && e != GL_COMBINE) || easy.alpha[u])) fast = 0; }
     if (easy.tint) fast = 0;
 }
 static inline __m128i div255x(__m128i x) { x = _mm_add_epi16(x, _mm_set1_epi16(128)); return _mm_srli_epi16(_mm_add_epi16(x, _mm_srli_epi16(x, 8)), 8); }
@@ -216,14 +218,14 @@ static void span(int y, int x0, int x1, float z, float dz, float* a, const float
             float w = 1.f / a[A_W]; int v[4];
             for (int k = 0; k < 4; k++) { v[k] = (int)(a[A_R + k] * w + .5f); if (v[k] < 0) v[k] = 0; else if (v[k] > 255) v[k] = 255; }
             for (int u = 0; u < UNITS; u++) {
-                if (u && easy.tint) { int m = (int)(clamp01(s.envc[1][3]) * 255 + .5f); for (int k = 0; k < 3; k++) v[k] = div255(v[k] * (255 - m) + (int)(clamp01(s.envc[1][k]) * 255 + .5f) * m); }
+                if (u && easy.tint) { int m = (int)(easy.color >> 24); for (int k = 0; k < 3; k++) v[k] = div255(v[k] * (255 - m) + (int)(easy.color >> 8*k & 255) * m); }
                 if (!ras.t[u]) continue;
                 uint32_t t = texel(ras.t[u], ras.l[u], a[A_S0 + 2*u] * w, a[A_T0 + 2*u] * w, ras.lin[u]); int ta = (int)(t >> 24);
-                switch (s.env[u]) {
+                switch (s.env[easy.from[u]]) {
                 case GL_REPLACE: for (int k = 0; k < 4; k++) v[k] = (int)(t >> 8*k & 255); break;
                 case GL_DECAL: for (int k = 0; k < 3; k++) v[k] = div255((int)(t >> 8*k & 255) * ta + v[k] * (255 - ta)); break;
                 case GL_ADD: for (int k = 0; k < 3; k++) { v[k] += (int)(t >> 8*k & 255); if (v[k] > 255) v[k] = 255; } v[3] = div255(v[3] * ta); break;
-                case GL_BLEND: for (int k = 0; k < 3; k++) { int m = (int)(t >> 8*k & 255); v[k] = div255(v[k] * (255 - m) + (int)(s.envc[u][k] * 255) * m); } v[3] = div255(v[3] * ta); break;
+                case GL_BLEND: for (int k = 0; k < 3; k++) { int m = (int)(t >> 8*k & 255); v[k] = div255(v[k] * (255 - m) + (int)(s.envc[easy.from[u]][k] * 255) * m); } v[3] = div255(v[3] * ta); break;
                 default: { int a_ = v[3]; for (int k = 0; k < 4; k++) v[k] = div255(v[k] * (int)(t >> 8*k & 255)); if (easy.alpha[u]) v[3] = easy.alpha[u] == 1 ? a_ : ta; }
                 }
             }
@@ -388,23 +390,26 @@ static void attributes(const Vert* v, Out* to) {
     shade_vertex(v, eye, v->own_color ? v->c : s.color, to); to->a[A_FOG] = 1;
 #define o (*to)
     if (s.fog) { float z = fabsf(eye[2]), f = s.fogmode == GL_LINEAR ? (s.foge - z) / (s.foge - s.fogs) : s.fogmode == GL_EXP ? expf(-s.fogd * z) : expf(-(s.fogd * z) * (s.fogd * z)); o.a[A_FOG] = clamp01(f); }
-    for (int u = 0; u < UNITS; u++) { t[0] = v->t[u][0]; t[1] = v->t[u][1]; t[2] = 0; t[3] = 1;
-        if (ras.t[u] && plain_tx[u]) { c[0] = t[0]; c[1] = t[1]; } else if (ras.t[u]) { apply(&tx[u][txi[u]], t, c); if (c[3] != 0 && c[3] != 1) { c[0] /= c[3]; c[1] /= c[3]; } } else c[0] = c[1] = 0;
+    for (int u = 0; u < UNITS; u++) { int f = easy.from[u]; t[0] = v->t[f][0]; t[1] = v->t[f][1]; t[2] = 0; t[3] = 1;
+        if (ras.t[u] && plain_tx[u]) { c[0] = t[0]; c[1] = t[1]; } else if (ras.t[u]) { apply(&tx[f][txi[f]], t, c); if (c[3] != 0 && c[3] != 1) { c[0] /= c[3]; c[1] /= c[3]; } } else c[0] = c[1] = 0;
         o.a[A_S0+2*u] = c[0]; o.a[A_T0+2*u] = c[1]; }
 #undef o
 }
 static Out* outs; static int outs_room;
-static int wide_needed(GLenum mode); static void wide_draw(GLenum mode, const Vert* v, const Extra* x, int n);
+static int wide_needed(GLenum mode, const Vert* v, int n); static int is_overlay(void); static void overlay_at(const Vert* v); static void wide_draw(GLenum mode, const Vert* v, const Extra* x, int n);
+static int prepare(void) {
+    raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return 0;
+    choose_span(); gpu_state(); both = mul(&pr[pri], &mv[mvi]); for (int u = 0; u < UNITS; u++) { int f = easy.from[u]; plain_tx[u] = !memcmp(&tx[f][txi[f]], &identity, sizeof(Mat)); } return 1;
+}
 static void draw_all(GLenum mode, const Vert* v, const Extra* x, int n) {
     if (!fb || n <= 0) return;
-    if (wide_needed(mode)) { wide_draw(mode, v, x, n); return; }
+    if (wide_needed(mode, v, n)) { wide_draw(mode, v, x, n); return; }
     if (n > outs_room) { Out* o = realloc(outs, (size_t)n * sizeof(Out)); if (!o) { fail(GL_OUT_OF_MEMORY); return; } outs = o; outs_room = n; }
-    raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return;
-    choose_span(); gpu_state(); both = mul(&pr[pri], &mv[mvi]); for (int u = 0; u < UNITS; u++) plain_tx[u] = !memcmp(&tx[u][txi[u]], &identity, sizeof(Mat));
+    if (!prepare()) return;
     for (int i = 0; i < n; i++) position(&v[i], &outs[i]);
     if (mode == GL_QUADS || mode == GL_TRIANGLES) {       /* most of a scene faces away or lies outside */
         int k = mode == GL_QUADS ? 4 : 3;
-        for (int i = 0; i + k <= n; i += k) if (!hidden(&outs[i], k)) { for (int j = i; j < i + k; j++) attributes(&v[j], &outs[j]); polygon(&outs[i], k); }
+        for (int i = 0; i + k <= n; i += k) if (!hidden(&outs[i], k)) { if (easy.each) { overlay_at(&v[i]); now_state[RGL_S_TINT] = easy.color; } for (int j = i; j < i + k; j++) attributes(&v[j], &outs[j]); polygon(&outs[i], k); }
         return;
     }
     for (int i = 0; i < n; i++) attributes(&v[i], &outs[i]);
@@ -427,7 +432,7 @@ static int extra_room(void) { int r = xroom ? xroom * 2 : 1024; while (r <= coun
 /* From here on the vertices of this glBegin differ in more than Vert holds. */
 static void start_extra(void) {
     if (count >= xroom && !extra_room()) return;
-    for (int i = 0; i < count; i++) { fill_extra(&xbatch[i]); for (int u = 0; u < UNITS; u++) { float* t = xbatch[i].tc[u]; t[0] = batch[i].t[u][0]; t[1] = batch[i].t[u][1]; t[2] = 0; t[3] = 1; } } extras = 1;
+    for (int i = 0; i < count; i++) { fill_extra(&xbatch[i]); for (int u = 0; u < VU; u++) { float* t = xbatch[i].tc[u]; t[0] = batch[i].t[u][0]; t[1] = batch[i].t[u][1]; t[2] = 0; t[3] = 1; } } extras = 1;
 }
 static Vert* add(void) {
     if (count == room) { int r = room ? room * 2 : 4096; Vert* b = realloc(batch, (size_t)r * sizeof(Vert)); if (!b) { fail(GL_OUT_OF_MEMORY); return 0; } batch = b; room = r; }
@@ -442,7 +447,7 @@ static void finish(GLenum mode) {
 static int color_given;     /* since the list began: vertices without one take the colour at the time of the call */
 static void present(Vert* v) {
     memcpy(v->n, s.normal, 12); memcpy(v->c, s.color, 16); v->own_color = !rec || color_given;
-    for (int u = 0; u < UNITS; u++) { const float* t = s.tc[u]; if (t[3] == 1 || t[3] == 0) { v->t[u][0] = t[0]; v->t[u][1] = t[1]; } else { v->t[u][0] = t[0] / t[3]; v->t[u][1] = t[1] / t[3]; } }
+    for (int u = 0; u < VU; u++) { const float* t = s.tc[u]; if (t[3] == 1 || t[3] == 0) { v->t[u][0] = t[0]; v->t[u][1] = t[1]; } else { v->t[u][0] = t[0] / t[3]; v->t[u][1] = t[1] / t[3]; } }
 }
 static void vertex(float x, float y, float z, float w) {
     if (!inside) return;
@@ -483,7 +488,7 @@ API void glNormal3b(GLbyte x, GLbyte y, GLbyte z) { normal((float)x / 127.f, (fl
 API void glNormal3i(GLint x, GLint y, GLint z) { normal((float)x / 2147483647.f, (float)y / 2147483647.f, (float)z / 2147483647.f); }
 static void coord(GLenum unit, float a, float b, float c, float d) {
     unsigned u = unit - GL_TEXTURE0; if (u >= XU) return; float t[4] = {a, b, c, d}; if (rec && !inside) put(O_TC, (int)u, 4, t);
-    if (inside && !extras && (u >= UNITS || c != 0 || d != 1)) start_extra(); memcpy(s.tc[u], t, 16);
+    if (inside && !extras && (u >= VU || c != 0 || d != 1)) start_extra(); memcpy(s.tc[u], t, 16);
 }
 #define COORDS(x, t) \
     API void glTexCoord1##x(t a) { coord(GL_TEXTURE0, (float)a, 0, 0, 1); } API void glTexCoord2##x(t a, t b) { coord(GL_TEXTURE0, (float)a, (float)b, 0, 1); } \
@@ -506,15 +511,43 @@ static void fetch(const Array* a, int i, float* o, int unit_range) {
     }
 }
 static void extra_element(int i, Extra* x);
-static void extra_arrays(void) { int more = attr_on || arr.sec.on || arr.fog.on; for (int u = 0; u < XU; u++) more |= arr.t[u].on && (u >= UNITS || arr.t[u].size > 2); if (more && !extras) start_extra(); }
+static void extra_arrays(void) { int more = attr_on || arr.sec.on || arr.fog.on; for (int u = 0; u < XU; u++) more |= arr.t[u].on && (u >= VU || arr.t[u].size > 2); if (more && !extras) start_extra(); }
+static void read_element(int i, Vert* v) {
+    v->p[0] = v->p[1] = v->p[2] = 0; v->p[3] = 1; present(v);
+    if (attr_on & 1) fetch(&attr[0].a, i, v->p, attr[0].unit); else fetch(&arr.v, i, v->p, 0); if (arr.n.on) fetch(&arr.n, i, v->n, 1); if (arr.c.on) { v->c[3] = 1; fetch(&arr.c, i, v->c, 1); v->own_color = 1; }
+    for (int u = 0; u < VU; u++) if (arr.t[u].on) { float t[4] = {0, 0, 0, 1}; fetch(&arr.t[u], i, t, 0); if (t[3] != 0 && t[3] != 1) { t[0] /= t[3]; t[1] /= t[3]; } v->t[u][0] = t[0]; v->t[u][1] = t[1]; }
+}
 static void element(int i) {
     Vert* v = add(); if (!v) return;
-    v->p[0] = v->p[1] = v->p[2] = 0; v->p[3] = 1; present(v); if (extras) extra_element(i, &xbatch[count - 1]);
-    if (attr_on & 1) fetch(&attr[0].a, i, v->p, attr[0].unit); else fetch(&arr.v, i, v->p, 0); if (arr.n.on) fetch(&arr.n, i, v->n, 1); if (arr.c.on) { v->c[3] = 1; fetch(&arr.c, i, v->c, 1); v->own_color = 1; }
-    for (int u = 0; u < UNITS; u++) if (arr.t[u].on) { float t[4] = {0, 0, 0, 1}; fetch(&arr.t[u], i, t, 0); if (t[3] != 0 && t[3] != 1) { t[0] /= t[3]; t[1] /= t[3]; } v->t[u][0] = t[0]; v->t[u][1] = t[1]; }
+    if (extras) extra_element(i, &xbatch[count - 1]);
+    read_element(i, v);
+}
+/* Are elements first to first + n - 1 all there? */
+static int covers(const Array* a, int first, int n) {
+    if (!a->on) return 1; if (!a->buf) return a->p != 0;
+    size_t bytes = (size_t)(a->size * type_size(a->type)), step = a->stride ? (size_t)a->stride : bytes, at_ = (size_t)a->p, size = a->buf->data ? a->buf->size : 0;
+    return first >= 0 && at_ <= size && bytes <= size - at_ && (size_t)(first + (n - 1)) <= (size - at_ - bytes) / step;
+}
+/* Scenery: most of it faces away or lies outside, and only its places are read. 0: not for this way. */
+static int draw_direct(GLenum mode, int first, int n) {
+    int k = mode == GL_QUADS ? 4 : 3; const Array* a = &arr.v;
+    if ((mode != GL_QUADS && mode != GL_TRIANGLES) || rec || attr_on || arr.sec.on || arr.fog.on || !a->on || a->size != 3 || a->type != GL_FLOAT || n < k || first > 0x7fffffff - n || !fb || no_target) return 0;
+    if (!covers(a, first, n) || !covers(&arr.n, first, n) || !covers(&arr.c, first, n)) return 0;
+    for (int u = 0; u < XU; u++) if (!covers(&arr.t[u], first, n) || (arr.t[u].on && (u >= VU || arr.t[u].size > 2))) return 0;
+    if (is_overlay() || wide_needed(mode, 0, 0)) return 0;
+    int was = sdgl_stage(T_DRAW); (void)was; COUNT(0, n); if (!prepare()) { (void)sdgl_stage(was); return 1; }
+    const unsigned char* p = (a->buf ? a->buf->data + (size_t)a->p : a->p) + (ptrdiff_t)first * (a->stride ? a->stride : 12); int step = a->stride ? a->stride : 12;
+    __m128 m0 = _mm_loadu_ps(both.m), m1 = _mm_loadu_ps(both.m + 4), m2 = _mm_loadu_ps(both.m + 8), m3 = _mm_loadu_ps(both.m + 12);
+    for (int i = 0; i + k <= n; i += k) {
+        Out q[4]; for (int j = 0; j < k; j++, p += step) { float f[3]; memcpy(f, p, 12); _mm_storeu_ps(&q[j].x, _mm_add_ps(_mm_add_ps(_mm_mul_ps(m0, _mm_set1_ps(f[0])), _mm_mul_ps(m1, _mm_set1_ps(f[1]))), _mm_add_ps(_mm_mul_ps(m2, _mm_set1_ps(f[2])), m3))); }
+        if (hidden(q, k)) continue;
+        for (int j = 0; j < k; j++) { Vert v; read_element(first + i + j, &v); attributes(&v, &q[j]); } polygon(q, k);
+    }
+    (void)sdgl_stage(was); return 1;
 }
 API void glDrawArrays(GLenum mode, GLint first, GLsizei n) {
     if (n < 0) { fail(GL_INVALID_VALUE); return; } if ((!arr.v.on && !(attr_on & 1)) || inside) return;
+    if (draw_direct(mode, first, n)) return;
     count = extras = 0; extra_arrays(); for (int i = 0; i < n; i++) element(first + i); finish(mode);
 }
 API void glDrawElements(GLenum mode, GLsizei n, GLenum type, const void* p) {
