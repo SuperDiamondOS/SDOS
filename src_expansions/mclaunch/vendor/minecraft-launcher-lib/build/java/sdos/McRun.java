@@ -7,24 +7,34 @@ public class McRun {
     /** Java reads each picture through a temporary file. The games read hundreds of small ones, and a USB stick writes few files a second. */
     public static void settings() { javax.imageio.ImageIO.setUseCache(false); }
 
-    /** With -Dsdos.sample=SECONDS: where the threads are, looked at 50 times a second and printed as "SMP" lines. */
+    /** With -Dsdos.sample=SECONDS: where the threads are, looked at 50 times a second and printed as "SMP" lines.
+     *  Drawing ("Render thread", before 1.15 "Client thread") and the world ("Server thread") are shown in detail,
+     *  also while they wait. "late" is time in which not even this thread ran: the collector, or other work. */
     static void sample(int seconds) {
-        java.util.Map<String, Integer> top = new java.util.HashMap<>(), own = new java.util.HashMap<>(), threads = new java.util.HashMap<>();
-        long end = System.nanoTime() + seconds * 1000000000L; int all = 0;
+        java.util.Map<String, Integer> threads = new java.util.HashMap<>();
+        java.util.Map<String, java.util.Map<String, Integer>> in = new java.util.TreeMap<>(), under = new java.util.TreeMap<>();
+        long end = System.nanoTime() + seconds * 1000000000L, late = 0, worst = 0; int all = 0;
         while (System.nanoTime() < end) {
+            long t0 = System.nanoTime();
             try { Thread.sleep(20); } catch (InterruptedException e) { return; }
+            long over = (System.nanoTime() - t0) / 1000000 - 20; if (over > 20) late += over; worst = Math.max(worst, over);
             all++;
             for (java.util.Map.Entry<Thread, StackTraceElement[]> t : Thread.getAllStackTraces().entrySet()) {
-                StackTraceElement[] s = t.getValue();
-                if (s.length == 0 || t.getKey() == Thread.currentThread() || t.getKey().getState() != Thread.State.RUNNABLE) continue;
-                threads.merge(t.getKey().getName(), 1, Integer::sum);
-                if (!t.getKey().getName().equals("Render thread")) continue;
-                top.merge(s[0].getClassName() + "." + s[0].getMethodName(), 1, Integer::sum);
+                StackTraceElement[] s = t.getValue(); String name = t.getKey().getName();
+                if (s.length == 0 || t.getKey() == Thread.currentThread()) continue;
+                Thread.State state = t.getKey().getState();
+                if (state == Thread.State.RUNNABLE) threads.merge(name, 1, Integer::sum);
+                String k = name.equals("Render thread") || name.equals("Client thread") ? "draw" : name.equals("Server thread") ? "world" : null;
+                if (k == null) continue;
+                in.computeIfAbsent(k, x -> new java.util.HashMap<>()).merge(state + " " + s[0].getClassName() + "." + s[0].getMethodName(), 1, Integer::sum);
+                java.util.Map<String, Integer> u = under.computeIfAbsent(k, x -> new java.util.HashMap<>());
                 java.util.Set<String> seen = new java.util.HashSet<>();
-                for (StackTraceElement e : s) if (seen.add(e.getClassName() + "." + e.getMethodName())) own.merge(e.getClassName() + "." + e.getMethodName(), 1, Integer::sum);
+                for (StackTraceElement e : s) if (seen.add(e.getClassName() + "." + e.getMethodName())) u.merge(e.getClassName() + "." + e.getMethodName(), 1, Integer::sum);
             }
         }
-        print("threads", threads, all, 8); print("in", top, all, 14); print("under", own, all, 40);
+        System.err.print("SMP looks " + all + " late " + late + " ms, at most " + worst + " ms, memory " + (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory() >> 20) + " of " + (Runtime.getRuntime().maxMemory() >> 20) + " MiB\n");
+        print("threads", threads, all, 10);
+        for (String k : in.keySet()) { print(k + " in", in.get(k), all, 12); print(k + " under", under.get(k), all, 36); }
     }
     private static void print(String what, java.util.Map<String, Integer> m, int all, int n) {
         StringBuilder b = new StringBuilder();
