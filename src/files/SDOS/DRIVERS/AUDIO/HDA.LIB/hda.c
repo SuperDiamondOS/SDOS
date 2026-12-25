@@ -195,9 +195,9 @@ int hda_open(u32 rate,u8 channels,u8 bits) {
         u8 n=path[i]; if(!power_node(n)) return -3;
         if(i+1<path_length && nodes[n].count>1 && !command(n,0x701,path_index[i],0)) return -3;
         if(nodes[n].caps&4) {
+            /* 0 dB: no stage makes the sound louder or quieter. The volume is the kernel's. */
             u32 gain=nodes[n].amp&127, steps=(nodes[n].amp>>8)&127;
             if(gain>steps) gain=steps;
-            if(gain>18) gain-=18; /* Start below unity gain, not maximum volume. */
             if(!command(n,0x300,0xb000|gain,0)) return -3;
         }
         if(nodes[n].caps&2) {
