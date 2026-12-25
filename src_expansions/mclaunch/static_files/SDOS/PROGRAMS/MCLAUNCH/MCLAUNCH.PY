@@ -36,12 +36,14 @@ from minecraft_launcher_lib import command, install, utils
 from minecraft_launcher_lib import _helper
 
 JARS = "/SDOS/PROGRAMS/OPENJDK/jars/"
+JARS25 = "/SDOS/PROGRAMS/OPENJDK25/jars/"
 MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 KINDS = {"release": "release", "snapshot": "snapshot", "beta": "old_beta", "alpha": "old_alpha"}
 SHOW = ["all", "release", "snapshot", "beta", "alpha", "installed"]
 SIZES = ["427x240", "640x360", "854x480", "1280x720"]
 UNTRIED = "2021-03-10"          # snapshot 21w10a: the first one that wants OpenGL 3.2, which is new in SDOS
-JAVA25 = "2025-12-12"           # after 1.21.11: 26.1 and its snapshots want Java 25; SDOS has 21
+JAVA25 = "2025-12-12"           # after 1.21.11: 26.1 and its snapshots want Java 25, a second Java in SDOS
+LWJGL25 = "3.4.3"               # the native side of LWJGL that comes with it fits only the classes of this version (Minecraft 26.4)
 # SDOS has its own LWJGL; the others are programs for other systems.
 OWN = ("org.lwjgl", "net.java.jinput", "net.java.jutils", "net.minecraft:launchwrapper", "ca.weblite:java-objc-bridge")
 
@@ -126,12 +128,17 @@ class Files:
 
 def runs(v):
     """Why a version cannot run in SDOS yet, or ''."""
-    return "needs Java 25" if v["releaseTime"][:10] >= JAVA25 else ""
+    return "needs Java 25" if v["releaseTime"][:10] >= JAVA25 and not os.path.exists(JARS25 + "mcstart.jar") else ""
+
+
+def new_java(data): return data.get("javaVersion", {}).get("majorVersion", 8) >= 25
 
 
 # ---- download ---------------------------------------------------------------------
 def wanted(libraries):
-    return [l for l in libraries if not l["name"].startswith(OWN) and "natives" not in l and (
+    """Without what SDOS has itself. Minecraft 26 brings the classes of LWJGL, only the libraries for Linux stay away."""
+    own = OWN[1:] if any(l["name"].startswith("org.lwjgl:lwjgl:3.4") for l in libraries) else OWN
+    return [l for l in libraries if not l["name"].startswith(own) and "natives" not in l and ":natives-" not in l["name"] and (
         "rules" not in l or _helper.parse_rule_list(l["rules"], {}))]
 
 
@@ -281,12 +288,13 @@ def first_settings(folder):
     file = os.path.join(folder, "options.txt")
     if os.path.exists(file): return
     os.makedirs(folder, exist_ok=True)
-    with open(file, "w", newline="\n") as f: f.write("viewDistance:2\nrenderDistance:4\nfancyGraphics:false\ngraphicsMode:0\n")    # before 1.7, since 1.7; before 1.16, since 1.16
+    with open(file, "w", newline="\n") as f: f.write("viewDistance:2\nrenderDistance:4\nsimulationDistance:5\nfancyGraphics:false\ngraphicsMode:0\n")    # before 1.7, since 1.7, since 1.18; before 1.16, since 1.16
 
 
 def memory_choices(files, version):
     """MiB for Java. A new version gets more, if SDOS has that much in one piece: after long use it may not."""
-    date = files.data(version).get("releaseTime", "")          # not more than needed: what Java has, the rest of the game cannot use
+    data = files.data(version); date = data.get("releaseTime", "")          # not more than needed: what Java has, the rest of the game cannot use
+    if files.memory == 512 and new_java(data): return [1000, 850, 700]
     if files.memory == 512 and date >= LARGE: return [700, 600, 512] if date >= LARGER else [600, 512]
     return [files.memory]
 
@@ -300,15 +308,18 @@ def java_arguments(files, version, memory):
     if os.path.exists(files.path("jars", version + ".jar")) and os.path.isdir(files.path("game")): world = files.path("game")
     os.makedirs(world, exist_ok=True)
     first_settings(os.path.join(world, ".minecraft") if old else world)
-    own = ["lwjgl3.jar"] if any(l["name"].startswith("org.lwjgl:lwjgl:3") for l in data["libraries"]) else ["lwjgl.jar", "lwjgl_util.jar"]
-    jars = [JARS + j for j in ["mcstart.jar"] + own] + [_helper.get_library_path(l["name"], files.root) for l in wanted(data["libraries"])]
+    new = new_java(data); folder = JARS25 if new else JARS
+    own = [] if new else ["lwjgl3.jar"] if any(l["name"].startswith("org.lwjgl:lwjgl:3") for l in data["libraries"]) else ["lwjgl.jar", "lwjgl_util.jar"]
+    jars = [folder + j for j in ["mcstart.jar"] + own] + [_helper.get_library_path(l["name"], files.root) for l in wanted(data["libraries"])]
     jars.append(files.path("versions", version, version + ".jar"))
     options = {"username": files.name, "token": "0", "executablePath": "JAVA", "nativesDirectory": "/", "gameDirectory": world,
                "uuid": uuid.uuid3(types.SimpleNamespace(bytes=b""), "OfflinePlayer:" + files.name).hex,     # like offline servers
-               "jvmArguments": ["-Xms%dm" % (memory // 3), "-Xmx%dm" % memory, "-Djava.awt.headless=true",
-                                "--add-exports=java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"],
+               "jvmArguments": ["-Xms%dm" % (memory // 3), "-Xmx%dm" % memory, "-Djava.awt.headless=true"] + (
+                                # The classes of LWJGL for older Java, which call C functions; memory from the C library.
+                                ["-Djdk.util.jar.enableMultiRelease=false", "-Dorg.lwjgl.system.allocator=system", "-Dos.name=Linux"] if new else
+                                ["--add-exports=java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]),
                "customResolution": True, "resolutionWidth": size[0], "resolutionHeight": size[1]}
-    if not os.path.exists(JARS + "mcstart.jar"): raise Problem("mcstart.jar is missing: build openjdk, lwjgl and mclaunch together")
+    if not os.path.exists(folder + "mcstart.jar"): raise Problem("mcstart.jar is missing: build openjdk, lwjgl and mclaunch together")
     if old:
         return options["jvmArguments"] + ["-cp", ":".join(jars), "McStart", files.name, "-", files.size, world]
     libraries, command.get_libraries = command.get_libraries, lambda *a: ":".join(dict.fromkeys(jars))
@@ -316,17 +327,20 @@ def java_arguments(files, version, memory):
     finally: command.get_libraries = libraries
     line = ["legacy" if before == "--userType" else a for before, a in zip([""] + line, line)]
     line.insert(line.index(data["mainClass"]), "sdos.McRun")
-    return [a for a in line if not a.startswith("-Djava.library.path")]
+    # Folders for libraries of Linux, and settings of another VM.
+    return [a for a in line if not a.startswith(("-Djava.library.path", "-Djna.tmpdir", "-Dorg.lwjgl.system.SharedLibraryExtractPath", "-Dio.netty.native.workdir", "-XX:"))]
 
 
 def play(files, version, say):
     v = files.find(version)
     version = v["id"]
-    if runs(v): raise Problem("%s %s, which SDOS does not have yet. Versions up to 1.21.11 can be tried." % (version, runs(v)))
+    if runs(v): raise Problem("%s %s, which this SDOS does not have. Versions up to 1.21.11 can be tried." % (version, runs(v)))
     if v["releaseTime"][:10] >= UNTRIED: say("Versions from 1.17 on are new here: expect faults, and few pictures per second.")
     # The list of libraries may have changed with the launcher.
     if not files.installed(version) or not all(os.path.exists(_helper.get_library_path(l["name"], files.root)) for l in wanted(files.data(version)["libraries"])):
         download(files, version, say)
+    data = files.data(version); has = [l["name"].split(":")[2] for l in data["libraries"] if l["name"].startswith("org.lwjgl:lwjgl:")]
+    if new_java(data) and not has[0].startswith(LWJGL25): raise Problem("%s wants LWJGL %s. With Java 25 SDOS has only %s: try 26.4.1." % (version, has[0], LWJGL25))
     # In a file: the command line of SDOS is too short for the class path.
     arguments = files.path("start.txt")
     choices = memory_choices(files, version)
@@ -335,7 +349,7 @@ def play(files, version, say):
     for memory in choices:
         with open(arguments, "w", encoding="utf-8", newline="\n") as f:
             for a in java_arguments(files, version, memory): f.write('"%s"\n' % a.replace("\\", "\\\\").replace('"', '\\"'))
-        began = time.time(); code = subprocess.run(["JAVA", "@" + arguments]).returncode
+        began = time.time(); code = subprocess.run(["JAVA25" if new_java(data) else "JAVA", "@" + arguments]).returncode
         if code != 1 or time.time() - began > 15 or memory == choices[-1]: break      # Java without its memory ends at once
         say("Java did not start with %d MiB, trying less." % memory); sys.stdout.flush()
     say("Minecraft %s has ended%s" % (version, " (code %d)" % code if code else ""))

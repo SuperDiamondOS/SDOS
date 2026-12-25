@@ -627,13 +627,34 @@ static int soft_ready(void) {      /* drawing in memory begins */
     if (gpu) { gpu_look(1); if (gpu) soft_ahead = 1; } return 1;
 }
 unsigned sdgl_wide;      /* times that the slow way was taken */
+/* A small part of a framebuffer object, such as one moving picture in Minecraft's texture of 2048 x 2048:
+   only this part comes from the card and goes back. */
+static struct { int on, x0, y0, x1, y1; } part;
+static void part_move(uint32_t card, void* mem, int out) {
+    int x = part.x0 & ~3, n = (((part.x1 + 3) & ~3) - x) * 4; if (x * 4 + n > W * 4) n = (W - x) * 4;
+    for (int y = part.y0; y < part.y1; y++) { size_t o = ((size_t)y * (size_t)W + (size_t)x) * 4; if (out) to_card(card + (uint32_t)o, (char*)mem + o, (size_t)n); else from_card(card + (uint32_t)o, (char*)mem + o, (size_t)n); }
+}
+/* o: the corners. 1: this draw goes this way, and memory has what it needs. */
+static int part_begin(GLenum mode, const WV* o, int n) {
+    part.on = 0; if (!gpu || !window.away || soft_ahead || (W & 3) || W * H <= 4096 || s.stencil || s.poly != GL_FILL || mode < GL_TRIANGLES) return 0;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (int i = 0; i < n; i++) { if (!(o[i].w > 1e-6f)) return 0; float x = (o[i].x / o[i].w + 1) * .5f * (float)s.vp[2] + (float)s.vp[0], y = (o[i].y / o[i].w + 1) * .5f * (float)s.vp[3] + (float)s.vp[1]; if (!(fabsf(x) < 1e6f) || !(fabsf(y) < 1e6f)) return 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    part.x0 = (int)floorf(x0) - 1; part.y0 = (int)floorf(y0) - 1; part.x1 = (int)ceilf(x1) + 1; part.y1 = (int)ceilf(y1) + 1;
+    if (part.x0 < ras.x0) part.x0 = ras.x0; if (part.y0 < ras.y0) part.y0 = ras.y0; if (part.x1 > ras.x1) part.x1 = ras.x1; if (part.y1 > ras.y1) part.y1 = ras.y1; if (part.x0 >= part.x1 || part.y0 >= part.y1) { part.x1 = part.x0; part.y1 = part.y0; }
+    if ((int64_t)(part.x1 - part.x0) * (part.y1 - part.y0) * 8 > (int64_t)W * H) return 0;
+    if (gpu_flush() || gpu_idle() || !gpu) return 0;
+    int was = sdgl_stage(T_READ); (void)was; if (gpu_ahead & 1) part_move(at.color, fb, 0); if (gpu_ahead & 2 && s.depth) part_move(at.depth, zb, 0); (void)sdgl_stage(was);
+    return part.on = 1;
+}
+static void part_end(void) { if (!part.on) return; part.on = 0; if (!gpu) return; int was = sdgl_stage(T_READ); (void)was; part_move(at.color, fb, 1); if (s.depth && s.dmask) part_move(at.depth, zb, 1); (void)sdgl_stage(was); }
 static void wide_draw(GLenum mode, const Vert* v, const Extra* x, int n) {
     sdgl_wide++;
-    static WV* o; static Extra* own; static int room_, own_room; if (!soft_ready()) return;
+    static WV* o; static Extra* own; static int room_, own_room; if (!fb) return; if (no_target) { fail(GL_INVALID_FRAMEBUFFER_OPERATION); return; }
     if (n > room_) { WV* q = realloc(o, (size_t)n * sizeof(WV)); if (!q) { fail(GL_OUT_OF_MEMORY); return; } o = q; room_ = n; }
     if (!x) { if (n > own_room) { Extra* q = realloc(own, (size_t)n * sizeof(Extra)); if (!q) { fail(GL_OUT_OF_MEMORY); return; } own = q; own_room = n; } for (int i = 0; i < n; i++) { fill_extra(&own[i]); for (int u = 0; u < VU; u++) { own[i].tc[u][0] = v[i].t[u][0]; own[i].tc[u][1] = v[i].t[u][1]; own[i].tc[u][2] = 0; own[i].tc[u][3] = 1; } } x = own; }
     raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return; wide_start(); w.back = 0; facing = 1;
     if (program && program->code[0]) for (int i = 0; i < n; i += 4) program_vertices(v + i, x + i, o + i, n - i); else for (int i = 0; i < n; i++) fixed_vertex(&v[i], &x[i], &o[i]);
+    if (!part_begin(mode, o, n) && !soft_ready()) return;
 #define P3(a, b, c) do { const WV* q_[] = {&o[a], &o[b], &o[c]}; wide_polygon(q_, 3); } while (0)
 #define P4(a, b, c, d) do { const WV* q_[] = {&o[a], &o[b], &o[c], &o[d]}; wide_polygon(q_, 4); } while (0)
     switch (mode) {
@@ -644,6 +665,7 @@ static void wide_draw(GLenum mode, const Vert* v, const Extra* x, int n) {
     case GL_TRIANGLE_FAN: case GL_POLYGON: for (int i = 1; i + 1 < n; i++) P3(0, i, i + 1); break; case GL_QUAD_STRIP: for (int i = 0; i + 3 < n; i += 2) P4(i, i + 1, i + 3, i + 2); break;
     default: fail(GL_INVALID_ENUM);
     }
+    part_end();
 }
 
 /* ---- state that only this way of drawing knows ------------------------------------------- */

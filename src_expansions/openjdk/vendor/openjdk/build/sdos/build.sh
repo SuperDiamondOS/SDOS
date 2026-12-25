@@ -1,5 +1,6 @@
 #!/bin/bash
 # build.sh SYSROOT.tar OUTPUT.tar: OpenJDK 21 for SDOS (x86_64). Runs in the repository root.
+# SDOS_OPENJDK_FEATURE=25 builds OpenJDK 25 instead, which Minecraft 26 needs, in a folder of its own.
 #
 # The output has JAVA.BIN (the commands JAVA and JAVAC) and home/ for
 # /SDOS/PROGRAMS/OPENJDK. Java runs on the Zero VM: HotSpot's interpreter without
@@ -9,6 +10,7 @@
 # Other vendor folders can add native libraries: each vendor/*/build/java/build.sh is
 # run as "build.sh JDK FOLDER" (compiler: $CC) and leaves *.a, names (the functions Java looks up),
 # *.jar and perhaps libraries (file names that are to load as if they existed) in FOLDER. The jars go to home/jars.
+# A file versions next to its build.sh names the versions of Java it is for.
 #
 # Needs Debian (or a system with apt-get and dpkg-deb), gcc, g++, make, about 3 GB
 # and, the first time, the internet: the source and the packages the OpenJDK build
@@ -16,12 +18,18 @@
 # ~/.cache/sdos-openjdk). Nothing is installed on the build machine.
 set -e
 root=$PWD; sysroot=$(realpath "$1"); output=$(realpath -m "$2"); here=$root/vendor/openjdk/build/sdos; musl=$root/vendor/musl/build/sdos
-W=${SDOS_OPENJDK_WORK:-$HOME/.cache/sdos-openjdk}; H=$W/host; T=$W/tools; O=$W/out; B=$W/build
-version=21.0.13.1+2; chosen="java.compiler jdk.compiler jdk.zipfs java.desktop java.logging java.management java.naming java.prefs java.rmi java.scripting java.sql java.xml jdk.unsupported"
+feature=${SDOS_OPENJDK_FEATURE:-21}; case $feature in 21) own=;; *) own=$feature;; esac
+W=${SDOS_OPENJDK_WORK:-$HOME/.cache/sdos-openjdk$own}; H=$W/host; T=$W/tools; O=$W/out; B=$W/build
+chosen="java.compiler jdk.compiler jdk.zipfs java.desktop java.logging java.management java.naming java.prefs java.rmi java.scripting java.sql java.xml jdk.unsupported"
 modules="java.base $chosen jdk.internal.opt java.datatransfer java.security.sasl java.transaction.xa" # with what these need
 native="java.base/java java.base/jimage java.base/jli java.base/net java.base/nio java.base/verify java.base/zip java.management/management java.prefs/prefs
   java.desktop/awt java.desktop/awt_headless java.desktop/fontmanager java.desktop/freetype java.desktop/javajpeg java.desktop/lcms java.desktop/mlib_image"
-source_name=openjdk-21_$version.orig.tar.xz; source_sha=a92fb3c8db108ba36471f441ee61c829cfb22c03999dfd26977c88132eeb6349
+case $feature in
+  21) version=21.0.13.1+2; source_sha=a92fb3c8db108ba36471f441ee61c829cfb22c03999dfd26977c88132eeb6349; linker=;;
+  25) version=25.0.5.1+2; source_sha=a2c962c5270baaace9bc214f69d98dd0125b69ccd475d0ecb2364d887b284409; linker=--enable-fallback-linker; native="$native java.base/fallbackLinker";;
+  *) echo "OpenJDK: no version $feature" >&2; exit 1;;
+esac
+source_name=openjdk-${feature}_$version.orig.tar.xz
 zlib_sha=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
 mkdir -p "$W/debs" "$W/tree" "$H" "$T/bin" "$T/kernel" "$O" "$B"
 fail() { echo "OpenJDK: $*" >&2; exit 1; }
@@ -32,7 +40,7 @@ get() { # FILE SHA256 URL...
 }
 
 # ---- source -------------------------------------------------------------------
-get "$W/$source_name" $source_sha https://deb.debian.org/debian/pool/main/o/openjdk-21/$source_name https://security.debian.org/debian-security/pool/updates/main/o/openjdk-21/$source_name
+get "$W/$source_name" $source_sha https://deb.debian.org/debian/pool/main/o/openjdk-$feature/$source_name https://security.debian.org/debian-security/pool/updates/main/o/openjdk-$feature/$source_name
 get "$W/zlib-1.3.1.tar.gz" $zlib_sha https://zlib.net/fossils/zlib-1.3.1.tar.gz https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
 if [ ! -e "$W/tree/ready" ]; then
   rm -rf "$W/tree"; mkdir "$W/tree"; tar -xJf "$W/$source_name" -C "$W/tree" --strip-components=1
@@ -50,7 +58,7 @@ f=$S/src/hotspot/share/memory/metaspace/metaspaceSettings.hpp
 grep -q 'MAX_CHUNK_WORD_SIZE; // SDOS' "$f" || sed -i 's/MAX_CHUNK_WORD_SIZE \* NOT_LP64(1) LP64_ONLY(4);.*/MAX_CHUNK_WORD_SIZE; \/\/ SDOS/' "$f"; grep -q 'MAX_CHUNK_WORD_SIZE; // SDOS' "$f" || fail "metaspaceSettings.hpp has changed"
 # Debian removes the bundled libjpeg too: OpenJDK's own copy, file by file.
 if ! (cd "$S/src/java.desktop/share/native/libjavajpeg" && sha256sum -c --status "$here/jpeg.sha256" 2>/dev/null); then
-  jpeg=https://raw.githubusercontent.com/openjdk/jdk21u/jdk-21.0.13.1%2B2/src/java.desktop/share/native/libjavajpeg; mkdir -p "$W/jpeg"
+  jpeg=https://raw.githubusercontent.com/openjdk/jdk${feature}u/jdk-${version/+/%2B}/src/java.desktop/share/native/libjavajpeg; mkdir -p "$W/jpeg"
   (cd "$W/jpeg" && { sha256sum -c --status "$here/jpeg.sha256" 2>/dev/null || awk '{print $2}' "$here/jpeg.sha256" | xargs -P 6 -I{} curl -fsSL --retry 2 -o {} "$jpeg/{}"; sha256sum -c --quiet "$here/jpeg.sha256"; }) ||
     fail "cannot download the files of libjpeg with the expected checksums; put them in $W/jpeg yourself"
   cp "$W"/jpeg/* "$S/src/java.desktop/share/native/libjavajpeg/"
@@ -60,7 +68,7 @@ fi
 if [ ! -e "$H/ready" ]; then
   command -v apt-get > /dev/null && command -v dpkg-deb > /dev/null || fail "needs apt-get and dpkg-deb"
   cd "$W/debs"
-  for p in openjdk-21-jdk-headless openjdk-21-jre-headless ca-certificates-java java-common autoconf automake autotools-dev m4 zip libffi-dev libcups2-dev libcupsimage2-dev \
+  for p in openjdk-$feature-jdk-headless openjdk-$feature-jre-headless ca-certificates-java java-common autoconf automake autotools-dev m4 zip libffi-dev libcups2-dev libcupsimage2-dev \
       libfontconfig-dev libfreetype-dev libasound2-dev libasound2t64 libnss3 libnspr4 liblcms2-2 libjpeg62-turbo libpcsclite1 libcups2t64 libharfbuzz0b libfreetype6 libfontconfig1 \
       libgraphite2-3 libglib2.0-0t64 libpng16-16t64 libavahi-client3 libavahi-common3 libbrotli1 libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libxi-dev \
       libxfixes-dev x11proto-dev libsm-dev libice-dev libxau-dev; do
@@ -72,7 +80,7 @@ if [ ! -e "$H/ready" ]; then
   cp -r "$H/usr/share/autoconf" "$T/autoconf"; sed -i "s#/usr/share/autoconf#$T/autoconf#g" "$T/autoconf/autom4te.cfg"
   touch "$H/ready"
 fi
-J=$H/usr/lib/jvm/java-21-openjdk-amd64; "$J/bin/javac" -version > /dev/null || fail "the downloaded JDK does not run"
+J=$H/usr/lib/jvm/java-$feature-openjdk-amd64; "$J/bin/javac" -version > /dev/null || fail "the downloaded JDK does not run"
 for d in linux asm-generic; do ln -sfn /usr/include/$d "$T/kernel/$d"; done; ln -sfn "/usr/include/$(gcc -print-multiarch)/asm" "$T/kernel/asm"
 
 # ---- compiler for SDOS ----------------------------------------------------------
@@ -94,7 +102,7 @@ cd "$B"
     export M4=$H/usr/bin/m4 AC_MACRODIR=$T/autoconf autom4te_perllibdir=$T/autoconf AUTOM4TE_CFG=$T/autoconf/autom4te.cfg AUTOM4TE=$H/usr/bin/autom4te AUTOCONF=$H/usr/bin/autoconf \
       AUTOHEADER=$H/usr/bin/autoheader trailer_m4=$T/autoconf/autoconf/trailer.m4; l=$H/usr/lib/$(gcc -print-multiarch) i=$H/usr/include
     bash "$S/configure" --with-boot-jdk="$J" --with-build-jdk="$J" --build=x86_64-unknown-linux-gnu --openjdk-target=x86_64-linux-musl --with-jvm-variants=$variant \
-      --with-jvm-features=$features \
+      --with-jvm-features=$features $linker \
       --with-debug-level=release --with-native-debug-symbols=none --enable-headless-only --disable-warnings-as-errors --disable-precompiled-headers \
       --with-libffi-include="$i/$(gcc -print-multiarch)" --with-libffi-lib="$l" --with-cups-include="$i" --with-fontconfig-include="$i" --with-alsa="$H/usr" --x-includes="$i" --x-libraries="$l" \
       --with-freetype=bundled --with-zlib=bundled --with-libjpeg=bundled --with-giflib=bundled --with-libpng=bundled --with-lcms=bundled --with-harfbuzz=bundled --with-stdc++lib=static \
@@ -114,7 +122,7 @@ jvm=$B/support/modules_libs/java.base/server/libjvm.so; libs=
 for l in $native; do a=$(find "$B/support/native/${l%/*}/lib${l#*/}/static" -name "lib${l#*/}.a"); [ -n "$a" ] || fail "no static library $l"; libs="$libs $a"; done
 extra= native_libs=$libs # what other vendor folders add
 for e in "$root"/vendor/*/build/java/build.sh; do
-  [ -e "$e" ] || continue
+  [ -e "$e" ] || continue; v=${e%build.sh}versions; [ ! -e "$v" ] || grep -qw "$feature" "$v" || continue
   n=$(basename "${e%/build/java/build.sh}"); echo "  with $n"; CC="$CC -I$J/include -I$J/include/linux" SDOS_FILES=$root/src/files SDOS_LIBS="$native_libs" bash "$e" "$J" "$O/extra/$n"; extra="$extra $O/extra/$n"; libs="$libs $(ls "$O/extra/$n"/*.a)"
 done
 wanted='^(Java_|JNI_|JVM_|JDK_Canonicalize$|ZIP_|JIMAGE_|JNU_NewStringPlatform$|GetStringPlatformChars$|VerifyClassForMajorVersion$|VerifyFixClassname$|jio_)'
@@ -122,13 +130,13 @@ wanted='^(Java_|JNI_|JVM_|JDK_Canonicalize$|ZIP_|JIMAGE_|JNU_NewStringPlatform$|
 nm -g --defined-only "$jvm" | awk '{print $3}' | grep -E "$wanted" > vm.names; objcopy --keep-global-symbols=vm.names "$jvm" vm.o
 { cat vm.names; for e in $extra; do cat "$e/names"; done; nm -g --defined-only $libs 2>/dev/null | awk 'NF==3 && $2=="T"{print $3}' | grep -E "$wanted"; } | LC_ALL=C sort -u > names
 { echo 'extern "C" {'; sed 's/.*/extern char &[];/' names; echo '}'; echo 'static const Name names[] = {'; sed 's/.*/{"&", (void*)\&&},/' names; echo '};'; echo 'static const char* const extra_libraries[] = {'; for e in $extra; do [ ! -e "$e/libraries" ] || sed 's/.*/"&",/' "$e/libraries"; done; echo 'nullptr};'; } > names.h
-"$CXX" -O2 -w -fno-exceptions -fno-rtti -fno-builtin -I. -c "$here/glue.cpp" -o glue.o
-n=$S/src/java.base; "$CC" -O2 -w "-DVERSION_STRING=\"${version%+*}\"" '-DDOT_VERSION="21.0"' '-DPROGNAME="java"' '-DLAUNCHER_NAME="openjdk"' -DENABLE_ARG_FILES -DEXPAND_CLASSPATH_WILDCARDS -I$n/share/native/launcher -I$n/share/native/libjli \
+"$CXX" -O2 -w -fno-exceptions -fno-rtti -fno-builtin "-DHOME=\"/SDOS/PROGRAMS/OPENJDK$own\"" -I. -c "$here/glue.cpp" -o glue.o
+n=$S/src/java.base; "$CC" -O2 -w "-DVERSION_STRING=\"${version%+*}\"" "-DDOT_VERSION=\"$feature.0\"" '-DPROGNAME="java"' '-DLAUNCHER_NAME="openjdk"' -DENABLE_ARG_FILES -DEXPAND_CLASSPATH_WILDCARDS -I$n/share/native/launcher -I$n/share/native/libjli \
   -I$n/unix/native/libjli -I$n/share/native/include -I$n/unix/native/include -I"$B/support/modules_include/java.base" -I"$B/support/modules_include/java.base/linux" -I$S/src/hotspot/share/include \
   -I$S/src/hotspot/os/posix/include -c $n/share/native/launcher/main.c -o main.o
 "$CC" -Wl,--no-gc-sections main.o glue.o vm.o -Wl,--start-group $libs "$(find "$H/usr/lib" -name libffi.a)" -Wl,--end-group -o java.elf
 objcopy --strip-debug java.elf java.stripped; python3 "$musl/postlink.py" java.stripped java
-"$CC" -O2 -Wall "$here/command.c" -o command.elf; python3 "$musl/postlink.py" command.elf JAVA.BIN
+"$CC" -O2 -Wall "-DHOME=\"/SDOS/PROGRAMS/OPENJDK$own\"" "$here/command.c" -o command.elf; python3 "$musl/postlink.py" command.elf JAVA.BIN
 
 # ---- classes and settings -----------------------------------------------------------
 # jlink accepts only modules of its own version.
@@ -141,7 +149,7 @@ rmdir home; "$J/bin/jlink" --module-path jmods --add-modules "$(echo $chosen | t
 rm -rf home/bin home/include home/man home/legal; for m in $modules; do [ ! -d "$B/support/modules_libs/$m" ] || cp -r "$B/support/modules_libs/$m/." home/lib/; done; rm -rf home/lib/*.so home/lib/jspawnhelper home/lib/jexec
 printf -- '-server KNOWN\n' > home/lib/jvm.cfg; mkdir -p home/lib/server home/bin; cp java home/bin/java
 for f in server/libjvm $(for l in $native; do echo "lib${l#*/}"; done); do echo "This library is part of bin/java." > home/lib/$f.so; done
-for e in $extra; do mkdir -p home/jars; cp "$e"/*.jar home/jars/; done
+for e in $extra; do mkdir -p home/jars; for f in "$e"/*.jar; do [ ! -e "$f" ] || cp "$f" home/jars/; done; done
 # Java looks for the second name when a program says that the system is Linux (McStart).
 mkdir -p home/lib/fonts; cp "$here/fonts/DejaVuSans.ttf" "$here/fonts/LICENSE.TXT" home/lib/fonts/; for f in fontconfig fontconfig.Linux; do cp "$here/fonts/fontconfig.properties" home/lib/$f.properties; done
 cp "$here/README.TXT" home/; chmod -R u+w home

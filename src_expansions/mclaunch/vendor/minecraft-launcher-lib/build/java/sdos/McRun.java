@@ -5,7 +5,8 @@ import java.lang.reflect.InvocationTargetException;
 /** Starts Minecraft 1.6 and later: sdos.McRun MAIN-CLASS ARGUMENTS... It has a package because the classes without one are signed by Mojang. */
 public class McRun {
     /** Java reads each picture through a temporary file. The games read hundreds of small ones, and a USB stick writes few files a second. */
-    public static void settings() { javax.imageio.ImageIO.setUseCache(false); McSound.install(); }
+    public static void settings() { javax.imageio.ImageIO.setUseCache(false); 
+        try { Class.forName("sdos.McSound").getDeclaredMethod("install").invoke(null); } catch (ReflectiveOperationException e) { /* not in the one for Java 25 */ } }
 
     /** With -Dsdos.sample=SECONDS: where the threads are, looked at 50 times a second and printed as "SMP" lines.
      *  Drawing ("Render thread", before 1.15 "Client thread") and the world ("Server thread") are shown in detail,

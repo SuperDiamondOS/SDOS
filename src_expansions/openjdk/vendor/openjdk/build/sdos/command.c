@@ -7,7 +7,9 @@
 #include <strings.h>
 #include <unistd.h>
 
+#ifndef HOME
 #define HOME "/SDOS/PROGRAMS/OPENJDK"
+#endif
 
 int main(int argc, char** argv) {
     const char* base = strrchr(argv[0], '/'); base = base ? base + 1 : argv[0]; int compiler = !strncasecmp(base, "javac", 5);

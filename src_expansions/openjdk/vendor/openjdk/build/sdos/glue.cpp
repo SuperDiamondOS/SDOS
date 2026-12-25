@@ -51,7 +51,7 @@ void* dlsym(void*, const char* name) {
 /* All code is in the VM as far as it can tell. */
 extern char __data_start[], __bss_end[];
 int dladdr(const void* at, Dl_info* info) {
-    static const char home[] = "/SDOS/PROGRAMS/OPENJDK/lib/server/libjvm.so"; extern void _start(void);
+    static const char home[] = HOME "/lib/server/libjvm.so"; extern void _start(void);
     if ((const char*)at < (const char*)_start || (const char*)at >= __bss_end) return 0;
     *info = Dl_info{home, (void*)_start, nullptr, nullptr}; return 1;
 }
