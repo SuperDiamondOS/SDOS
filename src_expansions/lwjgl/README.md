@@ -26,10 +26,11 @@ What there is:
 
 - OpenGL 2.1 with shaders (GLSL 1.20), four texture units, buffer and query objects, stencil,
   clip planes, 1D, 3D, cube and depth textures, framebuffer objects with one colour.
-- OpenGL 3.2 with GLSL 1.50 for programs that ask for it (LWJGL 3, `glfwWindowHint`): vertex array
-  objects, whole-number attributes, instances, base vertex, mapped ranges, fences. The functions of
-  geometry shaders, transform feedback, uniform blocks, buffer and multisample textures are
-  missing or report an error, so it is less than a complete 3.2.
+- OpenGL 3.2 and 3.3 with GLSL 1.50 and 3.30 for programs that ask for it (LWJGL 3, `glfwWindowHint`):
+  vertex array objects, whole-number attributes, instances, base vertex, mapped ranges, fences, uniform
+  blocks (std140), buffer textures, sampler objects, time queries. The functions of geometry shaders,
+  transform feedback and multisample textures are missing or report an error, so it is less than a
+  complete 3.3.
 - Not there: more than one draw buffer, multisampling, compressed textures; accumulation, evaluators, selection, feedback and stipples
   exist and do nothing. It is not certified: `glwide.h` lists the details.
 - One window of a fixed size, one OpenGL context. Exact colours where the display adapter can

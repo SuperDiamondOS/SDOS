@@ -24,7 +24,7 @@ static void prepare_quick(Program* p) {
     for (int i = 0; i < p->outs; i++) if (p->out[i].slot >= V_USER) memset(w + p->out[i].reg, 1, (size_t)p->out[i].n);
     if (p->place) p->rest = glsl_part(v, w, 0, p->place->regs, &p->rest1); memset(w, 0, (size_t)v->statics);
     memset(w + p->color, 1, 4); p->paint = glsl_part(f, w, 0, 0, &p->paint1); if (glsl_count(f, GLSL_DISCARDS)) p->test = glsl_part(f, w, 1, 0, 0); free(w);
-    if (!p->place || !p->rest || !p->paint || (glsl_count(f, GLSL_DISCARDS) && !p->test) || glsl_count(f, GLSL_SLOPES)) { drop_parts(p); return; }
+    if (!p->place || !p->rest || !p->paint || (glsl_count(f, GLSL_DISCARDS) && !p->test) || glsl_count(p->paint, GLSL_SLOPES) || (p->test && glsl_count(p->test, GLSL_SLOPES))) { drop_parts(p); return; }
     p->textures = glsl_count(p->paint, GLSL_TEXTURES); if (p->textures > 1 || (p->test && glsl_count(p->test, GLSL_TEXTURES) != p->textures)) { drop_parts(p); return; }
     p->quick = 1; p->flat = flat; p->looks = glsl_count(v, GLSL_TEXTURES) != 0; more_regs(p, 0, p->rest->regs); more_regs(p, 1, p->paint->regs);
     p->place_atts = p->rest_atts = 0; for (int i = 0; i < p->atts; i++) { int k = p->att[i].t.rows * p->att[i].t.cols; if (glsl_uses(p->place, p->att[i].reg, k)) p->place_atts |= 1u << i; else if (glsl_uses(p->rest, p->att[i].reg, k)) p->rest_atts |= 1u << i; }
@@ -130,15 +130,21 @@ static int quick_polygon(const int* id_, int n) {
 static inline int number_at(const void* p, GLenum t, int i) { return !p ? i : t == GL_UNSIGNED_SHORT ? ((const GLushort*)p)[i] : t == GL_UNSIGNED_INT ? (int)((const GLuint*)p)[i] : ((const GLubyte*)p)[i]; }
 /* index 0: vertices base, base + 1 ... Otherwise base is added to each number. */
 static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int base) {
-    Program* p = program; if (!p || !p->quick || sdgl_slow || !fb || no_target || rec || n < 3 || (mode != GL_TRIANGLES && mode != GL_QUADS && mode != GL_TRIANGLE_STRIP && mode != GL_TRIANGLE_FAN)) return 0;
+    Program* p = program;
+    if (p && !p->quick && p->simple && !sdgl_slow) {        /* the plainer shader, while it does the same */
+        for (int i = 0; i < p->zeros; i++) { const __typeof__(block_buf[0])* u = &block_buf[p->block[p->zero[i].block].bind]; size_t at_ = u->at + (size_t)p->zero[i].off; int32_t x = 1; if (u->buf && u->buf->data && at_ + 4 <= u->buf->size) memcpy(&x, u->buf->data + at_, 4); if (x) return 0; }
+        for (int i = 0; i < p->blocks; i++) p->simple->block[i].bind = p->block[i].bind; program = p->simple; int done = quick_draw(mode, n, type, index, base); program = p; return done;
+    } if (!p || !p->quick || sdgl_slow || !fb || no_target || rec || n < 3 || (mode != GL_TRIANGLES && mode != GL_QUADS && mode != GL_TRIANGLE_STRIP && mode != GL_TRIANGLE_FAN)) return 0;
     if (samples_on || s.stencil || s.logic || s.clipon || s.nodraw || s.poly != GL_FILL || (s.alpha && p->test)) return 0;
     if (s.blend && (s.beq[0] != GL_FUNC_ADD || s.beq[1] != GL_FUNC_ADD || constant_factor(s.bsrc) || constant_factor(s.bdst) || constant_factor(s.bsrca) || constant_factor(s.bdsta))) return 0;
     if (byte_to[255] == 0) for (int i = 0; i < 256; i++) byte_to[i] = (float)i / 255.f;
     int unit = -1; if (p->builtins) { both = mul(&pr[pri], &mv[mvi]); w.inv = inverse(&mv[mvi]); for (int k = 0; k < 2; k++) for (int i = 0; i < p->code[k]->uniforms; i++) if (p->code[k]->uniform[i].builtin) built_in(&p->code[k]->uniform[i], p->regs[k], glsl_size(p->code[k], p->code[k]->uniform[i].t)); p->dirty = 1; }
-    if (p->dirty) { (void)glsl_run(p->place1, p->regs[0], 15, shader_texture, 0); (void)glsl_run(p->rest1, p->regs[0], 15, shader_texture, 0); (void)glsl_run(p->paint1, p->regs[1], 15, shader_texture, 0); p->dirty = 0; }
+    fill_blocks(p); if (p->dirty) { (void)glsl_run(p->place1, p->regs[0], 15, shader_texture, 0); (void)glsl_run(p->rest1, p->regs[0], 15, shader_texture, 0); (void)glsl_run(p->paint1, p->regs[1], 15, shader_texture, 0); p->dirty = 0; }
     if (p->looks) for (int u = 0; u < XU; u++) { Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i]) { all[i]->bias = s.lodbias[u] + all[i]->ownbias; for (int l = 0; l < LEVELS; l++) gpu_fetch(&all[i]->level[l]); } }
     Tex* t = 0; if (p->textures) { probe.asked = 0; float o[4][4]; run_paint(0, o); if (!probe.asked || probe.mode != 2) return 0; unit = probe.unit; t = unit >= 0 && unit < XU ? cur[unit] : 0; if (!t || !t->level[0].px || t->ownbias != 0 || !plain_tex(t, GL_MODULATE)) return 0; }
-    raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return 1; int was = sdgl_stage(T_DRAW), done = 1, own = s.alpha; (void)was; COUNT(0, n);
+    raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return 1; GLenum min_ = t ? t->min : 0, mag_ = t ? t->mag : 0;
+    if (t && p->code[1]->snap) { t->mag = GL_NEAREST; t->min = min_ == GL_LINEAR ? GL_NEAREST : min_ == GL_LINEAR_MIPMAP_NEAREST ? GL_NEAREST_MIPMAP_NEAREST : min_ == GL_LINEAR_MIPMAP_LINEAR ? GL_NEAREST_MIPMAP_LINEAR : min_; }
+    int was = sdgl_stage(T_DRAW), done = 1, own = s.alpha; (void)was; COUNT(0, n);
     struct { int alpha, fog; GLenum afunc, env, shade; float aref, fogc[4]; } old_ = {s.alpha, s.fog, s.afunc, s.env[0], s.shade, s.aref, {0}}; memcpy(old_.fogc, s.fogc, 16); __typeof__(easy) easy_ = easy; (void)own;
     memset(&easy, 0, sizeof(easy)); easy.from[1] = 1; ras.t[0] = t; ras.l[0] = t ? &t->level[0] : 0; ras.t[1] = 0; ras.l[1] = 0; s.fog = 0; s.env[0] = GL_MODULATE; s.shade = GL_SMOOTH; quick.textured = t != 0; quick.begun = 0; quick.fog[0] = quick.fog[1] = quick.fog[2] = 0; if (p->turn >= 0) p->regs[0][p->turn] = _mm_set1_ps((float)instance);
 #define ID(k) (base + number_at(index, type, k))
@@ -147,5 +153,5 @@ static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int ba
         int id[4] = {ID(i), ID(i + 1), ID(i + 2), 0}; if (index && !p->flat && i + 5 < n && ID(i + 3) == id[2] && ID(i + 5) == id[0]) { id[3] = ID(i + 4); done = quick_polygon(id, 4); i += 6; continue; } /* two triangles that are a rectangle */
         done = quick_polygon(id, 3); i += 3; }
     else for (int i = 0; i + 2 < n && done; i++) { int id[3] = {mode == GL_TRIANGLE_FAN ? ID(0) : i & 1 ? ID(i + 1) : ID(i), mode == GL_TRIANGLE_FAN ? ID(i + 1) : i & 1 ? ID(i) : ID(i + 1), ID(i + 2)}; done = quick_polygon(id, 3); }
-    s.alpha = old_.alpha; s.fog = old_.fog; s.afunc = old_.afunc; s.env[0] = old_.env; s.shade = old_.shade; s.aref = old_.aref; memcpy(s.fogc, old_.fogc, 16); easy = easy_; (void)sdgl_stage(was); if (done) sdgl_quick++; return done;
+    if (t) { t->min = min_; t->mag = mag_; } s.alpha = old_.alpha; s.fog = old_.fog; s.afunc = old_.afunc; s.env[0] = old_.env; s.shade = old_.shade; s.aref = old_.aref; memcpy(s.fogc, old_.fogc, 16); easy = easy_; (void)sdgl_stage(was); if (done) sdgl_quick++; return done;
 }

@@ -10,9 +10,11 @@ Plays offline with any player name: worlds of this computer and servers that do 
 Mojang about their players. The game files come from Mojang's servers.
 """
 import glob
+import hashlib
 import json
 import os
 import platform
+import queue
 import signal
 import subprocess
 import sys
@@ -39,7 +41,7 @@ KINDS = {"release": "release", "snapshot": "snapshot", "beta": "old_beta", "alph
 SHOW = ["all", "release", "snapshot", "beta", "alpha", "installed"]
 SIZES = ["427x240", "640x360", "854x480", "1280x720"]
 UNTRIED = "2021-03-10"          # snapshot 21w10a: the first one that wants OpenGL 3.2, which is new in SDOS
-BLOCKS = "2025-04-01"           # about the first snapshots of 1.21.6: uniform blocks, which SDOS does not have
+JAVA25 = "2025-12-12"           # after 1.21.11: 26.1 and its snapshots want Java 25; SDOS has 21
 # SDOS has its own LWJGL; the others are programs for other systems.
 OWN = ("org.lwjgl", "net.java.jinput", "net.java.jutils", "net.minecraft:launchwrapper", "ca.weblite:java-objc-bridge")
 
@@ -124,7 +126,7 @@ class Files:
 
 def runs(v):
     """Why a version cannot run in SDOS yet, or ''."""
-    return "needs a newer OpenGL" if v["releaseTime"][:10] >= BLOCKS else ""
+    return "needs Java 25" if v["releaseTime"][:10] >= JAVA25 else ""
 
 
 # ---- download ---------------------------------------------------------------------
@@ -165,6 +167,43 @@ class Progress:
 
     def __enter__(self): self.thread.start(); return self
     def __exit__(self, *a): self.done = True; self.thread.join()
+
+
+def assets(data, path, callback):
+    """Sounds and languages, thousands of small files. Several threads fetch, one writes: a USB
+    stick is slowest when many write at once. Checksums are taken in memory, not read back."""
+    if "assetIndex" not in data: return
+    callback["setStatus"]("Download Assets")
+    index = os.path.join(path, "assets", "indexes", data["assets"] + ".json")
+    _helper.download_file(data["assetIndex"]["url"], index, {}, sha1=data["assetIndex"]["sha1"])
+    with open(index, encoding="utf-8") as f: size = {o["hash"]: o["size"] for o in json.load(f)["objects"].values()}
+    def place(h): return os.path.join(path, "assets", "objects", h[:2], h)
+    def there(h):
+        try: return os.path.getsize(place(h)) == size[h]
+        except OSError: return False
+    missing = [h for h in sorted(size) if not there(h)]
+    callback["setMax"](len(missing) - 1)
+    todo, arrived, end = queue.SimpleQueue(), queue.Queue(24), threading.Event()
+    for h in missing: todo.put(h)
+    def fetch():
+        while not end.is_set():
+            try: h = todo.get_nowait()
+            except queue.Empty: return
+            try:
+                r = requests.get("https://resources.download.minecraft.net/" + h[:2] + "/" + h, headers={"user-agent": _helper.get_user_agent()})
+                r.raise_for_status()
+                if hashlib.sha1(r.content).hexdigest() != h: raise ValueError("a file arrived damaged: " + h)
+                arrived.put((h, r.content))
+            except Exception as e: arrived.put((h, e))
+    for _ in range(5): threading.Thread(target=fetch, daemon=True).start()
+    try:
+        for n in range(len(missing)):
+            h, content = arrived.get()
+            if isinstance(content, Exception): raise content
+            os.makedirs(os.path.dirname(place(h)), exist_ok=True)
+            with open(place(h), "wb") as f: f.write(content)
+            callback["setProgress"](n + 1)
+    finally: end.set()
 
 
 def lay_out(files, data):
@@ -211,7 +250,8 @@ def download(files, version, say):
     v = files.find(version)
     version = v["id"]
     say("Downloading %s to %s (Esc stops)" % (version, files.root))
-    libraries, java = install.install_libraries, install.install_jvm_runtime
+    libraries, java, old_assets = install.install_libraries, install.install_jvm_runtime, install.install_assets
+    install.install_assets = assets
     install.install_libraries = lambda id, l, path, callback, *a: libraries(id, wanted(l), path, callback, *a)
     install.install_jvm_runtime = lambda *a, **k: None      # SDOS brings its Java
     start = time.monotonic()
@@ -229,7 +269,7 @@ def download(files, version, say):
     except (OSError, ValueError) as e:
         raise Problem("download failed: %s. Try again: what has arrived is kept." % e) from e
     finally:
-        install.install_libraries, install.install_jvm_runtime = libraries, java
+        install.install_libraries, install.install_jvm_runtime, install.install_assets = libraries, java, old_assets
         signal.signal(signal.SIGINT, before)
     with open(files.marker(version), "w") as f: f.write(time.strftime("%Y-%m-%d\n"))
     say("%s is complete (%.0f seconds)" % (version, time.monotonic() - start))
@@ -282,7 +322,7 @@ def java_arguments(files, version, memory):
 def play(files, version, say):
     v = files.find(version)
     version = v["id"]
-    if runs(v): raise Problem("%s %s, which SDOS does not have yet. Versions up to 1.21.5 can be tried." % (version, runs(v)))
+    if runs(v): raise Problem("%s %s, which SDOS does not have yet. Versions up to 1.21.11 can be tried." % (version, runs(v)))
     if v["releaseTime"][:10] >= UNTRIED: say("Versions from 1.17 on are new here: expect faults, and few pictures per second.")
     # The list of libraries may have changed with the launcher.
     if not files.installed(version) or not all(os.path.exists(_helper.get_library_path(l["name"], files.root)) for l in wanted(files.data(version)["libraries"])):

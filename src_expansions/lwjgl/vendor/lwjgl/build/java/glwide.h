@@ -16,9 +16,12 @@ typedef struct { float x, y, z, a[1 + V_ALL]; } WS;                             
 typedef struct Shader { GLuint id; struct Shader* next; GLenum type; char *text, *log; int ok, deleted, uses; } Shader;
 typedef struct { char* name; GlslType t; int count, reg[2], loc; } Uni;
 typedef struct { char* name; GlslType t; int loc, reg; } Att;
+/* A uniform block: had is what its numbers were made from last time. */
+typedef struct { char* name; int size, bind, puts, full; struct { GlslPut p; int stage; } *put; unsigned char* had; } Block;
 typedef struct Program {
     GLuint id; struct Program* next; Shader* part[2]; struct { char name[128]; int loc; } bind[32]; int binds, linked, deleted, locs, valid; char log[2048];
-    GlslShader* code[2]; __m128* regs[2]; Uni* uni; int unis; Att* att; int atts;
+    GlslShader* code[2]; __m128* regs[2]; Uni* uni; int unis; Att* att; int atts; Block* block; int blocks;
+    struct Program* simple; struct { int block, off; } zero[8]; int zeros;      /* a plainer one for glquick.h, while these numbers are 0 */
     struct { int reg, slot, n, flat; } out[64], in[64]; int outs, ins, position, clipvertex, color, fragdepth;
     /* glquick.h: gl_Position alone, the other outputs, the colour without discard, all of the fragment shader; ...1: what runs once */
     GlslShader *place, *place1, *rest, *rest1, *paint, *paint1, *test; int quick, dirty, flat, textures, looks, builtins, id_, turn; unsigned place_atts, rest_atts;
@@ -31,10 +34,11 @@ static Program* prog(GLuint id) { Program* p = programs; while (p && p->id != id
 static void drop_shader(Shader* p) { if (!p || --p->uses > 0 || !p->deleted) return; for (Shader** q = &shaders; *q; q = &(*q)->next) if (*q == p) { *q = p->next; break; } free(p->text); free(p->log); free(p); }
 static void drop_parts(Program* p); static void prepare_quick(Program* p);
 static void unlink_program(Program* p) {
-    drop_parts(p);
+    drop_parts(p); if (p->simple) { unlink_program(p->simple); free(p->simple); p->simple = 0; }
     for (int i = 0; i < 2; i++) { glsl_free(p->code[i]); p->code[i] = 0; _mm_free(p->regs[i]); p->regs[i] = 0; }
     for (int i = 0; i < p->unis; i++) free(p->uni[i].name); for (int i = 0; i < p->atts; i++) free(p->att[i].name);
-    free(p->uni); free(p->att); p->uni = 0; p->att = 0; p->unis = p->atts = p->locs = p->outs = p->ins = p->linked = 0;
+    for (int i = 0; i < p->blocks; i++) { free(p->block[i].name); free(p->block[i].put); free(p->block[i].had); }
+    free(p->uni); free(p->att); free(p->block); p->uni = 0; p->att = 0; p->block = 0; p->blocks = p->unis = p->atts = p->locs = p->outs = p->ins = p->linked = 0;
 }
 static void drop_program(Program* p) {
     if (!p || !p->deleted || p == program) return;
@@ -74,26 +78,53 @@ static int flatten(Program* p, int stage, const char* name, GlslType t, int reg)
     p->uni = n; n[p->unis].name = strdup(name); if (!n[p->unis].name) return 0;
     Uni* u = &n[p->unis++]; u->t = t; u->count = t.array ? t.array : 1; u->reg[0] = u->reg[1] = -1; u->reg[stage] = reg; u->loc = p->locs; p->locs += u->count; return 1;
 }
+/* The blocks of one shader join those of the program. */
+static int link_blocks(Program* p, int stage) {
+    const GlslShader* c = p->code[stage];
+    for (int i = 0; i < c->blocks; i++) {
+        int k = 0; while (k < p->blocks && strcmp(p->block[k].name, c->block[i].name)) k++;
+        if (k == p->blocks) {
+            Block* n = realloc(p->block, (size_t)(k + 1) * sizeof(Block)); if (!n) return 0; p->block = n; memset(&n[k], 0, sizeof(Block)); p->blocks++;
+            n[k].size = c->block[i].size; n[k].name = strdup(c->block[i].name); n[k].had = calloc(1, (size_t)n[k].size + 4); if (!n[k].name || !n[k].had) return 0;
+        } else if (p->block[k].size != c->block[i].size) { snprintf(p->log, sizeof(p->log), "error: the uniform block %s has two sizes\n", c->block[i].name); return 0; }
+        Block* b = &p->block[k];
+        for (int j = 0; j < c->uniforms; j++) if (c->uniform[j].block == i + 1) {
+            int n = glsl_puts(c, &c->uniform[j], 0); GlslPut* q = malloc((size_t)n * sizeof(*q) + 1); __typeof__(b->put) more = realloc(b->put, (size_t)(b->puts + n) * sizeof(*more) + 1); if (more) b->put = more; if (!q || !more) { free(q); return 0; }
+            glsl_puts(c, &c->uniform[j], q); for (int m = 0; m < n; m++) { b->put[b->puts].p = q[m]; b->put[b->puts++].stage = stage; } free(q);
+        }
+    }
+    return 1;
+}
+/* Before drawing: the numbers of the buffers go where the shaders look for uniforms, if they changed. */
+static void fill_blocks(Program* p) {
+    for (int i = 0; i < p->blocks; i++) {
+        Block* b = &p->block[i]; const __typeof__(block_buf[0])* u = &block_buf[b->bind]; size_t n = 0; if (u->buf && u->buf->data && u->at < u->buf->size) { n = u->buf->size - u->at; if (n > u->n) n = u->n; if (n > (size_t)b->size) n = (size_t)b->size; }
+        if (!n || (b->full && !memcmp(b->had, u->buf->data + u->at, n))) continue;
+        memcpy(b->had, u->buf->data + u->at, n); b->full = n == (size_t)b->size; p->dirty = 1;
+        for (int k = 0; k < b->puts; k++) { const GlslPut* q = &b->put[k].p; float f; int32_t x; memcpy(&f, b->had + q->from, 4); memcpy(&x, b->had + q->from, 4); p->regs[b->put[k].stage][q->reg] = _mm_set1_ps(q->base == GB_FLOAT ? f : q->base == GB_BOOL ? x != 0 : (float)x); }
+    }
+}
 static int slot_of(const char* s) {
     static const struct { const char* s; int slot; } k[] = {{"gl_FrontColor", V_FC}, {"gl_BackColor", V_BC}, {"gl_FrontSecondaryColor", V_FS}, {"gl_BackSecondaryColor", V_BS}, {"gl_FogFragCoord", V_FOG}, {"gl_PointSize", V_PS}, {"gl_TexCoord", V_TC}, {"gl_Color", V_FC}, {"gl_SecondaryColor", V_FS}, {"gl_PointCoord", V_PC}, {"gl_FragCoord", -2}, {"gl_FrontFacing", -3}};
     for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++) if (!strcmp(k[i].s, s)) return k[i].slot; return -1;
 }
-API void glLinkProgram(GLuint id) {
-    Program* p = prog(id); if (!p) return; unlink_program(p); p->log[0] = 0; p->position = p->clipvertex = p->color = p->fragdepth = -1;
+static void link_program(Program* p, int simple) {
+    unlink_program(p); p->log[0] = 0; p->position = p->clipvertex = p->color = p->fragdepth = -1;
 #define LINK_ERROR(...) do { snprintf(p->log, sizeof(p->log), __VA_ARGS__); unlink_program(p); return; } while (0)
     if (!p->part[0] && !p->part[1]) LINK_ERROR("error: no shader is attached\n");
     for (int k = 0; k < 2; k++) if (p->part[k]) {
-        GlslShader* c = compiled(p->part[k]); p->code[k] = c; if (!c || !c->ok || !p->part[k]->ok) LINK_ERROR("error: the %s shader is not compiled\n%.1500s", k ? "fragment" : "vertex", c ? c->log : "");
+        GlslShader* c = simple && k ? glsl_simple(GLSL_FRAGMENT, p->part[k]->text ? p->part[k]->text : "") : compiled(p->part[k]); p->code[k] = c; if (!c || !c->ok || !p->part[k]->ok) LINK_ERROR("error: the %s shader is not compiled\n%.1500s", k ? "fragment" : "vertex", c ? c->log : "");
         __m128* r = _mm_malloc((size_t)(c->regs + 1) * 16, 16); if (!r) LINK_ERROR("error: out of memory\n"); memset(r, 0, (size_t)(c->regs + 1) * 16); p->regs[k] = r;
         for (int i = 0; i < c->constants; i++) r[c->constant[i].reg] = _mm_set1_ps(c->constant[i].v);
-        for (int i = 0; i < c->uniforms; i++) if (!c->uniform[i].builtin && !flatten(p, k, c->uniform[i].name, c->uniform[i].t, c->uniform[i].reg)) { char was[2048]; strcpy(was, p->log[0] ? p->log : "error: out of memory\n"); unlink_program(p); strcpy(p->log, was); return; }
+        for (int i = 0; i < c->uniforms; i++) if (!c->uniform[i].builtin && !c->uniform[i].block && !flatten(p, k, c->uniform[i].name, c->uniform[i].t, c->uniform[i].reg)) { char was[2048]; strcpy(was, p->log[0] ? p->log : "error: out of memory\n"); unlink_program(p); strcpy(p->log, was); return; }
+        if (!link_blocks(p, k)) { char was[2048]; strcpy(was, p->log[0] ? p->log : "error: out of memory\n"); unlink_program(p); strcpy(p->log, was); return; }
     }
     for (int i = 0; i < p->unis; i++) if (p->uni[i].reg[0] >= 0 && p->uni[i].reg[1] >= 0) { int n = p->uni[i].count * p->uni[i].t.rows * p->uni[i].t.cols; for (int k = 0; k < n; k++) { __m128 *a = &p->regs[0][p->uni[i].reg[0] + k], *b = &p->regs[1][p->uni[i].reg[1] + k]; if (_mm_cvtss_f32(*b) != 0) *a = *b; else *b = *a; } }
     const GlslShader *v = p->code[0], *f = p->code[1]; int user = V_USER;
     if (f) {
         for (int i = 0; i < f->inputs; i++) {
             const GlslVar* q = &f->input[i]; int n = glsl_size(f, q->t), at = slot_of(q->name), any = 0; for (int k = 0; k < n; k++) any |= f->used[q->reg + k]; if (!any) continue;
-            if (!q->builtin) { const GlslVar* o = 0; for (int k = 0; v && k < v->outputs; k++) if (!strcmp(v->output[k].name, q->name)) o = &v->output[k];
+            if (!q->builtin) { const GlslVar* o = 0; for (int k = 0; v && k < v->outputs; k++) if (q->at >= 0 && v->output[k].at >= 0 ? q->at == v->output[k].at : !strcmp(v->output[k].name, q->name)) o = &v->output[k];      /* by place or by name */
                 if (!o) LINK_ERROR("error: the vertex shader does not write the varying %s\n", q->name);
                 if (o->t.base != q->t.base || glsl_size(v, o->t) != n) LINK_ERROR("error: the varying %s has two types\n", q->name);
                 at = user; user += n; if (user > V_ALL) LINK_ERROR("error: more than %d numbers in varyings\n", V_ALL - V_USER);
@@ -115,12 +146,20 @@ API void glLinkProgram(GLuint id) {
     }
     p->linked = 1; prepare_quick(p);
 }
+API void glLinkProgram(GLuint id) {
+    Program* p = prog(id); if (!p) return; link_program(p, 0); if (!p->linked || p->quick || !p->part[0] || !p->part[1] || !strstr(p->part[1]->text, "textureGrad")) return;
+    Program* q = calloc(1, sizeof(*q)); if (!q) return; memcpy(q->part, p->part, sizeof(p->part)); memcpy(q->bind, p->bind, sizeof(p->bind)); q->binds = p->binds; link_program(q, 1);
+    int same = q->quick && q->blocks == p->blocks; for (int i = 0; same && i < p->blocks; i++) same = !strcmp(q->block[i].name, p->block[i].name);
+    const GlslShader* c = q->code[1]; for (int i = 0; same && i < c->zeros; i++) { int k = 0; while (k < p->blocks && strcmp(p->block[k].name, c->block[c->zero[i].block].name)) k++; if (k == p->blocks) same = 0; else { p->zero[i].block = k; p->zero[i].off = c->zero[i].off; } }
+    if (!same) { unlink_program(q); free(q); return; } p->zeros = c->zeros; p->simple = q;
+}
 API void glUseProgram(GLuint id) { LISTED(glUseProgram, (int)id); Program *was = program, *p = id ? prog(id) : 0; if (id && !p) return; if (p && !p->linked) { fail(GL_INVALID_OPERATION); return; } program = p; if (was != p) drop_program(was); }
 API void glValidateProgram(GLuint id) { Program* p = prog(id); if (p) p->valid = p->linked; }
 API void glGetShaderiv(GLuint id, GLenum n, GLint* v) { Shader* p = shader(id); if (!p) return; switch (n) { case GL_SHADER_TYPE: *v = (GLint)p->type; break; case GL_DELETE_STATUS: *v = p->deleted; break; case GL_COMPILE_STATUS: *v = p->ok; break; case GL_INFO_LOG_LENGTH: *v = p->log && *p->log ? (GLint)strlen(p->log) + 1 : 0; break; case GL_SHADER_SOURCE_LENGTH: *v = p->text ? (GLint)strlen(p->text) + 1 : 0; break; default: fail(GL_INVALID_ENUM); } }
 API void glGetProgramiv(GLuint id, GLenum n, GLint* v) {
     Program* p = prog(id); if (!p) return; int m = 0;
     switch (n) { case GL_DELETE_STATUS: *v = p->deleted; break; case GL_LINK_STATUS: *v = p->linked; break; case GL_VALIDATE_STATUS: *v = p->valid; break; case GL_INFO_LOG_LENGTH: *v = *p->log ? (GLint)strlen(p->log) + 1 : 0; break; case GL_ATTACHED_SHADERS: *v = !!p->part[0] + !!p->part[1]; break; case GL_ACTIVE_UNIFORMS: *v = p->unis; break; case GL_ACTIVE_ATTRIBUTES: *v = p->atts; break;
+    case GL_ACTIVE_UNIFORM_BLOCKS: *v = p->blocks; break; case GL_ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH: for (int i = 0; i < p->blocks; i++) if ((int)strlen(p->block[i].name) + 1 > m) m = (int)strlen(p->block[i].name) + 1; *v = m; break;
     case GL_ACTIVE_UNIFORM_MAX_LENGTH: for (int i = 0; i < p->unis; i++) if ((int)strlen(p->uni[i].name) + 4 > m) m = (int)strlen(p->uni[i].name) + 4; *v = m; break; case GL_ACTIVE_ATTRIBUTE_MAX_LENGTH: for (int i = 0; i < p->atts; i++) if ((int)strlen(p->att[i].name) + 1 > m) m = (int)strlen(p->att[i].name) + 1; *v = m; break; default: fail(GL_INVALID_ENUM); }
 }
 static void hand_out(const char* s, GLsizei room, GLsizei* n, GLchar* to) { size_t k = s ? strlen(s) : 0; if (room <= 0) { if (n) *n = 0; return; } if (k >= (size_t)room) k = (size_t)room - 1; if (to) { memcpy(to, s ? s : "", k); to[k] = 0; } if (n) *n = (GLsizei)k; }
@@ -129,7 +168,7 @@ API void glGetProgramInfoLog(GLuint id, GLsizei room, GLsizei* n, GLchar* to) { 
 API void glGetShaderSource(GLuint id, GLsizei room, GLsizei* n, GLchar* to) { Shader* p = shader(id); if (p) hand_out(p->text, room, n, to); }
 API void glGetAttachedShaders(GLuint id, GLsizei room, GLsizei* n, GLuint* to) { Program* p = prog(id); int k = 0; if (!p) return; for (int i = 0; i < 2; i++) if (p->part[i] && k < room) to[k++] = p->part[i]->id; if (n) *n = k; }
 static GLenum type_enum(GlslType t) {
-    static const GLenum v[3][4] = {{GL_FLOAT, GL_FLOAT_VEC2, GL_FLOAT_VEC3, GL_FLOAT_VEC4}, {GL_INT, GL_INT_VEC2, GL_INT_VEC3, GL_INT_VEC4}, {GL_BOOL, GL_BOOL_VEC2, GL_BOOL_VEC3, GL_BOOL_VEC4}}, m[3][3] = {{GL_FLOAT_MAT2, GL_FLOAT_MAT2x3, GL_FLOAT_MAT2x4}, {GL_FLOAT_MAT3x2, GL_FLOAT_MAT3, GL_FLOAT_MAT3x4}, {GL_FLOAT_MAT4x2, GL_FLOAT_MAT4x3, GL_FLOAT_MAT4}}, s_[6] = {GL_SAMPLER_1D, GL_SAMPLER_2D, GL_SAMPLER_3D, GL_SAMPLER_CUBE, GL_SAMPLER_1D_SHADOW, GL_SAMPLER_2D_SHADOW};
+    static const GLenum v[3][4] = {{GL_FLOAT, GL_FLOAT_VEC2, GL_FLOAT_VEC3, GL_FLOAT_VEC4}, {GL_INT, GL_INT_VEC2, GL_INT_VEC3, GL_INT_VEC4}, {GL_BOOL, GL_BOOL_VEC2, GL_BOOL_VEC3, GL_BOOL_VEC4}}, m[3][3] = {{GL_FLOAT_MAT2, GL_FLOAT_MAT2x3, GL_FLOAT_MAT2x4}, {GL_FLOAT_MAT3x2, GL_FLOAT_MAT3, GL_FLOAT_MAT3x4}, {GL_FLOAT_MAT4x2, GL_FLOAT_MAT4x3, GL_FLOAT_MAT4}}, s_[9] = {GL_SAMPLER_1D, GL_SAMPLER_2D, GL_SAMPLER_3D, GL_SAMPLER_CUBE, GL_SAMPLER_1D_SHADOW, GL_SAMPLER_2D_SHADOW, GL_SAMPLER_BUFFER, GL_INT_SAMPLER_BUFFER, GL_UNSIGNED_INT_SAMPLER_BUFFER};
     return t.base >= GB_1D ? s_[t.base - GB_1D] : t.cols > 1 ? m[t.cols - 2][t.rows - 2] : v[t.base - GB_FLOAT][t.rows - 1];
 }
 API void glGetActiveUniform(GLuint id, GLuint i, GLsizei room, GLsizei* n, GLint* size, GLenum* type, GLchar* to) { Program* p = prog(id); if (!p) return; if (i >= (GLuint)p->unis) { fail(GL_INVALID_VALUE); return; } const Uni* u = &p->uni[i]; char s[300]; snprintf(s, sizeof(s), "%s%s", u->name, u->t.array ? "[0]" : ""); *size = u->count; *type = type_enum(u->t); hand_out(s, room, n, to); }
@@ -141,6 +180,10 @@ API GLint glGetUniformLocation(GLuint id, const GLchar* name) {
     for (int i = 0; i < p->unis; i++) { const Uni* u = &p->uni[i]; if (!strcmp(u->name, name)) return u->loc; if (name[n] && strlen(u->name) == n && !strncmp(u->name, name, n) && u->t.array && at < u->count) return u->loc + at; } return -1;
 }
 static Uni* uniform_at(Program* p, int loc, int* at) { for (int i = 0; p && i < p->unis; i++) if (loc >= p->uni[i].loc && loc < p->uni[i].loc + p->uni[i].count) { *at = loc - p->uni[i].loc; return &p->uni[i]; } return 0; }
+static void tell_simple(const Program* p, const Uni* u) {
+    Program* q = p->simple; int k = u->reg[0] >= 0 ? 0 : 1, n = u->count * u->t.rows * u->t.cols; q->dirty = 1;
+    for (int i = 0; i < q->unis; i++) if (!strcmp(q->uni[i].name, u->name) && q->uni[i].count == u->count) for (int j = 0; j < 2; j++) if (q->uni[i].reg[j] >= 0) memcpy(q->regs[j] + q->uni[i].reg[j], p->regs[k] + u->reg[k], (size_t)n * 16);
+}
 static void set_uniform(int loc, int rows, int cols, int n, const float* f, const int* i, int turned) {
     int at = 0; if (loc == -1) return; Uni* u = program ? uniform_at(program, loc, &at) : 0;
     if (!u || n < 0 || u->t.rows != rows || u->t.cols != cols || (i && u->t.base == GB_FLOAT) || (f && u->t.base != GB_FLOAT && u->t.base != GB_BOOL) || (n > 1 && !u->t.array)) { fail(GL_INVALID_OPERATION); return; } program->dirty = 1;
@@ -149,6 +192,7 @@ static void set_uniform(int loc, int rows, int cols, int n, const float* f, cons
         if (u->t.base >= GB_1D && (v < 0 || v >= XU)) { fail(GL_INVALID_VALUE); return; }
         for (int s_ = 0; s_ < 2; s_++) if (u->reg[s_] >= 0) program->regs[s_][u->reg[s_] + (at + e) * rows * cols + c * rows + r] = _mm_set1_ps(v);
     }
+    if (program->simple) tell_simple(program, u);
 }
 #define A1(t) (GLint l, t a)
 #define A2(t) (GLint l, t a, t b)
@@ -244,8 +288,21 @@ static void sample_quad(const Tex* t, int dims, const __m128* at, int slope, con
     for (int i = 0; i < 4; i++) out[i] = _mm_setr_ps(o[0][i], o[1][i], o[2][i], o[3][i]);
 }
 static Tex* bound_tex(int unit, int dims) { return unit < 0 || unit >= XU ? 0 : dims == 2 ? cur[unit] : curx[unit][dims == 1 ? 0 : dims - 2]; }
+/* A buffer texture: how many numbers a texel has, how many bytes each; kind: 0 whole, 1 whole without sign, 2 of 0 to 1, 3 float. */
+static int buffer_format(GLenum f, int* bytes, int* kind) {
+    static const struct { GLenum f; signed char n, b, k; } t[] = {{GL_R8, 1, 1, 2}, {GL_R16, 1, 2, 2}, {GL_R32F, 1, 4, 3}, {GL_R8I, 1, 1, 0}, {GL_R16I, 1, 2, 0}, {GL_R32I, 1, 4, 0}, {GL_R8UI, 1, 1, 1}, {GL_R16UI, 1, 2, 1}, {GL_R32UI, 1, 4, 1}, {GL_RG8, 2, 1, 2}, {GL_RG16, 2, 2, 2}, {GL_RG32F, 2, 4, 3}, {GL_RG8I, 2, 1, 0}, {GL_RG16I, 2, 2, 0}, {GL_RG32I, 2, 4, 0}, {GL_RG8UI, 2, 1, 1}, {GL_RG16UI, 2, 2, 1}, {GL_RG32UI, 2, 4, 1},
+        {GL_RGB32F, 3, 4, 3}, {GL_RGB32I, 3, 4, 0}, {GL_RGB32UI, 3, 4, 1}, {GL_RGBA8, 4, 1, 2}, {GL_RGBA16, 4, 2, 2}, {GL_RGBA32F, 4, 4, 3}, {GL_RGBA8I, 4, 1, 0}, {GL_RGBA16I, 4, 2, 0}, {GL_RGBA32I, 4, 4, 0}, {GL_RGBA8UI, 4, 1, 1}, {GL_RGBA16UI, 4, 2, 1}, {GL_RGBA32UI, 4, 4, 1}};
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) if (t[i].f == f) { *bytes = t[i].b; *kind = t[i].k; return t[i].n; } return 0;
+}
+static void buffer_texels(const Tex* t, int size, const __m128* at, __m128* out) {
+    int b = 1, kind = 0, n = t && t->buf && t->buf->data ? buffer_format(t->bufform, &b, &kind) : 0; size_t all = n ? t->buf->size / (size_t)(n * b) : 0; if (size) { out[0] = _mm_set1_ps((float)all); out[1] = out[2] = out[3] = _mm_setzero_ps(); return; }
+    float x[4], o[4][4] = {{0}}; _mm_storeu_ps(x, at[0]);
+    for (int k = 0; k < 4; k++) { o[k][3] = 1; if (!(x[k] >= 0 && x[k] < (float)all)) continue; const unsigned char* p = t->buf->data + (size_t)x[k] * (size_t)(n * b);
+        for (int i = 0; i < n; i++, p += b) { uint32_t u = 0; memcpy(&u, p, (size_t)b); if (kind == 3) memcpy(&o[k][i], &u, 4); else if (kind) o[k][i] = kind == 1 ? (float)u : (float)u / (b == 1 ? 255.f : 65535.f); else o[k][i] = (float)(b == 1 ? (int)(int8_t)u : b == 2 ? (int)(int16_t)u : (int)u); } }
+    for (int i = 0; i < 4; i++) out[i] = _mm_setr_ps(o[0][i], o[1][i], o[2][i], o[3][i]);
+}
 static void shader_texture(void* fragment, int unit, int mode, const __m128* at, __m128* out) {
-    int dims = mode & 7; float m[4]; _mm_storeu_ps(m, at[3]); const Tex* t = bound_tex(unit, dims);
+    int dims = mode & 7; float m[4]; if (dims == 5) { buffer_texels(unit < 0 || unit >= XU ? 0 : curx[unit][3], mode & 64, at, out); return; } _mm_storeu_ps(m, at[3]); const Tex* t = bound_tex(unit, dims);
     if (mode & 64) { int l = (int)m[0]; const Level* e = t && l >= 0 && l < LEVELS ? &t->level[l] : 0; out[0] = _mm_set1_ps(e ? (float)e->w : 0); out[1] = _mm_set1_ps(e ? (float)e->h : 0); out[2] = _mm_set1_ps(e ? (float)e->d : 0); out[3] = _mm_setzero_ps(); return; }
     int plain_ = t && t->base != GL_DEPTH_COMPONENT;
     if (mode & 128) {                                   /* whole texels */
@@ -370,6 +427,7 @@ static void wide_start(void) {
     for (int u = 0; u < XU; u++) { w.unit[u] = unit_dims(u); Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i]) { all[i]->bias = s.lodbias[u] + all[i]->ownbias; for (int l = 0; l < LEVELS; l++) gpu_fetch(&all[i]->level[l]); } }
     if (program && program->code[1]) { for (int i = 0; i < program->ins; i++) if (program->in[i].slot >= 0) use_slots(program->in[i].slot, program->in[i].n); }
     else { use_slots(V_FC, 4); if (s.colorsum || (s.light && s.sepspec)) use_slots(V_FS, 3); if (s.fog) use_slots(V_FOG, 1); for (int u = 0; u < XU; u++) if (w.unit[u]) use_slots(V_TC + 4 * u, 4); }
+    if (program) fill_blocks(program);
     if (program) for (int k = 0; k < 2; k++) if (program->code[k]) for (int i = 0; i < program->code[k]->uniforms; i++) if (program->code[k]->uniform[i].builtin) built_in(&program->code[k]->uniform[i], program->regs[k], glsl_size(program->code[k], program->code[k]->uniform[i].t));
 }
 
@@ -693,7 +751,8 @@ static void let_go(Array* a, const Buf* b) { if (a->buf == b) { a->buf = 0; a->p
 API void glDeleteBuffers(GLsizei n, const GLuint* id) {
     for (int i = 0; i < n; i++) for (Buf** p = &buffers; *p; p = &(*p)->next) if ((*p)->id == id[i] && id[i]) {
         Buf* b = *p; Buf** all[] = {&array_buf, &index_buf, &pack_buf, &unpack_buf}; for (int k = 0; k < 4; k++) if (*all[k] == b) *all[k] = 0; for (int k = 0; k < 5; k++) if (other_buf[k] == b) other_buf[k] = 0; vao_forget(b);
-        let_go(&arr.v, b); let_go(&arr.n, b); let_go(&arr.c, b); let_go(&arr.sec, b); let_go(&arr.fog, b); for (int k = 0; k < XU; k++) let_go(&arr.t[k], b); for (int k = 0; k < 16; k++) if (attr[k].a.buf == b) { attr[k].a.buf = 0; attr[k].a.p = 0; attr_on &= ~(1 << k); }
+        for (int k = 0; k < 32; k++) if (block_buf[k].buf == b) block_buf[k].buf = 0; for (int k = 0; k < 256; k++) for (Tex* t = table[k]; t; t = t->next) if (t->buf == b) t->buf = 0;
+        let_go(&arr.v, b); let_go(&arr.n, b); let_go(&arr.c, b); let_go(&arr.sec, b); let_go(&arr.fog, b); for (int k = 0; k < XU; k++) let_go(&arr.t[k], b); for (int k = 0; k < 16; k++) if (attr[k].a.buf == b) { attr[k].a.buf = 0; attr[k].a.p = 0; }     /* it stays enabled: Minecraft 1.21.5 enables it once and then only gives new buffers */
         for (int j = 0; j < carrs; j++) { let_go(&carr[j].v, b); let_go(&carr[j].n, b); let_go(&carr[j].c, b); let_go(&carr[j].sec, b); let_go(&carr[j].fog, b); for (int k = 0; k < XU; k++) let_go(&carr[j].t[k], b); }
         *p = b->next; buf_changed(b); free(b->data); free(b); break;
     }
@@ -706,13 +765,16 @@ API void* glMapBuffer(GLenum t, GLenum access) { Buf* b = bound_buffer(t); if (!
 API GLboolean glUnmapBuffer(GLenum t) { Buf* b = bound_buffer(t); if (!b) return 0; if (!b->mapped) { fail(GL_INVALID_OPERATION); return 0; } b->mapped = 0; return 1; }
 API void glGetBufferParameteriv(GLenum t, GLenum p, GLint* v) { Buf* b = bound_buffer(t); if (!b) return; switch (p) { case GL_BUFFER_SIZE: *v = (GLint)b->size; break; case GL_BUFFER_USAGE: *v = (GLint)b->usage; break; case GL_BUFFER_ACCESS: *v = (GLint)(b->mapped ? b->mapped : GL_READ_WRITE); break; case GL_BUFFER_MAPPED: *v = b->mapped != 0; break; default: fail(GL_INVALID_ENUM); } }
 API void glGetBufferPointerv(GLenum t, GLenum p, void** v) { (void)p; Buf* b = bound_buffer(t); if (b) *v = b->mapped ? b->data : 0; }
-typedef struct Query { GLuint id; struct Query* next; uint64_t n; } Query; static Query *queries, *asking; static GLuint next_query = 1;
+typedef struct Query { GLuint id; struct Query* next; uint64_t n; } Query; static Query *queries, *asking, *timing; static GLuint next_query = 1;
+static uint64_t now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
+static Query* make_query(GLuint id);
 static Query* query(GLuint id) { Query* q = queries; while (q && q->id != id) q = q->next; return q; }
 API void glGenQueries(GLsizei n, GLuint* id) { for (int i = 0; i < n; i++) { while (!next_query || query(next_query)) next_query++; id[i] = next_query++; } }
-API void glDeleteQueries(GLsizei n, const GLuint* id) { for (int i = 0; i < n; i++) for (Query** p = &queries; *p; p = &(*p)->next) if ((*p)->id == id[i]) { Query* q = *p; if (asking == q) { asking = 0; samples_on = 0; } *p = q->next; free(q); break; } }
+API void glDeleteQueries(GLsizei n, const GLuint* id) { for (int i = 0; i < n; i++) for (Query** p = &queries; *p; p = &(*p)->next) if ((*p)->id == id[i]) { Query* q = *p; if (timing == q) timing = 0; if (asking == q) { asking = 0; samples_on = 0; } *p = q->next; free(q); break; } }
 API GLboolean glIsQuery(GLuint id) { return id && query(id) != 0; }
-API void glBeginQuery(GLenum t, GLuint id) { if (t != GL_SAMPLES_PASSED) { fail(GL_INVALID_ENUM); return; } if (asking || !id) { fail(GL_INVALID_OPERATION); return; } Query* q = query(id); if (!q) { if (!(q = calloc(1, sizeof(*q)))) { fail(GL_OUT_OF_MEMORY); return; } q->id = id; q->next = queries; queries = q; } asking = q; samples = 0; samples_on = 1; }
-API void glEndQuery(GLenum t) { if (t != GL_SAMPLES_PASSED) { fail(GL_INVALID_ENUM); return; } if (!asking) { fail(GL_INVALID_OPERATION); return; } asking->n = samples; asking = 0; samples_on = 0; }
+static Query* make_query(GLuint id) { Query* q = query(id); if (!q) { if (!(q = calloc(1, sizeof(*q)))) { fail(GL_OUT_OF_MEMORY); return 0; } q->id = id; q->next = queries; queries = q; } return q; }
+API void glBeginQuery(GLenum t, GLuint id) { int time_ = t == GL_TIME_ELAPSED; if (t != GL_SAMPLES_PASSED && !time_) { fail(GL_INVALID_ENUM); return; } if ((time_ ? timing : asking) || !id) { fail(GL_INVALID_OPERATION); return; } Query* q = make_query(id); if (!q) return; if (time_) { timing = q; q->n = now_ns(); return; } asking = q; samples = 0; samples_on = 1; }
+API void glEndQuery(GLenum t) { if (t == GL_TIME_ELAPSED && timing) { timing->n = now_ns() - timing->n; timing = 0; return; } if (t != GL_SAMPLES_PASSED) { fail(GL_INVALID_ENUM); return; } if (!asking) { fail(GL_INVALID_OPERATION); return; } asking->n = samples; asking = 0; samples_on = 0; }
 API void glGetQueryiv(GLenum t, GLenum p, GLint* v) { (void)t; *v = p == GL_CURRENT_QUERY ? asking ? (GLint)asking->id : 0 : 32; }
 API void glGetQueryObjectuiv(GLuint id, GLenum p, GLuint* v) { Query* q = query(id); if (!q || q == asking) { fail(GL_INVALID_OPERATION); return; } *v = p == GL_QUERY_RESULT ? (GLuint)q->n : 1; }
 API void glGetQueryObjectiv(GLuint id, GLenum p, GLint* v) { GLuint n = 0; glGetQueryObjectuiv(id, p, &n); *v = n > 0x7fffffff ? 0x7fffffff : (GLint)n; }

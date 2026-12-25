@@ -17,7 +17,7 @@ typedef struct { int k, line, first; char* s; float v; } Tok;                   
 typedef struct { Tok* t; int n, room; } Toks;
 typedef struct Macro { struct Macro* next; char* name; int params, busy, line; char* param[16]; Toks body; } Macro;
 
-typedef struct { char* name; GlslType t; int reg, qual, konst, builtin, flat, at; float cv; } Sym;
+typedef struct { char* name; GlslType t; int reg, qual, konst, builtin, flat, at, block, off; float cv; } Sym;
 enum { Q_NONE, Q_CONST, Q_ATTRIBUTE, Q_VARYING, Q_UNIFORM, Q_IN, Q_OUT, Q_INOUT, Q_OUTPUT };
 typedef struct { char* name; GlslType ret, t[24]; int qual[24], n, body, busy; char* pn[24]; } Func;
 typedef struct { GlslType t; int reg, idx, lim, lv, swz, konst; uint8_t sw[4]; float cv; Sym* sym; } E;
@@ -27,9 +27,10 @@ typedef struct { GlslType t; int reg, idx, lim, lv, swz, konst; uint8_t sw[4]; f
 static struct {
     jmp_buf out; char log[2048]; int stage, version, line; void** mem; int mems, mem_room; Macro* macro; Toks t; int p;
     GlslOp* code; int ops, op_room, barrier; int top, high, statics;
-    Sym sym[SYMS]; int syms, base, globals; Func* fn; int fns, fn_room; GlslStruct st[64]; int structs;
+    Sym sym[SYMS]; int syms, base, globals; Func* fn; int fns, fn_room; GlslStruct st[64]; int structs; GlslBlock block[32]; int blocks;
     struct { int reg; float v; } con[2048]; int cons;
     int depth, masked, loop, discards; struct { GlslType t; int reg, end, returned, depth; } f; int in_fn; const char* const* attributes; int builtin;
+    int simple, snap, zeros; __typeof__(((GlslShader*)0)->zero) zero;
 } C;
 
 static void* mem(size_t n) {
@@ -159,7 +160,7 @@ static void preprocess(const char* source, Toks* out) {
         } else if (!strcmp(w, "undef")) { if (n > 1) for (Macro** m = &C.macro; *m; m = &(*m)->next) if (a[1].k == K_ID && !strcmp((*m)->name, a[1].s)) { *m = (*m)->next; if (!macro(a[1].s)) break; m = &C.macro; if (!*m) break; } }
         else if (!strcmp(w, "error")) { char s[512] = ""; for (int k = 1; k < n; k++) { strncat(s, a[k].s, sizeof(s) - strlen(s) - 2); strcat(s, " "); } err("#error %s", s); }
         else if (!strcmp(w, "version")) { C.version = n > 1 ? (int)a[1].v : 0; if (C.version != 110 && C.version != 120 && C.version != 130 && C.version != 140 && C.version != 150 && C.version != 330) err("version %d of the language is not supported (110 to 150 and 330 are)", C.version); for (Macro* m = C.macro; m; m = m->next) if (!strcmp(m->name, "__VERSION__")) m->body.t[0].v = (float)C.version; }
-        else if (!strcmp(w, "extension")) { if (n > 3 && a[3].k == K_ID && !strcmp(a[3].s, "require") && strcmp(a[1].s, "GL_ARB_shader_texture_lod")) err("the extension %s is not supported", a[1].s); }
+        else if (!strcmp(w, "extension")) { if (n > 3 && a[3].k == K_ID && !strcmp(a[3].s, "require") && strcmp(a[1].s, "GL_ARB_shader_texture_lod") && strcmp(a[1].s, "GL_ARB_separate_shader_objects")) err("the extension %s is not supported", a[1].s); }
         else if (strcmp(w, "pragma") && strcmp(w, "line")) err("unknown directive #%s", a->s);
     }
     if (d) err("#endif is missing");
@@ -237,7 +238,7 @@ static int type_word(GlslType* o) {
         {"ivec2", {GB_INT, 2, 1, 0, 0}}, {"ivec3", {GB_INT, 3, 1, 0, 0}}, {"ivec4", {GB_INT, 4, 1, 0, 0}}, {"bvec2", {GB_BOOL, 2, 1, 0, 0}}, {"bvec3", {GB_BOOL, 3, 1, 0, 0}}, {"bvec4", {GB_BOOL, 4, 1, 0, 0}}, {"mat2", {GB_FLOAT, 2, 2, 0, 0}}, {"mat3", {GB_FLOAT, 3, 3, 0, 0}}, {"mat4", {GB_FLOAT, 4, 4, 0, 0}},
         {"mat2x2", {GB_FLOAT, 2, 2, 0, 0}}, {"mat2x3", {GB_FLOAT, 3, 2, 0, 0}}, {"mat2x4", {GB_FLOAT, 4, 2, 0, 0}}, {"mat3x2", {GB_FLOAT, 2, 3, 0, 0}}, {"mat3x3", {GB_FLOAT, 3, 3, 0, 0}}, {"mat3x4", {GB_FLOAT, 4, 3, 0, 0}}, {"mat4x2", {GB_FLOAT, 2, 4, 0, 0}}, {"mat4x3", {GB_FLOAT, 3, 4, 0, 0}}, {"mat4x4", {GB_FLOAT, 4, 4, 0, 0}},
         {"uint", {GB_INT, 1, 1, 0, 0}}, {"uvec2", {GB_INT, 2, 1, 0, 0}}, {"uvec3", {GB_INT, 3, 1, 0, 0}}, {"uvec4", {GB_INT, 4, 1, 0, 0}},
-        {"sampler1D", {GB_1D, 1, 1, 0, 0}}, {"sampler2D", {GB_2D, 1, 1, 0, 0}}, {"sampler3D", {GB_3D, 1, 1, 0, 0}}, {"samplerCube", {GB_CUBE, 1, 1, 0, 0}}, {"sampler1DShadow", {GB_1DS, 1, 1, 0, 0}}, {"sampler2DShadow", {GB_2DS, 1, 1, 0, 0}}};
+        {"sampler1D", {GB_1D, 1, 1, 0, 0}}, {"sampler2D", {GB_2D, 1, 1, 0, 0}}, {"sampler3D", {GB_3D, 1, 1, 0, 0}}, {"samplerCube", {GB_CUBE, 1, 1, 0, 0}}, {"sampler1DShadow", {GB_1DS, 1, 1, 0, 0}}, {"sampler2DShadow", {GB_2DS, 1, 1, 0, 0}}, {"samplerBuffer", {GB_BUF, 1, 1, 0, 0}}, {"isamplerBuffer", {GB_IBUF, 1, 1, 0, 0}}, {"usamplerBuffer", {GB_UBUF, 1, 1, 0, 0}}};
     if (T.k != K_ID) return 0;
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) if (!strcmp(names[i].s, T.s)) { *o = names[i].t; return 1; }
     Sym* v = find(T.s); if (v) return 0;                        /* a variable hides a structure */
@@ -245,7 +246,7 @@ static int type_word(GlslType* o) {
     return 0;
 }
 static const char* type_name(GlslType t) {
-    static char b[4][64]; static int k; char* s = b[k = (k + 1) & 3]; static const char* const n[] = {"void", "float", "int", "bool", "sampler1D", "sampler2D", "sampler3D", "samplerCube", "sampler1DShadow", "sampler2DShadow"};
+    static char b[4][64]; static int k; char* s = b[k = (k + 1) & 3]; static const char* const n[] = {"void", "float", "int", "bool", "sampler1D", "sampler2D", "sampler3D", "samplerCube", "sampler1DShadow", "sampler2DShadow", "samplerBuffer", "isamplerBuffer", "usamplerBuffer"};
     if (t.base == GB_STRUCT) snprintf(s, 48, "%s", C.st[t.st].name); else if (t.cols > 1) snprintf(s, 48, t.cols == t.rows ? "mat%d" : "mat%dx%d", t.cols, t.rows); else if (t.rows > 1) snprintf(s, 48, "%svec%d", t.base == GB_INT ? "i" : t.base == GB_BOOL ? "b" : "", t.rows); else snprintf(s, 48, "%s", n[t.base]);
     if (t.array) strcat(s, "[]"); return s;
 }
@@ -358,10 +359,40 @@ static E sample(const char* s, E* a, int n) {            /* texture2DProjLod and
     mode = dim | shadow << 3 | (n == 3 ? lod ? 32 : 16 : 0); if (n == 3) move(t + 3, load(&a[2]), 1, 0); else emit(OP_MOV, 1, t + 3, constant(0), 0, 0);
     int r = temp(4); emit(OP_TEX, 4, r, t, load(&a[0]), mode); return value(REAL(4), r);
 }
+static int written(const GlslOp* p);
+/* Follows a run of registers back through copies: the instruction that made it, or -1: it came from outside. */
+static int maker(int* reg, int n, int before) {
+    for (int i = before - 1; i >= 0; i--) {
+        const GlslOp* o = &C.code[i]; int w = written(o); if (!w || o->d >= *reg + n || o->d + w <= *reg) continue;
+        if (o->op != OP_MOV || o->ba || o->d > *reg || o->d + w < *reg + n) return i;
+        *reg = o->a + (*reg - o->d);
+    }
+    return -1;
+}
+/* dx and dy are the slopes of one varying: its registers, or -1. */
+static int slopes_of(int dx, int dy, int n) {
+    int from[2], r[2] = {dx, dy};
+    for (int i = 0; i < 2; i++) { int k = maker(&r[i], n, C.ops); if (k < 0 || C.code[k].op != (i ? OP_DDY : OP_DDX) || C.code[k].d > r[i] || C.code[k].d + C.code[k].n < r[i] + n) return -1; from[i] = C.code[k].a + (r[i] - C.code[k].d); if (maker(&from[i], n, k) >= 0 || from[i] >= TEMP) return -1; }
+    return from[0] == from[1] ? from[0] : -1;
+}
+/* textureGrad(): the level follows from the slopes and the size of the texture. */
+static E sample_grad(E* a, int n) {
+    int dim = a[0].t.base - GB_1D + 1; if (n != 4 || dim > 3 || size_of(a[1].t) != dim || size_of(a[2].t) != dim || size_of(a[3].t) != dim) err("wrong arguments of textureGrad");
+    int unit = load(&a[0]), c = load(&a[1]), dx = load(&a[2]), dy = load(&a[3]), t = temp(4), r = temp(4), own = C.simple ? slopes_of(dx, dy, dim) : -1; emit(OP_MOV, 4, t, constant(0), 0, 0)->ba = 1;
+    if (own >= 0) { move(t, own, dim, 0); C.snap = 1; emit(OP_TEX, 4, r, t, unit, dim); return value(REAL(4), r); }
+    int size = temp(4); emit(OP_TEX, 4, size, t, unit, dim | 64); int x = op2(OP_MUL, dim, dx, 0, size, 0), y = op2(OP_MUL, dim, dy, 0, size, 0), big = op2(OP_MAX, 1, dot(x, x, dim), 0, dot(y, y, dim), 0);
+    move(t, c, dim, 0); emit(OP_MUL, 1, t + 3, op1(OP_LOG2, 1, op2(OP_MAX, 1, big, 0, constant(1e-30f), 0)), constant(.5f), 0); emit(OP_TEX, 4, r, t, unit, dim | 32); return value(REAL(4), r);
+}
 /* texture(), textureLod(), textureProj(), texelFetch(), textureSize(): the sampler says which kind. */
 static E sample_any(const char* s, E* a, int n) {
-    if (n < 1 || a[0].t.base < GB_1D || a[0].t.base > GB_2DS || a[0].t.array) err("wrong arguments of %s", s);
+    if (n < 1 || a[0].t.base < GB_1D || a[0].t.base > GB_UBUF || a[0].t.array) err("wrong arguments of %s", s);
+    if (a[0].t.base >= GB_BUF) {                            /* one row of numbers in a buffer */
+        int size = !strcmp(s, "textureSize"); if ((!size && strcmp(s, "texelFetch")) || n != 2 - size || (!size && (!scalar(a[1].t) || a[1].t.base != GB_INT))) err("wrong arguments of %s", s);
+        int t = temp(4), r = temp(4); emit(OP_MOV, 4, t, constant(0), 0, 0)->ba = 1; if (!size) move(t, load(&a[1]), 1, 0); emit(OP_TEX, 4, r, t, load(&a[0]), 5 | (size ? 64 : 128));
+        return value((GlslType){(uint8_t)(size || a[0].t.base != GB_BUF ? GB_INT : GB_FLOAT), (uint8_t)(size ? 1 : 4), 1, 0, 0}, r);
+    }
     int base = a[0].t.base, shadow = base >= GB_1DS, dim = shadow ? base - GB_1DS + 1 : base - GB_1D + 1, coords = dim == 4 ? 3 : dim, unit = load(&a[0]);
+    if (!strcmp(s, "textureGrad")) return sample_grad(a, n);
     int size = !strcmp(s, "textureSize"), fetch_ = !strcmp(s, "texelFetch"), lod = !strcmp(s, "textureLod") || !strcmp(s, "textureProjLod"), proj = !strncmp(s, "textureProj", 11);
     if (!size && !fetch_ && !lod && !proj && strcmp(s, "texture")) err("%s is not supported", s);
     int t = temp(4), r = temp(4); emit(OP_MOV, 4, t, constant(0), 0, 0)->ba = 1;
@@ -441,7 +472,7 @@ static E call(const char* s) {
     int ret = temp(size_of(best->ret) + 1), line = C.line, p = C.p, base = C.base, syms = C.syms, in = C.in_fn, masked = C.masked, loop = C.loop; __typeof__(C.f) f = C.f; int globals = C.globals;
     if (!in) C.globals = C.syms;
     C.base = C.syms; C.in_fn = 1; C.loop = 0; for (int k = 0; k < n; k++) if (best->pn[k]) { Sym* v = add_sym(best->pn[k], best->t[k], best->qual[k] == Q_CONST ? Q_CONST : Q_NONE); v->reg = reg[k]; }
-    C.fn[fi].busy = 1; C.f.t = best->ret; C.f.reg = ret; C.f.returned = 0; C.f.depth = C.depth; int mark = C.ops; emit(OP_CALLB, 0, 0, 0, 0, 0);
+    C.fn[fi].busy = 1; C.f.t = best->ret; C.f.reg = ret; C.f.returned = 0; C.f.depth = C.depth; for (int i = 0, k = size_of(best->ret); i < k; i += 64) emit(OP_NOP, k - i < 64 ? k - i : 64, ret + i, 0, 0, 0); int mark = C.ops; emit(OP_CALLB, 0, 0, 0, 0, 0);
     C.p = C.fn[fi].body; int d = 0, e = C.p; do { if (C.t.t[e].k == K_END) err("'}' is missing"); if (C.t.t[e].k == '{') d++; if (C.t.t[e].k == '}') d--; e++; } while (d); C.f.end = e - 1; block();
     if (C.f.returned) emit(OP_CALLE, 0, 0, 0, 0, 0); else C.code[mark].op = OP_NOP;
     C.fn[fi].busy = 0; C.p = p; C.base = base; C.syms = syms; C.in_fn = in; C.masked = masked; C.loop = loop; C.f = f; C.line = line; C.globals = globals;
@@ -467,6 +498,10 @@ static E primary(void) {
     next(); if (peek('(')) return call(t.s);
     Sym* v = find(t.s); if (!v) err("%s is not declared", t.s);
     if (v->konst) { E e = number(v->cv, v->t.base); e.t = v->t; return e; }
+    if (C.simple && v->block && v->t.base == GB_INT && scalar(v->t)) {
+        int k = 0; while (k < C.zeros && (C.zero[k].block != v->block - 1 || C.zero[k].off != v->off)) k++; if (k == 8) err("too many whole numbers");
+        C.zero[k].block = v->block - 1; C.zero[k].off = v->off; if (k == C.zeros) C.zeros++; return number(0, GB_INT);
+    }
     place(v); E e = value(v->t, v->reg); e.sym = v; e.lv = v->qual == Q_NONE || v->qual == Q_OUTPUT || (v->qual == Q_VARYING && C.stage == GLSL_VERTEX); return e;
 }
 static E postfix(void) {
@@ -499,10 +534,11 @@ static E binary(int level) {
         a.lv = 0;
     }
 }
+static void cut(int ops) { C.ops = ops; if (C.barrier < ops) C.barrier = ops; if (C.barrier > ops) C.barrier = ops; }      /* the code from there on is not needed */
 static E assignment(void) {
     E a = binary(0);
     if (take('?')) {        /* both sides are worked out; they rarely do anything else */
-        int c = as_bool(&a); E x = expression(); want(':'); E y = assignment(); if (a.konst) return a.cv != 0 ? x : y; if (size_of(x.t) != size_of(y.t)) err("%s and %s in one ?:", type_name(x.t), type_name(y.t));
+        int c = as_bool(&a), at = C.ops; E x = expression(); if (a.konst && a.cv == 0) cut(at); want(':'); at = C.ops; E y = assignment(); if (a.konst && a.cv != 0) cut(at); if (a.konst) return a.cv != 0 ? x : y; if (size_of(x.t) != size_of(y.t)) err("%s and %s in one ?:", type_name(x.t), type_name(y.t));
         int n = size_of(x.t), rx = load(&x), ry = load(&y), r = temp(n); emit(OP_SEL, n, r, ry, rx, c); if (y.t.base == GB_FLOAT) x.t = y.t; return value(x.t, r);
     }
     int k = T.k; if (k != '=' && k != K_MODA && (k < K_ADDA || k > K_DIVA)) return a;
@@ -556,11 +592,29 @@ static void statement(void) {
 }
 
 /* ---- declarations ---------------------------------------------------------------------- */
+static int layout(void);
+/* std140: vec3 and vec4, matrices, arrays and structures start at 16 bytes, their elements too. */
+static int round_up(int x, int a) { return (x + a - 1) / a * a; }
+static int bytes_of(const GlslStruct* st, GlslType t, int* align) {
+    int al = 16, size;
+    if (t.array) { int a; t.array = t.array < 0 ? 1 : t.array; GlslType one = t; one.array = 0; size = round_up(bytes_of(st, one, &a), 16) * t.array; }
+    else if (t.base == GB_STRUCT) { size = 0; for (int i = 0; i < st[t.st].n; i++) { int a, k = bytes_of(st, st[t.st].f[i].t, &a); size = round_up(size, a) + k; } size = round_up(size, 16); }
+    else if (t.cols > 1) size = t.cols * 16; else { size = t.rows * 4; al = t.rows == 1 ? 4 : t.rows == 2 ? 8 : 16; }
+    *align = al; return size;
+}
+static int puts_of(const GlslStruct* st, GlslType t, int reg, int from, GlslPut* o) {
+    int n = 0, a;
+    if (t.array) { GlslType one = t; one.array = 0; int step = round_up(bytes_of(st, one, &a), 16), regs = t.base == GB_STRUCT ? st[t.st].size : t.rows * t.cols; for (int i = 0; i < t.array; i++) n += puts_of(st, one, reg + i * regs, from + i * step, o ? o + n : 0); return n; }
+    if (t.base == GB_STRUCT) { int at = 0; for (int i = 0; i < st[t.st].n; i++) { const GlslField* f = &st[t.st].f[i]; int k = bytes_of(st, f->t, &a); at = round_up(at, a); n += puts_of(st, f->t, reg + f->off, from + at, o ? o + n : 0); at += k; } return n; }
+    for (int c = 0; c < t.cols; c++) for (int r = 0; r < t.rows; r++, n++) if (o) o[n] = (GlslPut){reg + n, from + c * 16 + r * 4, t.base};
+    return n;
+}
+int glsl_puts(const GlslShader* s, const GlslVar* v, GlslPut* o) { return puts_of(s->st, v->t, v->reg, v->off, o); }
 static void structure(GlslType* t) {
     if (C.structs == 64) err("too many structures");
     int k = C.structs; GlslStruct s = {0}; s.name = T.k == K_ID ? T.s : (char*)""; if (T.k == K_ID) next(); s.f = mem(64 * sizeof(GlslField)); want('{');
     while (!take('}')) {
-        while (take_word("lowp") || take_word("mediump") || take_word("highp")) {} GlslType b; if (!type_word(&b)) err("a type is expected before %s", T.s ? T.s : "the end"); next();
+        while (take_word("lowp") || take_word("mediump") || take_word("highp") || (word("layout") && (next(), layout(), 1))) {} GlslType b; if (!type_word(&b)) err("a type is expected before %s", T.s ? T.s : "the end"); next();
         do { GlslType f = b; if (T.k != K_ID) err("a name is expected"); if (s.n == 64) err("too many fields"); s.f[s.n].name = T.s; next(); if (take('[')) { f.array = array_size(); if (f.array < 0) err("the array needs a size"); } s.f[s.n].t = f; s.f[s.n++].off = s.size; s.size += size_of(f); } while (take(','));
         want(';');
     }
@@ -586,9 +640,18 @@ static void function(char* name, GlslType ret) {
     C.fn[me].busy = 1; C.f.t = ret; C.f.reg = temp(size_of(ret) + 1); C.f.returned = 0; C.f.depth = -1; C.f.end = -1; C.loop = 0; block();
     C.fn[me].busy = 0; C.f = old; C.in_fn = 0; C.base = base; C.syms = syms; C.ops = ops; C.top = top; C.masked = masked; C.discards = disc; C.barrier = bar;
 }
+/* uniform NAME { ... } [INSTANCE]; without an instance its fields are names of their own. */
+static void uniform_block(void) {
+    char* name = T.s; GlslType t; int a; if (C.blocks == 32) err("too many uniform blocks"); for (int i = 0; i < C.blocks; i++) if (!strcmp(C.block[i].name, name)) err("%s is declared twice", name);
+    structure(&t); GlslStruct* s = &C.st[t.st]; s->name = (char*)""; for (int i = 0; i < s->n; i++) if (s->f[i].t.base >= GB_1D && s->f[i].t.base <= GB_UBUF) err("samplers cannot be in a uniform block");
+    C.block[C.blocks].name = name; C.block[C.blocks++].size = bytes_of(C.st, t, &a);
+    if (T.k == K_ID) { if (find(T.s)) err("%s is declared twice", T.s); Sym* v = add_sym(T.s, t, Q_UNIFORM); v->block = C.blocks; next(); if (peek('[')) err("arrays of uniform blocks are not supported"); }
+    else for (int i = 0, at = 0; i < s->n; i++) { const GlslField* f = &s->f[i]; if (find(f->name)) err("%s is declared twice", f->name); int k = bytes_of(C.st, f->t, &a); at = round_up(at, a); Sym* v = add_sym(f->name, f->t, Q_UNIFORM); v->block = C.blocks; v->off = at; at += k; }
+    want(';');
+}
 /* layout(location = 1, ...): the place of an input or output; everything else is only read. */
 static int layout(void) {
-    int at = -1; want('('); for (int d = 0; d || !peek(')'); next()) { if (peek(K_END)) err("')' is missing"); if (peek('(')) d++; if (peek(')')) d--; if (word("location") && C.t.t[C.p + 1].k == '=' && C.t.t[C.p + 2].k == K_INT) at = (int)C.t.t[C.p + 2].v; } want(')'); return at;
+    int at = -1; want('('); for (int d = 0; d || !peek(')'); next()) { if (peek(K_END)) err("')' is missing"); if (peek('(')) d++; if (peek(')')) d--; if (word("row_major")) err("row_major is not supported"); if (word("location") && C.t.t[C.p + 1].k == '=' && C.t.t[C.p + 2].k == K_INT) at = (int)C.t.t[C.p + 2].v; } want(')'); return at;
 }
 static int declaration(int global) {
     int q = Q_NONE, inv = 0, flat = 0, at = -1; GlslType t; if (take_word("precision")) { while (!take(';')) next(); return 0; }
@@ -598,6 +661,7 @@ static int declaration(int global) {
     if (q > Q_CONST && !global) err("this can only be declared outside of functions");
     if (q == Q_ATTRIBUTE && C.stage != GLSL_VERTEX) err("attributes are for vertex shaders");
     if (inv && q == Q_NONE && T.k == K_ID && find(T.s)) { while (!take(';')) next(); return 0; }
+    if (q == Q_UNIFORM && T.k == K_ID && !word("struct") && C.t.t[C.p + 1].k == '{') { uniform_block(); return 0; }
     if (take_word("struct")) { structure(&t); if (take(';')) return 0; } else { if (!type_word(&t)) err("unexpected %s", T.s ? T.s : "end"); next(); }
     if (take('[')) t.array = array_size();
     if (take(';')) return 0;
@@ -607,7 +671,7 @@ static int declaration(int global) {
         if (!C.builtin && !strncmp(name, "gl_", 3) && !(find(name) && find(name)->builtin)) err("names with gl_ are reserved");
         if (v.base == GB_VOID) err("%s cannot be void", name);
         if (take('[')) v.array = array_size();
-        if (v.base >= GB_1D && v.base <= GB_2DS && q != Q_UNIFORM) err("samplers have to be uniform");
+        if (v.base >= GB_1D && v.base <= GB_UBUF && q != Q_UNIFORM) err("samplers have to be uniform");
         Sym* old = find(name); int mine = old && old - C.sym >= (global ? 0 : C.base);
         if (mine && global && old->builtin && !C.builtin) { old->t.array = v.array ? v.array : old->t.array; }       /* gl_TexCoord with a size */
         else {
@@ -654,7 +718,7 @@ static void parse(const char* source, int builtin) {
     while (!peek(K_END)) if (!take(';')) declaration(1);
 }
 int glsl_size(const GlslShader* s, GlslType t) { return (t.base == GB_STRUCT ? s->st[t.st].size : t.rows * t.cols) * (t.array > 0 ? t.array : 1); }
-static int var(GlslVar** list, int* n, const Sym* s) { GlslVar* v = realloc(*list, (size_t)(*n + 1) * sizeof(GlslVar)); if (!v) return 0; *list = v; v[*n] = (GlslVar){keep(s->name), s->t, s->reg, s->builtin, s->flat, s->at}; return v[(*n)++].name != 0; }
+static int var(GlslVar** list, int* n, const Sym* s) { GlslVar* v = realloc(*list, (size_t)(*n + 1) * sizeof(GlslVar)); if (!v) return 0; *list = v; v[*n] = (GlslVar){keep(s->name), s->t, s->reg, s->builtin, s->flat, s->at, s->block, s->off}; return v[(*n)++].name != 0; }
 static void mark(GlslShader* o, int r, int n) { for (int i = 0; i < n; i++) if (r + i >= 0 && r + i < o->statics) o->used[r + i] = 1; }
 /* Temporary registers follow the static ones; which inputs does the code read? */
 static int finish_code(GlslShader* o) {
@@ -669,18 +733,19 @@ static int finish_code(GlslShader* o) {
     }
     return 1;
 }
-GlslShader* glsl_compile(int stage, const char* source, const char* const* attributes) {
+static GlslShader* compile(int stage, const char* source, const char* const* attributes, int simple) {
     GlslShader* o = calloc(1, sizeof(*o)); if (!o) return 0;
-    memset(&C, 0, sizeof(C)); C.stage = o->stage = stage; C.version = 110; C.attributes = attributes; C.f.end = -1;
+    memset(&C, 0, sizeof(C)); C.stage = o->stage = stage; C.version = 110; C.attributes = attributes; C.f.end = -1; C.simple = simple;
     if (!setjmp(C.out)) {
-        define("__VERSION__", 110); parse(common, 1); parse(stage == GLSL_VERTEX ? vertex : fragment, 1); C.macro = 0; define("__VERSION__", 110); define("GL_ARB_shader_texture_lod", 1); parse(source, 0);
+        define("__VERSION__", 110); parse(common, 1); parse(stage == GLSL_VERTEX ? vertex : fragment, 1); C.macro = 0; define("__VERSION__", 110); define("GL_ARB_shader_texture_lod", 1); define("GL_ARB_separate_shader_objects", 1); parse(source, 0);
         Func* m = 0; for (int i = 0; i < C.fns; i++) if (!strcmp(C.fn[i].name, "main") && !C.fn[i].n && C.fn[i].body >= 0) m = &C.fn[i];
         C.line = 0; if (!m) err("there is no function main");
         Toks t = C.t; int p = C.p; Tok a = {.k = '('}, b = {.k = ')'}, c = {.k = K_END}; push(&t, a); push(&t, b); push(&t, c); C.t = t; C.p = t.n - 3; (void)p; C.f.depth = 0; call("main"); emit(OP_END, 0, 0, 0, 0, 0);
-        o->ok = 1; o->ops = C.ops; o->code = C.code; C.code = 0; o->statics = C.statics; o->regs = C.statics + C.high; o->discards = C.discards; o->st = calloc((size_t)C.structs + 1, sizeof(GlslStruct)); o->constant = calloc((size_t)C.cons + 1, sizeof(o->constant[0])); if (!o->st || !o->constant) o->ok = 0;
+        o->ok = 1; o->ops = C.ops; o->code = C.code; C.code = 0; o->statics = C.statics; o->regs = C.statics + C.high; o->discards = C.discards; o->snap = C.snap; o->zeros = C.zeros; memcpy(o->zero, C.zero, sizeof(o->zero)); o->st = calloc((size_t)C.structs + 1, sizeof(GlslStruct)); o->constant = calloc((size_t)C.cons + 1, sizeof(o->constant[0])); if (!o->st || !o->constant) o->ok = 0;
         for (int i = 0; i < C.structs && o->ok; i++) { GlslStruct s = C.st[i]; s.name = keep(s.name); GlslField* f = calloc((size_t)s.n + 1, sizeof(*f)); if (!f) { o->ok = 0; s.n = 0; } for (int k = 0; k < s.n; k++) { f[k] = s.f[k]; f[k].name = keep(s.f[k].name); } s.f = f; o->st[o->structs++] = s; }
         for (int i = 0; i < C.cons && o->ok; i++) { o->constant[i].reg = C.con[i].reg; o->constant[i].v = C.con[i].v; o->constants++; }
         for (int i = 0; i < C.syms && o->ok; i++) { const Sym* s = &C.sym[i]; if (s->reg < 0 || s->reg >= TEMP) continue; if (s->qual == Q_UNIFORM) o->ok = var(&o->uniform, &o->uniforms, s); else if (s->qual == Q_ATTRIBUTE || (s->qual == Q_VARYING && stage == GLSL_FRAGMENT)) o->ok = var(&o->input, &o->inputs, s); else if (s->qual == Q_OUTPUT || s->qual == Q_VARYING) o->ok = var(&o->output, &o->outputs, s); }
+        if (o->ok && C.blocks) { if (!(o->block = calloc((size_t)C.blocks, sizeof(GlslBlock)))) o->ok = 0; for (int i = 0; i < C.blocks && o->ok; i++) { o->block[i].size = C.block[i].size; o->block[o->blocks++].name = keep(C.block[i].name); o->ok = o->block[i].name != 0; } }
         if (o->ok) o->ok = finish_code(o);
         if (!o->ok) strcpy(C.log, "out of memory\n");
     }
@@ -688,10 +753,13 @@ GlslShader* glsl_compile(int stage, const char* source, const char* const* attri
     if (!(o->log = keep(C.log))) { glsl_free(o); return 0; }
     return o;
 }
+GlslShader* glsl_compile(int stage, const char* source, const char* const* attributes) { return compile(stage, source, attributes, 0); }
+GlslShader* glsl_simple(int stage, const char* source) { return compile(stage, source, 0, 1); }
 void glsl_free(GlslShader* o) {
     if (!o) return;
     GlslVar* l[3] = {o->uniform, o->input, o->output}; int n[3] = {o->uniforms, o->inputs, o->outputs}; for (int k = 0; k < 3; k++) { for (int i = 0; i < n[k]; i++) free(l[k][i].name); free(l[k]); }
     for (int i = 0; i < o->structs; i++) { for (int k = 0; k < o->st[i].n; k++) free(o->st[i].f[k].name); free(o->st[i].f); free(o->st[i].name); }
+    for (int i = 0; i < o->blocks; i++) free(o->block[i].name); free(o->block);
     free(o->st); free(o->constant); free(o->used); free(o->code); free(o->log); free(o);
 }
 
@@ -768,7 +836,7 @@ static Code needed(const GlslOp* code, int ops, uint8_t* live, int discards) {
     for (int i = ops - 1; i >= 0; i--) {
         const GlslOp* p = &code[i];
         switch (p->op) {
-        case OP_NOP: continue; case OP_END: keep_[i] = 1; continue;
+        case OP_NOP: memset(live + p->d, 0, p->n); continue; case OP_END: keep_[i] = 1; continue;        /* a NOP with registers: from here on they hold something new, what was in them is not needed */
         case OP_ENDIF: case OP_CALLE: if (deep == 256) { out.bad = 1; goto end; } st[deep].kept = kept; st[deep].end = i; st[deep].other = -1; st[deep++].call = p->op == OP_CALLE; continue;
         case OP_ELSE: st[deep - 1].other = i; continue;
         case OP_IF: case OP_CALLB: deep--; if (kept > st[deep].kept) { keep_[i] = keep_[st[deep].end] = 1; if (st[deep].other >= 0) keep_[st[deep].other] = 1; if (p->op == OP_IF) live[p->a] = 1; } continue;

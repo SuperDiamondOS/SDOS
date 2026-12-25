@@ -74,8 +74,8 @@ static int show(struct window* w, int width, int height, const char* title) {
 }
 struct window* glfwCreateWindow(int width, int height, const char* title, void* full, struct window* share) {
     (void)share; if (the.open) { fail(PLATFORM_ERROR, "SDOS gives a program one window"); return 0; }
-    if (major > 3 || (major == 3 && minor > 2)) { fail(VERSION_UNAVAILABLE, "SDOS has OpenGL 3.2, this program asks for a newer one"); return 0; }
-    if (major == 3) sdgl_version(3, 2); else sdgl_version(2, 1);
+    if (major > 3 || (major == 3 && minor > 3)) { fail(VERSION_UNAVAILABLE, "SDOS has OpenGL 3.3, this program asks for a newer one"); return 0; }
+    if (major == 3) sdgl_version(3, minor > 2 ? 3 : 2); else sdgl_version(2, 1);
     memset(&the, 0, sizeof(the)); the.cursor = CURSOR_NORMAL; the.full = full != 0; the.want_w = width; the.want_h = height; return show(&the, width, height, title) ? &the : 0;
 }
 static void resize(struct window* w, int width, int height) {
@@ -95,7 +95,7 @@ void glfwGetWindowSize(struct window* w, int* a, int* b) { if (a) *a = w->w; if 
 void glfwGetFramebufferSize(struct window* w, int* a, int* b) { glfwGetWindowSize(w, a, b); }
 void glfwGetWindowContentScale(struct window* w, float* x, float* y) { (void)w; glfwGetMonitorContentScale(0, x, y); }
 float glfwGetWindowOpacity(struct window* w) { (void)w; return 1; }
-int glfwGetWindowAttrib(struct window* w, int what) { return what == FOCUSED || what == VISIBLE || what == DECORATED ? w->open : what == HOVERED ? w->inside : what == CLIENT_API ? 0x30001 : what == VERSION_MAJOR ? (major == 3 ? 3 : 2) : what == VERSION_MINOR ? (major == 3 ? 2 : 1) : 0; }
+int glfwGetWindowAttrib(struct window* w, int what) { return what == FOCUSED || what == VISIBLE || what == DECORATED ? w->open : what == HOVERED ? w->inside : what == CLIENT_API ? 0x30001 : what == VERSION_MAJOR ? (major == 3 ? 3 : 2) : what == VERSION_MINOR ? (major == 3 ? minor > 2 ? 3 : 2 : 1) : 0; }
 void glfwSetWindowUserPointer(struct window* w, void* p) { w->user = p; }
 void* glfwGetWindowUserPointer(struct window* w) { return w->user; }
 
