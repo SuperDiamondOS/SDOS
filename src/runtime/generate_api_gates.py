@@ -22,7 +22,12 @@ for ret, name, args in entries:
         call = "kernel_api_user_alloc(size)"
     elif name == "mem_realloc":
         call = "kernel_api_user_realloc(pointer, size)"
-    output += [f"static {ret} api_gate_{name}({args}) {{", f'    task_kernel_enter_named("{name}");']
+    named = f'"{name}"'
+    if name == "desktop_start":
+        # WM.BIN asks these in every round. They only read numbers: like desktop_control they do not wait
+        # for a storage call of another program, or the screen stands still while a game saves.
+        named = '(enabled==DESKTOP_STATUS||enabled==DESKTOP_EXIT_PENDING||enabled==DESKTOP_CLIENTS)?"desktop_control":"desktop_start"'
+    output += [f"static {ret} api_gate_{name}({args}) {{", f'    task_kernel_enter_named({named});']
     if name in ("yield", "thread_wait"):
         output += ["    task_termination_point(1);"]
     output += [f"    {call};" if ret == "void" else f"    {ret} result = {call};"]
