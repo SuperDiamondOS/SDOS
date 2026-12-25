@@ -34,7 +34,7 @@ static int clock_now(int id, struct timespec* t) { return clock_gettime(id, t); 
 #include "filecache.h"
 static volatile int stop; static int bad; static long ops;
 static void fail(const char* what, const char* p, long a, long b) { printf("WRONG %s %s %ld %ld\n", what, p, a, b); __sync_fetch_and_add(&bad, 1); }
-static void* saver(void* u) { (void)u; while (!stop) { usleep(20000); c_sync_all(0); } return 0; }
+static void* saver(void* u) { (void)u; for (int i = 0; !stop; i++) { usleep(20000); c_sync_all(0); if (!(i % 25)) c_shrink(); } return 0; }
 static void new_file(const char* p) { c_drop(p, 0); G; struct Disk* f = look(p, 0); if (!f) f = look(p, 1); f->n = 0; U; c_changed(p); }
 static pthread_mutex_t all_ = PTHREAD_MUTEX_INITIALIZER; static char* shared_want;
 static void* worker(void* q) {

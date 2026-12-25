@@ -1252,7 +1252,7 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
         void* p; o = (d & MAP_ANONYMOUS) ? 0 : at_fd((int)e); if (!(d & MAP_ANONYMOUS) && !o) return -EBADF;
         /* The Java VM reserves address space with MAP_NORESERVE and takes it into use with
            MAP_FIXED, which clears it. Thread stacks (PROT_NONE, then mprotect) must be zero. */
-        if (d & MAP_FIXED) { if (S->guards && !S->fork) (void)api->mem_protect((void*)a, ((size_t)b + 4095) & ~4095UL, MEM_PROTECT_NONE); if (c) memset((void*)a, 0, (size_t)b); p = (void*)a; } else { lock(); p = map((size_t)b, c != PROT_NONE || !(d & MAP_NORESERVE)); unlock(); }
+        if (d & MAP_FIXED) { if (S->guards && !S->fork) (void)api->mem_protect((void*)a, ((size_t)b + 4095) & ~4095UL, MEM_PROTECT_NONE); if (c) memset((void*)a, 0, (size_t)b); p = (void*)a; } else { lock(); p = map((size_t)b, c != PROT_NONE || !(d & MAP_NORESERVE)); unlock(); if (!p) { c_shrink(); lock(); p = map((size_t)b, c != PROT_NONE || !(d & MAP_NORESERVE)); unlock(); } }
         if (!p) return -ENOMEM;
         if (o) { off_t at = f; if (do_read(o, p, (size_t)b, &at) < 0) return -EIO; }
         return (long)p; }

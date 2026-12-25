@@ -194,6 +194,8 @@ static void c_drop(const char* path, int keep) {
 static void c_look(const char* path, const struct CInfo* i) {
     c_lock(); struct CFile* f = c_find(path); int other = f && !f->dirty && !f->writing && !f->users && (f->size != i->size || (!f->mine && f->mtime != i->mtime)); c_unlock(); if (other) c_drop(path, 1);
 }
+/* Everything that is not changed goes: its blocks lie all over the memory and may be what keeps a large piece from being free. */
+static void c_shrink(void) { if (!c_on()) return; c_lock(); while (c_evict()) { } c_unlock(); }
 static void c_start(void) {
     if (K || !api->fs_write_area || !api->fs_append_file) return; struct SystemUsage u; memset(&u, 0, sizeof(u)); if (api->system_usage(&u, sizeof(u))) return;
     usize n = u.heap_free / 8 / CB; if (n < 32) return; struct Cache* k = api->mem_alloc(sizeof(*k)); if (!k) return; memset(k, 0, sizeof(*k)); k->limit = n > 1024 ? 1024 : (int)n; K = k;

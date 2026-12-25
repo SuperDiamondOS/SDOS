@@ -44,6 +44,7 @@ BLOCKS = "2025-04-01"           # about the first snapshots of 1.21.6: uniform b
 OWN = ("org.lwjgl", "net.java.jinput", "net.java.jutils", "net.minecraft:launchwrapper", "ca.weblite:java-objc-bridge")
 
 
+LARGER = "2021-06-01"           # 1.17
 LARGE = "2018-07-01"            # 1.13: from then on 512 MiB are too few, Java would clean up all the time
 
 
@@ -245,7 +246,8 @@ def first_settings(folder):
 
 def memory_choices(files, version):
     """MiB for Java. A new version gets more, if SDOS has that much in one piece: after long use it may not."""
-    if files.memory == 512 and files.data(version).get("releaseTime", "") >= LARGE: return [700, 600, 512]
+    date = files.data(version).get("releaseTime", "")          # not more than needed: what Java has, the rest of the game cannot use
+    if files.memory == 512 and date >= LARGE: return [700, 600, 512] if date >= LARGER else [600, 512]
     return [files.memory]
 
 

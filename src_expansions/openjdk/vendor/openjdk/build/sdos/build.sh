@@ -45,6 +45,9 @@ if [ ! -e "$W/tree/ready" ]; then
   touch "$W/tree/ready"
 fi
 S=$W/tree
+# Reserved memory is real memory in one piece in SDOS: pieces of 16 MiB for classes, not 64 (a long game no longer finds that much).
+f=$S/src/hotspot/share/memory/metaspace/metaspaceSettings.hpp
+grep -q 'MAX_CHUNK_WORD_SIZE; // SDOS' "$f" || sed -i 's/MAX_CHUNK_WORD_SIZE \* NOT_LP64(1) LP64_ONLY(4);.*/MAX_CHUNK_WORD_SIZE; \/\/ SDOS/' "$f"; grep -q 'MAX_CHUNK_WORD_SIZE; // SDOS' "$f" || fail "metaspaceSettings.hpp has changed"
 # Debian removes the bundled libjpeg too: OpenJDK's own copy, file by file.
 if ! (cd "$S/src/java.desktop/share/native/libjavajpeg" && sha256sum -c --status "$here/jpeg.sha256" 2>/dev/null); then
   jpeg=https://raw.githubusercontent.com/openjdk/jdk21u/jdk-21.0.13.1%2B2/src/java.desktop/share/native/libjavajpeg; mkdir -p "$W/jpeg"
