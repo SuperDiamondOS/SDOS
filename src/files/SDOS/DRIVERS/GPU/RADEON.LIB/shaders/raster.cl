@@ -12,7 +12,16 @@ typedef unsigned uint4 __attribute__((vector_size(16)));
 u32 s_load(uint4, u32, u32) __asm__("llvm.amdgcn.s.buffer.load.i32");
 u32 raw_load(uint4, u32, u32, u32) __asm__("llvm.amdgcn.raw.buffer.load.i32");
 void raw_store(u32, uint4, u32, u32, u32) __asm__("llvm.amdgcn.raw.buffer.store.i32");
+float rcp(float) __asm__("llvm.amdgcn.rcp.f32");
+u32 mul24(u32, u32) __asm__("llvm.amdgcn.mul.u24.i32");
+int smul24(int, int) __asm__("llvm.amdgcn.mul.i24.i32");
+#else
+#define mul24(a, b) ((u32)(a) * (u32)(b))
+#define smul24(a, b) ((int)(a) * (int)(b))
+#define rcp(x) (1.f / (x))
 #endif
+/* Multiplying numbers of at most 24 bits takes a quarter of the time of 32 bits. The compiler
+   does that only where it sees the size: hence mul24 and the masks that change nothing. */
 #define INLINE static inline __attribute__((always_inline))
 typedef struct { u32 w[16]; } Words;
 INLINE Words s_words(uint4 mem, u32 at) {
@@ -36,17 +45,19 @@ INLINE int wrap(int i, int n, int repeat) {
     }
     i = i < 0 ? 0 : i; return i >= n ? n - 1 : i;
 }
-INLINE u32 mix_channel(u32 a, u32 b, u32 c, u32 d, int k, int ax, int ay) {
-    int p = (int)(a >> k & 255) * (128 - ax) + (int)(b >> k & 255) * ax, q = (int)(c >> k & 255) * (128 - ax) + (int)(d >> k & 255) * ax;
-    return (u32)((p * (128 - ay) + q * ay) >> 14) << k;
+/* Four texels; ax and ay are 0 to 128. Two channels at a time from left to right. */
+INLINE u32 mix4(u32 a, u32 b, u32 c, u32 d, int ax, int ay) {
+    u32 l = (u32)ax & 255, r = (u32)(128 - ax) & 255, m = (u32)ay & 255, n = (u32)(128 - ay) & 255, two = 0xff00ff;
+    u32 p = mul24(a & two, r) + mul24(b & two, l), q = mul24(c & two, r) + mul24(d & two, l), v = mul24(a >> 8 & two, r) + mul24(b >> 8 & two, l), w = mul24(c >> 8 & two, r) + mul24(d >> 8 & two, l);
+    return (mul24(p & 0xffff, n) + mul24(q & 0xffff, m)) >> 14 | (mul24(v & 0xffff, n) + mul24(w & 0xffff, m)) >> 14 << 8 | (mul24(p >> 16, n) + mul24(q >> 16, m)) >> 14 << 16 | (mul24(v >> 16, n) + mul24(w >> 16, m)) >> 14 << 24;
 }
 INLINE u32 texel(uint4 mem, u32 at, u32 size, float u, float v, int rs, int rt, int linear) {
     int w = (int)(size & 0xffff), h = (int)(size >> 16);
-    if (!linear) return raw_load(mem, at + (u32)(wrap((int)__builtin_floorf(v * (float)h), h, rt) * w + wrap((int)__builtin_floorf(u * (float)w), w, rs)) * 4, 0, 0);
+    if (!linear) return raw_load(mem, at + (u32)((wrap((int)__builtin_floorf(v * (float)h), h, rt) & 0xffff) * w + wrap((int)__builtin_floorf(u * (float)w), w, rs)) * 4, 0, 0);
     float x = u * (float)w - .5f, y = v * (float)h - .5f, fx = __builtin_floorf(x), fy = __builtin_floorf(y); int ix = (int)fx, iy = (int)fy, ax = (int)((x - fx) * 128), ay = (int)((y - fy) * 128);
-    int x0 = wrap(ix, w, rs), x1 = wrap(ix + 1, w, rs), y0 = wrap(iy, h, rt) * w, y1 = wrap(iy + 1, h, rt) * w;
+    int x0 = wrap(ix, w, rs), x1 = wrap(ix + 1, w, rs), y0 = (wrap(iy, h, rt) & 0xffff) * w, y1 = (wrap(iy + 1, h, rt) & 0xffff) * w;
     u32 a = raw_load(mem, at + (u32)(y0 + x0) * 4, 0, 0), b = raw_load(mem, at + (u32)(y0 + x1) * 4, 0, 0), c = raw_load(mem, at + (u32)(y1 + x0) * 4, 0, 0), d = raw_load(mem, at + (u32)(y1 + x1) * 4, 0, 0);
-    return mix_channel(a, b, c, d, 0, ax, ay) | mix_channel(a, b, c, d, 8, ax, ay) | mix_channel(a, b, c, d, 16, ax, ay) | mix_channel(a, b, c, d, 24, ax, ay);
+    return mix4(a, b, c, d, ax, ay);
 }
 INLINE int factor(u32 f, int sc, int sa, int dc, int da, int alpha) {
     switch (f) {
@@ -56,7 +67,7 @@ INLINE int factor(u32 f, int sc, int sa, int dc, int da, int alpha) {
     } return 255;
 }
 INLINE int blend1(int s, int d, u32 fs, u32 fd, int sa, int da, int alpha) {
-    int r = div255(s * factor(fs, s, sa, d, da, alpha) + d * factor(fd, s, sa, d, da, alpha)); return r > 255 ? 255 : r;
+    int r = div255((int)(mul24(s, factor(fs, s, sa, d, da, alpha)) + mul24(d, factor(fd, s, sa, d, da, alpha)))); return r > 255 ? 255 : r;
 }
 /* One corner's 4 colour bytes, weighted. */
 #define CHANNEL(k) ((float)(t[1] >> (k) & 255) * g0 + (float)(t[2] >> (k) & 255) * g1 + (float)(t[3] >> (k) & 255) * g2)
@@ -80,21 +91,26 @@ KERNEL void raster(uint4 mem, u32 params, u32 group_x, u32 group_y, u32 lane) {
         if (h[0] & RGL_T_CLEAR) {
             if (inside) { if (h[1] & 1) color = (h[2] & mask) | (color & ~mask); if (h[1] & 2) depth = as_float(h[3]); }
         } else {
-            /* Edges in whole pixels from the tile's first one; the rounding is exact because steps are whole. */
-            int X0 = (int)h[2], X1 = (int)h[3], X2 = (int)h[4], Y0 = (int)h[5], Y1 = (int)h[6], Y2 = (int)h[7], cx = tx * 256 + 128, cy = ty * 256 + 128;
-#define EDGE(xa, ya, xb, yb) do { int ax = (xb) - (xa), ay = (yb) - (ya); long long e = (long long)ax * (cy - (ya)) - (long long)ay * (cx - (xa)) - (ay < 0 || (!ay && ax < 0) ? 0 : 1); \
-                e >>= 8; e = e < -0x40000000 ? -0x40000000 : e; e = e > 0x3fffffff ? 0x3fffffff : e; inside = inside && (int)e + ax * ly - ay * lx >= 0; } while (0)
-            EDGE(X0, Y0, X1, Y1); EDGE(X1, Y1, X2, Y2); EDGE(X2, Y2, X0, Y0);
+            /* Edges in whole pixels from the tile's first one; the rounding is exact because steps are whole.
+               a * b of up to 24 bits each in halves of 12 bits, only with values that all lanes share: the scalar
+               unit does it. Far outside the sign is all that counts, so the upper part may stop at 2^14. */
+            int X0 = (int)h[2], X1 = (int)h[3], X2 = (int)h[4], Y0 = (int)h[5], Y1 = (int)h[6], Y2 = (int)h[7], cx = tx * 256 + 128, cy = ty * 256 + 128, out = 0;
+#define EDGE(xa, ya, xb, yb) do { int ax = (xb) - (xa), ay = (yb) - (ya), px = cx - (xa), py = cy - (ya), a0 = ax & 4095, a1 = ax >> 12, b0 = ay & 4095, b1 = ay >> 12, p0 = px & 4095, p1 = px >> 12, q0 = py & 4095, q1 = py >> 12; \
+                int hi = a1 * q1 - b1 * p1, mid = a1 * q0 + a0 * q1 - b1 * p0 - b0 * p1, lo = a0 * q0 - b0 * p0 - (ay < 0 || (!ay && ax < 0) ? 0 : 1); hi = hi < -16384 ? -16384 : hi; hi = hi > 16384 ? 16384 : hi; \
+                out |= hi * 65536 + mid * 16 + (lo >> 8) + smul24(ax, ly) - smul24(ay, lx); } while (0)
+            EDGE(X0, Y0, X1, Y1); EDGE(X1, Y1, X2, Y2); EDGE(X2, Y2, X0, Y0); inside = inside & (out >= 0);
             if (inside) {
-                float ex = (float)(X1 - X0), ey = (float)(Y1 - Y0), fx = (float)(X2 - X0), fy = (float)(Y2 - Y0), ia = 1.f / (ex * fy - fx * ey);
+                float ex = (float)(X1 - X0), ey = (float)(Y1 - Y0), fx = (float)(X2 - X0), fy = (float)(Y2 - Y0), ia = rcp(ex * fy - fx * ey);
                 float ox = (float)(x * 256 + 128 - X0), oy = (float)(y * 256 + 128 - Y0), b1 = (fy * ox - fx * oy) * ia, b2 = (ex * oy - ey * ox) * ia, z0 = as_float(h[8]);
                 float z = z0 + (as_float(h[9]) - z0) * b1 + (as_float(h[10]) - z0) * b2;
                 int seen = !(flags & RGL_DEPTH) || compare(S[RGL_S_FUNCS] & 7, z, depth);
                 if (seen) {
-                    float b0 = 1.f - b1 - b2, g0 = b0 * as_float(h[11]), g1 = b1 * as_float(h[12]), g2 = b2 * as_float(h[13]), w = 1.f / (g0 + g1 + g2); g0 *= w; g1 *= w; g2 *= w;
-                    int r = clamp255((int)(CHANNEL(0) + .5f)), g = clamp255((int)(CHANNEL(8) + .5f)), b = clamp255((int)(CHANNEL(16) + .5f)), a = clamp255((int)(CHANNEL(24) + .5f));
+                    float b0 = 1.f - b1 - b2, g0 = b0 * as_float(h[11]), g1 = b1 * as_float(h[12]), g2 = b2 * as_float(h[13]), w = rcp(g0 + g1 + g2); g0 *= w; g1 *= w; g2 *= w;
+                    int r, g, b, a;
+                    if (t[1] == t[2] && t[1] == t[3]) { r = (int)(t[1] & 255); g = (int)(t[1] >> 8 & 255); b = (int)(t[1] >> 16 & 255); a = (int)(t[1] >> 24); }
+                    else { r = clamp255((int)(CHANNEL(0) + .5f)); g = clamp255((int)(CHANNEL(8) + .5f)); b = clamp255((int)(CHANNEL(16) + .5f)); a = clamp255((int)(CHANNEL(24) + .5f)); }
                     for (u32 u = 0; u < 2; u++) {
-                        if (u && flags & RGL_TINT) { u32 k = S[RGL_S_TINT]; int m = (int)(k >> 24); r = div255(r * (255 - m) + (int)(k & 255) * m); g = div255(g * (255 - m) + (int)(k >> 8 & 255) * m); b = div255(b * (255 - m) + (int)(k >> 16 & 255) * m); }
+                        if (u && flags & RGL_TINT) { u32 k = S[RGL_S_TINT]; int m = (int)(k >> 24); r = div255((int)(mul24(r, 255 - m) + mul24(k & 255, m))); g = div255((int)(mul24(g, 255 - m) + mul24(k >> 8 & 255, m))); b = div255((int)(mul24(b, 255 - m) + mul24(k >> 16 & 255, m))); }
                         if (!(flags & (RGL_TEXTURE0 << u))) continue;
                         u32 slot = P[RGL_P_LEVELS] + (h[1] >> (16 * u) & 0xffff) * RGL_LEVEL_BYTES, o = s_load(mem, slot, 0), size = s_load(mem, slot + 4, 0), env = S[RGL_S_FUNCS] >> (8 + 4 * u) & 15;
                         float s0 = u ? as_float(t[10]) : as_float(t[4]), s1 = u ? as_float(t[11]) : as_float(t[5]), s2 = u ? as_float(t[12]) : as_float(t[6]), t0 = u ? as_float(t[13]) : as_float(t[7]), t1 = u ? as_float(t[14]) : as_float(t[8]), t2 = u ? as_float(t[15]) : as_float(t[9]);
@@ -104,12 +120,12 @@ KERNEL void raster(uint4 mem, u32 params, u32 group_x, u32 group_y, u32 lane) {
                         else if (env == RGL_DECAL) { r = div255(cr * ca + r * (255 - ca)); g = div255(cg * ca + g * (255 - ca)); b = div255(cb * ca + b * (255 - ca)); }
                         else if (env == RGL_ADD) { r = clamp255(r + cr); g = clamp255(g + cg); b = clamp255(b + cb); a = div255(a * ca); }
                         else if (env == RGL_BLEND) { u32 k = S[RGL_S_ENV0 + u]; r = div255(r * (255 - cr) + (int)(k & 255) * cr); g = div255(g * (255 - cg) + (int)(k >> 8 & 255) * cg); b = div255(b * (255 - cb) + (int)(k >> 16 & 255) * cb); a = div255(a * ca); }
-                        else { r = div255(r * cr); g = div255(g * cg); b = div255(b * cb); a = flags & (RGL_TAKE_ALPHA0 << u) ? ca : flags & (RGL_KEEP_ALPHA0 << u) ? a : div255(a * ca); }
+                        else { r = div255((int)mul24(r, cr)); g = div255((int)mul24(g, cg)); b = div255((int)mul24(b, cb)); a = flags & (RGL_TAKE_ALPHA0 << u) ? ca : flags & (RGL_KEEP_ALPHA0 << u) ? a : div255((int)mul24(a, ca)); }
                     }
                     if (!(flags & RGL_ALPHA) || compare(S[RGL_S_FUNCS] >> 4 & 7, (float)a, (float)S[RGL_S_AREF])) {
                         if (flags & RGL_FOG) {
-                            int f = (int)((as_float(h[14]) * g0 + as_float(h[15]) * g1 + as_float(t[0]) * g2) * 256); f = f < 0 ? 0 : f > 256 ? 256 : f; u32 k = S[RGL_S_FOG];
-                            r = (r * f + (int)(k & 255) * (256 - f)) >> 8; g = (g * f + (int)(k >> 8 & 255) * (256 - f)) >> 8; b = (b * f + (int)(k >> 16 & 255) * (256 - f)) >> 8;
+                            int f = (int)((as_float(h[14]) * g0 + as_float(h[15]) * g1 + as_float(t[0]) * g2) * 256); f = (f < 0 ? 0 : f > 256 ? 256 : f); u32 k = S[RGL_S_FOG];
+                            r = (int)((mul24(r, f) + mul24(k & 255, 256 - f)) >> 8); g = (int)((mul24(g, f) + mul24(k >> 8 & 255, 256 - f)) >> 8); b = (int)((mul24(b, f) + mul24(k >> 16 & 255, 256 - f)) >> 8);
                         }
                         if (flags & RGL_BLENDING) {
                             int dr = (int)(color & 255), dg = (int)(color >> 8 & 255), db = (int)(color >> 16 & 255), da = (int)(color >> 24); u32 k = S[RGL_S_BLEND], fs = k & 255, fd = k >> 8 & 255; int sa = a;
