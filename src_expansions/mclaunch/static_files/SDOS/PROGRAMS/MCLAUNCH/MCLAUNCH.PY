@@ -265,12 +265,12 @@ def java_arguments(files, version, memory):
     jars.append(files.path("versions", version, version + ".jar"))
     options = {"username": files.name, "token": "0", "executablePath": "JAVA", "nativesDirectory": "/", "gameDirectory": world,
                "uuid": uuid.uuid3(types.SimpleNamespace(bytes=b""), "OfflinePlayer:" + files.name).hex,     # like offline servers
-               "jvmArguments": ["-Xms%dm" % (memory // 3), "-Xmx%dm" % memory, "-Djava.awt.headless=true"],
+               "jvmArguments": ["-Xms%dm" % (memory // 3), "-Xmx%dm" % memory, "-Djava.awt.headless=true",
+                                "--add-exports=java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"],
                "customResolution": True, "resolutionWidth": size[0], "resolutionHeight": size[1]}
     if not os.path.exists(JARS + "mcstart.jar"): raise Problem("mcstart.jar is missing: build openjdk, lwjgl and mclaunch together")
     if old:
-        return options["jvmArguments"] + ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED",
-            "-cp", ":".join(jars), "McStart", files.name, "-", files.size, world]
+        return options["jvmArguments"] + ["-cp", ":".join(jars), "McStart", files.name, "-", files.size, world]
     libraries, command.get_libraries = command.get_libraries, lambda *a: ":".join(dict.fromkeys(jars))
     try: line = command.get_minecraft_command(version, files.root, options)[1:]
     finally: command.get_libraries = libraries

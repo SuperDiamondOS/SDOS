@@ -24,11 +24,14 @@ version is first played and are not part of SDOS. Each version has its own world
 
 Esc stops a download; the next `get` or `play` continues it.
 
-What runs: versions up to 1.16.5. a1.2.6, b1.7.3, 1.5.2, 1.7.10, 1.8.9, 1.12.2, 1.13.2 and
-1.16.5 were tried on a Lenovo G510. Versions from snapshot 17w43a on use LWJGL 3. From snapshot
-21w10a (1.17) on Minecraft needs OpenGL 3.2: SDOS has the parts it uses, but no such version was
-tried yet. From 1.21.6 on it needs more (uniform blocks) and does not start. Versions before 1.6 were
+What runs: versions up to 1.21.5. a1.2.6, b1.7.3, 1.5.2, 1.7.10, 1.8.9, 1.12.2, 1.13.2,
+1.16.5 and 1.20.1 were tried on a Lenovo G510. Versions from snapshot 17w43a on use LWJGL 3. From snapshot
+21w10a (1.17) on Minecraft needs OpenGL 3.2: SDOS has the parts it uses; of these
+versions only 1.20.1 was tried. From 1.21.6 on it needs more (uniform blocks) and does not start. Versions before 1.6 were
 applets: `McStart` (`vendor/minecraft-launcher-lib/build/java`) starts them without AWT.
+
+Before 1.14 all music plays in one thread of the game's sound library, and that thread could end
+for good when a world was opened. `McSound` corrects its loop while the game is loaded.
 
 A new game folder starts with a short view distance and "Fast" graphics; the game's video
 settings change both. F11 changes between the window and the full screen.
