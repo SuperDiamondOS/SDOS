@@ -12,15 +12,15 @@
 #include <string.h>
 
 /* ---- words --------------------------------------------------------------------- */
-enum { K_END, K_ID = 256, K_INT, K_FLOAT, K_LE, K_GE, K_EQ, K_NE, K_AND, K_OR, K_XOR, K_INC, K_DEC, K_ADDA, K_SUBA, K_MULA, K_DIVA, K_SHL, K_SHR, K_PASTE, K_MODA };
-typedef struct { int k, line, first; char* s; float v; } Tok;                       /* first: starts a line */
+enum { K_END, K_ID = 256, K_INT, K_FLOAT, K_LE, K_GE, K_EQ, K_NE, K_AND, K_OR, K_XOR, K_INC, K_DEC, K_ADDA, K_SUBA, K_MULA, K_DIVA, K_SHL, K_SHR, K_PASTE, K_MODA, K_ANDA, K_ORA, K_XORA, K_SHLA, K_SHRA };
+typedef struct { int k, line, first; char* s; float v; int uns; uint32_t u; } Tok;                       /* first: starts a line; uns: written with a u, u is its value */
 typedef struct { Tok* t; int n, room; } Toks;
 typedef struct Macro { struct Macro* next; char* name; int params, busy, line; char* param[16]; Toks body; } Macro;
 
-typedef struct { char* name; GlslType t; int reg, qual, konst, builtin, flat, at, block, off; float cv; } Sym;
+typedef struct { char* name; GlslType t; int reg, qual, konst, builtin, flat, at, block, off; float cv; uint32_t cu; } Sym;
 enum { Q_NONE, Q_CONST, Q_ATTRIBUTE, Q_VARYING, Q_UNIFORM, Q_IN, Q_OUT, Q_INOUT, Q_OUTPUT };
 typedef struct { char* name; GlslType ret, t[24]; int qual[24], n, body, busy; char* pn[24]; } Func;
-typedef struct { GlslType t; int reg, idx, lim, lv, swz, konst; uint8_t sw[4]; float cv; Sym* sym; } E;
+typedef struct { GlslType t; int reg, idx, lim, lv, swz, konst; uint8_t sw[4]; float cv; Sym* sym; uint32_t cu; int outside; } E;      /* cu: the value of a constant uint; outside: from or for another stage, where uint is a float */
 
 #define TEMP (1 << 20)
 #define SYMS 4096
@@ -49,7 +49,7 @@ static void push(Toks* t, Tok k) {
 static int is_name(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 static int is_digit(int c) { return c >= '0' && c <= '9'; }
 static Toks words(const char* p) {
-    static const struct { char s[3]; int k; } two[] = {{"<=", K_LE}, {">=", K_GE}, {"==", K_EQ}, {"!=", K_NE}, {"&&", K_AND}, {"||", K_OR}, {"^^", K_XOR}, {"++", K_INC}, {"--", K_DEC}, {"+=", K_ADDA}, {"-=", K_SUBA}, {"*=", K_MULA}, {"/=", K_DIVA}, {"%=", K_MODA}, {"<<", K_SHL}, {">>", K_SHR}, {"##", K_PASTE}};
+    static const struct { char s[3]; int k; } two[] = {{"<=", K_LE}, {">=", K_GE}, {"==", K_EQ}, {"!=", K_NE}, {"&&", K_AND}, {"||", K_OR}, {"^^", K_XOR}, {"++", K_INC}, {"--", K_DEC}, {"+=", K_ADDA}, {"-=", K_SUBA}, {"*=", K_MULA}, {"/=", K_DIVA}, {"%=", K_MODA}, {"&=", K_ANDA}, {"|=", K_ORA}, {"^=", K_XORA}, {"<<", K_SHL}, {">>", K_SHR}, {"##", K_PASTE}};
     Toks o = {0}; int line = 1, first = 1;
     for (;;) {
         C.line = line; Tok t = {.line = line, .first = first};
@@ -62,16 +62,17 @@ static Toks words(const char* p) {
         const char* q = p;
         if (is_name(*p)) { while (is_name(*p) || is_digit(*p)) p++; t.k = K_ID; t.s = text(q, (size_t)(p - q)); t.v = *p == '('; }      /* 1: for #define NAME( */
         else if (is_digit(*p) || (*p == '.' && is_digit(p[1]))) {
-            if (*p == '0' && (p[1] == 'x' || p[1] == 'X')) { t.k = K_INT; char* e; t.v = (float)strtoul(p, &e, 16); p = e; if (*p == 'u' || *p == 'U') p++; }
+            if (*p == '0' && (p[1] == 'x' || p[1] == 'X')) { t.k = K_INT; char* e; t.u = (uint32_t)strtoul(p, &e, 16); t.v = (float)strtoul(p, &e, 16); p = e; if (*p == 'u' || *p == 'U') { t.uns = 1; p++; } }
             else {
                 int f = 0; while (is_digit(*p)) p++; if (*p == '.') { f = 1; p++; while (is_digit(*p)) p++; }
                 if ((*p == 'e' || *p == 'E') && (is_digit(p[1]) || ((p[1] == '+' || p[1] == '-') && is_digit(p[2])))) { f = 1; p += 2; while (is_digit(*p)) p++; }
                 t.k = f ? K_FLOAT : K_INT; char* s = text(q, (size_t)(p - q)); t.v = !f && s[0] == '0' ? (float)strtoul(s, 0, 8) : strtof(s, 0); if (*p == 'f' || *p == 'F') { t.k = K_FLOAT; t.v = strtof(s, 0); p++; }
-                if (t.k == K_INT && (*p == 'u' || *p == 'U')) p++;
+                if (t.k == K_INT && (*p == 'u' || *p == 'U')) { t.uns = 1; t.u = (uint32_t)strtoul(s, 0, s[0] == '0' ? 8 : 10); p++; }
             }
             t.s = text(q, (size_t)(p - q));
         } else {
-            for (size_t i = 0; i < sizeof(two) / sizeof(two[0]); i++) if (*p == two[i].s[0] && p[1] == two[i].s[1]) { t.k = two[i].k; p += 2; break; }
+            if ((*p == '<' || *p == '>') && p[1] == *p && p[2] == '=') { t.k = *p == '<' ? K_SHLA : K_SHRA; p += 3; }
+            else for (size_t i = 0; i < sizeof(two) / sizeof(two[0]); i++) if (*p == two[i].s[0] && p[1] == two[i].s[1]) { t.k = two[i].k; p += 2; break; }
             if (!t.k) { if (*p < 33 || *p > 126 || strchr("@$`'\"", *p)) err("unexpected character (code %d)", *p & 255); t.k = *p++; }
             t.s = text(q, (size_t)(p - q));
         }
@@ -168,7 +169,7 @@ static void preprocess(const char* source, Toks* out) {
 
 /* ---- code -------------------------------------------------------------------------- */
 enum { OP_NOP, OP_MOV, OP_MOVM, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_IDIV, OP_MAD, OP_LT, OP_LE, OP_EQ, OP_NE, OP_AND, OP_OR, OP_XOR, OP_NOT, OP_SEL, OP_MIN, OP_MAX, OP_NEG, OP_ABS, OP_FLOOR, OP_CEIL, OP_FRACT, OP_TRUNC, OP_SIGN,
-       OP_SQRT, OP_RSQ, OP_EXP2, OP_LOG2, OP_EXP, OP_LOG, OP_POW, OP_SIN, OP_COS, OP_TAN, OP_ASIN, OP_ACOS, OP_ATAN, OP_ATAN2, OP_MOD, OP_DOT, OP_DDX, OP_DDY, OP_LOADI, OP_STOREI, OP_TEX, OP_BITS,
+       OP_SQRT, OP_RSQ, OP_EXP2, OP_LOG2, OP_EXP, OP_LOG, OP_POW, OP_SIN, OP_COS, OP_TAN, OP_ASIN, OP_ACOS, OP_ATAN, OP_ATAN2, OP_MOD, OP_DOT, OP_DDX, OP_DDY, OP_LOADI, OP_STOREI, OP_TEX, OP_BITS, OP_UINT, OP_FTOU, OP_UTOF, OP_UTOI,
        OP_IF, OP_ELSE, OP_ENDIF, OP_LOOP, OP_WHILE, OP_BREAK, OP_CONT, OP_NEXT, OP_ENDLOOP, OP_CALLB, OP_RET, OP_CALLE, OP_DISCARD, OP_END };
 static GlslOp* emit(int op, int n, int d, int a, int b, int c) {
     if (C.ops == C.op_room) { int r = C.op_room ? C.op_room * 2 : 1024; if (r > 1 << 20) err("the shader is too long"); GlslOp* p = realloc(C.code, (size_t)r * sizeof(GlslOp)); if (!p) longjmp(C.out, 1); C.code = p; C.op_room = r; }
@@ -176,11 +177,12 @@ static GlslOp* emit(int op, int n, int d, int a, int b, int c) {
 }
 static int temp(int n) { int r = C.top; C.top += n; if (C.top > C.high) C.high = C.top; if (C.top > 1 << 18) err("too many variables"); return TEMP + r; }
 static int fixed(int n) { int r = C.statics; C.statics += n; if (C.statics > 1 << 16) err("too many variables"); return r; }
-static int constant(float v) {
+static int constant_u(uint32_t v) {
     for (int i = 0; i < C.cons; i++) if (!memcmp(&C.con[i].v, &v, 4)) return C.con[i].reg;
     if (C.cons == 2048) err("too many constants");
-    C.con[C.cons].reg = fixed(1); C.con[C.cons].v = v; return C.con[C.cons++].reg;
+    C.con[C.cons].reg = fixed(1); memcpy(&C.con[C.cons].v, &v, 4); return C.con[C.cons++].reg;
 }
+static int constant(float v) { uint32_t u; memcpy(&u, &v, 4); return constant_u(u); }
 #define REAL(n) ((GlslType){GB_FLOAT, (uint8_t)(n), 1, 0, 0})
 static int elem(GlslType t) { return t.base == GB_STRUCT ? C.st[t.st].size : t.base == GB_VOID ? 0 : t.rows * t.cols; }
 static int size_of(GlslType t) { return elem(t) * (t.array > 0 ? t.array : 1); }
@@ -190,8 +192,12 @@ static int scalar(GlslType t) { return plain(t) && t.rows == 1 && t.cols == 1; }
 static void move(int d, int a, int n, int masked) { for (int i = 0; i < n; i += 64) emit(masked ? OP_MOVM : OP_MOV, n - i < 64 ? n - i : 64, d + i, a + i, 0, 0); }
 static E value(GlslType t, int reg) { E e; memset(&e, 0, sizeof(e)); e.t = t; e.reg = reg; e.idx = -1; return e; }
 static E number(float v, int base) { E e = value((GlslType){(uint8_t)base, 1, 1, 0, 0}, constant(v)); e.konst = 1; e.cv = v; return e; }
+static E unsigned_(uint32_t v) { E e = value((GlslType){GB_UINT, 1, 1, 0, 0}, constant_u(v)); e.konst = 1; e.cu = v; e.cv = (float)v; return e; }
+static int op1(int op, int n, int a);
+static int load_(E* e);
 /* The registers of a value, one after the other. */
-static int load(E* e) {
+static int load(E* e) { int r = load_(e); return e->outside && e->t.base == GB_UINT ? op1(OP_FTOU, size_of(e->t), r) : r; }
+static int load_(E* e) {
     int n = size_of(e->t);
     if (e->idx < 0) {
         if (!e->swz) return e->reg;
@@ -206,6 +212,7 @@ static int load(E* e) {
 static void store(E* e, int src) {
     int n = size_of(e->t), m = C.masked;
     if (!e->lv) err("this cannot be assigned to");
+    if (e->outside && e->t.base == GB_UINT) src = op1(OP_UTOF, n, src);
     if (e->idx >= 0) { for (int i = 0; i < n; i++) emit(OP_STOREI, 1, e->reg + (e->swz ? e->sw[i] : i), src + i, e->idx, e->lim); return; }
     if (e->swz) { for (int i = 0; i < n; i++) for (int j = 0; j < i; j++) if (e->sw[i] == e->sw[j]) err("the same component is assigned twice"); int t = src; if (n > 1) { t = temp(n); move(t, src, n, 0); } for (int i = 0; i < n; i++) emit(m ? OP_MOVM : OP_MOV, 1, e->reg + e->sw[i], t + i, 0, 0); return; }
     /* The last instruction may write to the right place at once. */
@@ -237,7 +244,7 @@ static int type_word(GlslType* o) {
     static const struct { const char* s; GlslType t; } names[] = {{"void", {GB_VOID, 1, 1, 0, 0}}, {"float", {GB_FLOAT, 1, 1, 0, 0}}, {"int", {GB_INT, 1, 1, 0, 0}}, {"bool", {GB_BOOL, 1, 1, 0, 0}}, {"vec2", {GB_FLOAT, 2, 1, 0, 0}}, {"vec3", {GB_FLOAT, 3, 1, 0, 0}}, {"vec4", {GB_FLOAT, 4, 1, 0, 0}},
         {"ivec2", {GB_INT, 2, 1, 0, 0}}, {"ivec3", {GB_INT, 3, 1, 0, 0}}, {"ivec4", {GB_INT, 4, 1, 0, 0}}, {"bvec2", {GB_BOOL, 2, 1, 0, 0}}, {"bvec3", {GB_BOOL, 3, 1, 0, 0}}, {"bvec4", {GB_BOOL, 4, 1, 0, 0}}, {"mat2", {GB_FLOAT, 2, 2, 0, 0}}, {"mat3", {GB_FLOAT, 3, 3, 0, 0}}, {"mat4", {GB_FLOAT, 4, 4, 0, 0}},
         {"mat2x2", {GB_FLOAT, 2, 2, 0, 0}}, {"mat2x3", {GB_FLOAT, 3, 2, 0, 0}}, {"mat2x4", {GB_FLOAT, 4, 2, 0, 0}}, {"mat3x2", {GB_FLOAT, 2, 3, 0, 0}}, {"mat3x3", {GB_FLOAT, 3, 3, 0, 0}}, {"mat3x4", {GB_FLOAT, 4, 3, 0, 0}}, {"mat4x2", {GB_FLOAT, 2, 4, 0, 0}}, {"mat4x3", {GB_FLOAT, 3, 4, 0, 0}}, {"mat4x4", {GB_FLOAT, 4, 4, 0, 0}},
-        {"uint", {GB_INT, 1, 1, 0, 0}}, {"uvec2", {GB_INT, 2, 1, 0, 0}}, {"uvec3", {GB_INT, 3, 1, 0, 0}}, {"uvec4", {GB_INT, 4, 1, 0, 0}},
+        {"uint", {GB_UINT, 1, 1, 0, 0}}, {"uvec2", {GB_UINT, 2, 1, 0, 0}}, {"uvec3", {GB_UINT, 3, 1, 0, 0}}, {"uvec4", {GB_UINT, 4, 1, 0, 0}},
         {"sampler1D", {GB_1D, 1, 1, 0, 0}}, {"sampler2D", {GB_2D, 1, 1, 0, 0}}, {"sampler3D", {GB_3D, 1, 1, 0, 0}}, {"samplerCube", {GB_CUBE, 1, 1, 0, 0}}, {"sampler1DShadow", {GB_1DS, 1, 1, 0, 0}}, {"sampler2DShadow", {GB_2DS, 1, 1, 0, 0}}, {"samplerBuffer", {GB_BUF, 1, 1, 0, 0}}, {"isamplerBuffer", {GB_IBUF, 1, 1, 0, 0}}, {"usamplerBuffer", {GB_UBUF, 1, 1, 0, 0}}};
     if (T.k != K_ID) return 0;
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) if (!strcmp(names[i].s, T.s)) { *o = names[i].t; return 1; }
@@ -246,13 +253,44 @@ static int type_word(GlslType* o) {
     return 0;
 }
 static const char* type_name(GlslType t) {
-    static char b[4][64]; static int k; char* s = b[k = (k + 1) & 3]; static const char* const n[] = {"void", "float", "int", "bool", "sampler1D", "sampler2D", "sampler3D", "samplerCube", "sampler1DShadow", "sampler2DShadow", "samplerBuffer", "isamplerBuffer", "usamplerBuffer"};
-    if (t.base == GB_STRUCT) snprintf(s, 48, "%s", C.st[t.st].name); else if (t.cols > 1) snprintf(s, 48, t.cols == t.rows ? "mat%d" : "mat%dx%d", t.cols, t.rows); else if (t.rows > 1) snprintf(s, 48, "%svec%d", t.base == GB_INT ? "i" : t.base == GB_BOOL ? "b" : "", t.rows); else snprintf(s, 48, "%s", n[t.base]);
+    static char b[4][64]; static int k; char* s = b[k = (k + 1) & 3]; static const char* const n[] = {"void", "float", "int", "uint", "bool", "sampler1D", "sampler2D", "sampler3D", "samplerCube", "sampler1DShadow", "sampler2DShadow", "samplerBuffer", "isamplerBuffer", "usamplerBuffer"};
+    if (t.base == GB_STRUCT) snprintf(s, 48, "%s", C.st[t.st].name); else if (t.cols > 1) snprintf(s, 48, t.cols == t.rows ? "mat%d" : "mat%dx%d", t.cols, t.rows); else if (t.rows > 1) snprintf(s, 48, "%svec%d", t.base == GB_INT ? "i" : t.base == GB_UINT ? "u" : t.base == GB_BOOL ? "b" : "", t.rows); else snprintf(s, 48, "%s", n[t.base]);
     if (t.array) strcat(s, "[]"); return s;
 }
 static void need_plain(const E* e) { if (!plain(e->t)) err("%s cannot be used in a calculation", type_name(e->t)); }
+static uint32_t uint_of(int k, uint32_t a, uint32_t b) {
+    switch (k) { case '+': return a + b; case '-': return a - b; case '*': return a * b; case '/': return b ? a / b : 0; case '%': return b ? a % b : 0; case '&': return a & b; case '|': return a | b; case '^': return a ^ b;
+        case K_SHL: return a << (b & 31); case K_SHR: return a >> (b & 31); case '<': return a < b; case K_LE: return a <= b; case K_EQ: return a == b; case K_NE: return a != b; case 'm': return a < b ? a : b; default: return a > b ? a : b; }      /* m, M: min and max */
+}
+/* The value as another kind of number. */
+static int cast(int reg, int n, int from, int to) {
+    if (from == to) return reg;
+    if (to == GB_UINT) return op1(OP_FTOU, n, reg);
+    if (from == GB_UINT) return to == GB_BOOL ? op3(OP_UINT, n, reg, 0, constant_u(0), n > 1, K_NE) : op1(to == GB_INT ? OP_UTOI : OP_UTOF, n, reg);
+    if (to == GB_INT && from == GB_FLOAT) return op1(OP_TRUNC, n, reg);
+    if (to == GB_BOOL) return op2(OP_NE, n, reg, 0, constant(0), n > 1);
+    return reg;
+}
+static E as(E e, int to) {
+    int from = e.t.base; if (from == to || !plain(e.t)) return e;
+    if (e.konst) return to == GB_UINT ? unsigned_((uint32_t)(int64_t)e.cv) : from == GB_UINT ? number(to == GB_INT ? (float)(int32_t)e.cu : to == GB_BOOL ? e.cu != 0 : (float)e.cu, to) : number(to == GB_INT ? truncf(e.cv) : to == GB_BOOL ? e.cv != 0 : e.cv, to);
+    GlslType t = e.t; t.base = (uint8_t)to; int r = cast(load(&e), size_of(t), from, to); return value(t, r);
+}
+/* May a value be given to a variable of that type? The two kinds of whole numbers are not told apart here. */
+static int fits(GlslType from, GlslType to) { return same(from, to) || (plain(from) && plain(to) && from.rows == to.rows && from.cols == to.cols && from.base != GB_BOOL && to.base != GB_BOOL && (from.base != GB_FLOAT)); }
+/* Two operands: both uint if one is and the other is no float; a uint next to a float becomes one. Returns whether they are uint. */
+static int alike(E* a, E* b) {
+    if (!plain(a->t) || !plain(b->t) || (a->t.base != GB_UINT && b->t.base != GB_UINT)) return 0;
+    int to = a->t.base == GB_FLOAT || b->t.base == GB_FLOAT ? GB_FLOAT : GB_UINT; *a = as(*a, to); *b = as(*b, to); return to == GB_UINT;
+}
+static E uint_op(int k, E a, E b) {
+    int sa = scalar(a.t), sb = scalar(b.t), truth_ = k == '<' || k == K_LE || k == K_EQ || k == K_NE; if (a.konst && b.konst) { uint32_t v = uint_of(k, a.cu, b.cu); return truth_ ? number((float)v, GB_BOOL) : unsigned_(v); }
+    if (!sa && !sb && a.t.rows != b.t.rows) err("%s and %s do not fit", type_name(a.t), type_name(b.t));
+    GlslType t = sa ? b.t : a.t; if (truth_) t.base = GB_BOOL; int n = size_of(t), ra = load(&a), rb = load(&b); return value(t, op3(OP_UINT, n, ra, sa && n > 1, rb, sb && n > 1, k));
+}
 static E arith(int k, E a, E b) {
     need_plain(&a); need_plain(&b); if (a.t.base == GB_BOOL || b.t.base == GB_BOOL) err("truth values cannot be used in a calculation");
+    if (alike(&a, &b)) return uint_op(k, a, b);
     int base = a.t.base == GB_INT && b.t.base == GB_INT ? GB_INT : GB_FLOAT, sa = scalar(a.t), sb = scalar(b.t);
     if (a.konst && b.konst) { float x = a.cv, y = b.cv, r = k == '+' ? x + y : k == '-' ? x - y : k == '*' ? x * y : base == GB_INT ? (y != 0 ? truncf(x / y) : 0) : x / y; return number(r, base); }
     int ra = load(&a), rb = load(&b);
@@ -278,13 +316,15 @@ static float bits_of(int k, float a, float b) {
     int64_t x = (int64_t)a, y = (int64_t)b; return (float)(int32_t)(k == '&' ? x & y : k == '|' ? x | y : k == '^' ? x ^ y : k == K_SHL ? (int64_t)((uint64_t)x << (y & 31)) : x >> (y & 31));
 }
 static E whole(int k, E a, E b) {
-    need_plain(&a); need_plain(&b); if (a.t.base != GB_INT || b.t.base != GB_INT || a.t.cols > 1 || b.t.cols > 1) err("this needs whole numbers");
+    need_plain(&a); need_plain(&b); if ((k == K_SHL || k == K_SHR) && a.t.base == GB_INT) b = as(b, GB_INT); else if (alike(&a, &b)) return uint_op(k, a, b);
+    if (a.t.base != GB_INT || b.t.base != GB_INT || a.t.cols > 1 || b.t.cols > 1) err("this needs whole numbers");
     if (a.konst && b.konst) return number(bits_of(k, a.cv, b.cv), GB_INT);
     int sa = scalar(a.t), sb = scalar(b.t); if (!sa && !sb && a.t.rows != b.t.rows) err("%s and %s do not fit", type_name(a.t), type_name(b.t));
     GlslType t = sa ? b.t : a.t; int n = size_of(t), ra = load(&a), rb = load(&b); return value(t, op3(OP_BITS, n, ra, sa && n > 1, rb, sb && n > 1, k));
 }
 static E truth(int reg, int n) { return value((GlslType){GB_BOOL, (uint8_t)n, 1, 0, 0}, reg); }
 static E equal(E a, E b, int ne) {
+    if (alike(&a, &b)) { if (size_of(a.t) != size_of(b.t)) err("%s and %s cannot be compared", type_name(a.t), type_name(b.t)); E e = uint_op(ne ? K_NE : K_EQ, a, b); int n = size_of(e.t); if (n == 1) return e; int r = e.reg; for (int i = 1; i < n; i++) r = op2(ne ? OP_OR : OP_AND, 1, r, 0, e.reg + i, 0); return truth(r, 1); }
     if (a.konst && b.konst) return number((a.cv == b.cv) != ne, GB_BOOL);
     if (size_of(a.t) != size_of(b.t) || a.t.array != b.t.array || (a.t.base == GB_STRUCT) != (b.t.base == GB_STRUCT)) err("%s and %s cannot be compared", type_name(a.t), type_name(b.t));
     int n = size_of(a.t), ra = load(&a), rb = load(&b), r = op2(OP_EQ, 1, ra, 0, rb, 0); for (int i = 1; i < n; i++) r = op2(OP_AND, 1, r, 0, op2(OP_EQ, 1, ra + i, 0, rb + i, 0), 0);
@@ -292,6 +332,7 @@ static E equal(E a, E b, int ne) {
 }
 static int as_bool(E* e) { if (!scalar(e->t) || e->t.base != GB_BOOL) err("a bool is expected, not %s", type_name(e->t)); return load(e); }
 static E index_of(E e, E i) {
+    if (scalar(i.t) && i.t.base == GB_UINT) i = as(i, GB_INT);
     if (!scalar(i.t) || i.t.base != GB_INT) err("an index has to be an int");
     GlslType t = e.t; int n, step, base = 0;
     if (t.array) { n = t.array; t.array = 0; step = elem(t); if (n < 0) err("the size of this array is not known"); }
@@ -316,11 +357,6 @@ static E field(E e) {
     for (int i = 0; i < n; i++) { static const char* const names[3] = {"xyzw", "rgba", "stpq"}; int k = -1; for (int j = 0; j < 3; j++) { const char* q = strchr(names[j], s[i]); if (q) { k = (int)(q - names[j]); if (set >= 0 && set != j) err("mixed names in %s", s); set = j; } } if (k < 0 || k >= e.t.rows) err("%s has no component %s", type_name(e.t), s); sw[i] = e.swz ? e.sw[k] : (uint8_t)k; }
     memcpy(e.sw, sw, 4); e.swz = 1; e.t.rows = (uint8_t)n; return e;
 }
-static int cast(int reg, int n, int from, int to) {
-    if (to == GB_INT && from == GB_FLOAT) return op1(OP_TRUNC, n, reg);
-    if (to == GB_BOOL && from != GB_BOOL) return op2(OP_NE, n, reg, 0, constant(0), n > 1);
-    return reg;
-}
 static int arguments(E* a, int max) {
     int n = 0; want('('); if (take(')')) return 0;
     if (word("void") && C.t.t[C.p + 1].k == ')') { next(); next(); return 0; }
@@ -328,12 +364,13 @@ static int arguments(E* a, int max) {
 }
 static E construct(GlslType t) {
     static __thread int deep; (void)deep; E a[64]; int n = arguments(a, 64), total = 0; if (!n) err("%s() needs a value", type_name(t));
-    if (t.array) { if (t.array < 0) t.array = n; if (n != t.array) err("%d values for %d elements", n, t.array); GlslType one = t; one.array = 0; int r = temp(size_of(t)); for (int i = 0; i < n; i++) { if (size_of(a[i].t) != size_of(one)) err("wrong type of an element"); move(r + i * size_of(one), load(&a[i]), size_of(one), 0); } return value(t, r); }
-    if (t.base == GB_STRUCT) { GlslStruct* st = &C.st[t.st]; if (n != st->n) err("%s has %d fields", st->name, st->n); int r = temp(st->size); for (int i = 0; i < n; i++) { if (size_of(a[i].t) != size_of(st->f[i].t)) err("wrong type for %s", st->f[i].name); move(r + st->f[i].off, load(&a[i]), size_of(a[i].t), 0); } return value(t, r); }
+    if (t.array) { if (t.array < 0) t.array = n; if (n != t.array) err("%d values for %d elements", n, t.array); GlslType one = t; one.array = 0; int r = temp(size_of(t)); for (int i = 0; i < n; i++) { if (size_of(a[i].t) != size_of(one)) err("wrong type of an element"); if (plain(one)) a[i] = as(a[i], one.base); move(r + i * size_of(one), load(&a[i]), size_of(one), 0); } return value(t, r); }
+    if (t.base == GB_STRUCT) { GlslStruct* st = &C.st[t.st]; if (n != st->n) err("%s has %d fields", st->name, st->n); int r = temp(st->size); for (int i = 0; i < n; i++) { if (size_of(a[i].t) != size_of(st->f[i].t)) err("wrong type for %s", st->f[i].name); if (plain(st->f[i].t)) a[i] = as(a[i], st->f[i].t.base); move(r + st->f[i].off, load(&a[i]), size_of(a[i].t), 0); } return value(t, r); }
     if (!plain(t)) err("%s cannot be made", type_name(t));
     for (int i = 0; i < n; i++) { need_plain(&a[i]); total += size_of(a[i].t); }
     int count = size_of(t);
-    if (n == 1 && a[0].konst && count == 1) return number(t.base == GB_INT ? truncf(a[0].cv) : t.base == GB_BOOL ? a[0].cv != 0 : a[0].cv, t.base);
+    if (n == 1 && a[0].konst && count == 1) { E e = as(a[0], t.base); e.lv = 0; return e; }
+    if (n == 1 && t.cols > 1 && a[0].t.base == GB_UINT) a[0] = as(a[0], GB_FLOAT);
     if (n == 1 && t.cols > 1) {
         int r = temp(count), s = load(&a[0]), m = a[0].t.cols > 1; if (!m && total > 1) goto list;
         for (int c = 0; c < t.cols; c++) for (int i = 0; i < t.rows; i++) emit(OP_MOV, 1, r + c * t.rows + i, m && c < a[0].t.cols && i < a[0].t.rows ? s + c * a[0].t.rows + i : !m && c == i ? s : constant(c == i), 0, 0);
@@ -388,8 +425,8 @@ static E sample_any(const char* s, E* a, int n) {
     if (n < 1 || a[0].t.base < GB_1D || a[0].t.base > GB_UBUF || a[0].t.array) err("wrong arguments of %s", s);
     if (a[0].t.base >= GB_BUF) {                            /* one row of numbers in a buffer */
         int size = !strcmp(s, "textureSize"); if ((!size && strcmp(s, "texelFetch")) || n != 2 - size || (!size && (!scalar(a[1].t) || a[1].t.base != GB_INT))) err("wrong arguments of %s", s);
-        int t = temp(4), r = temp(4); emit(OP_MOV, 4, t, constant(0), 0, 0)->ba = 1; if (!size) move(t, load(&a[1]), 1, 0); emit(OP_TEX, 4, r, t, load(&a[0]), 5 | (size ? 64 : 128));
-        return value((GlslType){(uint8_t)(size || a[0].t.base != GB_BUF ? GB_INT : GB_FLOAT), (uint8_t)(size ? 1 : 4), 1, 0, 0}, r);
+        int t = temp(4), r = temp(4); emit(OP_MOV, 4, t, constant(0), 0, 0)->ba = 1; if (!size) move(t, load(&a[1]), 1, 0); emit(OP_TEX, 4, r, t, load(&a[0]), 5 | (size ? 64 : a[0].t.base == GB_UBUF ? 128 | 256 : 128));
+        return value((GlslType){(uint8_t)(size || a[0].t.base == GB_IBUF ? GB_INT : a[0].t.base == GB_UBUF ? GB_UINT : GB_FLOAT), (uint8_t)(size ? 1 : 4), 1, 0, 0}, r);
     }
     int base = a[0].t.base, shadow = base >= GB_1DS, dim = shadow ? base - GB_1DS + 1 : base - GB_1D + 1, coords = dim == 4 ? 3 : dim, unit = load(&a[0]);
     if (!strcmp(s, "textureGrad")) return sample_grad(a, n);
@@ -420,10 +457,20 @@ static int builtin_call(const char* s, E* a, int n, E* out) {
         pair[] = {{"pow", OP_POW}, {"mod", OP_MOD}, {"min", OP_MIN}, {"max", OP_MAX}, {"atan", OP_ATAN2}, {"lessThan", OP_LT}, {"lessThanEqual", OP_LE}, {"equal", OP_EQ}, {"notEqual", OP_NE}};
 #define IS(x) (!strcmp(s, x))
 #define ARGS(k) do { if (n != (k)) err("%s needs %d arguments", s, (k)); } while (0)
-    if ((!strncmp(s, "texture", 7) && ((s[7] >= '1' && s[7] <= '3' && s[8] == 'D') || !strncmp(s + 7, "Cube", 4))) || (!strncmp(s, "shadow", 6) && (s[6] == '1' || s[6] == '2') && s[7] == 'D')) { *out = sample(s, a, n); return 1; }
-    if (!strncmp(s, "texture", 7) || IS("texelFetch")) { *out = sample_any(s, a, n); return 1; }
+    if ((!strncmp(s, "texture", 7) && ((s[7] >= '1' && s[7] <= '3' && s[8] == 'D') || !strncmp(s + 7, "Cube", 4))) || (!strncmp(s, "shadow", 6) && (s[6] == '1' || s[6] == '2') && s[7] == 'D')) { for (int i = 1; i < n; i++) if (a[i].t.base == GB_UINT) a[i] = as(a[i], GB_INT); *out = sample(s, a, n); return 1; }
+    if (!strncmp(s, "texture", 7) || IS("texelFetch")) { for (int i = 1; i < n; i++) if (a[i].t.base == GB_UINT) a[i] = as(a[i], GB_INT); *out = sample_any(s, a, n); return 1; }
     if (IS("inverse")) { ARGS(1); need_plain(&a[0]); *out = inverted(a[0]); return 1; }
     for (int i = 0; i < n; i++) if (!plain(a[i].t) && !IS("ftransform")) return 0;
+    if (IS("uintBitsToFloat") || IS("intBitsToFloat")) { ARGS(1); E x = as(a[0], GB_UINT); GlslType y = x.t; y.base = GB_FLOAT; *out = value(y, load(&x)); return 1; }
+    if (IS("floatBitsToUint") || IS("floatBitsToInt")) { ARGS(1); E x = as(a[0], GB_FLOAT); GlslType y = x.t; y.base = GB_UINT; E z = value(y, load(&x)); *out = s[11] == 'I' ? as(z, GB_INT) : z; return 1; }
+    int uns = 0, real = 0; for (int i = 0; i < n; i++) { uns |= a[i].t.base == GB_UINT; real |= a[i].t.base == GB_FLOAT; }
+    if (uns) {
+        static const struct { const char* s; int k; } whole_[] = {{"min", 'm'}, {"max", 'M'}, {"lessThan", '<'}, {"lessThanEqual", K_LE}, {"greaterThan", '<'}, {"greaterThanEqual", K_LE}, {"equal", K_EQ}, {"notEqual", K_NE}};
+        for (int i = 0; i < n; i++) a[i] = as(a[i], real ? GB_FLOAT : a[i].t.base == GB_BOOL ? GB_BOOL : GB_UINT);
+        if (!real && n == 2) for (size_t i = 0; i < sizeof(whole_) / sizeof(whole_[0]); i++) if (IS(whole_[i].s)) { *out = s[0] == 'g' ? uint_op(whole_[i].k, a[1], a[0]) : uint_op(whole_[i].k, a[0], a[1]); return 1; }
+        if (!real && n == 3 && IS("clamp")) { *out = uint_op('m', uint_op('M', a[0], a[1]), a[2]); return 1; }
+        for (int i = 0; i < n; i++) if (a[i].t.base == GB_UINT) a[i] = as(a[i], GB_FLOAT);
+    }
     int c = n ? size_of(a[0].t) : 0; GlslType t = n ? a[0].t : REAL(1);
     if (n > 1 && size_of(a[1].t) > c && (IS("step") || IS("smoothstep"))) { E* w = &a[n - 1]; c = size_of(w->t); t = w->t; }
     if (n == 1) for (size_t i = 0; i < sizeof(one) / sizeof(one[0]); i++) if (IS(one[i].s)) { if (t.base == GB_INT && one[i].op != OP_ABS && one[i].op != OP_SIGN) t.base = GB_FLOAT; *out = value(t, op1(one[i].op, c, load(&a[0]))); return 1; }
@@ -462,13 +509,13 @@ static int builtin_call(const char* s, E* a, int n, E* out) {
 static void block(void);
 static E call(const char* s) {
     E a[24], r; int n = arguments(a, 24); Func* best = 0;
-    for (int pass = 0; pass < 2 && !best; pass++) for (int i = C.fns - 1; i >= 0 && !best; i--) { Func* f = &C.fn[i]; if (strcmp(f->name, s) || f->n != n) continue; int ok = 1; for (int k = 0; k < n; k++) { GlslType x = a[k].t; if (pass && x.base == GB_INT && f->t[k].base == GB_FLOAT) x.base = GB_FLOAT; ok &= same(x, f->t[k]); } if (ok) best = f; }
+    for (int pass = 0; pass < 2 && !best; pass++) for (int i = C.fns - 1; i >= 0 && !best; i--) { Func* f = &C.fn[i]; if (strcmp(f->name, s) || f->n != n) continue; int ok = 1; for (int k = 0; k < n; k++) ok &= pass && f->qual[k] < Q_OUT ? fits(a[k].t, f->t[k]) : same(a[k].t, f->t[k]); if (ok) best = f; }
     if (!best) { if (builtin_call(s, a, n, &r)) return r; char b[256] = ""; for (int k = 0; k < n; k++) { strncat(b, type_name(a[k].t), sizeof(b) - strlen(b) - 3); if (k + 1 < n) strcat(b, ", "); } err("no function %s(%s)", s, b); }
     if (best->body < 0) { for (int i = 0; i < C.fns; i++) { Func* f = &C.fn[i]; if (f->body >= 0 && !strcmp(f->name, s) && f->n == n) { int ok = 1; for (int k = 0; k < n; k++) ok &= same(f->t[k], best->t[k]); if (ok) best = f; } } }
     if (best->body < 0) { if (C.f.depth < 0) return value(best->ret, temp(size_of(best->ret) + 1)); err("the function %s has no body", s); }          /* only looked through: its body may come later */
     int fi = (int)(best - C.fn); if (best->busy) err("%s calls itself", s);
     /* The arguments get places of their own before the function's text is read. */
-    int reg[24]; for (int k = 0; k < n; k++) { int z = size_of(best->t[k]); if (best->qual[k] >= Q_OUT && !a[k].lv) err("argument %d of %s has to be a variable", k + 1, s); reg[k] = temp(z); if (best->qual[k] != Q_OUT) move(reg[k], load(&a[k]), z, 0); }
+    int reg[24]; for (int k = 0; k < n; k++) { int z = size_of(best->t[k]); if (best->qual[k] >= Q_OUT && !a[k].lv) err("argument %d of %s has to be a variable", k + 1, s); reg[k] = temp(z); if (best->qual[k] != Q_OUT) { if (plain(best->t[k])) a[k] = as(a[k], best->t[k].base); move(reg[k], load(&a[k]), z, 0); } }
     int ret = temp(size_of(best->ret) + 1), line = C.line, p = C.p, base = C.base, syms = C.syms, in = C.in_fn, masked = C.masked, loop = C.loop; __typeof__(C.f) f = C.f; int globals = C.globals;
     if (!in) C.globals = C.syms;
     C.base = C.syms; C.in_fn = 1; C.loop = 0; for (int k = 0; k < n; k++) if (best->pn[k]) { Sym* v = add_sym(best->pn[k], best->t[k], best->qual[k] == Q_CONST ? Q_CONST : Q_NONE); v->reg = reg[k]; }
@@ -490,34 +537,34 @@ static void place(Sym* v) {        /* what comes from outside gets registers whe
 }
 static E primary(void) {
     Tok t = T; C.line = t.line; GlslType y;
-    if (t.k == K_INT || t.k == K_FLOAT) { next(); return number(t.v, t.k == K_INT ? GB_INT : GB_FLOAT); }
+    if (t.k == K_INT || t.k == K_FLOAT) { next(); return t.uns ? unsigned_(t.u) : number(t.v, t.k == K_INT ? GB_INT : GB_FLOAT); }
     if (take('(')) { E e = expression(); want(')'); e.lv = 0; return e; }
     if (t.k != K_ID) err("unexpected %s", t.s ? t.s : "end");
     if (!strcmp(t.s, "true") || !strcmp(t.s, "false")) { next(); return number(t.s[0] == 't', GB_BOOL); }
     if (type_word(&y)) { if (C.t.t[C.p + 1].k == '(' || skip_array()) { next(); if (take('[')) y.array = array_size(); return construct(y); } err("unexpected %s", t.s); }
     next(); if (peek('(')) return call(t.s);
     Sym* v = find(t.s); if (!v) err("%s is not declared", t.s);
-    if (v->konst) { E e = number(v->cv, v->t.base); e.t = v->t; return e; }
+    if (v->konst) { E e = v->t.base == GB_UINT ? unsigned_(v->cu) : number(v->cv, v->t.base); e.t = v->t; return e; }
     if (C.simple && v->block && v->t.base == GB_INT && scalar(v->t)) {
         int k = 0; while (k < C.zeros && (C.zero[k].block != v->block - 1 || C.zero[k].off != v->off)) k++; if (k == 8) err("too many whole numbers");
         C.zero[k].block = v->block - 1; C.zero[k].off = v->off; if (k == C.zeros) C.zeros++; return number(0, GB_INT);
     }
-    place(v); E e = value(v->t, v->reg); e.sym = v; e.lv = v->qual == Q_NONE || v->qual == Q_OUTPUT || (v->qual == Q_VARYING && C.stage == GLSL_VERTEX); return e;
+    place(v); E e = value(v->t, v->reg); e.sym = v; e.outside = v->qual == Q_ATTRIBUTE || v->qual == Q_VARYING || v->qual == Q_OUTPUT; e.lv = v->qual == Q_NONE || v->qual == Q_OUTPUT || (v->qual == Q_VARYING && C.stage == GLSL_VERTEX); return e;
 }
 static E postfix(void) {
     E e = primary();
     for (;;) {
         if (take('[')) { E i = expression(); want(']'); e = index_of(e, i); }
         else if (take('.')) e = field(e);
-        else if (peek(K_INC) || peek(K_DEC)) { int k = peek(K_INC) ? '+' : '-'; next(); int n = size_of(e.t), was = temp(n); move(was, load(&e), n, 0); E o = arith(k, value(e.t, was), number(1, e.t.base)); store(&e, load(&o)); e = value(e.t, was); }
+        else if (peek(K_INC) || peek(K_DEC)) { int k = peek(K_INC) ? '+' : '-'; next(); int n = size_of(e.t), was = temp(n); move(was, load(&e), n, 0); E o = arith(k, value(e.t, was), e.t.base == GB_UINT ? unsigned_(1) : number(1, e.t.base)); store(&e, load(&o)); e = value(e.t, was); }
         else return e;
     }
 }
 static E unary(void) {
-    if (peek(K_INC) || peek(K_DEC)) { int k = peek(K_INC) ? '+' : '-'; next(); E e = unary(), o = arith(k, e, number(1, e.t.base)); store(&e, load(&o)); e.lv = 0; return e; }
+    if (peek(K_INC) || peek(K_DEC)) { int k = peek(K_INC) ? '+' : '-'; next(); E e = unary(), o = arith(k, e, e.t.base == GB_UINT ? unsigned_(1) : number(1, e.t.base)); store(&e, load(&o)); e.lv = 0; return e; }
     if (take('+')) { E e = unary(); need_plain(&e); e.lv = 0; return e; }
-    if (take('-')) { E e = unary(); need_plain(&e); if (e.konst) return number(-e.cv, e.t.base); return value(e.t, op1(OP_NEG, size_of(e.t), load(&e))); }
-    if (take('~')) { E e = unary(); return whole('^', e, number(-1, GB_INT)); }
+    if (take('-')) { E e = unary(); need_plain(&e); if (e.t.base == GB_UINT) return uint_op('-', unsigned_(0), e); if (e.konst) return number(-e.cv, e.t.base); return value(e.t, op1(OP_NEG, size_of(e.t), load(&e))); }
+    if (take('~')) { E e = unary(); return whole('^', e, e.t.base == GB_UINT ? unsigned_(0xffffffffu) : number(-1, GB_INT)); }
     if (take('!')) { E e = unary(); int r = as_bool(&e); if (e.konst) return number(e.cv == 0, GB_BOOL); return truth(op1(OP_NOT, 1, r), 1); }
     return postfix();
 }
@@ -529,7 +576,7 @@ static E binary(int level) {
         if (!l || l <= level) return a;
         next(); E b = binary(l);
         if (l >= 10 && k != '%') a = arith(k, a, b); else if (l >= 9 || (l >= 4 && l <= 6)) a = whole(k, a, b); else if (l == 7) a = equal(a, b, k == K_NE);
-        else if (l == 8) { if (!scalar(a.t) || !scalar(b.t) || a.t.base == GB_BOOL || b.t.base == GB_BOOL) err("%s and %s cannot be compared in this way", type_name(a.t), type_name(b.t)); if (k == '>' || k == K_GE) { E x = a; a = b; b = x; k = k == '>' ? '<' : K_LE; } if (a.konst && b.konst) a = number(k == '<' ? a.cv < b.cv : a.cv <= b.cv, GB_BOOL); else { int x = load(&a), y = load(&b); a = truth(op2(k == '<' ? OP_LT : OP_LE, 1, x, 0, y, 0), 1); } }
+        else if (l == 8) { if (!scalar(a.t) || !scalar(b.t) || a.t.base == GB_BOOL || b.t.base == GB_BOOL) err("%s and %s cannot be compared in this way", type_name(a.t), type_name(b.t)); if (k == '>' || k == K_GE) { E x = a; a = b; b = x; k = k == '>' ? '<' : K_LE; } if (alike(&a, &b)) a = uint_op(k, a, b); else if (a.konst && b.konst) a = number(k == '<' ? a.cv < b.cv : a.cv <= b.cv, GB_BOOL); else { int x = load(&a), y = load(&b); a = truth(op2(k == '<' ? OP_LT : OP_LE, 1, x, 0, y, 0), 1); } }
         else { int x = as_bool(&a), y = as_bool(&b); if (a.konst && b.konst) { int p = a.cv != 0, q = b.cv != 0; a = number(k == K_OR ? p || q : k == K_AND ? p && q : p != q, GB_BOOL); } else a = truth(op2(k == K_OR ? OP_OR : k == K_AND ? OP_AND : OP_XOR, 1, x, 0, y, 0), 1); }
         a.lv = 0;
     }
@@ -539,14 +586,15 @@ static E assignment(void) {
     E a = binary(0);
     if (take('?')) {        /* both sides are worked out; they rarely do anything else */
         int c = as_bool(&a), at = C.ops; E x = expression(); if (a.konst && a.cv == 0) cut(at); want(':'); at = C.ops; E y = assignment(); if (a.konst && a.cv != 0) cut(at); if (a.konst) return a.cv != 0 ? x : y; if (size_of(x.t) != size_of(y.t)) err("%s and %s in one ?:", type_name(x.t), type_name(y.t));
+        if (plain(x.t) && plain(y.t)) (void)alike(&x, &y);
         int n = size_of(x.t), rx = load(&x), ry = load(&y), r = temp(n); emit(OP_SEL, n, r, ry, rx, c); if (y.t.base == GB_FLOAT) x.t = y.t; return value(x.t, r);
     }
-    int k = T.k; if (k != '=' && k != K_MODA && (k < K_ADDA || k > K_DIVA)) return a;
+    int k = T.k; if (k != '=' && (k < K_MODA || k > K_SHRA) && (k < K_ADDA || k > K_DIVA)) return a;
     if (!a.lv) err("this cannot be assigned to");
     next(); E b = assignment();
-    if (k == K_MODA) b = whole('%', a, b); else if (k != '=') b = arith(k == K_ADDA ? '+' : k == K_SUBA ? '-' : k == K_MULA ? '*' : '/', a, b);
-    if (!same(a.t, b.t) && !(plain(a.t) && plain(b.t) && a.t.base == GB_FLOAT && b.t.base == GB_INT && a.t.rows == b.t.rows && a.t.cols == b.t.cols)) err("%s cannot be given to %s", type_name(b.t), type_name(a.t));
-    store(&a, load(&b)); return a;
+    if (k >= K_MODA && k <= K_SHRA) { static const int plain_[] = {'%', '&', '|', '^', K_SHL, K_SHR}; b = whole(plain_[k - K_MODA], a, b); } else if (k != '=') b = arith(k == K_ADDA ? '+' : k == K_SUBA ? '-' : k == K_MULA ? '*' : '/', a, b);
+    if (!fits(b.t, a.t)) err("%s cannot be given to %s", type_name(b.t), type_name(a.t));
+    if (plain(a.t)) b = as(b, a.t.base); store(&a, load(&b)); return a;
 }
 static E expression(void) { E e = assignment(); while (take(',')) e = assignment(); return e; }
 
@@ -585,7 +633,7 @@ static void statement(void) {
     } else if (word("break") || word("continue")) { if (!C.loop) err("%s outside of a loop", T.s); emit(word("break") ? OP_BREAK : OP_CONT, 0, 0, 0, 0, 0); next(); want(';'); }
     else if (take_word("discard")) { if (C.stage != GLSL_FRAGMENT) err("discard is for fragment shaders"); want(';'); emit(OP_DISCARD, 0, 0, 0, 0, 0); C.discards = 1; }
     else if (take_word("return")) {
-        if (!peek(';')) { E e = expression(); GlslType t = C.f.t; if (!same(e.t, t) && !(plain(e.t) && plain(t) && e.t.base == GB_INT && t.base == GB_FLOAT && e.t.rows == t.rows && e.t.cols == t.cols)) err("%s is returned instead of %s", type_name(e.t), type_name(t)); E r = value(t, C.f.reg); r.lv = 1; store(&r, load(&e)); } else if (C.f.t.base != GB_VOID) err("a value has to be returned");
+        if (!peek(';')) { E e = expression(); GlslType t = C.f.t; if (!fits(e.t, t)) err("%s is returned instead of %s", type_name(e.t), type_name(t)); if (plain(t)) e = as(e, t.base); E r = value(t, C.f.reg); r.lv = 1; store(&r, load(&e)); } else if (C.f.t.base != GB_VOID) err("a value has to be returned");
         want(';'); if (C.p != C.f.end) { emit(OP_RET, 0, 0, 0, 0, 0); C.f.returned = 1; after_exit(); }
     } else { expression(); want(';'); }
     C.top = top;
@@ -682,10 +730,10 @@ static int declaration(int global) {
                 if (take('=')) {
                     if (q == Q_ATTRIBUTE || q == Q_VARYING) err("%s cannot have a value here", name);
                     E e = assignment(); if (v.array < 0) { v.array = e.t.array; n = size_of(v); reg = global ? fixed(n) : temp(n); }
-                    if (size_of(e.t) != n || (e.t.base != v.base && !(e.t.base == GB_INT && v.base == GB_FLOAT))) err("%s cannot be given to %s", type_name(e.t), type_name(v));
-                    Sym* s = add_sym(name, v, q); s->reg = reg; if (q == Q_CONST && e.konst) { s->konst = 1; s->cv = e.cv; }
+                    if (size_of(e.t) != n || (e.t.base != v.base && !fits(e.t, v))) err("%s cannot be given to %s", type_name(e.t), type_name(v)); if (plain(v)) e = as(e, v.base);
+                    Sym* s = add_sym(name, v, q); s->reg = reg; if (q == Q_CONST && e.konst) { s->konst = 1; s->cv = e.cv; s->cu = e.cu; }
                     if (q == Q_UNIFORM) { place(s); reg = s->reg; }       /* its start value: kept by the caller through a constant */
-                    if (q == Q_UNIFORM && !e.konst) err("the start value of a uniform has to be a number"); if (q == Q_UNIFORM) { C.con[C.cons].reg = reg; C.con[C.cons++].v = e.cv; } else { E d = value(v, reg); d.lv = 1; store(&d, load(&e)); }
+                    if (q == Q_UNIFORM && !e.konst) err("the start value of a uniform has to be a number"); if (q == Q_UNIFORM) { C.con[C.cons].reg = reg; if (v.base == GB_UINT) memcpy(&C.con[C.cons++].v, &e.cu, 4); else C.con[C.cons++].v = e.cv; } else { E d = value(v, reg); d.lv = 1; store(&d, load(&e)); }
                     C.top = top;
                 } else { if (q == Q_CONST) err("%s needs a value", name); Sym* n_ = add_sym(name, v, q); n_->reg = reg; n_->flat = flat; n_->at = at; }
             }
@@ -725,11 +773,11 @@ static int finish_code(GlslShader* o) {
 #define MOVE(x) if (x >= TEMP) x = x - TEMP + o->statics
     if (!(o->used = calloc(1, (size_t)o->statics + 1))) return 0;
     for (int i = 0; i < o->ops; i++) {
-        GlslOp* p = &o->code[i]; int n = p->n; MOVE(p->d); MOVE(p->a); MOVE(p->b); if (p->op != OP_LOADI && p->op != OP_STOREI && p->op != OP_BITS && p->op < OP_IF) MOVE(p->c);
+        GlslOp* p = &o->code[i]; int n = p->n; MOVE(p->d); MOVE(p->a); MOVE(p->b); if (p->op != OP_LOADI && p->op != OP_STOREI && p->op != OP_BITS && p->op != OP_UINT && p->op < OP_IF) MOVE(p->c);
         if (p->op == OP_NOP || p->op == OP_END) continue;
         if (p->op == OP_LOADI) { mark(o, p->a, p->c + 1); mark(o, p->b, 1); } else if (p->op == OP_STOREI) { mark(o, p->a, 1); mark(o, p->b, 1); } else if (p->op == OP_DOT) { mark(o, p->a, p->c); mark(o, p->b, p->c); } else if (p->op == OP_TEX) { mark(o, p->a, 4); mark(o, p->b, 1); }
         else if (p->op >= OP_IF) { if (p->op == OP_IF || p->op == OP_WHILE) mark(o, p->a, 1); }
-        else { mark(o, p->a, p->ba ? 1 : n); if ((p->op >= OP_ADD && p->op <= OP_XOR) || p->op == OP_SEL || p->op == OP_MIN || p->op == OP_MAX || p->op == OP_POW || p->op == OP_MOD || p->op == OP_ATAN2 || p->op == OP_BITS) mark(o, p->b, p->bb ? 1 : n); if (p->op == OP_MAD) mark(o, p->c, n); if (p->op == OP_SEL) mark(o, p->c, 1); }
+        else { mark(o, p->a, p->ba ? 1 : n); if ((p->op >= OP_ADD && p->op <= OP_XOR) || p->op == OP_SEL || p->op == OP_MIN || p->op == OP_MAX || p->op == OP_POW || p->op == OP_MOD || p->op == OP_ATAN2 || p->op == OP_BITS || p->op == OP_UINT) mark(o, p->b, p->bb ? 1 : n); if (p->op == OP_MAD) mark(o, p->c, n); if (p->op == OP_SEL) mark(o, p->c, 1); }
     }
     return 1;
 }
@@ -770,6 +818,19 @@ static inline V itrunc(V x) { V t = _mm_cvtepi32_ps(_mm_cvttps_epi32(x)), big = 
 static inline V pick(V m, V a, V b) { return _mm_or_ps(_mm_and_ps(m, a), _mm_andnot_ps(m, b)); }
 static float sign1(float x) { return x > 0 ? 1.f : x < 0 ? -1.f : 0.f; }
 static float pow1(float a, float b) { return b == 0 ? 1.f : a <= 0 ? 0.f : powf(a, b); }
+typedef __m128i VI;
+static VI uint4(int k, VI a, VI b) {
+    const VI sign = _mm_set1_epi32((int)0x80000000u), one = _mm_castps_si128(_mm_set1_ps(1));
+    switch (k) {
+    case '+': return _mm_add_epi32(a, b); case '-': return _mm_sub_epi32(a, b); case '&': return _mm_and_si128(a, b); case '|': return _mm_or_si128(a, b); case '^': return _mm_xor_si128(a, b);
+    case K_EQ: return _mm_and_si128(_mm_cmpeq_epi32(a, b), one); case K_NE: return _mm_andnot_si128(_mm_cmpeq_epi32(a, b), one);
+    case '<': return _mm_and_si128(_mm_cmpgt_epi32(_mm_xor_si128(b, sign), _mm_xor_si128(a, sign)), one); case K_LE: return _mm_andnot_si128(_mm_cmpgt_epi32(_mm_xor_si128(a, sign), _mm_xor_si128(b, sign)), one);
+    case K_SHL: case K_SHR: if (_mm_movemask_epi8(_mm_cmpeq_epi32(b, _mm_shuffle_epi32(b, 0))) == 0xffff) { VI by = _mm_cvtsi32_si128(_mm_cvtsi128_si32(b) & 31); return k == K_SHL ? _mm_sll_epi32(a, by) : _mm_srl_epi32(a, by); }
+    }
+    uint32_t x[4], y[4]; _mm_storeu_si128((VI*)x, a); _mm_storeu_si128((VI*)y, b); for (int i = 0; i < 4; i++) x[i] = uint_of(k, x[i], y[i]); return _mm_loadu_si128((const VI*)x);
+}
+static V to_uint(V a) { VI i = _mm_cvttps_epi32(a); if (!_mm_movemask_epi8(_mm_cmpeq_epi32(i, _mm_set1_epi32((int)0x80000000u)))) return _mm_castsi128_ps(i); float v[4]; uint32_t x[4]; _mm_storeu_ps(v, a); for (int k = 0; k < 4; k++) x[k] = v[k] > -9e18f && v[k] < 9e18f ? (uint32_t)(int64_t)v[k] : 0; return _mm_castsi128_ps(_mm_loadu_si128((const VI*)x)); }
+static V from_uint(V a) { VI i = _mm_castps_si128(a); if (!_mm_movemask_ps(a)) return _mm_cvtepi32_ps(i); uint32_t x[4]; _mm_storeu_si128((VI*)x, i); return _mm_setr_ps((float)x[0], (float)x[1], (float)x[2], (float)x[3]); }
 int glsl_run(const GlslShader* s, __m128* r, int lanes, GlslTexture texture, void* user) {
     const V one = _mm_set1_ps(1), minus = _mm_set1_ps(-0.f); V bits[16];
     for (int i = 0; i < 16; i++) bits[i] = _mm_castsi128_ps(_mm_set_epi32(i & 8 ? -1 : 0, i & 4 ? -1 : 0, i & 2 ? -1 : 0, i & 1 ? -1 : 0));
@@ -801,6 +862,7 @@ int glsl_run(const GlslShader* s, __m128* r, int lanes, GlslTexture texture, voi
         case OP_DDX: UNARY(_mm_sub_ps(_mm_shuffle_ps(A, A, _MM_SHUFFLE(3, 3, 1, 1)), _mm_shuffle_ps(A, A, _MM_SHUFFLE(2, 2, 0, 0)))); case OP_DDY: UNARY(_mm_sub_ps(_mm_shuffle_ps(A, A, _MM_SHUFFLE(3, 2, 3, 2)), _mm_shuffle_ps(A, A, _MM_SHUFFLE(1, 0, 1, 0))));
         case OP_LOADI: case OP_STOREI: { float x[4], v[4]; _mm_storeu_ps(x, *b); int on = ACTIVE; if (o->op == OP_LOADI) { for (int k = 0; k < 4; k++) { int i = (int)x[k]; i = i < 0 ? 0 : i > o->c ? o->c : i; v[k] = ((const float*)&a[i])[k]; } *d = _mm_loadu_ps(v); } else { _mm_storeu_ps(v, *a); for (int k = 0; k < 4; k++) if (on >> k & 1) { int i = (int)x[k]; i = i < 0 ? 0 : i > o->c ? o->c : i; ((float*)&d[i])[k] = v[k]; } } break; }
         case OP_BITS: for (int i = 0; i < n; i++) { float v[4], w[4]; _mm_storeu_ps(v, a[o->ba ? 0 : i]); _mm_storeu_ps(w, b[o->bb ? 0 : i]); for (int k = 0; k < 4; k++) v[k] = bits_of(o->c, v[k], w[k]); d[i] = _mm_loadu_ps(v); } break;
+        case OP_UINT: EACH(_mm_castsi128_ps(uint4(o->c, _mm_castps_si128(A), _mm_castps_si128(B)))); case OP_FTOU: UNARY(to_uint(A)); case OP_UTOF: UNARY(from_uint(A)); case OP_UTOI: UNARY(_mm_cvtepi32_ps(_mm_castps_si128(A)));
         case OP_TEX: { V out[4]; texture(user, (int)_mm_cvtss_f32(*b), o->c, a, out); memcpy(d, out, sizeof(out)); break; }
         case OP_IF: { if (deep == 256) return 0; int m = _mm_movemask_ps(_mm_cmpneq_ps(*a, _mm_setzero_ps())), now = ACTIVE; st[deep].cm = cm; st[deep].brk = now & ~m; deep++; cm = now & m; if (!cm) o = s->code + o->c - 1; break; }
         case OP_ELSE: cm = st[deep - 1].brk; if (!cm) o = s->code + o->c - 1; break;
@@ -825,7 +887,7 @@ static int reads(const GlslOp* p, int** at, int* n) {
     GlslOp* o = (GlslOp*)p; int k = p->n, a = p->ba ? 1 : k, b = p->bb ? 1 : k; at[0] = &o->a; at[1] = &o->b; at[2] = &o->c; n[0] = a; n[1] = b; n[2] = k;
     switch (p->op) {
     case OP_NOP: return 0; case OP_LOADI: n[0] = p->c + 1; n[1] = 1; return 2; case OP_STOREI: n[0] = n[1] = 1; return 2; case OP_DOT: n[0] = n[1] = p->c; return 2; case OP_TEX: n[0] = 4; n[1] = 1; return 2; case OP_MAD: return 3; case OP_SEL: n[2] = 1; return 3;
-    case OP_POW: case OP_MOD: case OP_ATAN2: case OP_BITS: case OP_MIN: case OP_MAX: return 2; case OP_IF: case OP_WHILE: n[0] = 1; return 1; }
+    case OP_POW: case OP_MOD: case OP_ATAN2: case OP_BITS: case OP_UINT: case OP_MIN: case OP_MAX: return 2; case OP_IF: case OP_WHILE: n[0] = 1; return 1; }
     return p->op >= OP_IF ? 0 : p->op >= OP_ADD && p->op <= OP_XOR ? 2 : 1;
 }
 static int written(const GlslOp* p) { return p->op == OP_NOP || p->op >= OP_IF ? 0 : p->op == OP_TEX ? 4 : p->op == OP_DOT ? 1 : p->op == OP_STOREI ? p->c + 1 : p->n; }

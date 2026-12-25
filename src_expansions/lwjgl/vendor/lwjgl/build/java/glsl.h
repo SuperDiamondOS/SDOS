@@ -1,11 +1,11 @@
 #ifndef SDOS_LWJGL_GLSL_H
 #define SDOS_LWJGL_GLSL_H
 /* A compiler for the OpenGL Shading Language 1.10 to 1.50 (and what
-   programs use of 3.30: no switch, no row_major, whole numbers have 24 bits), and a processor for its result that
+   programs use of 3.30: no switch, no row_major; int has 24 bits, uint 32), and a processor for its result that
    runs a shader for four vertices or 2 x 2 pixels at once. Knows nothing of the rest of gl.c. */
 #include <emmintrin.h>
 #include <stdint.h>
-enum { GB_VOID, GB_FLOAT, GB_INT, GB_BOOL, GB_1D, GB_2D, GB_3D, GB_CUBE, GB_1DS, GB_2DS, GB_BUF, GB_IBUF, GB_UBUF, GB_STRUCT };
+enum { GB_VOID, GB_FLOAT, GB_INT, GB_UINT, GB_BOOL, GB_1D, GB_2D, GB_3D, GB_CUBE, GB_1DS, GB_2DS, GB_BUF, GB_IBUF, GB_UBUF, GB_STRUCT };
 typedef struct { uint8_t base, rows, cols; int16_t st; int array; } GlslType;      /* array 0: none; cols > 1: a matrix, column after column */
 typedef struct { char* name; GlslType t; int off; } GlslField;
 typedef struct { char* name; GlslField* f; int n, size; } GlslStruct;
@@ -13,7 +13,8 @@ typedef struct { char* name; GlslType t; int reg, builtin, flat, at, block, off;
 typedef struct { char* name; int size; } GlslBlock;                                         /* as std140 lays it out */
 typedef struct { int reg, from, base; } GlslPut;                                            /* the number at byte from goes to the register */
 typedef struct { uint8_t op, n, ba, bb; int d, a, b, c; } GlslOp;
-/* Every number is a float register with four lanes; whole numbers and truth values too. */
+/* Every number is a float register with four lanes; int and truth values too. Only uint is kept as its 32 bits, but
+   in attributes, varyings and outputs it is a float as well. */
 typedef struct {
     int ok, stage; char* log; GlslOp* code; int ops, regs, statics;                 /* statics: constants, uniforms, inputs, outputs */
     GlslVar *uniform, *input, *output; int uniforms, inputs, outputs; GlslBlock* block; int blocks;
@@ -23,7 +24,7 @@ typedef struct {
 } GlslShader;
 enum { GLSL_VERTEX, GLSL_FRAGMENT };
 /* mode: 1 to 3 dimensions or 4 (cube) | 8 with comparison | 16 at has a bias | 32 at has a level |
-   64 rgba becomes the size of level at[3] | 128 at are whole texels; 5 dimensions: a buffer texture; at: s t r, bias or level. */
+   64 rgba becomes the size of level at[3] | 128 at are whole texels; 5 dimensions: a buffer texture | 256 its numbers are wanted as uint; at: s t r, bias or level. */
 typedef void (*GlslTexture)(void* user, int unit, int mode, const __m128* at, __m128* rgba);
 GlslShader* glsl_compile(int stage, const char* text, const char* const* attributes);   /* never 0 unless memory is gone; log is always there */
 /* A plainer shader for the usual case. It is right only while the whole numbers in uniform blocks that

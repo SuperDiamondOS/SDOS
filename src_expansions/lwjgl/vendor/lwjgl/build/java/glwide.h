@@ -101,7 +101,7 @@ static void fill_blocks(Program* p) {
         Block* b = &p->block[i]; const __typeof__(block_buf[0])* u = &block_buf[b->bind]; size_t n = 0; if (u->buf && u->buf->data && u->at < u->buf->size) { n = u->buf->size - u->at; if (n > u->n) n = u->n; if (n > (size_t)b->size) n = (size_t)b->size; }
         if (!n || (b->full && !memcmp(b->had, u->buf->data + u->at, n))) continue;
         memcpy(b->had, u->buf->data + u->at, n); b->full = n == (size_t)b->size; p->dirty = 1;
-        for (int k = 0; k < b->puts; k++) { const GlslPut* q = &b->put[k].p; float f; int32_t x; memcpy(&f, b->had + q->from, 4); memcpy(&x, b->had + q->from, 4); p->regs[b->put[k].stage][q->reg] = _mm_set1_ps(q->base == GB_FLOAT ? f : q->base == GB_BOOL ? x != 0 : (float)x); }
+        for (int k = 0; k < b->puts; k++) { const GlslPut* q = &b->put[k].p; float f; int32_t x; memcpy(&f, b->had + q->from, 4); memcpy(&x, b->had + q->from, 4); p->regs[b->put[k].stage][q->reg] = _mm_set1_ps(q->base == GB_FLOAT || q->base == GB_UINT ? f : q->base == GB_BOOL ? x != 0 : (float)x); }
     }
 }
 static int slot_of(const char* s) {
@@ -168,7 +168,7 @@ API void glGetProgramInfoLog(GLuint id, GLsizei room, GLsizei* n, GLchar* to) { 
 API void glGetShaderSource(GLuint id, GLsizei room, GLsizei* n, GLchar* to) { Shader* p = shader(id); if (p) hand_out(p->text, room, n, to); }
 API void glGetAttachedShaders(GLuint id, GLsizei room, GLsizei* n, GLuint* to) { Program* p = prog(id); int k = 0; if (!p) return; for (int i = 0; i < 2; i++) if (p->part[i] && k < room) to[k++] = p->part[i]->id; if (n) *n = k; }
 static GLenum type_enum(GlslType t) {
-    static const GLenum v[3][4] = {{GL_FLOAT, GL_FLOAT_VEC2, GL_FLOAT_VEC3, GL_FLOAT_VEC4}, {GL_INT, GL_INT_VEC2, GL_INT_VEC3, GL_INT_VEC4}, {GL_BOOL, GL_BOOL_VEC2, GL_BOOL_VEC3, GL_BOOL_VEC4}}, m[3][3] = {{GL_FLOAT_MAT2, GL_FLOAT_MAT2x3, GL_FLOAT_MAT2x4}, {GL_FLOAT_MAT3x2, GL_FLOAT_MAT3, GL_FLOAT_MAT3x4}, {GL_FLOAT_MAT4x2, GL_FLOAT_MAT4x3, GL_FLOAT_MAT4}}, s_[9] = {GL_SAMPLER_1D, GL_SAMPLER_2D, GL_SAMPLER_3D, GL_SAMPLER_CUBE, GL_SAMPLER_1D_SHADOW, GL_SAMPLER_2D_SHADOW, GL_SAMPLER_BUFFER, GL_INT_SAMPLER_BUFFER, GL_UNSIGNED_INT_SAMPLER_BUFFER};
+    static const GLenum v[4][4] = {{GL_FLOAT, GL_FLOAT_VEC2, GL_FLOAT_VEC3, GL_FLOAT_VEC4}, {GL_INT, GL_INT_VEC2, GL_INT_VEC3, GL_INT_VEC4}, {GL_UNSIGNED_INT, GL_UNSIGNED_INT_VEC2, GL_UNSIGNED_INT_VEC3, GL_UNSIGNED_INT_VEC4}, {GL_BOOL, GL_BOOL_VEC2, GL_BOOL_VEC3, GL_BOOL_VEC4}}, m[3][3] = {{GL_FLOAT_MAT2, GL_FLOAT_MAT2x3, GL_FLOAT_MAT2x4}, {GL_FLOAT_MAT3x2, GL_FLOAT_MAT3, GL_FLOAT_MAT3x4}, {GL_FLOAT_MAT4x2, GL_FLOAT_MAT4x3, GL_FLOAT_MAT4}}, s_[9] = {GL_SAMPLER_1D, GL_SAMPLER_2D, GL_SAMPLER_3D, GL_SAMPLER_CUBE, GL_SAMPLER_1D_SHADOW, GL_SAMPLER_2D_SHADOW, GL_SAMPLER_BUFFER, GL_INT_SAMPLER_BUFFER, GL_UNSIGNED_INT_SAMPLER_BUFFER};
     return t.base >= GB_1D ? s_[t.base - GB_1D] : t.cols > 1 ? m[t.cols - 2][t.rows - 2] : v[t.base - GB_FLOAT][t.rows - 1];
 }
 API void glGetActiveUniform(GLuint id, GLuint i, GLsizei room, GLsizei* n, GLint* size, GLenum* type, GLchar* to) { Program* p = prog(id); if (!p) return; if (i >= (GLuint)p->unis) { fail(GL_INVALID_VALUE); return; } const Uni* u = &p->uni[i]; char s[300]; snprintf(s, sizeof(s), "%s%s", u->name, u->t.array ? "[0]" : ""); *size = u->count; *type = type_enum(u->t); hand_out(s, room, n, to); }
@@ -188,7 +188,7 @@ static void set_uniform(int loc, int rows, int cols, int n, const float* f, cons
     int at = 0; if (loc == -1) return; Uni* u = program ? uniform_at(program, loc, &at) : 0;
     if (!u || n < 0 || u->t.rows != rows || u->t.cols != cols || (i && u->t.base == GB_FLOAT) || (f && u->t.base != GB_FLOAT && u->t.base != GB_BOOL) || (n > 1 && !u->t.array)) { fail(GL_INVALID_OPERATION); return; } program->dirty = 1;
     for (int e = 0; e < n && at + e < u->count; e++) for (int c = 0; c < cols; c++) for (int r = 0; r < rows; r++) {
-        int k = turned ? r * cols + c : c * rows + r; float v = f ? f[e * rows * cols + k] : (float)i[e * rows + r]; if (u->t.base == GB_BOOL) v = v != 0;
+        int k = turned ? r * cols + c : c * rows + r; float v = f ? f[e * rows * cols + k] : (float)i[e * rows + r]; if (u->t.base == GB_BOOL) v = v != 0; else if (u->t.base == GB_UINT) memcpy(&v, &i[e * rows + r], 4);
         if (u->t.base >= GB_1D && (v < 0 || v >= XU)) { fail(GL_INVALID_VALUE); return; }
         for (int s_ = 0; s_ < 2; s_++) if (u->reg[s_] >= 0) program->regs[s_][u->reg[s_] + (at + e) * rows * cols + c * rows + r] = _mm_set1_ps(v);
     }
@@ -207,7 +207,7 @@ API void glUniform4f A4(GLfloat) { float v[] = L_(a, b, c, d); set_uniform(l, 4,
 UNIFORMV(1) UNIFORMV(2) UNIFORMV(3) UNIFORMV(4)
 #define UNIFORMM(name, c, r) API void glUniformMatrix##name##fv(GLint l, GLsizei k, GLboolean t, const GLfloat* v) { set_uniform(l, r, c, k, v, 0, t); }
 UNIFORMM(2, 2, 2) UNIFORMM(3, 3, 3) UNIFORMM(4, 4, 4) UNIFORMM(2x3, 2, 3) UNIFORMM(3x2, 3, 2) UNIFORMM(2x4, 2, 4) UNIFORMM(4x2, 4, 2) UNIFORMM(3x4, 3, 4) UNIFORMM(4x3, 4, 3)
-static int get_uniform(GLuint id, GLint loc, float* o) { Program* p = prog(id); int at = 0; Uni* u = uniform_at(p, loc, &at); if (!u) { fail(GL_INVALID_OPERATION); return 0; } int k = u->reg[0] >= 0 ? 0 : 1, n = u->t.rows * u->t.cols; for (int i = 0; i < n; i++) o[i] = _mm_cvtss_f32(p->regs[k][u->reg[k] + at * n + i]); return n; }
+static int get_uniform(GLuint id, GLint loc, float* o) { Program* p = prog(id); int at = 0; Uni* u = uniform_at(p, loc, &at); if (!u) { fail(GL_INVALID_OPERATION); return 0; } int k = u->reg[0] >= 0 ? 0 : 1, n = u->t.rows * u->t.cols; for (int i = 0; i < n; i++) { __m128 x = p->regs[k][u->reg[k] + at * n + i]; o[i] = u->t.base == GB_UINT ? (float)(uint32_t)_mm_cvtsi128_si32(_mm_castps_si128(x)) : _mm_cvtss_f32(x); } return n; }
 API void glGetUniformfv(GLuint id, GLint loc, GLfloat* v) { (void)get_uniform(id, loc, v); }
 API void glGetUniformiv(GLuint id, GLint loc, GLint* v) { float f[16]; int n = get_uniform(id, loc, f); for (int i = 0; i < n; i++) v[i] = (GLint)f[i]; }
 
@@ -294,15 +294,15 @@ static int buffer_format(GLenum f, int* bytes, int* kind) {
         {GL_RGB32F, 3, 4, 3}, {GL_RGB32I, 3, 4, 0}, {GL_RGB32UI, 3, 4, 1}, {GL_RGBA8, 4, 1, 2}, {GL_RGBA16, 4, 2, 2}, {GL_RGBA32F, 4, 4, 3}, {GL_RGBA8I, 4, 1, 0}, {GL_RGBA16I, 4, 2, 0}, {GL_RGBA32I, 4, 4, 0}, {GL_RGBA8UI, 4, 1, 1}, {GL_RGBA16UI, 4, 2, 1}, {GL_RGBA32UI, 4, 4, 1}};
     for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) if (t[i].f == f) { *bytes = t[i].b; *kind = t[i].k; return t[i].n; } return 0;
 }
-static void buffer_texels(const Tex* t, int size, const __m128* at, __m128* out) {
+static void buffer_texels(const Tex* t, int size, int bits, const __m128* at, __m128* out) {
     int b = 1, kind = 0, n = t && t->buf && t->buf->data ? buffer_format(t->bufform, &b, &kind) : 0; size_t all = n ? t->buf->size / (size_t)(n * b) : 0; if (size) { out[0] = _mm_set1_ps((float)all); out[1] = out[2] = out[3] = _mm_setzero_ps(); return; }
     float x[4], o[4][4] = {{0}}; _mm_storeu_ps(x, at[0]);
-    for (int k = 0; k < 4; k++) { o[k][3] = 1; if (!(x[k] >= 0 && x[k] < (float)all)) continue; const unsigned char* p = t->buf->data + (size_t)x[k] * (size_t)(n * b);
-        for (int i = 0; i < n; i++, p += b) { uint32_t u = 0; memcpy(&u, p, (size_t)b); if (kind == 3) memcpy(&o[k][i], &u, 4); else if (kind) o[k][i] = kind == 1 ? (float)u : (float)u / (b == 1 ? 255.f : 65535.f); else o[k][i] = (float)(b == 1 ? (int)(int8_t)u : b == 2 ? (int)(int16_t)u : (int)u); } }
+    for (int k = 0; k < 4; k++) { if (bits) memcpy(&o[k][3], &(uint32_t){1}, 4); else o[k][3] = 1; if (!(x[k] >= 0 && x[k] < (float)all)) continue; const unsigned char* p = t->buf->data + (size_t)x[k] * (size_t)(n * b);
+        for (int i = 0; i < n; i++, p += b) { uint32_t u = 0; memcpy(&u, p, (size_t)b); if (bits && !kind && b < 4) u = (uint32_t)(b == 1 ? (int)(int8_t)u : (int)(int16_t)u); if (kind == 3 || bits) memcpy(&o[k][i], &u, 4); else if (kind) o[k][i] = kind == 1 ? (float)u : (float)u / (b == 1 ? 255.f : 65535.f); else o[k][i] = (float)(b == 1 ? (int)(int8_t)u : b == 2 ? (int)(int16_t)u : (int)u); } }
     for (int i = 0; i < 4; i++) out[i] = _mm_setr_ps(o[0][i], o[1][i], o[2][i], o[3][i]);
 }
 static void shader_texture(void* fragment, int unit, int mode, const __m128* at, __m128* out) {
-    int dims = mode & 7; float m[4]; if (dims == 5) { buffer_texels(unit < 0 || unit >= XU ? 0 : curx[unit][3], mode & 64, at, out); return; } _mm_storeu_ps(m, at[3]); const Tex* t = bound_tex(unit, dims);
+    int dims = mode & 7; float m[4]; if (dims == 5) { buffer_texels(unit < 0 || unit >= XU ? 0 : curx[unit][3], mode & 64, mode & 256, at, out); return; } _mm_storeu_ps(m, at[3]); const Tex* t = bound_tex(unit, dims);
     if (mode & 64) { int l = (int)m[0]; const Level* e = t && l >= 0 && l < LEVELS ? &t->level[l] : 0; out[0] = _mm_set1_ps(e ? (float)e->w : 0); out[1] = _mm_set1_ps(e ? (float)e->h : 0); out[2] = _mm_set1_ps(e ? (float)e->d : 0); out[3] = _mm_setzero_ps(); return; }
     int plain_ = t && t->base != GL_DEPTH_COMPONENT;
     if (mode & 128) {                                   /* whole texels */

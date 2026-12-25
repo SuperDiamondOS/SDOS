@@ -53,7 +53,9 @@ if [ "$(cat "$W/shaders.sha" 2>/dev/null)" != "$now" ]; then
   archives=$(find b1 b2 -name '*.a' | sort)
   # What nobody has (parts of the compilers that were left out) becomes a function that returns 0.
   nm -g --defined-only $archives 2>/dev/null | awk 'NF==3{print $3}' | LC_ALL=C sort -u > have; LC_ALL=C comm -12 ask.shaders have > show
-  ld -r --force-group-allocation -o shaders.o $(sed 's/^/-u /' show) --start-group $archives "$W/cxx/usr/lib/libstdc++.a" "$W/cxx/usr/lib/libsupc++.a" "$(gcc -print-file-name=libgcc_eh.a)" --end-group
+  # The C++ library's own record of exceptions is made for shared libraries, which the last step for SDOS cannot read.
+  printf 'static __thread struct { void* caught; unsigned uncaught; } g;\nvoid* __cxa_get_globals(void) { return &g; }\nvoid* __cxa_get_globals_fast(void) { return &g; }\n' > globals.c; $CC -O2 -c globals.c -o globals.o
+  ld -r --force-group-allocation -o shaders.o $(sed 's/^/-u /' show) globals.o --start-group $archives "$W/cxx/usr/lib/libstdc++.a" "$W/cxx/usr/lib/libsupc++.a" "$(gcc -print-file-name=libgcc_eh.a)" --end-group
   objcopy --keep-global-symbols=show --strip-debug shaders.o
   echo "$now" > shaders.sha
 fi
