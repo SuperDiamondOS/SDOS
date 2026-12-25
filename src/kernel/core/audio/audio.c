@@ -23,6 +23,7 @@ struct AudioDriver {
     u32 sample_rate;
     u8 channels;
     u8 bits_per_sample;
+    u8 max_channels;            /* what the hardware has: 2 stereo, 4, 6 (5.1), 8 (7.1) */
     audio_open_fn_t open;
     audio_write_fn_t write;
     audio_stop_fn_t stop;
@@ -100,6 +101,14 @@ static int active_index(void) {
     return -1;
 }
 
+/* A driver with more than stereo exports int audio_channels(void), the most channels
+   it can play now. Without that export it has two. Programs ask with audio_open(). */
+static void ask_channels(struct AudioDriver* driver) {
+    audio_int_fn_t ask = (audio_int_fn_t)kernel_api_lib_get_export(driver->handle, "audio_channels");
+    int n = ask && driver->available ? ask() : 2;
+    driver->max_channels = (u8)(n < 1 ? 2 : n > 8 ? 8 : n);
+}
+
 static void release_drivers(void) {
     usize i;
     for (i = 0U; i < g_driver_count; i++) {
@@ -170,6 +179,7 @@ no_isa_window:
         driver->sample_rate = 0U;
         driver->channels = 0U;
         driver->bits_per_sample = 0U;
+        ask_channels(driver);
         g_driver_count++;
     }
     g_initialized = 1;
@@ -230,6 +240,7 @@ int kernel_api_audio_open(u32 sample_rate, u8 channels,
     if (!g_initialized) kernel_api_audio_refresh();
     index = active_index();
     if (index < 0) return -1;
+    if (channels > 2U && channels > g_drivers[index].max_channels) return -2;
     result = g_drivers[index].open(sample_rate, channels, bits_per_sample);
     if (result == 0) {
         g_drivers[index].sample_rate = sample_rate;
@@ -245,7 +256,7 @@ int kernel_api_audio_write(const void* pcm, usize frame_count) {
     if(!pcm)return -1;
     if(master_volume==100)return g_drivers[index].write(pcm, frame_count);
     struct AudioDriver* d=&g_drivers[index];
-    if((d->bits_per_sample!=8&&d->bits_per_sample!=16)||!d->channels||d->channels>2)return -1;
+    if((d->bits_per_sample!=8&&d->bits_per_sample!=16)||!d->channels||d->channels>8)return -1;
     /* Per-call storage: no shared scratch buffer when writers yield in a driver. */
     u16 samples[512];usize done=0,bytes=d->channels*(d->bits_per_sample/8);
     while(done<frame_count){usize n=frame_count-done;if(n>sizeof(samples)/bytes)n=sizeof(samples)/bytes;
@@ -253,8 +264,8 @@ int kernel_api_audio_write(const void* pcm, usize frame_count) {
         if(d->bits_per_sample==16){for(usize j=0;j<n*d->channels;j++){
             int v=(short)((unsigned)input[j*2]|((unsigned)input[j*2+1]<<8));samples[j]=(u16)(short)(v*gain/100);}}
         else{u8* out=(u8*)samples;for(usize j=0;j<n*d->channels;j++)out[j]=(u8)(((int)input[j]-128)*gain/100+128);}
-        int rc=d->write(samples,n);if(rc)return rc;done+=n;
-    }return 0;
+        int rc=d->write(samples,n);if(rc<0)return rc;done+=n; /* drivers return how many they took */
+    }return (int)frame_count;
 }
 
 void kernel_api_audio_stop(void) {
@@ -306,6 +317,7 @@ int audio_reset_driver(const char* path, int (*shutdown)(void)) {
     (void)shutdown();
     driver->sample_rate = 0U;
     driver->available = probe && probe() ? 1 : 0;
+    ask_channels(driver);
     if (driver->available && active_index() < 0) driver->active = 1;
     return driver->available ? 0 : DRIVER_NOT_STARTED;
 }

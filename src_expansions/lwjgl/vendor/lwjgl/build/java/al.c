@@ -35,7 +35,7 @@ struct source {
     float pos[3], dir[3], vel[3], gain, min_gain, max_gain, pitch, ref, rolloff, max_dist, inner, outer, outer_gain;
     unsigned* queue; int queued, room, current;   /* current: index in the queue; those before it are processed */
     double at;                                    /* frame in the current buffer */
-    float left, right; int fresh;                 /* the volumes the last mix ended with */
+    float level[8]; int fresh;                    /* the volumes the last mix ended with */
 };
 static struct buffer* buffers; static int buffer_room;    /* name = index + 1 */
 static struct source sources[MAX_SOURCES];
@@ -43,7 +43,7 @@ static struct { float pos[3], vel[3], orient[6], gain; } listener;
 static float doppler_factor, doppler_velocity, speed; static int common_model, own_models; /* own_models: each source has its distance model */
 static int al_error, alc_error, suspended, is_open, has_context, current;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static int device_object, context_object;
+static int device_object, context_object; static int speakers = 2;
 
 #define API __attribute__((visibility("default")))
 #define LOCK pthread_mutex_lock(&lock)
@@ -69,9 +69,33 @@ static float distance_gain(const struct source* s, float d) {
     }
     return g < 0 ? 0 : g;
 }
-/* Volumes of both sides and the speed-up by movement (mono sources only). */
-static void place(const struct source* s, int channels, float* left, float* right, float* shift) {
-    float gain = s->gain; *shift = 1;
+/* ---- more than two speakers ---- */
+/* Where they stand, in degrees to the right of the front, once round the listener; their number in the sound. */
+static const struct ring { int n; struct { float angle; int out; } at[7]; } rings[3] = {
+    {4, {{-135, 2}, {-45, 0}, {45, 1}, {135, 3}}},
+    {5, {{-110, 4}, {-30, 0}, {0, 2}, {30, 1}, {110, 5}}},
+    {7, {{-150, 4}, {-90, 6}, {-30, 0}, {0, 2}, {30, 1}, {90, 7}, {150, 5}}},
+};
+void sdal_speakers(int n) { speakers = n == 4 || n == 6 || n == 8 ? n : 2; }
+/* x: to the right, z: to the front. The two speakers beside the sound share it; one above, below or
+   very near comes from all of them. The power is the same everywhere. The bass speaker gets nothing. */
+static void surround(float x, float z, float gain, float* level) {
+    const struct ring* r = &rings[speakers / 2 - 2]; float flat = x * x + z * z; if (flat > 1) flat = 1;
+    float even = (1 - flat) / (float)r->n, angle = flat > 0 ? atan2f(x, z) * 57.2957795f : 0;
+    for (int i = 0; i < r->n; i++) level[r->at[i].out] = even;
+    for (int i = 0; i < r->n; i++) {
+        int k = (i + 1) % r->n; float width = r->at[k].angle - r->at[i].angle, in = angle - r->at[i].angle;
+        if (width <= 0) width += 360;
+        if (in < 0) in += 360;
+        if (in > width) continue;
+        float s = sinf(in / width * 1.57079633f); s *= s;
+        level[r->at[k].out] += flat * s; level[r->at[i].out] += flat * (1 - s); break;
+    }
+    for (int i = 0; i < speakers; i++) level[i] = gain * sqrtf(level[i]);
+}
+/* Volumes of the speakers and the speed-up by movement (mono sources only). */
+static void place(const struct source* s, int channels, float* level, float* shift) {
+    float gain = s->gain, *left = level, *right = level + 1; *shift = 1; for (int i = 0; i < speakers; i++) level[i] = 0;
     if (channels == 2) { gain = clampf(gain, s->min_gain, s->max_gain) * listener.gain; *left = *right = gain; return; }
     float to[3], at[3] = {listener.orient[0], listener.orient[1], listener.orient[2]}, up[3] = {listener.orient[3], listener.orient[4], listener.orient[5]}, side[3];
     for (int i = 0; i < 3; i++) to[i] = s->pos[i] - (s->relative ? 0 : listener.pos[i]);
@@ -84,14 +108,17 @@ static void place(const struct source* s, int channels, float* left, float* righ
         else if (a > s->inner) gain *= 1 + (s->outer_gain - 1) * (a - s->inner) / (s->outer - s->inner);
     }
     gain = clampf(gain, s->min_gain, s->max_gain) * listener.gain;
-    float x;
-    if (s->relative) x = to[0];
-    else { unit(at); unit(up); side[0] = at[1] * up[2] - at[2] * up[1]; side[1] = at[2] * up[0] - at[0] * up[2]; side[2] = at[0] * up[1] - at[1] * up[0]; unit(side); x = dot(to, side); }
+    float x, z;
+    if (s->relative) { x = to[0]; z = -to[2]; }
+    else { unit(at); unit(up); side[0] = at[1] * up[2] - at[2] * up[1]; side[1] = at[2] * up[0] - at[0] * up[2]; side[2] = at[0] * up[1] - at[1] * up[0]; unit(side); x = dot(to, side); z = dot(to, at); }
+    if (speakers > 2) surround(d > 0 ? x : 0, d > 0 ? z : 0, gain, level);
+    else {
     /* Equal power, but a sound right beside one ear is still heard by the other. */
     x = d > 0 ? clampf(x, -1, 1) * .9f : 0;
     *left = gain * sqrtf((1 - x) * .5f) * 1.41421356f; *right = gain * sqrtf((1 + x) * .5f) * 1.41421356f;
     if (*left > gain * 1.2f) *left = gain * 1.2f;
     if (*right > gain * 1.2f) *right = gain * 1.2f;
+    }
     float c = speed * doppler_velocity;
     if (doppler_factor > 0 && c > 0 && d > 0) {
         float limit = c / doppler_factor * .99f, vl = s->relative ? 0 : dot(to, listener.vel), vs = dot(to, s->vel);
@@ -117,31 +144,32 @@ static void mix_source(struct source* s, float* out, int frames) {
             if (++idle > s->queued + 1) { finish(s); break; } /* only empty buffers */
             continue;
         }
-        float l, r, shift; place(s, b->channels, &l, &r, &shift);
+        float level[8], change[8], shift; place(s, b->channels, level, &shift);
         double step = (double)b->freq / SDAL_RATE * s->pitch * shift; if (step < 1e-6) step = 1e-6; if (step > 64) step = 64;
-        if (s->fresh) { s->left = l; s->right = r; s->fresh = 0; }
+        if (s->fresh) { memcpy(s->level, level, sizeof(float) * (size_t)speakers); s->fresh = 0; }
         int n = frames - done, left = (int)ceil((b->frames - s->at) / step); if (left < 1) left = 1; if (n > left) n = left;
-        float dl = (l - s->left) / n, dr = (r - s->right) / n; /* A changed volume is reached step by step: no clicks. */
+        for (int k = 0; k < speakers; k++) change[k] = (level[k] - s->level[k]) / (float)n; /* A changed volume is reached step by step: no clicks. */
         for (int i = 0; i < n; i++) {
             int f = (int)s->at; if (f >= b->frames) f = b->frames - 1;
             float t = (float)(s->at - f), a = sample(s, s->current, f, 0), c = b->channels == 2 ? sample(s, s->current, f, 1) : a;
             a += (sample(s, s->current, f + 1, 0) - a) * t; c = b->channels == 2 ? c + (sample(s, s->current, f + 1, 1) - c) * t : a;
-            s->left += dl; s->right += dr;
-            out[2 * (done + i)] += a * s->left; out[2 * (done + i) + 1] += c * s->right; s->at += step;
+            float* o = out + speakers * (done + i); s->at += step;
+            o[0] += a * (s->level[0] += change[0]); o[1] += c * (s->level[1] += change[1]);
+            for (int k = 2; k < speakers; k++) o[k] += a * (s->level[k] += change[k]); /* 0 for a stereo sound */
         }
-        s->left = l; s->right = r; done += n; idle = 0;
+        memcpy(s->level, level, sizeof(float) * (size_t)speakers); done += n; idle = 0;
     }
 }
 int sdal_mix(short* out, int frames) {
-    float mix[2 * 256]; int active = 0;
+    float mix[8 * 256]; int active = 0;
     while (frames > 0) {
         int n = frames < 256 ? frames : 256;
-        memset(mix, 0, sizeof(float) * 2 * (size_t)n);
+        memset(mix, 0, sizeof(float) * (size_t)(speakers * n));
         LOCK;
         if (has_context && !suspended) for (int i = 0; i < MAX_SOURCES; i++) if (sources[i].used && sources[i].state == AL_PLAYING) { active++; mix_source(&sources[i], mix, n); }
         UNLOCK;
-        for (int i = 0; i < 2 * n; i++) { float v = mix[i]; out[i] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : lrintf(v)); }
-        out += 2 * n; frames -= n;
+        for (int i = 0; i < speakers * n; i++) { float v = mix[i]; out[i] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : lrintf(v)); }
+        out += speakers * n; frames -= n;
     }
     return active;
 }
@@ -498,6 +526,8 @@ API void alcGetIntegerv(void* d, int what, int size, int* out) {
     enum { ALL = sizeof(all) / sizeof(*all) }; (void)d;
     if (size < 1 || !out) { LOCK; alc_error = ALC_INVALID_VALUE; UNLOCK; return; }
     if (what == ALC_MAJOR_VERSION || what == ALC_MINOR_VERSION) { *out = 1; return; }
+    if (what == 0x313) { *out = is_open; return; }                    /* ALC_CONNECTED: newer games open the device again without it */
+    if (what >= 0x1992 && what <= 0x1994) { *out = 0; return; }       /* ALC_HRTF_SOFT, its status, how many: asked without looking for the extension */
     if (what == ALC_ATTRIBUTES_SIZE) { *out = ALL; return; }
     if (what == ALC_ALL_ATTRIBUTES && size >= ALL) { memcpy(out, all, sizeof(all)); return; }
     for (int i = 0; i + 1 < ALL; i += 2) if (all[i] == what) { *out = all[i + 1]; return; }

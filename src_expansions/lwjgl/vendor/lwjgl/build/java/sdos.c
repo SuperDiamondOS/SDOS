@@ -30,9 +30,9 @@ void extal_UnloadLibrary(void) {}
 JNIEXPORT jint JNICALL Java_org_lwjgl_DefaultSysImplementation_getJNIVersion(JNIEnv* env, jobject self) { (void)env; (void)self; return 19; } /* as SdosSys wants it */
 
 /* ---- sound --------------------------------------------------------------------- */
-static pthread_t player; static volatile int playing;
+static pthread_t player; static volatile int playing; static int speakers;
 static void* play(void* unused) {
-    enum { CHUNK = 512, AHEAD = SDAL_RATE / 12 }; short pcm[2 * CHUNK]; const struct KernelApi* k = __sdos_kernel(); (void)unused;
+    enum { CHUNK = 512, AHEAD = SDAL_RATE / 12 }; short pcm[8 * CHUNK]; const struct KernelApi* k = __sdos_kernel(); (void)unused;
     while (playing) {
         usize room = k->audio_writable_frames ? k->audio_writable_frames() : CHUNK, queued = k->audio_buffered_frames ? k->audio_buffered_frames() : 0;
         if (k->audio_poll) k->audio_poll();
@@ -43,7 +43,10 @@ static void* play(void* unused) {
 }
 int sdal_start(void) {
     const struct KernelApi* k = __sdos_kernel();
-    if (!k->audio_open || !k->audio_write || k->audio_open(SDAL_RATE, 2, 16) < 0) return 0;
+    if (!k->audio_open || !k->audio_write) return 0;
+    /* The driver knows what is connected; it refuses more than that. */
+    for (speakers = 8; k->audio_open(SDAL_RATE, (u8)speakers, 16) < 0; speakers -= 2) if (speakers == 2) return 0;
+    sdal_speakers(speakers);
     playing = 1; if (!pthread_create(&player, 0, play, 0)) return 1;
     playing = 0; k->audio_stop(); return 0;
 }

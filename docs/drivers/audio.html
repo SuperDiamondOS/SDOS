@@ -66,7 +66,8 @@ it opens up to four libraries (<code>AUDIO_DRIVER_MAX</code>) in
 <tr><td><code>int audio_driver_api(void)</code></td><td>yes</td><td>Must return 1.</td></tr>
 <tr><td><code>int audio_probe(void)</code></td><td>yes</td><td>Non-zero when the hardware is present.</td></tr>
 <tr><td class="sig"><code>int audio_open(u32 rate, u8 channels, u8 bits)</code></td><td>yes</td><td>Start a stream. 0 on success.</td></tr>
-<tr><td class="sig"><code>int audio_write(const void* pcm, usize frames)</code></td><td>yes</td><td>Queue interleaved little-endian PCM. Negative on failure.</td></tr>
+<tr><td class="sig"><code>int audio_write(const void* pcm, usize frames)</code></td><td>yes</td><td>Queue interleaved little-endian PCM. Returns the frames taken, negative on failure.</td></tr>
+<tr><td><code>int audio_channels(void)</code></td><td>no</td><td>The most channels the connected hardware can play now: 2, 4, 6 (5.1) or 8 (7.1). Asked after a successful probe. Without it the kernel assumes 2.</td></tr>
 <tr><td><code>void audio_stop(void)</code></td><td>yes</td><td>Stop output and drop queued audio.</td></tr>
 <tr><td><code>void audio_poll(void)</code></td><td>no</td><td>Move queued audio to the hardware. Called from the kernel's idle loop and by players.</td></tr>
 <tr><td><code>usize audio_buffered_frames(void)</code></td><td>no</td><td>Frames queued but not yet played.</td></tr>
@@ -79,6 +80,14 @@ The driver name is the file name without the extension. The first driver
 whose probe succeeds becomes active; <code>audio_set_active(name)</code> stops
 the current one and switches (-2 if the target is not available, -1 if the name
 is unknown).</p>
+
+<h2>Stereo and surround</h2>
+<p><code>audio_open</code> with more channels than the driver reports fails with -2
+before it reaches the driver. A program that can use surround therefore tries 8, 6,
+4 and then 2 channels and keeps the first that opens; Java's OpenAL does this.
+Channels are in WAV order: front left, front right, centre, bass, back left, back
+right, side left, side right (4 channels: front left, front right, back left, back
+right). No driver in SDOS reports more than 2 yet.</p>
 
 <h2>Master volume</h2>
 <p>The kernel keeps one master volume, 0 to 100 percent. Below 100 it scales

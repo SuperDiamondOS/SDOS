@@ -1,0 +1,32 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "../src/kernel/core/audio/audio.c"
+static unsigned char received[8192];static usize received_bytes;
+static int capture(const void* p,usize frames){usize n=frames*g_drivers[0].channels*(g_drivers[0].bits_per_sample/8);assert(received_bytes+n<=sizeof(received));memcpy(received+received_bytes,p,n);received_bytes+=n;return (int)frames;}
+static int opened;static int open_any(u32 r,u8 c,u8 b){(void)r;(void)b;opened=c;return 0;}
+/* A pretend driver file: report says how many speakers it has, 0: it has no audio_channels. */
+static int report;static int one(void){return 1;}static int speakers(void){return report;}static void nothing(void){}
+int fat32_list_dir(const char* path,usize index,struct FsDirEntry* e){(void)path;if(index)return 0;memset(e,0,sizeof(*e));strcpy(e->name,"TEST.LIB");return 1;}
+int kernel_api_lib_open(const char* path){(void)path;return 1;}
+int kernel_api_lib_close(int handle){(void)handle;return 0;}
+void* kernel_api_lib_get_export(int handle,const char* name){(void)handle;
+    return !strcmp(name,"audio_driver_api")||!strcmp(name,"audio_probe")?(void*)one:!strcmp(name,"audio_open")?(void*)open_any:!strcmp(name,"audio_write")?(void*)capture:
+        !strcmp(name,"audio_stop")?(void*)nothing:!strcmp(name,"audio_channels")&&report?(void*)speakers:0;}
+static int most(int says){report=says;kernel_api_audio_refresh();for(int n=8;n>0;n-=2)if(!kernel_api_audio_open(44100,(u8)n,16)){assert(opened==n);return n;}return 0;}
+int main(void){
+    g_initialized=1;g_driver_count=1;g_drivers[0].active=1;g_drivers[0].available=1;g_drivers[0].write=capture;
+    g_drivers[0].channels=2;g_drivers[0].bits_per_sample=16;
+    short pcm[2048];for(int i=0;i<2048;i++)pcm[i]=i%2?-20000:20000;
+    assert(kernel_api_audio_volume(-2)==-1&&kernel_api_audio_volume(101)==-1);
+    assert(kernel_api_audio_volume(50)==50);assert(kernel_api_audio_write(pcm,1024)==1024&&received_bytes==4096);
+    for(int i=0;i<2048;i++){short v;memcpy(&v,received+i*2,2);assert(v==(i%2?-10000:10000));assert(pcm[i]==(i%2?-20000:20000));}
+    received_bytes=0;kernel_api_audio_volume(0);assert(kernel_api_audio_write(pcm,1024)==1024);for(int i=0;i<4096;i++)assert(!received[i]);
+    unsigned char bytes[]={0,128,255};received_bytes=0;g_drivers[0].channels=1;g_drivers[0].bits_per_sample=8;
+    kernel_api_audio_volume(50);assert(kernel_api_audio_write(bytes,3)==3);assert(received[0]==64&&received[1]==128&&received[2]==191);
+    g_drivers[0].open=open_any;g_drivers[0].max_channels=2;assert(kernel_api_audio_open(44100,6,16)==-2&&!opened&&!kernel_api_audio_open(44100,2,16)&&opened==2);
+    g_drivers[0].max_channels=6;assert(kernel_api_audio_open(44100,8,16)==-2&&!kernel_api_audio_open(44100,6,16)&&opened==6);
+    received_bytes=0;assert(kernel_api_audio_write(pcm,341)==341&&received_bytes==341*12);for(int i=0;i<2046;i++){short v;memcpy(&v,received+i*2,2);assert(v==(i%2?-10000:10000));}
+    assert(most(0)==2&&most(2)==2&&most(4)==4&&most(6)==6&&most(8)==8&&most(100)==8&&most(-1)==2);
+    puts("PASS PCM volume: 8/16-bit, stereo, chunked writes, mute, bounds, 5.1, reported speakers, caller buffers unchanged");
+}
