@@ -660,7 +660,8 @@ static void heaps_init(void) {
     usize base = g_heap_base, end = (usize)g_heap_base + g_heap_size;
     usize kernel = g_heap_size / 4U;
     if (kernel < 16U * HEAP_MIB) kernel = 16U * HEAP_MIB;
-    if (kernel > 512U * HEAP_MIB) kernel = 512U * HEAP_MIB;
+    /* Programs cannot use this part, even when it is empty; the kernel can use theirs when it is full. */
+    if (kernel > 128U * HEAP_MIB) kernel = 128U * HEAP_MIB;
     /* Protection works on 2 MiB pages: the kernel heap starts and ends on
        2 MiB boundaries (the < 2 MiB in front of it stays unused). */
     usize kbase = (base + HEAP_SPLIT_ALIGN - 1U) & ~(HEAP_SPLIT_ALIGN - 1U);
@@ -3335,12 +3336,12 @@ void* kernel_api_mem_alloc(usize size) {
     return p||!g_uheap.size?p:heap_alloc_core(&g_uheap,size);
 }
 
-/* An eighth of the kernel heap, at most 32 MiB. Never the user heap: programs
+/* A quarter of the kernel heap, at most 32 MiB. Never the user heap: programs
    could read other users' files there. */
 extern void disk_cache_start(void* memory, usize size) __attribute__((weak));
 void kernel_api_start_disk_cache(void) {
     heaps_init();
-    usize size=g_kheap.size/8U;
+    usize size=g_kheap.size/4U;
     if(size>32U*HEAP_MIB)size=32U*HEAP_MIB;
     if(!disk_cache_start||size<HEAP_MIB)return;
     void* memory=heap_alloc_core(&g_kheap,size);

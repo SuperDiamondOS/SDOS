@@ -67,7 +67,7 @@ the heap is 0x02000000 bytes at 0x02000000.</p>
 <p>The region is then split in two:</p>
 <pre>
  region start                                              region end
- |-- kernel heap (size/4, 16..512 MiB) --|------ user heap ------|
+ |-- kernel heap (size/4, 16..128 MiB) --|------ user heap ------|
           supervisor-only on x86_64         user accessible
 </pre>
 <p>The split happens only if the user part keeps at least 16 MiB and
