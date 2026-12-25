@@ -12,9 +12,10 @@
 #define GPU_LEVELS 8192u
 #define GPU_BINS (1u << 20)
 #define GPU_PIXELS (2u << 20)
+#define GPU_LARGEST (4u << 20)   /* pixels of the largest texture, which can be drawn into */
 #define GPU_BLOCKS 4096
 #define GPU_RUNS 8              /* given to the card and not finished */
-#define GPU_STARTS ((GPU_PIXELS / 64 + 1024) * 4)
+#define GPU_STARTS ((GPU_LARGEST / 64 + 1024) * 4)
 static struct RadeonGl* gpu; static int gpu_ahead, soft_ahead;      /* soft_ahead: the pixels in memory are newer than the card's (glwide.h) */
 static struct { uint32_t copy, levels, color, depth, textures; } at;
 static struct { uint32_t batch, ticket; int busy, pool; } sets[GPU_RUNS], *to = sets;      /* to: being filled */
@@ -31,7 +32,7 @@ static void gpu_leave(void);
 /* glfbo.h: what belongs to the window while drawing goes elsewhere */
 static struct { uint32_t* fb; float* zb; unsigned char* sb; int w, h, ahead, soft, nodraw, away; uint32_t color, depth; } window; static int fbo_used;
 typedef struct Fbo Fbo;
-static void fbo_leave(void); static void fbo_enter(void); static void fbo_rescue(void); static void fbo_to(Fbo* f); static Fbo* fbo_read(void); static int fbo_uses(const Level* l); static void fbo_forget_texture(const Tex* t);
+static void fbo_leave(void); static void fbo_enter(void); static void fbo_rescue(void); static void fbo_to(Fbo* f); static Fbo* fbo_read(void); static int fbo_uses(const Level* l); static void fbo_oldest(Level** l, int* keep); static void fbo_forget_texture(const Tex* t);
 void sdgl_card_lost(void) __attribute__((weak));  /* the window's part tells the user */
 void sdgl_wait(void) __attribute__((weak));       /* lets other threads run */
 static int closing;
@@ -167,6 +168,15 @@ static void gpu_forget(Level* l) {
     l->slot = 0; l->stale = 0;
 }
 static void gpu_changed(Level* l, int y, int h) { if (l->from >= l->to) { l->from = y; l->to = y + h; } else { if (y < l->from) l->from = y; if (y + h > l->to) l->to = y + h; } }
+/* Texture memory is full and the card has nothing to do: the texture that was used the longest time ago
+   leaves the card, and comes back when it is needed. 0: there is none. */
+static int gpu_evict(void) {
+    Level* l = 0; int keep = 0; gpu_ended(epoch - 1);
+    for (int i = 0; i < 256; i++) for (Tex* t = table[i]; t; t = t->next) for (int k = 0; k < LEVELS; k++) { Level* x = &t->level[k]; if (x->slot && x->used != epoch && !fbo_uses(x) && (!l || later(l->used, x->used))) l = x; }
+    fbo_oldest(&l, &keep); if (!l) return 0;
+    if (l->stale && !keep) { from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); }
+    l->used = ended; gpu_forget(l); return 1;
+}
 /* 0: the card has the texture as it is now. */
 static int gpu_level(Level* l) {
     if (l->slot && l->from >= l->to) { l->used = epoch; return 0; }
@@ -174,7 +184,7 @@ static int gpu_level(Level* l) {
     if (!l->slot) {
         uint32_t n = (uint32_t)(l->w * l->h * 4), o = free_slots ? gpu_take(n) : 0;
         if (!o && olds) { if (gpu_flush() || gpu_idle()) return -1; o = free_slots ? gpu_take(n) : 0; }
-        if (!o) { gpu_leave(); return -1; }
+        while (!o) { if (gpu_flush() || gpu_idle()) return -1; if (!gpu_evict()) { gpu_leave(); return -1; } o = free_slots ? gpu_take(n) : 0; }
         l->off = o; l->slot = free_slot[--free_slots]; l->from = 0; l->to = l->h; uint32_t e[2] = {o, (uint32_t)l->w | (uint32_t)l->h << 16}; to_card(at.levels + l->slot * RGL_LEVEL_BYTES, e, 8);
     }
     int was = sdgl_stage(T_TEXTURE); (void)was; to_card(l->off + (uint32_t)(l->from * l->w * 4), l->px + l->from * l->w, (size_t)(l->to - l->from) * (size_t)l->w * 4); l->from = l->to = 0; l->used = epoch; (void)sdgl_stage(was); return 0;
@@ -265,7 +275,7 @@ static int gpu_copy(Level* l, int dx, int dy, int x, int y, int w, int h) {
 static int gpu_size(void) {
     if (!gpu) return 0;
     if ((uint32_t)W * (uint32_t)H > GPU_PIXELS) { gpu_leave(); return -1; }
-    int tx = (W + 7) / 8, ty = (H + 7) / 8; uint32_t* t = calloc(GPU_PIXELS / 64 + 1024, 4); if (!t) { gpu_leave(); return -1; }
+    int tx = (W + 7) / 8, ty = (H + 7) / 8; uint32_t* t = calloc(GPU_LARGEST / 64 + 1024, 4); if (!t) { gpu_leave(); return -1; }
     free(tile_count); tile_count = t; tiles_x = tx; tiles_y = ty; if (gpu_idle()) return -1; direct_size(); gpu_restart(); gpu_ahead = soft_ahead = 0; shown.valid = 0;
     to_card(at.color, fb, (size_t)W * (size_t)H * 4); to_card(at.depth, zb, (size_t)W * (size_t)H * 4); return 0;
 }

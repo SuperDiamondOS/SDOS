@@ -131,6 +131,7 @@ static inline int number_at(const void* p, GLenum t, int i) { return !p ? i : t 
 /* index 0: vertices base, base + 1 ... Otherwise base is added to each number. */
 static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int base) {
     Program* p = program;
+    if (inside_fbo && W * H <= 4096) return 0;             /* a table such as Minecraft's 16 x 16 light map: each pixel counts, and there are few */
     if (p && !p->quick && p->simple && !sdgl_slow) {        /* the plainer shader, while it does the same */
         for (int i = 0; i < p->zeros; i++) { const __typeof__(block_buf[0])* u = &block_buf[p->block[p->zero[i].block].bind]; size_t at_ = u->at + (size_t)p->zero[i].off; int32_t x = 1; if (u->buf && u->buf->data && at_ + 4 <= u->buf->size) memcpy(&x, u->buf->data + at_, 4); if (x) return 0; }
         for (int i = 0; i < p->blocks; i++) p->simple->block[i].bind = p->block[i].bind; program = p->simple; int done = quick_draw(mode, n, type, index, base); program = p; return done;

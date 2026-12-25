@@ -45,7 +45,7 @@ static void fbo_enter(void) {
     Fbo* f = drawing; Level *c = attached(&f->color), *d = attached(&f->depth); int w = c ? c->w : d->w, h = c ? c->h : d->h;
     if (!c) c = spare(f, 0, w, h); if (!d) d = spare(f, 1, w, h); if (!c || !d) { fail(GL_OUT_OF_MEMORY); no_target = 1; return; }
     if (gpu) (void)gpu_flush();
-    if (gpu && (uint32_t)w * (uint32_t)h > GPU_PIXELS) gpu_leave();
+    if (gpu && (uint32_t)w * (uint32_t)h > GPU_LARGEST) gpu_leave();
     if (gpu && !gpu_level(c)) (void)gpu_level(d);
     window.fb = fb; window.zb = zb; window.sb = sb; window.w = W; window.h = H; window.color = at.color; window.depth = at.depth; window.ahead = gpu_ahead; window.soft = soft_ahead;
     if (f->sb && (f->sw != w || f->sh != h)) { free(f->sb); f->sb = 0; }
@@ -57,6 +57,12 @@ static void fbo_to(Fbo* f) { if (f == drawing) return; fbo_leave(); *(drawing ? 
 /* Pixels are read from "reading": goes there, gives where to go back to. */
 static Fbo* fbo_read(void) { Fbo* f = drawing; fbo_to(reading); return f; }
 static int fbo_uses(const Level* l) { return inside_fbo && l->px && (l->px == fb || l->px == (uint32_t*)zb); }
+/* For gpu_evict(): also the pictures of renderbuffers and the spare ones, whose pixels nobody may ask for (keep). */
+static void fbo_oldest(Level** l, int* keep) {
+#define OLDER_(x, k_) do { Level* x_ = (x); if (x_->slot && x_->used != epoch && !fbo_uses(x_) && (!*l || later((*l)->used, x_->used))) { *l = x_; *keep = k_; } } while (0)
+    for (Rb* r = rbs; r; r = r->next) OLDER_(&r->l, 0);
+    for (Fbo* f = fbos; f; f = f->next) for (int i = 0; i < 2; i++) OLDER_(&f->spare[i], 1);
+}
 /* From gpu_leave(): takes over what only the card has, except the present target. */
 static void fbo_rescue(void) {
     if (window.away) { size_t n = (size_t)window.w * (size_t)window.h * 4; if (window.ahead & 1) from_card(window.color, window.fb, n); if (window.ahead & 2) from_card(window.depth, window.zb, n); window.ahead = window.soft = 0; }
