@@ -38,7 +38,7 @@ struct Heap {
 };
 
 static usize heap_align(usize size) {
-    if (size > 0xFFFFFFFFU - (HEAP_ALIGNMENT - 1U)) {
+    if (size > ~(usize)0 - (HEAP_ALIGNMENT - 1U)) {
         return 0U;
     }
     return (size + HEAP_ALIGNMENT - 1U) & ~(usize)(HEAP_ALIGNMENT - 1U);

@@ -25,5 +25,4 @@ SECTIONS
         *(.bss*)
     }
 
-    ASSERT(. <= 0x00040000, "media library exceeds one runtime library slot")
 }

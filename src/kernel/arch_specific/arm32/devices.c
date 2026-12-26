@@ -18,7 +18,7 @@ int arm_devices(const u8* dtb,struct ArmDevices* d) {
     if(be32(dtb)!=0xd00dfeed)return -1;
     u32 size=be32(dtb+4),so=be32(dtb+8),strings=be32(dtb+12);
     if(size<40||size>0x100000||so>=size||strings>=size)return -1;
-    struct Node {u32 address,size;int virtio,memory,rtc;} nodes[32];int depth=-1;
+    struct Node {u32 address,size,size_high;int virtio,memory,rtc;} nodes[32];int depth=-1;
     const u8* p=dtb+so;const u8* end=dtb+size;
     while(p+4<=end) {
         u32 token=be32(p);p+=4;
@@ -26,9 +26,9 @@ int arm_devices(const u8* dtb,struct ArmDevices* d) {
         else if(token==2) {
             if(depth<0)return -1;
             struct Node n=nodes[depth--];
-            if(n.memory&&n.address==0x40000000)d->ram_size=n.size;
+            if(n.memory&&n.address==0x40000000){d->ram_size=n.size;d->ram_high=n.size_high;}
             if(n.rtc)d->rtc=n.address;
-            if(n.virtio&&n.address&&n.size>=0x200) {
+            if(n.virtio&&n.address&&!n.size_high&&n.size>=0x200) {
                 volatile u32* r=(volatile u32*)(usize)n.address;
                 if(r[0]==0x74726976&&r[1]==2) {
                     if(r[2]==2&&!d->block)d->block=n.address;
@@ -45,8 +45,8 @@ int arm_devices(const u8* dtb,struct ArmDevices* d) {
             const char* key=(const char*)dtb+strings+name;
             const char* limit=(const char*)dtb+size;const char* k=key;while(k<limit&&*k)k++;
             if(k==limit)return -1;
-            if(equal(key,"reg")&&depth==1&&length>=16&&!be32(p)&&!be32(p+8)) {
-                nodes[depth].address=be32(p+4);nodes[depth].size=be32(p+12);
+            if(equal(key,"reg")&&depth==1&&length>=16&&!be32(p)) {
+                nodes[depth].address=be32(p+4);nodes[depth].size=be32(p+12);nodes[depth].size_high=be32(p+8);
             }
             if(equal(key,"compatible")) {
                 nodes[depth].virtio=compatible(p,length,"virtio,mmio");

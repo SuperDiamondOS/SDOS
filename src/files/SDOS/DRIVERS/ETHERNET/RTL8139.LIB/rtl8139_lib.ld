@@ -27,5 +27,4 @@ SECTIONS
         *(.bss*)
     }
 
-    ASSERT(. <= 0x00040000, "RTL8139.LIB exceeds one runtime library slot")
 }

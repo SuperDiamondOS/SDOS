@@ -28,7 +28,7 @@ extern void soft_restart_enter(u32 page_table) __attribute__((noreturn));
 static struct SoftImage* const image=(struct SoftImage*)(usize)SOFT_IMAGE_ADDRESS;
 static const char* const boot_files[]={
 #ifndef SDOS_X86_64
-    "/SDOS/DRIVERS/USB/USBSTACK.LIB","/SDOS/DRIVERS/USB/OHCI.LIB","/SDOS/DRIVERS/FS/FAT32.LIB",
+    "/SDOS/DRIVERS/USB/USBSTACK.LIB","/SDOS/DRIVERS/USB/OHCI.LIB",
 #endif
     "/SDOS/DRIVERS/USB/XHCI.LIB","/SDOS/DRIVERS/USB/EHCI.LIB","/SDOS/DRIVERS/USB/UHCI.LIB"};
 

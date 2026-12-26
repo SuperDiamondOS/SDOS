@@ -19,7 +19,7 @@ if "%BOARD%"=="rpi1b+" goto rpi
 if not exist "%KERNEL%" goto missing
 if not exist "%DISK%" goto missing
 echo SDOS ARM32: QEMU virt, virtio GPU, keyboard, absolute mouse and FAT32 disk.
-"%QEMU_EXE%" -M virt,highmem=off -cpu cortex-a15 -m %RAM% -serial none -kernel "%KERNEL%" -global virtio-mmio.force-legacy=false -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device -netdev user,id=net0 -device virtio-net-device,netdev=net0 -audiodev "%AUDIO_DRIVER%,id=sound0" -device virtio-sound-device,audiodev=sound0 -drive "if=none,id=sdos,format=raw,file=%DISK%" -device virtio-blk-device,drive=sdos
+"%QEMU_EXE%" -M virt -cpu cortex-a15 -m %RAM% -serial none -kernel "%KERNEL%" -global virtio-mmio.force-legacy=false -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device -netdev user,id=net0 -device virtio-net-device,netdev=net0 -audiodev "%AUDIO_DRIVER%,id=sound0" -device virtio-sound-device,audiodev=sound0 -drive "if=none,id=sdos,format=raw,file=%DISK%" -device virtio-blk-device,drive=sdos
 exit /b %errorlevel%
 :rpi
 set "KERNEL=%OUTPUT%\bootldr\rpi1\kernel.uimg"

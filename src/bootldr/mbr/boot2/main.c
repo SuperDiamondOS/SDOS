@@ -33,25 +33,17 @@ u32 bios_int13(u32 ax, u32 dap);
 #endif
 
 #define KEXT_LOAD_ADDRESS ((void*)0x00200000U)
-/* Both kernels end before the first retained USB module at 0x280000. */
 #define KEXT_MAX_SIZE 524288U
 #define KEXT_FILESYSTEM_PATH "/SDOS/KERNEXT.BIN"
-#define USBSTACK_MODULE_ADDRESS ((void*)0x00280000U)
-#define USBSTACK_MODULE_MAX_SIZE 16384U
-#define XHCI_MODULE_ADDRESS ((void*)0x00290000U)
-#define XHCI_MODULE_MAX_SIZE 32768U
-#define EHCI_MODULE_ADDRESS ((void*)0x00310000U)
-#define EHCI_MODULE_MAX_SIZE 32768U
-#define UHCI_MODULE_ADDRESS ((void*)0x00320000U)
-#define UHCI_MODULE_MAX_SIZE 32768U
-#define OHCI_MODULE_ADDRESS ((void*)0x00340000U)
-#define OHCI_MODULE_MAX_SIZE 8192U
-#define FAT32_MODULE_ADDRESS ((void*)0x001A0000U)
-#define FAT32_MODULE_MAX_SIZE 131072U
+/* Driver files go here one after the other, each as long as it is; the kernel
+   moves them to memory of their own. SEMIREBOOT's image starts at the end. */
+#define MODULES_ADDRESS 0x00A00000U
+#define MODULES_STEP 0x00040000U
+#define MODULES_END SOFT_IMAGE_ADDRESS
 #ifdef SDOS_BOOT_X64
 #define BOOT_MODULE_COUNT 3U
 #else
-#define BOOT_MODULE_COUNT 6U
+#define BOOT_MODULE_COUNT 5U
 #endif
 #define BIOS_MEMORY_MAP_COUNT_ADDRESS 0x000005F0U
 #define BIOS_MEMORY_MAP_MAGIC_ADDRESS 0x000005F4U
@@ -748,18 +740,14 @@ static int load_boot_module(const char* path,
     if (!load_file(path, address, max_size, &size)) {
         return 0;
     }
+    if (size < 52U || read_u32le(image) != 0x464C457FU || image[5] != 1U ||
 #ifdef SDOS_BOOT_X64
-    if (size < 64U || read_u32le(image) != 0x464C457FU ||
-        image[4] != 2U || image[5] != 1U || read_u16le(image + 18U) != 62U) {
-        return 0;
-    }
+        image[4] != 2U || read_u16le(image + 18U) != 62U) {
 #else
-    if (size < 8U || image[0] != 'K' || image[1] != 'L' ||
-        image[2] != 'I' || image[3] != 'B' ||
-        read_u16le(image + 4U) != 2U) {
+        image[4] != 1U || read_u16le(image + 18U) != 3U) {
+#endif
         return 0;
     }
-#endif
 
     out_module->path = path;
     out_module->address = address;
@@ -768,33 +756,17 @@ static int load_boot_module(const char* path,
 }
 
 static struct KernelBootModule g_boot_modules[BOOT_MODULE_COUNT] = {
-#ifdef SDOS_BOOT_X64
-    { "/SDOS/DRIVERS/USB/XHCI.LIB", (void*)0xA00000U, 0 },
-    { "/SDOS/DRIVERS/USB/EHCI.LIB", (void*)0xA40000U, 0 },
-    { "/SDOS/DRIVERS/USB/UHCI.LIB", (void*)0xA80000U, 0 }
-#else
-    { "/SDOS/DRIVERS/USB/USBSTACK.LIB", USBSTACK_MODULE_ADDRESS, 0 },
-    { "/SDOS/DRIVERS/USB/XHCI.LIB", XHCI_MODULE_ADDRESS, 0 },
-    { "/SDOS/DRIVERS/USB/EHCI.LIB", EHCI_MODULE_ADDRESS, 0 },
-    { "/SDOS/DRIVERS/USB/UHCI.LIB", UHCI_MODULE_ADDRESS, 0 },
-    { "/SDOS/DRIVERS/USB/OHCI.LIB", OHCI_MODULE_ADDRESS, 0 },
-    { "/SDOS/DRIVERS/FS/FAT32.LIB", FAT32_MODULE_ADDRESS, 0 }
+#ifndef SDOS_BOOT_X64
+    { "/SDOS/DRIVERS/USB/USBSTACK.LIB", 0, 0 },
+    { "/SDOS/DRIVERS/USB/OHCI.LIB", 0, 0 },
 #endif
+    { "/SDOS/DRIVERS/USB/XHCI.LIB", 0, 0 },
+    { "/SDOS/DRIVERS/USB/EHCI.LIB", 0, 0 },
+    { "/SDOS/DRIVERS/USB/UHCI.LIB", 0, 0 }
 };
 
 static void load_boot_modules(void) {
-    static const usize max_sizes[BOOT_MODULE_COUNT] = {
-#ifdef SDOS_BOOT_X64
-        0x40000U, 0x40000U, 0x40000U
-#else
-        USBSTACK_MODULE_MAX_SIZE,
-        XHCI_MODULE_MAX_SIZE,
-        EHCI_MODULE_MAX_SIZE,
-        UHCI_MODULE_MAX_SIZE,
-        OHCI_MODULE_MAX_SIZE,
-        FAT32_MODULE_MAX_SIZE
-#endif
-    };
+    u32 next = MODULES_ADDRESS;
     usize i;
 
     terminal_print("Loading boot driver modules from FAT32...\n");
@@ -803,12 +775,15 @@ static void load_boot_modules(void) {
         terminal_print(g_boot_modules[i].path);
         terminal_print(" ... ");
         if (!load_boot_module(g_boot_modules[i].path,
-                              g_boot_modules[i].address,
-                              max_sizes[i],
+                              (void*)(usize)next,
+                              MODULES_END - next,
                               &g_boot_modules[i])) {
             terminal_print("missing or invalid; skipped\n");
             continue;
         }
+        next = (next + g_boot_modules[i].size + 4095U) & ~4095U;
+        if (next < MODULES_ADDRESS + (u32)(i + 1U) * MODULES_STEP)
+            next = MODULES_ADDRESS + (u32)(i + 1U) * MODULES_STEP;
         terminal_print("loaded\n");
     }
 }

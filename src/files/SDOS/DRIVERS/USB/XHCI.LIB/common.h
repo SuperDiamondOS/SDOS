@@ -17,11 +17,7 @@ const struct UsbHidHost* usb_hid_host(void) {return 0;}
 #define XHCI_HID_DEVICES 4U
 #define XHCI_HID_ENDPOINTS USB_HID_DEVICES
 #define XHCI_HID_QUEUE 16U
-#ifdef SDOS_X86_64
 #define XHCI_HID_DEEP 2U
-#else
-#define XHCI_HID_DEEP 1U        /* the i686 driver's fixed 512 KiB have room for one */
-#endif
 #endif
 #define XHCI_HID_TRBS 16U
 #define XHCI_HID_PORT_CSC (1U << 17)

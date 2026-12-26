@@ -17,6 +17,7 @@ typedef u16 Char16;
 #define EFI_LOAD_ERROR 0x80000001U
 #define EFI_OUT_OF_RESOURCES 0x80000009U
 #define EFI_ALLOCATE_ANY_PAGES 0U
+#define EFI_ALLOCATE_MAX_ADDRESS 1U
 #define EFI_ALLOCATE_ADDRESS 2U
 #define EFI_LOADER_DATA 2U
 #define KEXT_ADDRESS 0x00200000U
@@ -25,7 +26,7 @@ typedef u16 Char16;
 #define KEXT_BSS_ADDRESS 0x00350000U
 #define KEXT_BSS_END 0x00400000U
 #define APP_MEMORY_SIZE 0x00900000U
-#define BOOT_MODULE_COUNT 6U
+#define BOOT_MODULE_COUNT 5U
 #define MEMORY_RANGE_MAX 256U
 
 struct EfiGuid {
@@ -166,8 +167,6 @@ struct KernelBootModule {
 struct EfiBootModuleSpec {
     const char* path;
     const Char16* efi_path;
-    u32 address;
-    usize max_size;
 };
 /* Same 24-byte E820 layout BOOT2 hands to the kernel. */
 struct KernelMemoryRange {
@@ -261,17 +260,12 @@ static const Char16 g_ohci_path[] = {
     '\\', 'S', 'D', 'O', 'S', '\\', 'D', 'R', 'I', 'V', 'E', 'R', 'S',
     '\\', 'U', 'S', 'B', '\\', 'O', 'H', 'C', 'I', '.', 'L', 'I', 'B', 0
 };
-static const Char16 g_fat32_path[] = {
-    '\\', 'S', 'D', 'O', 'S', '\\', 'D', 'R', 'I', 'V', 'E', 'R', 'S',
-    '\\', 'F', 'S', '\\', 'F', 'A', 'T', '3', '2', '.', 'L', 'I', 'B', 0
-};
 static const struct EfiBootModuleSpec g_boot_module_specs[BOOT_MODULE_COUNT] = {
-    { "/SDOS/DRIVERS/USB/USBSTACK.LIB", g_usbstack_path, 0x00280000U, 16384U },
-    { "/SDOS/DRIVERS/USB/XHCI.LIB", g_xhci_path, 0x00290000U, 32768U },
-    { "/SDOS/DRIVERS/USB/EHCI.LIB", g_ehci_path, 0x00310000U, 32768U },
-    { "/SDOS/DRIVERS/USB/UHCI.LIB", g_uhci_path, 0x00320000U, 32768U },
-    { "/SDOS/DRIVERS/USB/OHCI.LIB", g_ohci_path, 0x00340000U, 8192U },
-    { "/SDOS/DRIVERS/FS/FAT32.LIB", g_fat32_path, 0x001A0000U, 131072U }
+    { "/SDOS/DRIVERS/USB/USBSTACK.LIB", g_usbstack_path },
+    { "/SDOS/DRIVERS/USB/XHCI.LIB", g_xhci_path },
+    { "/SDOS/DRIVERS/USB/EHCI.LIB", g_ehci_path },
+    { "/SDOS/DRIVERS/USB/UHCI.LIB", g_uhci_path },
+    { "/SDOS/DRIVERS/USB/OHCI.LIB", g_ohci_path }
 };
 static struct KernelBootModule g_boot_modules[BOOT_MODULE_COUNT];
 static struct EfiSystemTable* g_system_table;
@@ -353,7 +347,7 @@ static void load_boot_modules(struct EfiBootServices* bs,
     for (i = 0U; i < BOOT_MODULE_COUNT; i++) {
         const struct EfiBootModuleSpec* spec = &g_boot_module_specs[i];
         struct EfiFile* module_file = 0;
-        u64 address = spec->address;
+        u64 address = 0x03FFFFFFULL;   /* highest byte allowed: below the kernel heap */
         usize file_size = 0U;
         EfiStatus status;
 
@@ -365,27 +359,27 @@ static void load_boot_modules(struct EfiBootServices* bs,
             firmware_print("EFI boot driver missing; skipped.\n");
             continue;
         }
-        if (!file_fits(module_file, spec->max_size, &file_size)) {
+        if (!file_fits(module_file, 0x02000000U, &file_size)) {
             module_file->close(module_file);
             firmware_print("EFI boot driver empty or too large; skipped.\n");
             continue;
         }
-        status = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_LOADER_DATA,
-                                    (spec->max_size + 4095U) / 4096U,
+        status = bs->allocate_pages(EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA,
+                                    (file_size + 4095U) / 4096U,
                                     &address);
-        if (EFI_ERROR(status) || address != spec->address) {
+        if (EFI_ERROR(status)) {
             module_file->close(module_file);
             firmware_print("EFI boot driver address unavailable; skipped.\n");
             continue;
         }
         if (!file_read_exact(module_file, file_size,
-                             (void*)(usize)spec->address)) {
+                             (void*)(usize)address)) {
             module_file->close(module_file);
             firmware_print("EFI boot driver read failed; skipped.\n");
             continue;
         }
         module_file->close(module_file);
-        g_boot_modules[i].address = (void*)(usize)spec->address;
+        g_boot_modules[i].address = (void*)(usize)address;
         g_boot_modules[i].size = file_size;
     }
 }

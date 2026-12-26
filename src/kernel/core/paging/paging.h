@@ -14,6 +14,10 @@ int paging_get_current_context(void);
    heap. Weak on other targets. */
 /* x86_64: makes [start, end) (2 MiB aligned) supervisor-only. 0 on success. */
 int paging_kernel_only(unsigned long start, unsigned long end);
+/* Makes RAM usable that the boot page tables leave out: size bytes at physical
+   appear at address (all multiples of 2 MiB). x86_64: address == physical, above
+   4 GiB. i686: any address without RAM or devices; needs a processor with PAE. */
+int paging_map_ram(unsigned long address, unsigned long long physical, unsigned long size);
 int paging_guard_page(unsigned long address, int guard);
 /* Writes to a framebuffer go out in bursts instead of one by one. Whole large
    pages around the range: device memory only. 0 or -1 (nothing changed). */

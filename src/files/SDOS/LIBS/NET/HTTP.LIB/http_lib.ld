@@ -27,5 +27,4 @@ SECTIONS
         *(.bss*)
     }
 
-    ASSERT(. <= 0x00040000, "HTTP.LIB exceeds one runtime library slot")
 }

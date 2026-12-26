@@ -36,7 +36,7 @@ if [ ! -f "$kernel" ] || [ ! -f "$disk" ]; then
     exit 1
 fi
 echo 'SDOS ARM32: QEMU virt, virtio GPU, keyboard, absolute mouse and FAT32 disk.'
-exec "$qemu" -M virt,highmem=off -cpu cortex-a15 -m "${RAM:-512M}" \
+exec "$qemu" -M virt -cpu cortex-a15 -m "${RAM:-512M}" \
     -serial none -kernel "$kernel" -global virtio-mmio.force-legacy=false \
     -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device \
     -netdev user,id=net0 -device virtio-net-device,netdev=net0 \

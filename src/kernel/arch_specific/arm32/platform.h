@@ -1,10 +1,12 @@
 #ifndef SDOS_ARM_PLATFORM_H
 #define SDOS_ARM_PLATFORM_H
 #include "types.h"
-struct ArmDevices {u32 block,gpu,input[8],input_count,rtc,ram_size,net,sound;};
+struct ArmDevices {u32 block,gpu,input[8],input_count,rtc,ram_size,net,sound,ram_high;}; /* ram_high: size bits above 32 */
 int arm_devices(const u8* dtb,struct ArmDevices* devices);
 int arm_block_init(u32 address);
 void arm_runtime_init(u32 base,u32 ram_size,u32 heap_start);
+/* More memory for programs' large data only: devices cannot reach it. */
+void arm_runtime_more(u32 base,u32 size);
 int arm_board_prepare(u32 boot,struct ArmDevices* devices);
 void arm_board_idle(void);
 void arm_board_power(u32 function);

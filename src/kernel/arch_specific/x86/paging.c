@@ -37,11 +37,42 @@ int paging_get_current_context(void){return native_context;}
 #define PD64_ENTRIES 2048UL
 #define PTE_PRESENT 1ULL
 #define PTE_SIZE 0x80ULL
+#define PDPT64_BASE 0x801000UL
+/* The entry for the 2 MiB around address; 0 where nothing is mapped. */
+static volatile unsigned long long* pd64(unsigned long address) {
+    unsigned long giga = address >> 30;
+    if (giga < 4UL) return (volatile unsigned long long*)PD64_BASE + (address >> 21);
+    if (giga >= 512UL) return 0;
+    unsigned long long entry = ((volatile unsigned long long*)PDPT64_BASE)[giga];
+    if ((entry & 7ULL) != 7ULL) return 0;
+    return (volatile unsigned long long*)(unsigned long)(entry & 0x000ffffffffff000ULL) + ((address >> 21) & 511UL);
+}
+int paging_map_ram(unsigned long address, unsigned long long physical, unsigned long size) {
+    const unsigned long two = 0x200000UL;
+    if (address != physical || !size || ((address | size) & (two - 1UL)) || address < 1UL << 32 ||
+        address + size < address || address + size > 1UL << 39) return -1;
+    volatile unsigned long long* pdpt = (volatile unsigned long long*)PDPT64_BASE;
+    for (unsigned long at = address; at < address + size; at += two) {
+        unsigned long giga = at >> 30;
+        if ((pdpt[giga] & 7ULL) != 7ULL) {   /* also start.asm's test page at 4 GiB */
+            unsigned char* raw = kernel_api_mem_alloc(8192U);
+            if (!raw) return -1;
+            unsigned long long* table = (unsigned long long*)(((unsigned long)raw + 4095UL) & ~4095UL);
+            for (unsigned long i = 0; i < 512UL; i++) table[i] = 0;
+            pdpt[giga] = (unsigned long long)(unsigned long)table | 7ULL;
+        }
+        *pd64(at) = at | 0x87ULL;            /* present, writable, user, 2 MiB */
+    }
+    unsigned long cr3;
+    __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
+    return 0;
+}
 int paging_guard_page(unsigned long address, int guard) {
     if (address & 4095UL) return -1;
-    unsigned long index = address >> 21;
-    if (index >= PD64_ENTRIES || index < 8UL) return -1;   /* never the kernel/table area */
-    volatile unsigned long long* pd = (volatile unsigned long long*)PD64_BASE;
+    if (address >> 21 < 8UL) return -1;   /* never the kernel/table area */
+    volatile unsigned long long* pd = pd64(address);
+    if (!pd) return -1;
+    const unsigned long index = 0;
     unsigned long long flags;
     __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
     unsigned long long entry = pd[index];
@@ -74,9 +105,10 @@ done:
 int paging_user_writable(unsigned long address, unsigned long size) {
     const unsigned long long wanted = 7ULL;   /* present, writable, user */
     unsigned long end = address + size;
-    if (!size || end < address || end > PD64_ENTRIES << 21) return 0;
+    if (!size || end < address) return 0;
     for (unsigned long at = address & ~4095UL; at < end; at += 4096UL) {
-        unsigned long long entry = ((volatile unsigned long long*)PD64_BASE)[at >> 21];
+        volatile unsigned long long* pd = pd64(at);
+        unsigned long long entry = pd ? *pd : 0;
         if ((entry & wanted) != wanted) return 0;
         if (entry & PTE_SIZE) continue;
         entry = ((volatile unsigned long long*)(unsigned long)(entry & 0x000ffffffffff000ULL))[(at >> 12) & 511UL];
@@ -144,6 +176,11 @@ int paging_write_combine(unsigned long address, unsigned long size) {
 
 static u32 kernel_page_directory[ENTRIES_PER_TABLE] __attribute__((aligned(4096)));
 static u32 kernel_low_page_table[ENTRIES_PER_TABLE] __attribute__((aligned(4096)));
+/* PAE: the same identity map with 64-bit entries (2 MiB pages), which can also
+   lead to RAM above 4 GiB. Built when such RAM is found (paging_map_ram). */
+typedef unsigned long long Entry64;
+static Entry64 pae_top[4] __attribute__((aligned(32)));
+static Entry64* pae_directory;            /* 4 x 512 entries; 0: 32-bit tables in use */
 static int g_current_context = 0;
 
 /* The boot loaders still reserve the old app region; nothing needs it now. */
@@ -153,9 +190,9 @@ int paging_set_app_memory(unsigned int physical_base, unsigned int size) {
 }
 
 
-static void activate_initial_page_directory(u32* pd) {
+static void activate_page_tables(const void* pd, u32 cr4_bits) {
 #ifdef SDOS_PAGING_HOST_TEST
-    (void)pd;
+    (void)pd; (void)cr4_bits;
 #else
     u32 cr3_value = (u32)(usize)pd;
 
@@ -168,7 +205,7 @@ static void activate_initial_page_directory(u32* pd) {
         "mov %%eax, %%cr0\n"
         "mov %%cr4, %%eax\n"
         "and $0xFFFFFFDF, %%eax\n"
-        "or $0x00000010, %%eax\n"
+        "or %1, %%eax\n"
         "mov %%eax, %%cr4\n"
         "mov %0, %%cr3\n"
         "mov %%cr0, %%eax\n"
@@ -178,7 +215,7 @@ static void activate_initial_page_directory(u32* pd) {
         "jmp 1f\n"
         "1:\n"
         :
-        : "r"(cr3_value)
+        : "r"(cr3_value), "r"(cr4_bits)
         : "eax", "memory");
 #endif
 }
@@ -192,7 +229,44 @@ void paging_init(void) {
     kernel_page_directory[0] = (u32)(usize)kernel_low_page_table | PAGE_PRESENT | PAGE_RW | PAGE_USER;
     kernel_low_page_table[FAULT_PROBE_PAGE / PAGE_SIZE] = 0;
     g_current_context = 0;
-    activate_initial_page_directory(kernel_page_directory);
+    activate_page_tables(kernel_page_directory, 0x10U);
+}
+
+static int pae_start(void) {
+#ifdef SDOS_PAGING_HOST_TEST
+    return -1;
+#else
+    u32 a = 1, b, c = 0, d, flags;
+    if (pae_directory) return 0;
+    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+    if (!(d & (1U << 6))) return -1;
+    /* Four directories, then two tables for the low 4 MiB. */
+    u8* raw = kernel_api_mem_alloc(7U * PAGE_SIZE);
+    if (!raw) return -1;
+    Entry64* table = (Entry64*)(((usize)raw + PAGE_SIZE - 1U) & ~(usize)(PAGE_SIZE - 1U));
+    for (u32 i = 0; i < 2048U; i++) {
+        u32 old = kernel_page_directory[i / 2U];   /* keeps write combining */
+        table[i] = ((Entry64)i << 21) | (old & 0x1ffU);
+    }
+    for (u32 i = 0; i < 1024U; i++) table[2048U + i] = kernel_low_page_table[i];
+    for (u32 i = 0; i < 2U; i++) table[i] = (u32)(usize)(table + 2048U + i * 512U) | PAGE_PRESENT | PAGE_RW | PAGE_USER;
+    for (u32 i = 0; i < 4U; i++) pae_top[i] = (u32)(usize)(table + i * 512U) | PAGE_PRESENT;
+    __asm__ volatile("pushfl; pop %0" : "=r"(flags) :: "memory");
+    activate_page_tables(pae_top, 0x30U);
+    __asm__ volatile("push %0; popfl" :: "r"(flags) : "memory", "cc");
+    pae_directory = table;
+    return 0;
+#endif
+}
+int paging_map_ram(unsigned long address, unsigned long long physical, unsigned long size) {
+    const u32 mask = 0x1fffffU;
+    u32 cr3;
+    if (!size || ((address | size | (u32)physical) & mask) || address + size < address ||
+        address < 0x01000000U || (physical + size) >> 36 || pae_start()) return -1;
+    for (u32 at = 0; at < size; at += mask + 1U)
+        pae_directory[(address + at) >> 21] = (physical + at) | PAGE_PRESENT | PAGE_RW | PAGE_USER | PAGE_PS;
+    __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
+    return 0;
 }
 
 /* All tasks share the kernel identity map (apps live in heap allocations). */
@@ -217,7 +291,10 @@ int paging_write_combine(unsigned long address, unsigned long size) {
     __asm__ volatile("pushfl; pop %0; cli" : "=r"(flags) :: "memory");
     int done = pat_write_combining();
     if (done) {
-        for (unsigned long i = first; i <= last; i++) kernel_page_directory[i] |= 8U;
+        for (unsigned long i = first; i <= last; i++) {
+            kernel_page_directory[i] |= 8U;
+            if (pae_directory) { pae_directory[i * 2U] |= 8U; pae_directory[i * 2U + 1U] |= 8U; }
+        }
         __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3; wbinvd" : "=r"(cr3) :: "memory");
     }
     __asm__ volatile("push %0; popfl" :: "r"(flags) : "memory", "cc");

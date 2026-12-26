@@ -22,9 +22,9 @@ static int walk(RadeonAddress a,int write,RadeonAddress* to) {
     if(page>=regs[0x2034/4] && page<=regs[0x2038/4]){*to=a;return 1;}
     if(page<regs[0x155c/4] || page>regs[0x157c/4]){*to=(RadeonAddress)regs[0x1518/4]<<12;return 2;}
     RadeonAddress at=((RadeonAddress)regs[0x153c/4]<<12)+(page-regs[0x155c/4])*8ULL-BASE;assert(at<RADEON_DMA_REGION);
-    unsigned entry=mem[at/4];assert(!mem[at/4+1] && (entry&7)==7 && (entry&0x20));
+    RadeonAddress entry=mem[at/4]|(RadeonAddress)mem[at/4+1]<<32;assert(!(entry>>40) && (entry&7)==7 && (entry&0x20));
     if(write && !(entry&0x40))return 0;
-    *to=(entry&~4095U)|(a&4095);return 2;
+    *to=(entry&~4095ULL)|(a&4095);return 2;
 }
 int main(void) {
     struct RadeonDmaIo io={0,rd,wr,mr,mw,sy,de};struct RadeonGart g;memset(&g,0,sizeof(g));RadeonAddress to;
@@ -41,9 +41,11 @@ int main(void) {
     for(RadeonAddress a=FIRST;a<END;a+=0x1234560){assert(walk(a,1,&to)==1 && to==a);}
     for(unsigned p=0;p<RADEON_GART_PAGES;p++){assert(walk(END+p*4096ULL+20,0,&to)==2 && to==0x5000014);assert(!walk(END+p*4096ULL,1,&to));}
     assert(!radeon_gart_map(&g,3,0xfff00000,256,RADEON_GART_WRITE));             /* up to the last page below 4 GiB */
-    assert(radeon_gart_map(&g,3,0xfff00000,257,RADEON_GART_WRITE)<0 && radeon_gart_map(&g,4090,0x100000,7,RADEON_GART_WRITE)<0 && radeon_gart_map(&g,0,0x100800,1,RADEON_GART_WRITE)<0 && radeon_gart_map(&g,0,0x100000,1,1)<0);
+    assert(radeon_gart_map(&g,3,0xfffff00000ULL,257,RADEON_GART_WRITE)<0 && radeon_gart_map(&g,4090,0x100000,7,RADEON_GART_WRITE)<0 && radeon_gart_map(&g,0,0x100800,1,RADEON_GART_WRITE)<0 && radeon_gart_map(&g,0,0x100000,1,1)<0);
     for(unsigned i=0;i<256;i++)assert(walk(END+(3+i)*4096ULL+i*4,1,&to)==2 && to==0xfff00000U+i*4096+i*4);
     assert(!walk(END+2*4096,1,&to) && !walk(END+259*4096,1,&to));
+    assert(!radeon_gart_map(&g,3,0x15ff80000ULL,256,RADEON_GART_WRITE));         /* memory above 4 GiB */
+    for(unsigned i=0;i<256;i++)assert(walk(END+(3+i)*4096ULL+i*4,1,&to)==2 && to==0x15ff80000ULL+i*4096+i*4);
     assert(!radeon_gart_map(&g,0,0,RADEON_GART_PAGES,RADEON_GART_READ) && !walk(END+3*4096,1,&to));
     radeon_gart_stop(&g);regs[0x5480/4]=before[0x5480/4];regs[0x1478/4]=before[0x1478/4];regs[0x1404/4]=before[0x1404/4];
     assert(!memcmp(before,regs,sizeof(regs)) && !g.active);

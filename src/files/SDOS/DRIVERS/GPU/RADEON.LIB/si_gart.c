@@ -12,16 +12,18 @@ static void flush(struct RadeonGart* g) {
     wr(g,0x5480,1);(void)rd(g,0x5480);      /* what the processor wrote has arrived */
     wr(g,0x1478,1);g->io.delay_us(g->io.opaque,100);
 }
-int radeon_gart_map(struct RadeonGart* g,unsigned page,unsigned memory,unsigned count,unsigned flags) {
+int radeon_gart_map(struct RadeonGart* g,unsigned page,RadeonAddress memory,unsigned count,unsigned flags) {
     if(!g || !g->active || page>=RADEON_GART_PAGES || !count || count>RADEON_GART_PAGES-page || (memory&4095))return -1;
-    if((flags!=RADEON_GART_READ && flags!=RADEON_GART_WRITE) || (memory && count-1>(0xffffffffU-memory)/4096))return -1;
+    if((flags!=RADEON_GART_READ && flags!=RADEON_GART_WRITE) || memory+count*4096ULL>0x10000000000ULL)return -1;
     for(unsigned i=0;i<count;i++) {
-        unsigned at=g->table+(page+i)*8,entry=(memory?memory+i*4096:g->spare)|flags;
-        g->io.mem_write(g->io.opaque,at,entry);g->io.mem_write(g->io.opaque,at+4,0);
+        unsigned at=g->table+(page+i)*8;RadeonAddress entry=(memory?memory+i*4096ULL:g->spare)|flags;
+        g->io.mem_write(g->io.opaque,at,(unsigned)entry);g->io.mem_write(g->io.opaque,at+4,(unsigned)(entry>>32));
     }
     g->io.sync(g->io.opaque,g->table+page*8,count*8);
-    for(unsigned i=0;i<count;i++)
-        if(g->io.mem_read(g->io.opaque,g->table+(page+i)*8)!=((memory?memory+i*4096:g->spare)|flags))return -2;
+    for(unsigned i=0;i<count;i++) {
+        RadeonAddress entry=(memory?memory+i*4096ULL:g->spare)|flags;unsigned at=g->table+(page+i)*8;
+        if(g->io.mem_read(g->io.opaque,at)!=(unsigned)entry || g->io.mem_read(g->io.opaque,at+4)!=(unsigned)(entry>>32))return -2;
+    }
     flush(g);return 0;
 }
 int radeon_gart_start(struct RadeonGart* g,const struct RadeonDmaIo* io,RadeonAddress base,unsigned table,

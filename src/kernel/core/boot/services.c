@@ -555,14 +555,33 @@ static void* boot_module_export(const struct KernelBootModule* module,
     return 0;
 }
 
+#ifndef SDOS_X86_64
+extern u8* kernel_api_lib_place(const u8* file,usize length,usize* size);
+/* The drivers BOOT2 loaded, each moved to memory of its own. BOOT2 of an older
+   image passes drivers linked for their address instead ("KLIB"): used in place. */
+static struct KernelBootModule g_boot_drivers[8];
+static usize g_boot_driver_count;
+static void place_boot_modules(const struct KernelExtApi* api) {
+    if(g_boot_driver_count||!api->boot_modules)return;
+    for(usize i=0;i<api->boot_module_count&&g_boot_driver_count<8U;i++) {
+        struct KernelBootModule m=api->boot_modules[i];
+        if(!m.path||!m.address||m.size<52U)continue;
+        if(*(const u8*)m.address==0x7fU) {
+            usize size=0;m.address=kernel_api_lib_place((const u8*)m.address,m.size,&size);m.size=size;
+            if(!m.address){api->print(m.path);api->print(": damaged driver file or not enough memory.\n");continue;}
+        }
+        g_boot_drivers[g_boot_driver_count++]=m;
+    }
+}
+
 static const struct KernelBootModule* find_boot_module(
     const struct KernelExtApi* api, const char* path) {
     usize i;
-    if (!api || !api->boot_modules || !path) {
+    if (!api || !path) {
         return 0;
     }
-    for (i = 0; i < api->boot_module_count; i++) {
-        const struct KernelBootModule* module = &api->boot_modules[i];
+    for (i = 0; i < g_boot_driver_count; i++) {
+        const struct KernelBootModule* module = &g_boot_drivers[i];
         if (module->path && strings_equal_n(module->path, path, 128U)) {
             return module;
         }
@@ -570,7 +589,6 @@ static const struct KernelBootModule* find_boot_module(
     return 0;
 }
 
-#ifndef SDOS_X86_64
 static void bind_passed_usb_device_hosts(const struct KernelExtApi* api,int boot_host) {
     if(!api)return;
     /* BOOT2 may retain its own controller, rather than the copied KLIB instance.
@@ -581,10 +599,10 @@ static void bind_passed_usb_device_hosts(const struct KernelExtApi* api,int boot
         /* Copied KLIBs do not own BOOT2's active controller, even on old boots. */
         return;
     }
-    for(usize i=0;api->boot_modules&&i<api->boot_module_count;i++) {
+    for(usize i=0;i<g_boot_driver_count;i++) {
         const struct UsbDeviceHost* (*get)(void)=
             (const struct UsbDeviceHost* (*)(void))boot_module_export(
-                &api->boot_modules[i],"usb_device_host");
+                &g_boot_drivers[i],"usb_device_host");
         if(get)(void)disk_usb_host_bind(get());
     }
 }
@@ -616,6 +634,7 @@ static void initialize_passed_usb_stack(const struct KernelExtApi* api) {
         return;
     }
 
+    place_boot_modules(api);
     stack_module = find_boot_module(api, "/SDOS/DRIVERS/USB/USBSTACK.LIB");
     usb_init = (int (*)(const struct UsbBootModules*))
                boot_module_export(stack_module, "usb_init");

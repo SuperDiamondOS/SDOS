@@ -5,8 +5,9 @@
 #define LIB_PATH_SIZE 256U
 /* No library size policy: a library may use as much heap as is free. This only
    keeps 32-bit offset/size arithmetic (and size+alignment) from wrapping. */
-#define LIB_LIMIT 0x40000000U
-#define LIB_ALIGNMENT 4096U
+#define LIB_LIMIT 0xF0000000U
+#define LIB_ALIGNMENT 4096U        /* at least; more if a section asks for it */
+#define LIB_ALIGNMENT_MAX 65536U
 
 /* Positive handles include a generation, so a stale close cannot unload a
    different library which later reuses the same table entry. */
@@ -54,7 +55,8 @@ static int canonical_path(const char* input,char out[LIB_PATH_SIZE]) {
     return used>1;
 }
 
-static int elf_size(const u8* file,usize length,usize* result) {
+static int elf_size(const u8* file,usize length,usize* result,usize* align) {
+    *align=LIB_ALIGNMENT;
 #ifdef SDOS_ARM32
     const u16 machine=40;
 #else
@@ -69,10 +71,11 @@ static int elf_size(const u8* file,usize length,usize* result) {
         const u8* s=file+offset+i*stride;
         if(!(read32(s+8)&2))continue;
         u32 address=read32(s+12),size=read32(s+20),alignment=read32(s+32);
-        if(!fits(address,size,LIB_LIMIT) || alignment>LIB_ALIGNMENT ||
+        if(!fits(address,size,LIB_LIMIT) || alignment>LIB_ALIGNMENT_MAX ||
            (alignment && ((alignment&(alignment-1)) || (address&(alignment-1)))))return 0;
         if(read32(s+4)!=8 && !fits(read32(s+16),size,length))return 0;
         if(address+size>end)end=address+size;
+        if(alignment>*align)*align=alignment;
     }
     *result=end;return end>=8;
 }
@@ -140,6 +143,8 @@ static int load_elf(const u8* file,usize length,u8* base,usize image_size) {
             } else return 0;
 #else
             if(type==8) {write32(base+address,read32(base+address)+(u32)(usize)base);continue;}
+            /* An optional (weak) function that nobody provides is address 0. */
+            if(section==0 && symbol[12]>>4==2 && read32(symbol+4)==0)section=0xfff1;
             if(section==0 || (section>=count && section!=0xfff1))return 0;
             if(type==1) {
                 if(section!=0xfff1)write32(base+address,read32(base+address)+(u32)(usize)base);
@@ -171,7 +176,7 @@ static int validate_exports(const u8* base,usize size) {
    i686 and arm32 apps are ELF images linked at 0: each one gets its own heap
    allocation sized to the image, so there is no fixed app slot or size. */
 int kernel_api_load_app_image_at(const char* path,void** allocation,user_entry_t* entry,usize* image_base,usize* image_size) {
-    usize length=0,got=0,size=0;
+    usize length=0,got=0,size=0,align=LIB_ALIGNMENT;
     *allocation=0;*entry=0;
     if(image_base)*image_base=0;
     if(image_size)*image_size=0;
@@ -179,12 +184,12 @@ int kernel_api_load_app_image_at(const char* path,void** allocation,user_entry_t
     u8* file=kernel_api_mem_alloc(length);
     if(!file)return -2;
     if(fat32_read_file(path,file,length,&got) || got!=length ||
-       read32(file)!=0x464c457f || !elf_size(file,length,&size)) {
+       read32(file)!=0x464c457f || !elf_size(file,length,&size,&align)) {
         kernel_api_mem_free(file);return -3;
     }
-    u8* memory=kernel_api_user_mem_alloc(size+LIB_ALIGNMENT-1);
+    u8* memory=kernel_api_image_alloc(size+align-1);
     if(!memory){kernel_api_mem_free(file);return -2;}
-    u8* base=(u8*)(((usize)memory+LIB_ALIGNMENT-1)&~(LIB_ALIGNMENT-1));
+    u8* base=(u8*)(((usize)memory+align-1)&~(align-1));
     u32 pc=read32(file+24),offset=read32(file+32);int executable=0;
     u16 stride=read16(file+46),count=read16(file+48);
     for(u32 i=0;i<count;i++) {
@@ -227,7 +232,7 @@ int kernel_api_lib_open_owned(const char* path,int owner) {
         if(!lib->references && free_slot<0)free_slot=(int)i;
     }
     if(free_slot<0)return -3;
-    usize length=0,got=0,image_size;
+    usize length=0,got=0,image_size,align=LIB_ALIGNMENT;
     if(fat32_get_file_size(normalized,&length)!=0)return -2;
     if(length<8 || length>LIB_LIMIT)return -5;
     u8* staged=kernel_api_mem_alloc(length);
@@ -239,12 +244,12 @@ int kernel_api_lib_open_owned(const char* path,int owner) {
     if(!elf){kernel_api_mem_free(staged);return -5;}
 #endif
     image_size=length;
-    if(elf && !elf_size(staged,length,&image_size)){kernel_api_mem_free(staged);return -5;}
+    if(elf && !elf_size(staged,length,&image_size,&align)){kernel_api_mem_free(staged);return -5;}
     /* Kernel modules (LIB_OWNER_KERNEL) stay out of reach of ring 3 apps. */
-    u8* allocation=owner<0?kernel_api_mem_alloc(image_size+LIB_ALIGNMENT-1):
-        kernel_api_user_mem_alloc(image_size+LIB_ALIGNMENT-1);
+    u8* allocation=owner<0?kernel_api_mem_alloc(image_size+align-1):
+        kernel_api_image_alloc(image_size+align-1);
     if(!allocation){kernel_api_mem_free(staged);return -4;}
-    u8* base=(u8*)(((usize)allocation+LIB_ALIGNMENT-1)&~(LIB_ALIGNMENT-1));
+    u8* base=(u8*)(((usize)allocation+align-1)&~(align-1));
     int valid;
     if(elf)valid=load_elf(staged,length,base,image_size);
     else {copy(base,staged,length);valid=1;}
@@ -261,6 +266,19 @@ int kernel_api_lib_open_owned(const char* path,int owner) {
 }
 
 int kernel_api_lib_open(const char* path) {return kernel_api_lib_open_owned(path,0);}
+#ifndef SDOS_ARM32
+/* A driver file BOOT2 has put into memory: gives it memory of its own, for good.
+   Returns its export table, or 0. */
+u8* kernel_api_lib_place(const u8* file,usize length,usize* size) {
+    usize align;
+    if(length<52 || read32(file)!=0x464c457f || !elf_size(file,length,size,&align))return 0;
+    u8* allocation=kernel_api_mem_alloc(*size+align-1);
+    if(!allocation)return 0;
+    u8* base=(u8*)(((usize)allocation+align-1)&~(align-1));
+    if(load_elf(file,length,base,*size) && validate_exports(base,*size))return base;
+    kernel_api_mem_free(allocation);return 0;
+}
+#endif
 const char* kernel_api_lib_containing(usize address,usize* base) {
     for(u32 i=0;i<LIB_COUNT;i++) {
         struct Library* lib=&libraries[i];

@@ -470,13 +470,13 @@ int radeon_gl_map(void* state,void* memory,unsigned bytes) {
     hw.mapped=0;if(hw.gart.active && radeon_gart_map(&hw.gart,0,0,RADEON_GART_PAGES,RADEON_GART_READ))return -3;
     if(!memory)return 0;
     usize at=(usize)memory;unsigned count=bytes/4096;
-    if(!bytes || (bytes&4095) || (at&4095) || count>RADEON_GART_PAGES || at>0xffffffffU || bytes>0xffffffffU-(unsigned)at)return -4;
+    if(!bytes || (bytes&4095) || (at&4095) || count>RADEON_GART_PAGES)return -4;
     if(!hw.gart.active) {
         if(refused)return refused;
         int rc=start_direct();if(rc)return refused=rc;
         if(radeon_gart_map(&hw.gart,0,0,RADEON_GART_PAGES,RADEON_GART_READ))return -3;
     }
-    if(radeon_gart_map(&hw.gart,0,(unsigned)at,count,RADEON_GART_WRITE))return -3;
+    if(radeon_gart_map(&hw.gart,0,at,count,RADEON_GART_WRITE))return -3;
     hw.mapped=bytes;return 0;
 }
 int radeon_gl_send(void* state,unsigned from,unsigned to,unsigned bytes,unsigned* ticket) {

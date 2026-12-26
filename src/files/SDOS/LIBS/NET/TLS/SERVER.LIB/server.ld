@@ -5,5 +5,4 @@ SECTIONS {
     .rodata : ALIGN(16) { *(.rodata*) }
     .data : ALIGN(16) { *(.data*) }
     .bss : ALIGN(16) { *(COMMON) *(.bss*) }
-    ASSERT(. <= 0x40000, "TLS SERVER.LIB exceeds a runtime library slot")
 }

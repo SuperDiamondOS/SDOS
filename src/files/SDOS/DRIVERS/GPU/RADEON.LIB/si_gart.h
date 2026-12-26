@@ -16,7 +16,7 @@ struct RadeonGart {
 int radeon_gart_start(struct RadeonGart*,const struct RadeonDmaIo*,RadeonAddress base,unsigned table,
                       RadeonAddress first,RadeonAddress end,unsigned spare);
 /* count pages from memory on, at this page of the window; memory=0: the spare page. The engines must be idle. */
-int radeon_gart_map(struct RadeonGart*,unsigned page,unsigned memory,unsigned count,unsigned flags);
+int radeon_gart_map(struct RadeonGart*,unsigned page,RadeonAddress memory,unsigned count,unsigned flags);
 void radeon_gart_stop(struct RadeonGart*);
 /* A program that crashed left it on: off again (engines idle). */
 void radeon_gart_forget(const struct RadeonDmaIo*);

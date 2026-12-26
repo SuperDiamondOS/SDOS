@@ -1,29 +1,10 @@
 ENTRY(usbstack_init)
-
+/* Relocatable: the kernel gives the driver its own memory, whatever its size. */
 SECTIONS
 {
-    . = 0x00280000;
-
-    .text : ALIGN(16)
-    {
-        *(.text*)
-    }
-
-    .rodata : ALIGN(16)
-    {
-        *(.rodata*)
-    }
-
-    .data : ALIGN(64)
-    {
-        *(.data*)
-    }
-
-    .bss : ALIGN(4096)
-    {
-        *(COMMON)
-        *(.bss*)
-    }
-
-    ASSERT(. <= 0x00290000, "USB stack exceeds reserved memory window")
+    . = 0;
+    .text : ALIGN(16) { *(.text*) }
+    .rodata : ALIGN(16) { *(.rodata*) }
+    .data : ALIGN(64) { *(.data*) }
+    .bss : ALIGN(4096) { *(COMMON) *(.bss*) }
 }

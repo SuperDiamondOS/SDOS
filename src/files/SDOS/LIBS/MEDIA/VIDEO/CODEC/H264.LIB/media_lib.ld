@@ -25,5 +25,4 @@ SECTIONS
         *(.bss*)
     }
 
-    ASSERT(. <= 0x00400000, "H264 library exceeds 4 MiB image limit")
 }

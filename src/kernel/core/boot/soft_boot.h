@@ -19,9 +19,9 @@
 #define SOFT_TAG_OFFSET 432U
 #define SOFT_TAG 0x31524453U               /* "SDR1" */
 
-/* Physical 32-36 MiB: above everything BOOT2 loads, below the kernel heap. */
+/* Physical 32-64 MiB: above everything BOOT2 loads, below the kernel heap. */
 #define SOFT_IMAGE_ADDRESS 0x02000000U
-#define SOFT_IMAGE_MAX 0x00400000U
+#define SOFT_IMAGE_MAX 0x02000000U
 #define SOFT_IMAGE_FILES 12U
 struct SoftFile { char path[48]; u32 offset, size; };
 struct SoftImage {

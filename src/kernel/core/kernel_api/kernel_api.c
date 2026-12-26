@@ -652,15 +652,48 @@ static struct Heap g_kheap, g_uheap;
    addresses in program images (kernel_api_image_alloc never uses it). Large
    data of programs goes there first and leaves the user heap to the rest. */
 static struct Heap g_xheap;
+/* RAM above 4 GiB. Only large blocks of programs: drivers hand 32-bit addresses
+   to their hardware, and on i686 (PAE) the address differs from the RAM's. */
+#define HIGH_HEAPS 4U
+static struct Heap g_high[HIGH_HEAPS];
+#define HEAP_COUNT (3U + HIGH_HEAPS)
+static struct Heap* heap_at(unsigned i) {
+    return i == 0U ? &g_kheap : i == 1U ? &g_uheap : i == 2U ? &g_xheap : &g_high[i - 3U];
+}
+static const struct KernelExtApi* g_boot_map;
 #define HEAP_LARGE (1024UL * 1024UL)
 static int g_heaps_ready;
 __attribute__((weak)) int paging_kernel_only(unsigned long start, unsigned long end);
+__attribute__((weak)) int paging_map_ram(unsigned long address, unsigned long long physical, unsigned long size);
 extern char remote_dbg_take_key(void) __attribute__((weak));   /* remote_dbg.c */
 extern int remote_dbg_take_scan(void) __attribute__((weak));
 void mouse_driver_usb_event(int dx,int dy,u8 buttons);
 extern int remote_dbg_take_mouse(struct RemoteMouse* out) __attribute__((weak));
 #define HEAP_SPLIT_ALIGN 0x200000UL
 #define HEAP_MIB (1024UL * 1024UL)
+static void high_heaps_init(void) {
+    usize index = 0; unsigned count = 0;
+    unsigned long long physical, size;
+    if (!paging_map_ram) return;
+#ifdef __i386__
+    u32 window = 0, room = 0;
+    if (!memory_high_ram(g_boot_map, &index, &physical, &size)) return;
+    index = 0;
+    memory_free_window(g_boot_map, pci_cfg_read_u32,&window, &room);
+#endif
+    while (count < HIGH_HEAPS && memory_high_ram(g_boot_map, &index, &physical, &size)) {
+#ifdef __i386__
+        if (size > room) size = room;
+        unsigned long address = window;
+        room -= (u32)size; window += (u32)size;
+#else
+        unsigned long address = (unsigned long)physical;
+#endif
+        if (size < 16U * HEAP_MIB || paging_map_ram(address, physical, (unsigned long)size)) continue;
+        g_high[count].base = address; g_high[count].size = (usize)size;
+        heap_initialize(&g_high[count++]);
+    }
+}
 static void heaps_init(void) {
     if (g_heaps_ready) return;
     g_heaps_ready = 1;
@@ -676,16 +709,19 @@ static void heaps_init(void) {
     if (split + 16U * HEAP_MIB > end || !paging_kernel_only ||
         paging_kernel_only((unsigned long)kbase, (unsigned long)split)) {
         g_kheap.base = base; g_kheap.size = end - base;   /* one shared heap */
+        g_xheap.base = g_heap_more; g_xheap.size = g_heap_more_size & ~(usize)(HEAP_ALIGNMENT - 1U);
+        heap_initialize(&g_xheap); high_heaps_init();
         return;
     }
     g_kheap.base = kbase; g_kheap.size = split - kbase;
     g_uheap.base = split; g_uheap.size = end - split;
     g_xheap.base = g_heap_more; g_xheap.size = g_heap_more_size & ~(usize)(HEAP_ALIGNMENT - 1U);
-    heap_initialize(&g_xheap);
+    heap_initialize(&g_xheap); high_heaps_init();
 }
 static struct Heap* heap_of(const void* pointer) {
     heaps_init();
-    return heap_contains(&g_uheap, pointer) ? &g_uheap : heap_contains(&g_xheap, pointer) ? &g_xheap : &g_kheap;
+    for (unsigned i = 1; i < HEAP_COUNT; i++) if (heap_contains(heap_at(i), pointer)) return heap_at(i);
+    return &g_kheap;
 }
 
 /* Mirrors paging_set_app_memory: UEFI relocates the i686 app slots. */
@@ -694,6 +730,7 @@ static u32 g_app_memory_base = HIBER_APP_MEMORY_ADDRESS;
 void kernel_api_configure_heap(const struct KernelExtApi* boot) {
     if (boot && boot->app_memory_base) g_app_memory_base = boot->app_memory_base;
     if (!g_heaps_ready) {
+        g_boot_map = boot;
         heap_choose_region(boot, &g_heap_base, &g_heap_size);
         heap_choose_region_from(boot, g_heap_base + g_heap_size, &g_heap_more, &g_heap_more_size);
     }
@@ -3231,9 +3268,8 @@ int kernel_api_system_usage(struct SystemUsage* out, usize size) {
     task_reap_resources();
     struct SystemUsage usage={0};
     heaps_init();heap_initialize(&g_kheap);heap_initialize(&g_uheap);
-    usage.heap_total=g_kheap.size+g_uheap.size+g_xheap.size;
-    struct Heap* heaps[3]={&g_kheap,&g_uheap,&g_xheap};
-    for(int h=0;h<3;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next) {
+    for(unsigned h=0;h<HEAP_COUNT;h++)usage.heap_total+=heap_at(h)->size;
+    for(unsigned h=0;h<HEAP_COUNT;h++)for(struct HeapBlock* b=heap_at(h)->first;b;b=b->next) {
         if(b->magic!=HEAP_BLOCK_MAGIC)return -1;
         usage.heap_metadata+=sizeof(*b);
         if(b->used){usage.heap_used+=b->size;usage.allocations++;}
@@ -3263,8 +3299,7 @@ usize kernel_api_allocation_size(void* pointer) {
     return b&&b->used?b->size:0;
 }
 void kernel_api_owned_usage(int pid,struct ProcessUsage* out) {
-    struct Heap* heaps[3]={&g_kheap,&g_uheap,&g_xheap};
-    for(int h=0;h<3;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next)if(b->used&&b->owner_pid==pid) {
+    for(unsigned h=0;h<HEAP_COUNT;h++)for(struct HeapBlock* b=heap_at(h)->first;b;b=b->next)if(b->used&&b->owner_pid==pid) {
         out->heap_owned_bytes+=b->size;out->heap_allocations++;
     }
 }
@@ -3325,22 +3360,31 @@ void kernel_api_mem_release_owner(int pid) {
     if(pid<=0)return;
     heaps_init();
     for(usize i=g_blocked_count;i--;)if(g_blocked[i].block->owner_pid==pid)blocked_remove(i);
-    heap_release_owner_core(&g_kheap,pid);
-    heap_release_owner_core(&g_uheap,pid);
-    heap_release_owner_core(&g_xheap,pid);
+    for(unsigned h=0;h<HEAP_COUNT;h++)heap_release_owner_core(heap_at(h),pid);
 }
 /* Memory CPL 3 code may use (see heaps_init). */
+static void* low_alloc(struct Heap* first,usize size) {
+    struct Heap* second=first==&g_xheap?&g_uheap:&g_xheap;
+    void* p=first->size?heap_alloc_core(first,size):0;
+    if(!p&&second->size)p=heap_alloc_core(second,size);
+    return p||g_uheap.size?p:heap_alloc_core(&g_kheap,size);
+}
 void* kernel_api_user_mem_alloc(usize size) {
     heaps_init();
-    if(!g_uheap.size)return heap_alloc_core(&g_kheap,size);
-    struct Heap *first=size>=HEAP_LARGE?&g_xheap:&g_uheap,*second=first==&g_xheap?&g_uheap:&g_xheap;
-    void* p=first->size?heap_alloc_core(first,size):0;
-    return p||!second->size?p:heap_alloc_core(second,size);
+    if(size<HEAP_LARGE)return low_alloc(&g_uheap,size);
+    /* Large data goes where nothing else can live, the scarce rest stays free. */
+    void* p=g_xheap.size?heap_alloc_core(&g_xheap,size):0;
+    for(unsigned i=0;!p&&i<HIGH_HEAPS&&g_high[i].size;i++)p=heap_alloc_core(&g_high[i],size);
+    return p?p:low_alloc(&g_uheap,size);
 }
 /* Code and data of a program or library, below 2 GiB (see g_xheap). */
 void* kernel_api_image_alloc(usize size) {
     heaps_init();
+#ifndef SDOS_X86_64
+    return low_alloc(&g_uheap,size);
+#else
     return heap_alloc_core(g_uheap.size?&g_uheap:&g_kheap,size);
+#endif
 }
 void* kernel_api_user_alloc(usize size) {
     void* p=kernel_api_user_mem_alloc(size);
@@ -3355,7 +3399,7 @@ void* kernel_api_user_realloc(void* pointer,usize size) {
 void* kernel_api_mem_alloc(usize size) {
     heaps_init();
     void* p=heap_alloc_core(&g_kheap,size);
-    return p||!g_uheap.size?p:kernel_api_user_mem_alloc(size);
+    return p?p:low_alloc(&g_uheap,size);
 }
 
 /* A quarter of the kernel heap, at most 32 MiB. Never the user heap: programs
@@ -3381,10 +3425,10 @@ void* kernel_api_mem_realloc(void* pointer, usize size) {
     if(g_blocked_count)blocked_release(pointer);
     struct Heap* h=heap_of(pointer);
     void* r=heap_realloc_core(h,pointer,size);
-    if(!r&&size&&g_uheap.size) {
+    if(!r&&size) {
         /* Its heap is full: move the block to another one. */
         struct HeapBlock* b=heap_find_pointer(h,pointer);
-        if(b&&b->used&&(r=kernel_api_user_mem_alloc(size))!=0) {
+        if(b&&b->used&&(r=h==&g_kheap?low_alloc(&g_uheap,size):kernel_api_user_mem_alloc(size))!=0) {
             ((struct HeapBlock*)r-1)->owner_pid=b->owner_pid;
             memory_copy(r,pointer,b->size<size?b->size:size);
             heap_free_core(h,pointer);

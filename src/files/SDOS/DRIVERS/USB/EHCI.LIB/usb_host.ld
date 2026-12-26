@@ -1,29 +1,10 @@
 ENTRY(usb_host_init)
-
+/* Relocatable: the kernel gives the driver its own memory, whatever its size. */
 SECTIONS
 {
-    . = USB_HOST_BASE;
-
-    .text : ALIGN(16)
-    {
-        *(.text*)
-    }
-
-    .rodata : ALIGN(16)
-    {
-        *(.rodata*)
-    }
-
-    .data : ALIGN(64)
-    {
-        *(.data*)
-    }
-
-    .bss : ALIGN(4096)
-    {
-        *(COMMON)
-        *(.bss*)
-    }
-
-    ASSERT(. <= USB_HOST_LIMIT, "USB host driver exceeds reserved memory window")
+    . = 0;
+    .text : ALIGN(16) { *(.text*) }
+    .rodata : ALIGN(16) { *(.rodata*) }
+    .data : ALIGN(64) { *(.data*) }
+    .bss : ALIGN(4096) { *(COMMON) *(.bss*) }
 }

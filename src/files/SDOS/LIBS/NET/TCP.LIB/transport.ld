@@ -5,5 +5,4 @@ SECTIONS {
     .rodata : ALIGN(16) { *(.rodata*) }
     .data : ALIGN(16) { *(.data*) }
     .bss : ALIGN(16) { *(COMMON) *(.bss*) }
-    ASSERT(. <= 0x40000, "TCP.LIB exceeds a library slot")
 }

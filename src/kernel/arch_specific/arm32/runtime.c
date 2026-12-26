@@ -38,12 +38,20 @@ void arm_runtime_init(u32 base,u32 ram_size,u32 heap_start) {
     heap_bytes=end-heap_start;
     *heap=(struct Block){end-(usize)heap-sizeof(*heap),0,1,-1};
 }
-/* One heap here: applications are not isolated from the kernel. */
-void* kernel_api_user_mem_alloc(usize size){return kernel_api_mem_alloc(size);}
-void* kernel_api_mem_alloc(usize size) {
-    if(!size||size>0x20000000)return 0;
+/* The blocks from here on are RAM above 4 GiB, behind a used block that keeps
+   them apart from the ordinary memory. */
+static struct Block* heap_more;
+void arm_runtime_more(u32 base,u32 size) {
+    struct Block *first=(struct Block*)(usize)base,*last=heap;
+    first[1]=(struct Block){size-2*sizeof(*first),0,1,-1};
+    first[0]=(struct Block){0,first+1,0,-1};
+    while(last->next)last=last->next;
+    last->next=first;heap_more=first;heap_bytes+=size;
+}
+static void* allocate(struct Block* b,struct Block* end,usize size) {
+    if(!size||size>0xFFFFFF00U)return 0;
     size=(size+15)&~15U;
-    for(struct Block* b=heap;b;b=b->next)if(b->free&&b->size>=size) {
+    for(;b&&b!=end;b=b->next)if(b->free&&b->size>=size) {
         if(b->size>=size+sizeof(*b)+16) {
             struct Block* next=(struct Block*)((u8*)(b+1)+size);
             *next=(struct Block){b->size-size-sizeof(*b),b->next,1,-1};b->next=next;b->size=size;
@@ -51,6 +59,13 @@ void* kernel_api_mem_alloc(usize size) {
         b->free=0;b->owner_pid=-1;return b+1;
     }
     return 0;
+}
+void* kernel_api_mem_alloc(usize size){return allocate(heap,heap_more,size);}
+/* One heap here: applications are not isolated from the kernel. */
+void* kernel_api_image_alloc(usize size){return kernel_api_mem_alloc(size);}
+void* kernel_api_user_mem_alloc(usize size) {
+    void* p=size>=0x100000U&&heap_more?allocate(heap_more,0,size):0;
+    return p?p:kernel_api_mem_alloc(size);
 }
 void kernel_api_mem_free(void* p) {
     if(!p)return;
@@ -61,11 +76,11 @@ void kernel_api_mem_free(void* p) {
     }
 }
 static void* resize(void* p,usize size) {
-    if(!p)return kernel_api_mem_alloc(size);
+    if(!p)return kernel_api_user_mem_alloc(size);
     if(!size){kernel_api_mem_free(p);return 0;}
     for(struct Block* b=heap;b;b=b->next)if(b+1==p&&!b->free) {
         if(size<=b->size)return p;
-        void* out=kernel_api_mem_alloc(size);if(!out)return 0;
+        void* out=kernel_api_user_mem_alloc(size);if(!out)return 0;
         ((struct Block*)out-1)->owner_pid=b->owner_pid;
         memcpy(out,p,b->size);kernel_api_mem_free(p);return out;
     }
@@ -89,7 +104,7 @@ void kernel_api_mem_release_owner(int pid) {
     }
 }
 void* kernel_api_user_alloc(usize size) {
-    void* p=kernel_api_mem_alloc(size);
+    void* p=kernel_api_user_mem_alloc(size);
     if(p&&task_in_user_api())((struct Block*)p-1)->owner_pid=arm_pid();
     return p;
 }
