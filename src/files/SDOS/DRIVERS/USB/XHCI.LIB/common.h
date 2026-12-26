@@ -17,6 +17,11 @@ const struct UsbHidHost* usb_hid_host(void) {return 0;}
 #define XHCI_HID_DEVICES 4U
 #define XHCI_HID_ENDPOINTS USB_HID_DEVICES
 #define XHCI_HID_QUEUE 16U
+#ifdef SDOS_X86_64
+#define XHCI_HID_DEEP 2U
+#else
+#define XHCI_HID_DEEP 1U        /* the i686 driver's fixed 512 KiB have room for one */
+#endif
 #endif
 #define XHCI_HID_TRBS 16U
 #define XHCI_HID_PORT_CSC (1U << 17)
@@ -33,7 +38,21 @@ struct XhciHidEndpoint {
     struct XhciRing ring;
     u32 pending;
     u8 used, device, dci, kind, mps, interval, active, failed, removed;
+    u8 deep, tail, waiting;     /* deep: 1 + its place in g_hid_deep, 0: one report at a time */
 };
+#ifdef XHCI_HID_DEEP
+/* A mouse reports up to 1000 times a second, but a program may ask for it only once
+   a picture. So the controller has requests for many reports and collects them by itself;
+   with a single one, all but one movement between two pictures was lost. All of them
+   together stay far below the 256 places of the event ring. */
+#define XHCI_HID_DEEP_TRBS 64U
+#define XHCI_HID_DEEP_WAITING 60U
+struct XhciHidDeep {
+    struct XhciTrb trbs[XHCI_HID_DEEP_TRBS] __attribute__((aligned(1024)));
+    u8 buffer[XHCI_HID_DEEP_TRBS][64];
+};
+static struct XhciHidDeep g_hid_deep[XHCI_HID_DEEP] __attribute__((aligned(1024)));
+#endif
 static struct XhciHidDevice g_hid_devices[XHCI_HID_DEVICES];
 static struct XhciHidEndpoint g_hid_endpoints[XHCI_HID_ENDPOINTS];
 static u8 g_hid_context[XHCI_HID_DEVICES][2048] __attribute__((aligned(2048)));
@@ -73,11 +92,53 @@ static u32 hid_clock_us(void) {
 }
 
 static void hid_arm(struct XhciHidEndpoint* e) {
+#ifdef XHCI_HID_DEEP
+    if (e->deep) {
+        while (e->waiting < XHCI_HID_DEEP_WAITING) {
+            struct XhciTrb request = {phys32(g_hid_deep[e->deep-1].buffer[e->ring.enqueue]), 0, e->mps,
+                (TRB_TYPE_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC | TRB_ISP};
+            (void)ring_push(&e->ring, &request); e->waiting++;
+        }
+        e->active = 1;
+        ring_doorbell(g_hid_devices[e->device].slot, e->dci);
+        return;
+    }
+#endif
     struct XhciTrb trb = {phys32(e->buffer), 0, e->mps,
         (TRB_TYPE_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC | TRB_ISP};
     e->pending = ring_push(&e->ring, &trb);
     e->active = 1;
     ring_doorbell(g_hid_devices[e->device].slot, e->dci);
+}
+
+/* The buffer that a completed request filled; 0: no request of this endpoint. */
+static const u8* hid_completed(struct XhciHidEndpoint* e, u32 pointer) {
+#ifdef XHCI_HID_DEEP
+    if (e->deep) {
+        struct XhciHidDeep* deep = &g_hid_deep[e->deep-1];
+        u32 offset = pointer - phys32(deep->trbs), index = offset / 16, last = XHCI_HID_DEEP_TRBS - 1;
+        if ((offset & 15) || index >= last) return 0;
+        /* They complete in order; one whose event got lost is done as well. */
+        u32 passed = (index + last - e->tail) % last;
+        if (passed >= e->waiting) return 0;
+        e->waiting = (u8)(e->waiting - passed - 1); e->tail = (u8)((index + 1) % last);
+        return deep->buffer[index];
+    }
+#endif
+    return pointer == e->pending ? e->buffer : 0;
+}
+
+static void hid_put32(u8* p, int v) {for (unsigned b = 0; b < 4; b++) p[b] = (u8)((u32)v >> (b*8));}
+static int hid_get32(const u8* p) {return (int)((u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24);}
+/* Movement with the same buttons as the newest waiting report of this mouse is added to it. */
+static int hid_joined(const struct XhciHidEndpoint* e, const struct UsbHidReport* r) {
+    if (!e->deep || g_hid_write == g_hid_read) return 0;
+    struct UsbHidReport* q = &g_hid_queue[(g_hid_write-1) % XHCI_HID_QUEUE];
+    if (q->id != r->id || q->kind != USB_HID_MOUSE_RELATIVE || q->data[0] != r->data[0]) return 0;
+    int x = hid_get32(q->data+1) + hid_get32(r->data+1), y = hid_get32(q->data+5) + hid_get32(r->data+5);
+    if (x > 32767 || x < -32767 || y > 32767 || y < -32767) return 0;
+    hid_put32(q->data+1, x); hid_put32(q->data+5, y);
+    return 1;
 }
 
 static int xhci_hid_event(const struct XhciTrb* event) {
@@ -88,10 +149,11 @@ static int xhci_hid_event(const struct XhciTrb* event) {
     for (unsigned i = 0; i < XHCI_HID_ENDPOINTS; i++) {
         struct XhciHidEndpoint* e = &g_hid_endpoints[i];
         if (!e->used || g_hid_devices[e->device].slot != slot || e->dci != dci) continue;
-        /* Stale events, Event Data pointers and foreign TDs cannot complete the
-           one outstanding interrupt TD or release its DMA buffer. */
+        /* Stale events, Event Data pointers and foreign TDs cannot complete an
+           outstanding interrupt TD or release its DMA buffer. */
+        const u8* buffer;
         if (!e->active || event->parameter_high || (event->control & 4) ||
-            event->parameter_low != e->pending) return 1;
+            !(buffer = hid_completed(e, event->parameter_low))) return 1;
         e->active = 0;
         unsigned code = event->status >> 24, residual = event->status & 0xffffff;
         if ((code != 1 && code != 13) || residual > e->mps) {
@@ -103,22 +165,23 @@ static int xhci_hid_event(const struct XhciTrb* event) {
         __asm__ volatile ("" ::: "memory");
         if (e->kind == USB_HID_MOUSE_RELATIVE) {
             struct HidMouseSample sample;
-            if (hid_mouse_decode(&e->mouse, e->buffer, length, &sample)) {
+            if (hid_mouse_decode(&e->mouse, buffer, length, &sample)) {
                 report.length = 9; report.data[0] = sample.buttons;
-                for (unsigned b = 0; b < 4; b++) {
-                    report.data[1+b] = (u8)((u32)sample.dx >> (b*8));
-                    report.data[5+b] = (u8)((u32)sample.dy >> (b*8));
-                }
+                hid_put32(report.data+1, sample.dx); hid_put32(report.data+5, sample.dy);
                 accepted = 1;
             }
         } else if (length >= (e->kind == USB_HID_KEYBOARD ? 8U : 3U)) {
-            memory_copy(report.data, e->buffer, length); accepted = 1;
+            if (e->deep) {                                  /* the boot protocol: three bytes */
+                report.kind = USB_HID_MOUSE_RELATIVE; report.length = 9; report.data[0] = buffer[0];
+                hid_put32(report.data+1, (signed char)buffer[1]); hid_put32(report.data+5, (signed char)buffer[2]);
+            } else memory_copy(report.data, buffer, length);
+            accepted = 1;
         }
-        if (accepted) {
+        if (accepted && !hid_joined(e, &report)) {
             if (g_hid_write - g_hid_read == XHCI_HID_QUEUE) g_hid_read++;
             g_hid_queue[g_hid_write++ % XHCI_HID_QUEUE] = report;
-            xhci_hid_reports++;
         }
+        if (accepted) xhci_hid_reports++;
         hid_arm(e);
         return 1;
     }
@@ -240,6 +303,17 @@ static int hid_enumerate(unsigned device, unsigned port, unsigned speed) {
         e->used = 1; e->mps = interface.mps; e->interval = (u8)interval;
         e->kind = protocol == HID_PROTOCOL_MOUSE ? USB_HID_MOUSE_RELATIVE :
                   protocol == HID_PROTOCOL_KEYBOARD ? USB_HID_KEYBOARD : USB_HID_MOUSE;
+#ifdef XHCI_HID_DEEP
+        for (unsigned k=1;k<=XHCI_HID_DEEP && !e->deep && e->kind!=USB_HID_KEYBOARD && e->mps<=64;k++) {
+            unsigned taken=0;
+            for (unsigned j=0;j<XHCI_HID_ENDPOINTS;j++) taken|=g_hid_endpoints[j].used && g_hid_endpoints[j].deep==k;
+            if (!taken) e->deep=(u8)k;
+        }
+        if (e->deep) {
+            ring_init(&e->ring,g_hid_deep[e->deep-1].trbs,XHCI_HID_DEEP_TRBS);
+            if (e->interval<4) e->interval=4;     /* every 2 ms: the requests last for 120 ms */
+        } else
+#endif
         ring_init(&e->ring,e->trbs,XHCI_HID_TRBS);
         if (e->dci > max_dci) max_dci = e->dci;
         count++;
@@ -255,7 +329,7 @@ static int hid_enumerate(unsigned device, unsigned port, unsigned speed) {
         control[1] |= 1U << e->dci;
         ep[0] = (u32)e->interval << 16;
         ep[1] = ((u32)e->mps << 16) | (7U << 3) | (3U << 1);
-        ep[2] = phys32(e->trbs) | 1;
+        ep[2] = phys32(e->ring.trbs) | 1;
         ep[4] = e->mps | ((u32)e->mps << 16);
     }
     if (!hid_command(12,d->slot,0,phys32(g_hid_input))) return 0;

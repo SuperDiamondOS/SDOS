@@ -264,6 +264,7 @@ int mouse_driver_get_state(struct MouseState* out_state) {
     out_state->dx = g_dx;
     out_state->dy = g_dy;
     out_state->buttons = g_buttons;
+    usb_input_taken();
     g_dx = 0;
     g_dy = 0;
 
