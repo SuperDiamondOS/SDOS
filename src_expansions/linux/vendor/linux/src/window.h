@@ -29,11 +29,12 @@ static int win_open(int w, int h) {
     if (!win.started) win.started = api->desktop_start(DESKTOP_STATUS) <= 0 ? 2 : 1;
     for (int tries = 0; tries < 10000 && rc > 0; tries++) { rc = api->desktop_start(DESKTOP_CONNECT); if (rc > 0) api->yield(); }
     if (rc) { api->desktop_start(DESKTOP_DISCONNECT); return 0; }
-    int vw = 640, vh = 480; gui_load_resolution(api, &vw, &vh); gui_canvas_init(&win.c, api, vw, vh);
+    int vw = 640, vh = 480; gui_load_resolution(api, &vw, &vh); struct DeskRect all = {0}; if (api->desktop_control && !api->desktop_control(DESK_SURFACE_SIZE, &all, sizeof(all))) (void)api->desktop_control(DESK_SURFACE_SIZE, &all, sizeof(all));      /* asked, then wanted: as large as the desktop */
+    gui_canvas_init(&win.c, api, vw, vh);
     if (!win.c.managed) { gui_canvas_close(&win.c); api->desktop_start(DESKTOP_DISCONNECT); return 0; }
     if (!win.title[0]) strcpy(win.title, "Linux");
     gui_window_init_centered(&win.f, &win.c, 6, 12, 96, 60, win.title, 16, 24); win.open = 1; win_size(w, h);
-    win.f.x = (win.c.view_w - win.f.w) / 2; win.f.y = (win.c.view_h - win.f.h) / 2; gui_window_clamp_frame(&win.c, &win.f);
+    win.f.x = (win.c.view_w - win.f.w) / 2; win.f.y = (win.c.view_h - win.f.h) / 2; win_clamp();
     struct DeskSurface32 s; win.exact = win.c.screen_w == win.c.view_w && win.c.screen_h == win.c.view_h && api->desktop_control && !api->desktop_control(DESK_SURFACE32, &s, sizeof(s)) && s.width == win.c.screen_w && s.height == win.c.screen_h ? s.pixels : 0;
     if (api->keyboard_capture) api->keyboard_capture(1);
     win.buttons = 0; win.dragging = 0; win.last_x = win.last_y = -1; win.last_b = 0; return 1;

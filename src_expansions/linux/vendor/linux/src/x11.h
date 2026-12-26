@@ -354,7 +354,7 @@ static void x11_show(void) {
     struct Rect v = {X.w, X.h, 0, 0};
     for (struct XWin* s = X.root.child; s; s = s->above) if (s->mapped && !s->input_only) { struct Rect r = cut(s->override ? outer(s) : inner(s), (struct Rect){0, 0, X.w, X.h}); if (empty(r)) continue; if (r.x0 < v.x0) v.x0 = r.x0; if (r.y0 < v.y0) v.y0 = r.y0; if (r.x1 > v.x1) v.x1 = r.x1; if (r.y1 > v.y1) v.y1 = r.y1; }
     if (empty(v)) return;
-    if (!win.open || memcmp(&v, &X.view, sizeof(v))) { int dx = v.x0 - X.view.x0, dy = v.y0 - X.view.y0, was = win.open; X.view = v; if (!win_open(v.x1 - v.x0, v.y1 - v.y0)) return; if (was) { win.f.x += dx; win.f.y += dy; gui_window_clamp_frame(&win.c, &win.f); } win.framed = 0; }
+    if (!win.open || memcmp(&v, &X.view, sizeof(v))) { int dx = v.x0 - X.view.x0, dy = v.y0 - X.view.y0, was = win.open; X.view = v; if (!win_open(v.x1 - v.x0, v.y1 - v.y0)) return; if (was) { win.f.x += dx; win.f.y += dy; win_clamp(); } win.framed = 0; }
     struct Rect d = cut(X.dirty, v); if (empty(d) && win.framed) return;
     win_show(X.px + (size_t)v.y0 * (size_t)X.w + v.x0, X.w, d.x0 - v.x0, d.y0 - v.y0, d.x1 - d.x0, d.y1 - d.y0); memset(&X.dirty, 0, sizeof(X.dirty));
 }
