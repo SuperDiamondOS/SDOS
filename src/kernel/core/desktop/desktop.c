@@ -208,6 +208,8 @@ static void compose(void) {
                 if(fraction>=w->w){fraction-=w->w;src_x++;}
             }
         }
+        /* A game or video over the whole screen: no edge and no grip on its picture. */
+        if(w->deep&&w->x<=0&&w->y<=0&&w->x+w->w>=width&&w->y+w->h>=height)continue;
         /* A visible grip belongs to the WM, not to any app's drawing code. */
         if(chrome.enabled){
             u8 edge=chrome.enabled&DESK_CHROME_FRAME&&!focused?chrome.inactive_border:chrome.border;
