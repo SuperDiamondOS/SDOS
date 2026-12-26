@@ -25,7 +25,7 @@ static void saver(void){int id=task_current();task_app_enter();while(!stop){stor
 static void drawer(void) {
     int id=task_current();task_app_enter();
     while(!stop){
-        task_kernel_enter_named("thread_wake");if(inside)frees[id]++;task_kernel_leave();
+        task_kernel_enter_named(work&1?"print":"thread_wake");if(inside)frees[id]++;task_kernel_leave();
         if(inside)work++;
         task_timer_tick();
     }

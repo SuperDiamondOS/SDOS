@@ -400,7 +400,7 @@ static int storage_free(const char* name) {
     static const char* const names[]={"yield","thread_wait","thread_wake","thread_set_tls","thread_set_fault_handler",
         "uptime_ms","mem_alloc","mem_realloc","mem_free","mem_protect","proc_getpid","mouse_get_state","keyboard_read_event",
         "keyboard_get_state","read_char_nonblock","audio_write","audio_poll","audio_buffered_frames","audio_writable_frames",
-        "video_get_info","window_present","desktop_control"};
+        "video_get_info","window_present","desktop_control","print","put_char"};
     for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
         const char* a=names[i];const char* b=name;
         while(*a&&*a==*b){a++;b++;}
