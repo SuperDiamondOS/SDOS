@@ -66,7 +66,7 @@ static int load_rel64(const u8* file,usize length,struct Image64* out) {
     }
     size=(size+7)&~7UL;usize got=size;size+=got_slots*8;
     if(!size || size>LIMIT)goto invalid;
-    out->allocation=kernel_api_user_mem_alloc(size+alignment-1);if(!out->allocation)goto invalid;
+    out->allocation=kernel_api_image_alloc(size+alignment-1);if(!out->allocation)goto invalid;
     out->base=(u8*)(((usize)out->allocation+alignment-1)&~(alignment-1));out->size=size;
     memset(out->base,0,size);
     for(unsigned i=0;i<h->e_shnum;i++) {
@@ -149,7 +149,7 @@ int image_from_memory64(const void* data,usize length,struct Image64* out,int li
     }
     if(!size || h->e_entry>=size)goto invalid;
     /* library 2: a kernel module, out of reach of ring 3 apps. */
-    out->allocation=library==2?kernel_api_mem_alloc(size+alignment-1):kernel_api_user_mem_alloc(size+alignment-1);if(!out->allocation)goto invalid;
+    out->allocation=library==2?kernel_api_mem_alloc(size+alignment-1):kernel_api_image_alloc(size+alignment-1);if(!out->allocation)goto invalid;
     out->base=(u8*)(((usize)out->allocation+alignment-1)&~(alignment-1));out->size=size;
     memset(out->base,0,size);
     for(unsigned i=0;i<h->e_shnum;i++) {

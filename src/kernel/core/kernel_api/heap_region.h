@@ -4,13 +4,13 @@
 
 /* Only use firmware-declared RAM, outside the boot/kernel reservation and
    relocated process slots. Reserved entries take precedence over usable ones. */
-static void heap_choose_region(const struct KernelExtApi* api, u32* base, u32* size) {
+static void heap_choose_region_from(const struct KernelExtApi* api, u32 lowest, u32* base, u32* size) {
     u32 best_base = 0U, best_size = 0U;
     if (!api || !api->memory_map || api->memory_map_count > 256U) return;
     for (usize i = 0; i < api->memory_map_count; i++) {
         const struct KernelMemoryRange* r = &api->memory_map[i];
         if (r->type != 1U || r->base_high || (!r->length_low && !r->length_high)) continue;
-        u32 start = r->base_low < 0x04000000U ? 0x04000000U : r->base_low;
+        u32 start = r->base_low < lowest ? lowest : r->base_low;
         u32 end = r->length_high || r->length_low > 0xF0000000U - r->base_low ?
                   0xF0000000U : r->base_low + r->length_low;
         if (r->base_low >= 0xF0000000U || start >= end) continue;
@@ -35,15 +35,16 @@ static void heap_choose_region(const struct KernelExtApi* api, u32* base, u32* s
             }
             u32 aligned = (start + 4095U) & ~4095U;
             u32 bytes = (stop & ~4095U) > aligned ? (stop & ~4095U)-aligned : 0U;
-            /* Use the complete eligible range, not a fixed 768 MiB pool.
-               The current identity-mapped allocator still needs one contiguous
-               range below 0xF0000000; reserved holes are never bridged. */
+            /* The complete eligible range below 0xF0000000, up to the next reserved hole. */
             if (bytes > best_size) {best_base=aligned; best_size=bytes;}
             if (next <= start) break;
             start=next;
         }
     }
     if (best_size >= 32U*1024U*1024U) {*base=best_base; *size=best_size;}
+}
+static void heap_choose_region(const struct KernelExtApi* api, u32* base, u32* size) {
+    heap_choose_region_from(api, 0x04000000U, base, size);
 }
 
 /* Whether the firmware's map says [low, high) (below 4 GiB) is ordinary RAM. */

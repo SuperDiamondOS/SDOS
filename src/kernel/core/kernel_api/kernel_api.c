@@ -635,6 +635,7 @@ static struct KernelProcess* process_at(int slot) {
 
 static u32 g_heap_base = KERNEL_HEAP_BASE;
 static u32 g_heap_size = KERNEL_HEAP_SIZE;
+static u32 g_heap_more, g_heap_more_size;      /* a second region, for programs */
 static void memory_copy(void* dst_ptr, const void* src_ptr, usize size);
 #define HEAP_COPY(d, s, n) memory_copy((d), (s), (n))
 #include "heap_core.h"
@@ -646,6 +647,12 @@ static void memory_copy(void* dst_ptr, const void* src_ptr, usize size);
    app allocations (KernelApi.mem_alloc), window surfaces, syscall stubs.
    Kernel allocations fall back to the user heap when theirs is full. */
 static struct Heap g_kheap, g_uheap;
+/* A second block of RAM below 4 GiB, which many computers have behind a
+   reserved piece. It lies mostly above 2 GiB, out of reach of the 32-bit signed
+   addresses in program images (kernel_api_image_alloc never uses it). Large
+   data of programs goes there first and leaves the user heap to the rest. */
+static struct Heap g_xheap;
+#define HEAP_LARGE (1024UL * 1024UL)
 static int g_heaps_ready;
 __attribute__((weak)) int paging_kernel_only(unsigned long start, unsigned long end);
 extern char remote_dbg_take_key(void) __attribute__((weak));   /* remote_dbg.c */
@@ -673,10 +680,12 @@ static void heaps_init(void) {
     }
     g_kheap.base = kbase; g_kheap.size = split - kbase;
     g_uheap.base = split; g_uheap.size = end - split;
+    g_xheap.base = g_heap_more; g_xheap.size = g_heap_more_size & ~(usize)(HEAP_ALIGNMENT - 1U);
+    heap_initialize(&g_xheap);
 }
 static struct Heap* heap_of(const void* pointer) {
     heaps_init();
-    return heap_contains(&g_uheap, pointer) ? &g_uheap : &g_kheap;
+    return heap_contains(&g_uheap, pointer) ? &g_uheap : heap_contains(&g_xheap, pointer) ? &g_xheap : &g_kheap;
 }
 
 /* Mirrors paging_set_app_memory: UEFI relocates the i686 app slots. */
@@ -684,7 +693,10 @@ static u32 g_app_memory_base = HIBER_APP_MEMORY_ADDRESS;
 
 void kernel_api_configure_heap(const struct KernelExtApi* boot) {
     if (boot && boot->app_memory_base) g_app_memory_base = boot->app_memory_base;
-    if (!g_heaps_ready) heap_choose_region(boot, &g_heap_base, &g_heap_size);
+    if (!g_heaps_ready) {
+        heap_choose_region(boot, &g_heap_base, &g_heap_size);
+        heap_choose_region_from(boot, g_heap_base + g_heap_size, &g_heap_more, &g_heap_more_size);
+    }
 #ifdef __i386__
     audio_allow_isa_window(memory_is_ram(boot, AUDIO_ISA_WINDOW, AUDIO_ISA_WINDOW_END));
 #else
@@ -696,8 +708,9 @@ void kernel_api_configure_heap(const struct KernelExtApi* boot) {
    metadata. Unallocated tail memory can still be tested before the reboot. */
 void kernel_api_heap_live_range(u32* base, u32* end) {
     *base=g_heap_base; *end=g_heap_base;
-    struct Heap* heaps[2]={&g_kheap,&g_uheap};
-    for(int h=0;h<2;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next) {
+    struct Heap* heaps[3]={&g_kheap,&g_uheap,&g_xheap};
+    for(int h=0;h<3;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next) {
+        if(h==2&&!b->used&&!b->prev)continue;                  /* nothing in it yet */
         u32 limit=(u32)(usize)b+sizeof(*b)+(b->used?b->size:0U);
         if(limit>*end)*end=limit;
     }
@@ -3218,9 +3231,9 @@ int kernel_api_system_usage(struct SystemUsage* out, usize size) {
     task_reap_resources();
     struct SystemUsage usage={0};
     heaps_init();heap_initialize(&g_kheap);heap_initialize(&g_uheap);
-    usage.heap_total=g_kheap.size+g_uheap.size;
-    struct Heap* heaps[2]={&g_kheap,&g_uheap};
-    for(int h=0;h<2;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next) {
+    usage.heap_total=g_kheap.size+g_uheap.size+g_xheap.size;
+    struct Heap* heaps[3]={&g_kheap,&g_uheap,&g_xheap};
+    for(int h=0;h<3;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next) {
         if(b->magic!=HEAP_BLOCK_MAGIC)return -1;
         usage.heap_metadata+=sizeof(*b);
         if(b->used){usage.heap_used+=b->size;usage.allocations++;}
@@ -3250,8 +3263,8 @@ usize kernel_api_allocation_size(void* pointer) {
     return b&&b->used?b->size:0;
 }
 void kernel_api_owned_usage(int pid,struct ProcessUsage* out) {
-    struct Heap* heaps[2]={&g_kheap,&g_uheap};
-    for(int h=0;h<2;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next)if(b->used&&b->owner_pid==pid) {
+    struct Heap* heaps[3]={&g_kheap,&g_uheap,&g_xheap};
+    for(int h=0;h<3;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next)if(b->used&&b->owner_pid==pid) {
         out->heap_owned_bytes+=b->size;out->heap_allocations++;
     }
 }
@@ -3314,11 +3327,20 @@ void kernel_api_mem_release_owner(int pid) {
     for(usize i=g_blocked_count;i--;)if(g_blocked[i].block->owner_pid==pid)blocked_remove(i);
     heap_release_owner_core(&g_kheap,pid);
     heap_release_owner_core(&g_uheap,pid);
+    heap_release_owner_core(&g_xheap,pid);
 }
 /* Memory CPL 3 code may use (see heaps_init). */
 void* kernel_api_user_mem_alloc(usize size) {
     heaps_init();
-    return g_uheap.size?heap_alloc_core(&g_uheap,size):heap_alloc_core(&g_kheap,size);
+    if(!g_uheap.size)return heap_alloc_core(&g_kheap,size);
+    struct Heap *first=size>=HEAP_LARGE?&g_xheap:&g_uheap,*second=first==&g_xheap?&g_uheap:&g_xheap;
+    void* p=first->size?heap_alloc_core(first,size):0;
+    return p||!second->size?p:heap_alloc_core(second,size);
+}
+/* Code and data of a program or library, below 2 GiB (see g_xheap). */
+void* kernel_api_image_alloc(usize size) {
+    heaps_init();
+    return heap_alloc_core(g_uheap.size?&g_uheap:&g_kheap,size);
 }
 void* kernel_api_user_alloc(usize size) {
     void* p=kernel_api_user_mem_alloc(size);
@@ -3333,7 +3355,7 @@ void* kernel_api_user_realloc(void* pointer,usize size) {
 void* kernel_api_mem_alloc(usize size) {
     heaps_init();
     void* p=heap_alloc_core(&g_kheap,size);
-    return p||!g_uheap.size?p:heap_alloc_core(&g_uheap,size);
+    return p||!g_uheap.size?p:kernel_api_user_mem_alloc(size);
 }
 
 /* A quarter of the kernel heap, at most 32 MiB. Never the user heap: programs
@@ -3359,10 +3381,10 @@ void* kernel_api_mem_realloc(void* pointer, usize size) {
     if(g_blocked_count)blocked_release(pointer);
     struct Heap* h=heap_of(pointer);
     void* r=heap_realloc_core(h,pointer,size);
-    if(!r&&size&&h==&g_kheap&&g_uheap.size) {
-        /* Kernel heap full: move the block to the user heap. */
+    if(!r&&size&&g_uheap.size) {
+        /* Its heap is full: move the block to another one. */
         struct HeapBlock* b=heap_find_pointer(h,pointer);
-        if(b&&b->used&&(r=heap_alloc_core(&g_uheap,size))!=0) {
+        if(b&&b->used&&(r=kernel_api_user_mem_alloc(size))!=0) {
             ((struct HeapBlock*)r-1)->owner_pid=b->owner_pid;
             memory_copy(r,pointer,b->size<size?b->size:size);
             heap_free_core(h,pointer);
