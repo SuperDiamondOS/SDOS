@@ -13,6 +13,7 @@ struct Task {
     u32 fs_internal_depth;
     const char* kernel_call_name;
     u32 kernel_call_started, kernel_call_cpu, kernel_run_cpu, kernel_max_run;
+    u32 call_begun, call_admitted;
     void* data[TASK_DATA_COUNT];
     usize tls;
     /* busy: computes without ever waiting. See pick(). */
@@ -82,6 +83,18 @@ static volatile int storage_owner;
 static int storage_last,storage_waiters;
 static u32 missing_media(void){return media_wait_mask?media_wait_mask():0;}
 static struct KernelCallInfo kernel_calls={.resolution_ms=10};
+/* The last kernel calls that took SLOW_CALL_MS or more, to find out over the remote debugger
+   (PEEK) what a program waits for. gate: of that, before storage_gate() let it in. */
+enum { SLOW_CALLS = 256, SLOW_CALL_MS = 50 };
+struct SlowCall { const char* name; u32 task, end, whole, gate; };
+struct SlowCall task_slow_calls[SLOW_CALLS]; volatile u32 task_slow_count;
+static int same_name(const char* a,const char* b) {while(*a&&*a==*b){a++;b++;}return *a==*b;}
+static void note_slow_call(const struct Task* task,const char* name) {
+    u32 whole=millis-task->call_begun;
+    if(whole<SLOW_CALL_MS||same_name(name,"thread_wait")||same_name(name,"yield"))return;
+    task_slow_calls[task_slow_count%SLOW_CALLS]=(struct SlowCall){name,(u32)current,millis,whole,task->call_admitted-task->call_begun};
+    task_slow_count++;
+}
 
 static void kernel_run_checkpoint(struct Task* task) {
     if(!task->kernel_call_name)return;
@@ -91,6 +104,7 @@ static void kernel_run_checkpoint(struct Task* task) {
 }
 static void kernel_call_complete(struct Task* task) {
     if(!task->kernel_call_name)return;
+    note_slow_call(task,task->kernel_call_name);
     kernel_run_checkpoint(task);
     kernel_calls.samples++;
     if(task->kernel_max_run>=KERNEL_CALL_SLOW_TICKS) {
@@ -400,7 +414,11 @@ static int storage_free(const char* name) {
     static const char* const names[]={"yield","thread_wait","thread_wake","thread_set_tls","thread_set_fault_handler",
         "uptime_ms","mem_alloc","mem_realloc","mem_free","mem_protect","proc_getpid","mouse_get_state","keyboard_read_event",
         "keyboard_get_state","read_char_nonblock","audio_write","audio_poll","audio_buffered_frames","audio_writable_frames",
-        "video_get_info","window_present","desktop_control","print","put_char"};
+        "video_get_info","window_present","desktop_control","print","put_char",
+        /* The clock, the name of the own folder, and the network: programs call these with their
+           own locks held, so that one of them waiting here stops all threads of the program.
+           Not proc_list and system_usage: they tidy up after ended programs, which closes files. */
+        "rtc_get_time","cwd_get","net_transport","net_poll"};
     for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
         const char* a=names[i];const char* b=name;
         while(*a&&*a==*b){a++;b++;}
@@ -491,7 +509,9 @@ void task_kernel_enter_named(const char* name) {
     task_kernel_enter();
     struct Task* task=task_at(current);
     if(task->kernel_depth==1) {
+        task->call_begun=millis;
         storage_gate(name);
+        task->call_admitted=millis;
         task->kernel_call_name=name;
         task->kernel_call_started=ticks;
         task->kernel_call_cpu=task->kernel_run_cpu=task->cpu_ticks;

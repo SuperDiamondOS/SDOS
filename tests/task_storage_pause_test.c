@@ -25,7 +25,10 @@ static void saver(void){int id=task_current();task_app_enter();while(!stop){stor
 static void drawer(void) {
     int id=task_current();task_app_enter();
     while(!stop){
-        task_kernel_enter_named(work&1?"print":"thread_wake");if(inside)frees[id]++;task_kernel_leave();
+        static const char* const free_calls[]={"print","thread_wake","rtc_get_time","cwd_get","net_transport","net_poll"};
+        const char* name=free_calls[work%6];u32 begin=task_millis();
+        /* These never stand in line: no time passes at the gate. */
+        task_kernel_enter_named(name);assert(task_millis()==begin);if(inside)frees[id]++;task_kernel_leave();
         if(inside)work++;
         task_timer_tick();
     }

@@ -81,6 +81,23 @@ static void copy_name(char* destination, const char* source) {
 #define cache_drop(id,lba,count) ((void)0)
 #endif
 
+#if DISK_BATCH_SECTORS >= 32
+/* The last commands to a drive that took SLOW_IO_MS or more, and how many there were in all, to
+   find out over the remote debugger (PEEK) what a slow drive is slow at. */
+extern u32 task_millis(void) __attribute__((weak));
+enum { SLOW_IOS = 256, SLOW_IO_MS = 50 };
+struct SlowIo { u32 end, ms, lba, count; };     /* count: bit 31 for writes, disk in bits 24-30 */
+struct SlowIo disk_slow_ios[SLOW_IOS]; u32 disk_slow_count, disk_io_total[2], disk_io_ms[2];
+static u32 io_clock(void) {return task_millis?task_millis():0;}
+static void io_done(u32 id,u32 lba,u32 count,int write,u32 begin) {
+    u32 now=io_clock(),ms=now-begin;disk_io_total[write]++;disk_io_ms[write]+=ms;
+    if(ms>=SLOW_IO_MS)disk_slow_ios[disk_slow_count++%SLOW_IOS]=(struct SlowIo){now,ms,lba,count|(id&127U)<<24|(write?1U<<31:0)};
+}
+#else
+#define io_clock() 0U
+#define io_done(id,lba,count,write,begin) ((void)(begin))
+#endif
+
 void disk_reset(void) {
     usize i;
 
@@ -464,12 +481,14 @@ int disk_read_sector(u32 disk_id, u32 lba, void* out_sector) {
     if (!media_range(disk_id,lba,1,0)) return 0;
 #endif
     u32 generation = disk->media_generation, attempt = 0;
+    u32 begin = io_clock();
     while (!disk->read_sector(disk->context, lba, g_read_bounce)) {
         if (!retry_allowed(disk_id, generation, lba, 1, 0, &attempt)) {
             io_failed(disk_id);
             return 0;
         }
     }
+    io_done(disk_id, lba, 1, 0, begin);
     memory_copy(out_sector, g_read_bounce, DISK_SECTOR_SIZE);
     service_audio();
     return 1;
@@ -493,11 +512,13 @@ int disk_write_sector(u32 disk_id, u32 lba, const void* in_sector) {
        Refill it on every attempt: a failed driver may have touched it. */
     u32 generation = disk->media_generation, attempt = 0;
     int result;
+    u32 begin = io_clock();
     for (;;) {
         memory_copy(g_write_bounce, in_sector, DISK_SECTOR_SIZE);
         result = disk->write_sector(disk->context, lba, g_write_bounce) ? 1 : 0;
         if (result || !retry_allowed(disk_id, generation, lba, 1, 1, &attempt)) break;
     }
+    io_done(disk_id, lba, 1, 1, begin);
     if(!result)io_failed(disk_id);
     service_audio();
     return result;
@@ -532,9 +553,10 @@ int disk_read_sectors(u32 id, u32 lba, u32 count, void* out) {
         service_audio();
         if (g_disks[id].read_many) {
             if (!media_range(id,lba,n,0))return 0;
-            u32 generation = g_disks[id].media_generation, attempt = 0;
+            u32 generation = g_disks[id].media_generation, attempt = 0, begin = io_clock();
             while (!g_disks[id].read_many(g_disks[id].context, lba, n, g_bulk_bounce))
                 if (!retry_allowed(id, generation, lba, n, 0, &attempt)) {io_failed(id);return 0;}
+            io_done(id, lba, n, 0, begin);
             memory_copy(p, g_bulk_bounce, n * DISK_SECTOR_SIZE);
         } else {
             for (u32 i=0; i<n; i++) if (!disk_read_sector(id,lba+i,p+i*512U)) return 0;
@@ -555,12 +577,13 @@ int disk_write_sectors(u32 id, u32 lba, u32 count, const void* in) {
         service_audio();
         if (g_disks[id].write_many) {
             if (!media_range(id,lba,n,1))return 0;
-            u32 generation = g_disks[id].media_generation, attempt = 0;
+            u32 generation = g_disks[id].media_generation, attempt = 0, begin = io_clock();
             for (;;) {
                 memory_copy(g_bulk_bounce,p,n*DISK_SECTOR_SIZE);
                 if (g_disks[id].write_many(g_disks[id].context,lba,n,g_bulk_bounce)) break;
                 if (!retry_allowed(id, generation, lba, n, 1, &attempt)) {io_failed(id);return 0;}
             }
+            io_done(id, lba, n, 1, begin);
         } else {
             for (u32 i=0; i<n; i++) if (!disk_write_sector(id,lba+i,p+i*512U)) return 0;
         }
