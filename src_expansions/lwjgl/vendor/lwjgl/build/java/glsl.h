@@ -52,7 +52,9 @@ int glsl_linear(const GlslShader*, int in, int out);    /* are the four register
    sampler. Returns how many keys there are, 32 at most; -1: it is not made like that. */
 enum { GLSL_CUTS = 16 };
 int glsl_cut(const GlslShader*, const GlslShader* once, int id, const int* out, int outs, int linear, int from, GlslShader** inner, GlslShader** outer, int* unit, int* key, int* cuts);
-unsigned glsl_units(const GlslShader*, const __m128* regs);   /* the texture units it may read: a bit for each, all bits if that is not certain */
+/* The texture units it may read: a bit for each, all bits if that is not certain. Added to by[] for each kind of texture: 1 to 3
+   dimensions, 4 a cube, 5 a buffer. One unit has a texture of every kind, and a shader reads one of them. */
+void glsl_units(const GlslShader*, const __m128* regs, unsigned by[8]);
 enum { GLSL_TEXTURES, GLSL_SLOPES, GLSL_DISCARDS, GLSL_ALL };
 int glsl_count(const GlslShader*, int what);          /* instructions of a kind */
 #endif

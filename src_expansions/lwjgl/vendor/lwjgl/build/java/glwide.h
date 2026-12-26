@@ -428,11 +428,13 @@ static void built_in(const GlslVar* q, __m128* r, int size) {
 }
 static void use_slots(int slot, int n) { for (int i = 0; i < n; i++) { int k = 0; while (k < w.n && w.act[k] != slot + i) k++; if (k == w.n) w.act[w.n++] = slot + i; } if (slot + n > w.slots) w.slots = slot + n; }
 static int unit_dims(int u) { return s.texx[u][2] && curx[u][2] && LOW(curx[u][2])->px ? 4 : s.texx[u][1] && curx[u][1] && LOW(curx[u][1])->px ? 3 : s.tex2d[u] && cur[u] && LOW(cur[u])->px ? 2 : s.texx[u][0] && curx[u][0] && LOW(curx[u][0])->px ? 1 : 0; }
+/* What the program reads, as glsl_units() has it; everything if a part of it is not a shader. */
+static void units_read(unsigned by[8]) { int all = !(program && program->code[0] && program->code[1]); memset(by, all ? 0xff : 0, 8 * sizeof(by[0])); if (!all) for (int k = 0; k < 2; k++) glsl_units(program->code[k], program->regs[k], by); }
 static void wide_start(void) {
     if (byte_to[255] == 0) for (int i = 0; i < 256; i++) byte_to[i] = (float)i / 255.f;
     w.n = 0; w.slots = V_USER; both = mul(&pr[pri], &mv[mvi]); w.inv = inverse(&mv[mvi]);
-    unsigned units = ~0u; if (program && program->code[0] && program->code[1]) units = glsl_units(program->code[0], program->regs[0]) | glsl_units(program->code[1], program->regs[1]);
-    for (int u = 0; u < XU; u++) { w.unit[u] = unit_dims(u); Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i]) { all[i]->bias = s.lodbias[u] + all[i]->ownbias; if (units >> u & 1) for (int l = 0; l < LEVELS; l++) gpu_fetch(&all[i]->level[l]); } }
+    unsigned by[8]; units_read(by);
+    for (int u = 0; u < XU; u++) { w.unit[u] = unit_dims(u); Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i]) { all[i]->bias = s.lodbias[u] + all[i]->ownbias; } } fetch_units(by);
     if (program && program->code[1]) { for (int i = 0; i < program->ins; i++) if (program->in[i].slot >= 0) use_slots(program->in[i].slot, program->in[i].n); }
     else { use_slots(V_FC, 4); if (s.colorsum || (s.light && s.sepspec)) use_slots(V_FS, 3); if (s.fog) use_slots(V_FOG, 1); for (int u = 0; u < XU; u++) if (w.unit[u]) use_slots(V_TC + 4 * u, 4); }
     if (program) fill_blocks(program);
@@ -657,6 +659,8 @@ static int part_begin(GLenum mode, const WV* o, int n) {
 }
 static void part_end(void) { if (!part.on) return; part.on = 0; if (!gpu) return; int was = sdgl_stage(T_READ); (void)was; part_move(at.color, fb, 1); if (s.depth && s.dmask) part_move(at.depth, zb, 1); (void)sdgl_stage(was); }
 #ifdef SDGL_TIMES
+#define part_begin(m, o, n) NOTED_INT("part", part_begin(m, o, n))
+#define part_end() NOTED("part end", part_end())
 /* Per program: how often it goes the slow way in how many cycles, and the length of its shaders, by which one finds them. */
 struct SdglSlow { unsigned id, vs, fs, n, w, h, blend, corners; uint64_t t; } sdgl_slows[16]; static void slow_end(uint64_t* t) {
     unsigned id = program ? program->id : 0; int k = 0; while (k < 15 && sdgl_slows[k].n && (sdgl_slows[k].id != id || sdgl_slows[k].w != (unsigned)W)) k++; struct SdglSlow* e = &sdgl_slows[k]; e->id = id; e->n++; e->w = (unsigned)W; e->h = (unsigned)H; e->corners = (unsigned)count; e->t += __builtin_ia32_rdtsc() - *t;

@@ -182,7 +182,7 @@ static void times(void) {
     snprintf(b + o, sizeof(b) - (size_t)o, " | vertices %d triangles %d tiles %d runs %.1f slow %.1f\n", (int)(sdgl_count[0] / (unsigned)n), (int)(sdgl_count[1] / (unsigned)n), (int)(sdgl_count[2] / (unsigned)n), (double)sdgl_count[3] / n, (double)sdgl_wide / n); sdgl_wide = 0;
     for (int i = 0; i < 4; i++) sdgl_count[i] = 0; if (then.tv_sec) __sdos_kernel()->print(b);
     for (int i = 0; i < 16; i++) { struct SdglSlow* e = &sdgl_slows[i]; if (e->n && then.tv_sec) { snprintf(b, sizeof(b), "GLT   slow: program %u (%u + %u letters) %.1f times, %.2f ms, %u corners in %ux%u, blend %x\n", e->id, e->vs, e->fs, (double)e->n / n, all ? ms * (double)e->t / (double)all : 0, e->corners, e->w, e->h, e->blend); __sdos_kernel()->print(b); } memset(e, 0, sizeof(*e)); }
-    char m[1000]; sdgl_tally(m, sizeof(m), n); if (then.tv_sec) __sdos_kernel()->print(m); then = t; n = 0;
+    static char m[4000]; sdgl_tally(m, sizeof(m), n); if (then.tv_sec) __sdos_kernel()->print(m); then = t; n = 0;
 }
 void sdwin_swap(void) { if (win.open) { int was = sdgl_stage(6); show(0); times(); sdgl_stage(was); } }
 #else

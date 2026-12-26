@@ -39,12 +39,18 @@ static inline int step_to(int k) { uint64_t t = __builtin_ia32_rdtsc(); steps_.t
 #define PARTS_COUNT(k, m) (steps_.n[k] += (unsigned)(m))
 static struct { unsigned in, out; size_t bytes; struct { int w, h, n; } to[12]; } tally;
 static void tally_to(int w, int h) { for (int i = 0; i < 12; i++) if (!tally.to[i].n || (tally.to[i].w == w && tally.to[i].h == h)) { tally.to[i].w = w; tally.to[i].h = h; tally.to[i].n++; return; } }
+/* Who made the T_READ time: the function that asked and what it asked, times, cycles, the longest, bytes from the card. */
+static struct Noted { const char *who, *what; unsigned n; uint64_t t, most; size_t bytes; } noted[24]; static size_t card_bytes;
+static void note_read(const char* who, const char* what, uint64_t t, size_t n) { if (!t) return; int i = 0; while (i < 23 && noted[i].n && (noted[i].who != who || noted[i].what != what)) i++; struct Noted* e = &noted[i]; e->who = who; e->what = what; e->n++; e->t += t; if (t > e->most) e->most = t; e->bytes += n; }
+#define NOTED(what, call) ({ uint64_t t_ = sdgl_time[T_READ]; size_t n_ = card_bytes; call; note_read(__func__, what, sdgl_time[T_READ] - t_, card_bytes - n_); })
+#define NOTED_INT(what, call) ({ uint64_t t_ = sdgl_time[T_READ]; size_t n_ = card_bytes; int r_ = call; note_read(__func__, what, sdgl_time[T_READ] - t_, card_bytes - n_); r_; })
 /* Per picture: textures sent and thrown out, free memory; and how often it was drawn into framebuffer objects of each size. */
 void sdgl_tally(char* b, size_t n, int pictures) { uint32_t all = 0, big = 0; for (int i = 0; i < gaps; i++) { all += gap[i].size; if (gap[i].size > big) big = gap[i].size; } int o = snprintf(b, n, "GLT   sent %.1f textures, %.2f MB, thrown out %.1f; free %u MB, %u in one piece; drawn into", (double)tally.in / pictures, (double)tally.bytes / pictures / 1e6, (double)tally.out / pictures, all >> 20, big >> 20);
     for (int i = 0; i < 12 && tally.to[i].n && o < (int)n - 40; i++) o += snprintf(b + o, n - (size_t)o, " %dx%d:%.1f", tally.to[i].w, tally.to[i].h, (double)tally.to[i].n / pictures); o += snprintf(b + o, n - (size_t)o, "\n"); memset(&tally, 0, sizeof(tally));
     static const char* const name[P_ALL] = {"other", "sight", "place", "rest", "paint", "split", "give", "card"}, *const what[N_ALL] = {"faces", "seen", "pieces", "kept", "loose"};
     o += snprintf(b + o, n - (size_t)o, "GLT   parts, thousands of cycles:"); for (int i = 0; i < P_ALL && o < (int)n - 40; i++) o += snprintf(b + o, n - (size_t)o, " %s %u", name[i], (unsigned)(steps_.t[i] / 1000 / (unsigned)pictures));
-    o += snprintf(b + o, n - (size_t)o, " |"); for (int i = 0; i < N_ALL && o < (int)n - 40; i++) o += snprintf(b + o, n - (size_t)o, " %s %u", what[i], steps_.n[i] / (unsigned)pictures); snprintf(b + o, n - (size_t)o, "\n"); memset(&steps_, 0, sizeof(steps_)); }
+    o += snprintf(b + o, n - (size_t)o, " |"); for (int i = 0; i < N_ALL && o < (int)n - 40; i++) o += snprintf(b + o, n - (size_t)o, " %s %u", what[i], steps_.n[i] / (unsigned)pictures); o += snprintf(b + o, n - (size_t)o, "\n"); memset(&steps_, 0, sizeof(steps_));
+    for (int i = 0; i < 24 && noted[i].n && o < (int)n - 160; i++) o += snprintf(b + o, n - (size_t)o, "GLT   read: %s by %s %.2f times, %u thousand cycles, longest %u, %u KB\n", noted[i].what, noted[i].who, (double)noted[i].n / pictures, (unsigned)(noted[i].t / 1000 / (unsigned)pictures), (unsigned)(noted[i].most / 1000), (unsigned)(noted[i].bytes / 1024 / (unsigned)pictures)); memset(noted, 0, sizeof(noted)); }
 #else
 #define TALLY(x) ((void)0)
 #define PART(k) ((void)0)
@@ -67,7 +73,7 @@ __attribute__((target("sse4.1"))) static void from_card41(uint32_t off, void* to
         _mm_storeu_si128((__m128i*)o, a); _mm_storeu_si128((__m128i*)(o + 16), b); _mm_storeu_si128((__m128i*)(o + 32), c); _mm_storeu_si128((__m128i*)(o + 48), d); }
     for (; n; n -= n < 16 ? n : 16, p += 16, o += 16) { x = (__m128i)__builtin_ia32_movntdqa((v2*)p); memcpy(o, &x, n < 16 ? n : 16); }
 }
-static void from_card(uint32_t off, void* to, size_t n) { __builtin_cpu_init(); if (__builtin_cpu_supports("sse4.1")) from_card41(off, to, n); else { _mm_mfence(); memcpy(to, (const void*)(gpu->memory + off), n); } }
+static void from_card(uint32_t off, void* to, size_t n) { TALLY(card_bytes += n); __builtin_cpu_init(); if (__builtin_cpu_supports("sse4.1")) from_card41(off, to, n); else { _mm_mfence(); memcpy(to, (const void*)(gpu->memory + off), n); } }
 
 static uint32_t gpu_take(uint32_t n) {
     n = (n + 4095) & ~4095u;
@@ -163,6 +169,9 @@ static void gpu_look(int depth) {
     if (depth && gpu_ahead & 2 && at.depth < gpu->size) from_card(at.depth, zb, (size_t)W * (size_t)H * 4);
     gpu_ahead &= depth ? 0 : 2; (void)sdgl_stage(was);
 }
+#ifdef SDGL_TIMES
+#define gpu_look(d) NOTED("look", gpu_look(d))
+#endif
 /* For sdgl_present(): the picture before this one, if pictures come quickly, so that nobody waits long. */
 static void gpu_present(void) {
     static struct timespec last; struct timespec t; if (!gpu || !gpu->begin || !(gpu_ahead & 1)) { shown.valid = 0; gpu_look(0); return; }
@@ -181,7 +190,17 @@ static void gpu_present(void) {
     if (fbo_used) { at.color = colors[at.color == colors[0]]; gpu_ahead |= 1; fbo_used = 0; }
 }
 /* A texture in memory that glCopyTexSubImage2D changed on the card. */
-static void gpu_fetch(Level* l) { if (gpu && l->stale) { l->stale = 0; if (!gpu_flush() && !gpu_idle() && gpu) { int was = sdgl_stage(T_READ); (void)was; from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); (void)sdgl_stage(was); } } }
+unsigned sdgl_fetched;        /* for tests: levels that came from the card because the processor reads them */
+static void gpu_fetch(Level* l) { if (gpu && l->stale) { l->stale = 0; sdgl_fetched++; if (!gpu_flush() && !gpu_idle() && gpu) { int was = sdgl_stage(T_READ); (void)was; from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); (void)sdgl_stage(was); } } }
+#ifdef SDGL_TIMES
+#define gpu_fetch(l) NOTED("fetch", gpu_fetch(l))
+#endif
+/* Shaders on the processor are about to read these units (by: glsl_units()): their textures come from the card if it has drawn into them.
+   Only the kind that is read: Minecraft's clouds take a buffer from the unit where its block atlas, 22 MB that change in every picture, is still bound. */
+static const uint8_t kind_dims[4] = {2, 1, 3, 4};      /* of cur[], curx[][0], [1], [2] */
+static void fetch_units(const unsigned by[8]) {
+    for (int u = 0; u < XU; u++) { Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i] && by[kind_dims[i]] >> u & 1) for (int l = 0; l < LEVELS; l++) gpu_fetch(&all[i]->level[l]); }
+}
 static void gpu_forget(Level* l) {
     if (gpu && l->slot) {
         uint32_t n = (uint32_t)(l->w * l->h * 4);
@@ -237,6 +256,9 @@ static void gpu_put(void) {
     soft_ahead = 0; if (gpu_idle() || !gpu) return;
     int was = sdgl_stage(T_READ); (void)was; if (at.color < gpu->size) to_card(at.color, fb, (size_t)W * (size_t)H * 4); if (at.depth < gpu->size) to_card(at.depth, zb, (size_t)W * (size_t)H * 4); (void)sdgl_stage(was);
 }
+#ifdef SDGL_TIMES
+#define gpu_put() NOTED("put", gpu_put())
+#endif
 /* Puts a record in the tiles of a rectangle; e: edge functions a*x + b*y + c >= 0 in pixels, to leave out tiles of large ones. */
 static void gpu_add(uint32_t* r, int x0, int y0, int x1, int y1, double (*e)[3]) {
     x0 >>= 3; y0 >>= 3; x1 = (x1 - 1) >> 3; y1 = (y1 - 1) >> 3; uint32_t n = (uint32_t)((x1 - x0 + 1) * (y1 - y0 + 1));

@@ -1000,5 +1000,8 @@ int sdgl_resize(int w, int h) {
     s.vp[2] = s.sc[2] = w; s.vp[3] = s.sc[3] = h; rebind(); return 0;
 }
 const uint32_t* sdgl_pixels(int* w, int* h) { fbo_leave(); gpu_look(0); const uint32_t* p = fb; *w = W; *h = H; fbo_enter(); return p; }
+#ifdef SDGL_TIMES
+#define gpu_present() NOTED("present", gpu_present())
+#endif
 const uint32_t* sdgl_present(int* w, int* h) { fbo_leave(); gpu_present(); const uint32_t* p = fb; *w = W; *h = H; fbo_enter(); return p; }
 const uint32_t* sdgl_shown(int* w, int* h) { *w = window.away ? window.w : W; *h = window.away ? window.h : H; return window.away ? window.fb : fb; }
