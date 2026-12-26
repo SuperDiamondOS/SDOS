@@ -10,4 +10,8 @@ typedef int (*driver_shutdown_fn)(void);
 /* Every loaded driver, before a restart or before switching off. */
 void driver_shutdown_all(void);
 int driver_control(u32 operation,void* request,usize size);
+/* DRIVER DISABLE. Sound asks before it starts a driver; network drivers are
+   stopped by driver_apply_disabled() after the boot scan. */
+int driver_is_disabled(const char* path);
+void driver_apply_disabled(void);
 #endif

@@ -20,6 +20,8 @@ struct AudioDriver {
     int handle;
     int active;
     int available;
+    int off;                    /* DRIVER DISABLE */
+    int opened;                 /* by a program, and not stopped since */
     u32 sample_rate;
     u8 channels;
     u8 bits_per_sample;
@@ -32,6 +34,9 @@ struct AudioDriver {
     audio_drain_fn_t drain;
     audio_buffered_frames_fn_t writable_frames;
 };
+
+/* Missing in tests and kernels without the driver manager. */
+extern int driver_is_disabled(const char* path) __attribute__((weak));
 
 static struct AudioDriver g_drivers[AUDIO_DRIVER_MAX];
 static usize g_driver_count;
@@ -175,7 +180,9 @@ no_isa_window:
         driver_name(entry.name, driver->name, sizeof(driver->name));
         driver->handle = handle;
         driver->active = 0;
-        driver->available = probe() ? 1 : 0;
+        driver->off = driver_is_disabled && driver_is_disabled(driver->path);
+        driver->opened = 0;
+        driver->available = !driver->off && probe() ? 1 : 0;
         driver->sample_rate = 0U;
         driver->channels = 0U;
         driver->bits_per_sample = 0U;
@@ -246,6 +253,7 @@ int kernel_api_audio_open(u32 sample_rate, u8 channels,
         g_drivers[index].sample_rate = sample_rate;
         g_drivers[index].channels = channels;
         g_drivers[index].bits_per_sample = bits_per_sample;
+        g_drivers[index].opened = 1;
     }
     return result;
 }
@@ -271,6 +279,7 @@ int kernel_api_audio_write(const void* pcm, usize frame_count) {
 void kernel_api_audio_stop(void) {
     int index = active_index();
     if (index >= 0 && g_drivers[index].stop) g_drivers[index].stop();
+    for (usize i = 0U; i < g_driver_count; i++) g_drivers[i].opened = 0;
 }
 
 void kernel_api_audio_poll(void) {
@@ -286,7 +295,12 @@ usize kernel_api_audio_buffered_frames(void) {
 
 usize kernel_api_audio_writable_frames(void) {
     int index = active_index();
-    if (index < 0) return 0U;
+    if (index < 0) {
+        /* Disabled while a program plays: it writes, is told that this failed,
+           and its sounds pass by. Waiting for room it would stop at this place. */
+        for (usize i = 0U; i < g_driver_count; i++) if (g_drivers[i].off && g_drivers[i].opened) return 2048U;
+        return 0U;
+    }
     if (g_drivers[index].writable_frames) return g_drivers[index].writable_frames();
     /* Legacy drivers have small queues. Never try to fill them for seconds. */
     usize queued = kernel_api_audio_buffered_frames();
@@ -308,16 +322,32 @@ static struct AudioDriver* driver_at(const char* path) {
 
 int audio_has_driver(const char* path) { return driver_at(path) != 0; }
 
-int audio_reset_driver(const char* path, int (*shutdown)(void)) {
-    struct AudioDriver* driver = driver_at(path);
-    audio_int_fn_t probe;
-    if (!driver) return DRIVER_NOT_LOADED;
-    probe = (audio_int_fn_t)kernel_api_lib_get_export(driver->handle, "audio_probe");
-    driver->stop();
-    (void)shutdown();
-    driver->sample_rate = 0U;
+static int start_again(struct AudioDriver* driver) {
+    audio_int_fn_t probe = (audio_int_fn_t)kernel_api_lib_get_export(driver->handle, "audio_probe");
     driver->available = probe && probe() ? 1 : 0;
     ask_channels(driver);
-    if (driver->available && active_index() < 0) driver->active = 1;
-    return driver->available ? 0 : DRIVER_NOT_STARTED;
+    if (!driver->available) { driver->opened = 0; return DRIVER_NOT_STARTED; }
+    if (active_index() < 0) driver->active = 1;
+    /* A program still plays: with the same settings again. */
+    if (driver->opened && driver->open(driver->sample_rate, driver->channels, driver->bits_per_sample) != 0)
+        driver->opened = 0;
+    return 0;
+}
+
+int audio_reset_driver(const char* path, int (*shutdown)(void)) {
+    struct AudioDriver* driver = driver_at(path);
+    if (!driver) return DRIVER_NOT_LOADED;
+    driver->stop();
+    (void)shutdown();
+    return start_again(driver);
+}
+
+int audio_switch_driver(const char* path, int (*shutdown)(void), int disable) {
+    struct AudioDriver* driver = driver_at(path);
+    if (!driver) return DRIVER_NOT_LOADED;
+    driver->off = disable;
+    if (!disable) return start_again(driver);
+    if (driver->available) { driver->stop(); (void)shutdown(); }
+    driver->active = driver->available = 0;
+    return 0;
 }

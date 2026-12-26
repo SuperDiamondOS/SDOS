@@ -8,6 +8,7 @@
 #include "kernel_api.h"
 #include "net.h"
 #include "net_dispatch.h"
+#include "driver_manager.h"
 #include "paging.h"
 #include "task.h"
 #include "textdisp.h"
@@ -1083,6 +1084,7 @@ static void ready_x86(void* context) {
     driver_try_init_display(api);
     driver_try_init_gpu(api);
     driver_try_init_ethernet(api);
+    driver_apply_disabled();
     driver_try_init_audio(api);
     disk_drivers_load(api->print);
 

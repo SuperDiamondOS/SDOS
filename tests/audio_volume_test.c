@@ -14,6 +14,23 @@ void* kernel_api_lib_get_export(int handle,const char* name){(void)handle;
     return !strcmp(name,"audio_driver_api")||!strcmp(name,"audio_probe")?(void*)one:!strcmp(name,"audio_open")?(void*)open_any:!strcmp(name,"audio_write")?(void*)capture:
         !strcmp(name,"audio_stop")?(void*)nothing:!strcmp(name,"audio_channels")&&report?(void*)speakers:0;}
 static int most(int says){report=says;kernel_api_audio_refresh();for(int n=8;n>0;n-=2)if(!kernel_api_audio_open(44100,(u8)n,16)){assert(opened==n);return n;}return 0;}
+static int off_file;int driver_is_disabled(const char* path){assert(!strcmp(path,"/SDOS/DRIVERS/AUDIO/TEST.LIB"));return off_file;}
+static int shut;static int shutdown_(void){shut++;return 0;}
+static void switching(void){
+    const char* p="/SDOS/DRIVERS/AUDIO/TEST.LIB";short pcm[8]={0};struct AudioInfo info;
+    off_file=0;kernel_api_audio_refresh();assert(!kernel_api_audio_open(48000,2,16));received_bytes=0;assert(kernel_api_audio_write(pcm,4)==4);
+    /* off while a program plays: silence, but it is not held up; no other program gets sound */
+    assert(!audio_switch_driver(p,shutdown_,1)&&shut==1);assert(kernel_api_audio_write(pcm,4)<0&&received_bytes==16&&kernel_api_audio_writable_frames()==2048);
+    assert(kernel_api_audio_open(48000,2,16)==-1&&kernel_api_audio_set_active("TEST")==-2);
+    /* on again: opened as the program had it */
+    opened=0;assert(!audio_switch_driver(p,shutdown_,0)&&opened==2&&kernel_api_audio_write(pcm,4)==4);
+    /* the program ends while it is off: not opened again */
+    assert(!audio_switch_driver(p,shutdown_,1));kernel_api_audio_stop();opened=0;assert(!kernel_api_audio_writable_frames());assert(!audio_switch_driver(p,shutdown_,0)&&!opened);
+    /* off since the start of the system, also after looking for drivers again */
+    off_file=1;kernel_api_audio_refresh();assert(!kernel_api_audio_get_info(0,&info)&&!info.available&&!info.active&&kernel_api_audio_open(48000,2,16)==-1);
+    shut=0;assert(!audio_switch_driver(p,shutdown_,1)&&!shut);off_file=0;assert(!audio_switch_driver(p,shutdown_,0)&&!kernel_api_audio_open(48000,2,16));
+    opened=0;assert(!audio_reset_driver(p,shutdown_)&&shut==1&&opened==2);assert(audio_switch_driver("/X.LIB",shutdown_,1)<0);
+}
 int main(void){
     g_initialized=1;g_driver_count=1;g_drivers[0].active=1;g_drivers[0].available=1;g_drivers[0].write=capture;
     g_drivers[0].channels=2;g_drivers[0].bits_per_sample=16;
@@ -28,5 +45,6 @@ int main(void){
     g_drivers[0].max_channels=6;assert(kernel_api_audio_open(44100,8,16)==-2&&!kernel_api_audio_open(44100,6,16)&&opened==6);
     received_bytes=0;assert(kernel_api_audio_write(pcm,341)==341&&received_bytes==341*12);for(int i=0;i<2046;i++){short v;memcpy(&v,received+i*2,2);assert(v==(i%2?-10000:10000));}
     assert(most(0)==2&&most(2)==2&&most(4)==4&&most(6)==6&&most(8)==8&&most(100)==8&&most(-1)==2);
-    puts("PASS PCM volume: 8/16-bit, stereo, chunked writes, mute, bounds, 5.1, reported speakers, caller buffers unchanged");
+    switching();
+    puts("PASS PCM volume: 8/16-bit, stereo, chunked writes, mute, bounds, 5.1, reported speakers, switched off and on, caller buffers unchanged");
 }

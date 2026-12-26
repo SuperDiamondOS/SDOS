@@ -228,6 +228,7 @@ int net_wifi_control(u32 operation,const void* request,void* status,usize size) 
 
 void net_init(void) {
     if(tcp_active||http_active||udp_count||hotspot_handle||hotspot_wired_active||ethernet_context)return;
+    if (ethernet_wan && ethernet_ports[ethernet_wan-1].off && !using_wifi) return; /* DRIVER DISABLE */
     if (g_driver_bound && g_driver.init) {
         tcp_detach_listeners();
         g_driver.init();

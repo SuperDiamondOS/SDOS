@@ -12,6 +12,8 @@ void net_probe_failed(const struct NetDebugInfo* debug);
    again. status: the driver's own message. */
 int net_has_driver(const char* path);
 int net_reset_driver(const char* path,int (*shutdown)(void),char* status,usize size);
+/* DRIVER DISABLE and ENABLE. Disabled: open connections end, new ones fail. */
+int net_switch_driver(const char* path,int (*shutdown)(void),int disable,char* status,usize size);
 struct NetDriverApi {
     void (*init)(void);
     void (*poll)(void);

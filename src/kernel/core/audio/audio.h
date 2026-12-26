@@ -13,9 +13,12 @@ int kernel_api_audio_set_active(const char* name);
 int kernel_api_audio_open(u32 sample_rate, u8 channels, u8 bits_per_sample);
 int kernel_api_audio_write(const void* pcm, usize frame_count);
 void kernel_api_audio_stop(void);
-/* DRIVER RESET (driver_api.h). A program that is playing has to open the device again. */
+/* DRIVER RESET (driver_api.h). A program that is playing goes on. */
 int audio_has_driver(const char* path);
 int audio_reset_driver(const char* path,int (*shutdown)(void));
+/* DRIVER DISABLE and ENABLE. A program that is playing goes on without sound and
+   is heard again after ENABLE. */
+int audio_switch_driver(const char* path,int (*shutdown)(void),int disable);
 void kernel_api_audio_poll(void);
 usize kernel_api_audio_buffered_frames(void);
 int kernel_api_audio_drain(void);
