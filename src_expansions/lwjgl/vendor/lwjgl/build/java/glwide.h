@@ -424,7 +424,8 @@ static int unit_dims(int u) { return s.texx[u][2] && curx[u][2] && curx[u][2]->l
 static void wide_start(void) {
     if (byte_to[255] == 0) for (int i = 0; i < 256; i++) byte_to[i] = (float)i / 255.f;
     w.n = 0; w.slots = V_USER; both = mul(&pr[pri], &mv[mvi]); w.inv = inverse(&mv[mvi]);
-    for (int u = 0; u < XU; u++) { w.unit[u] = unit_dims(u); Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i]) { all[i]->bias = s.lodbias[u] + all[i]->ownbias; for (int l = 0; l < LEVELS; l++) gpu_fetch(&all[i]->level[l]); } }
+    unsigned units = ~0u; if (program && program->code[0] && program->code[1]) units = glsl_units(program->code[0], program->regs[0]) | glsl_units(program->code[1], program->regs[1]);
+    for (int u = 0; u < XU; u++) { w.unit[u] = unit_dims(u); Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i]) { all[i]->bias = s.lodbias[u] + all[i]->ownbias; if (units >> u & 1) for (int l = 0; l < LEVELS; l++) gpu_fetch(&all[i]->level[l]); } }
     if (program && program->code[1]) { for (int i = 0; i < program->ins; i++) if (program->in[i].slot >= 0) use_slots(program->in[i].slot, program->in[i].n); }
     else { use_slots(V_FC, 4); if (s.colorsum || (s.light && s.sepspec)) use_slots(V_FS, 3); if (s.fog) use_slots(V_FOG, 1); for (int u = 0; u < XU; u++) if (w.unit[u]) use_slots(V_TC + 4 * u, 4); }
     if (program) fill_blocks(program);

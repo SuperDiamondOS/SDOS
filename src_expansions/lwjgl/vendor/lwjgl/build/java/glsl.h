@@ -45,6 +45,7 @@ int glsl_run(const GlslShader*, __m128* regs, int lanes, GlslTexture, void* user
 GlslShader* glsl_part(const GlslShader*, const uint8_t* wanted, int discards, int from, GlslShader** once);
 int glsl_uses(const GlslShader*, int reg, int n);       /* does it read one of these registers? */
 int glsl_linear(const GlslShader*, int in, int out);    /* are the four registers from out on sums of the three from in on, each times something that is the same for all vertices? 0: not known */
+unsigned glsl_units(const GlslShader*, const __m128* regs);   /* the texture units it may read: a bit for each, all bits if that is not certain */
 enum { GLSL_TEXTURES, GLSL_SLOPES, GLSL_DISCARDS, GLSL_ALL };
 int glsl_count(const GlslShader*, int what);          /* instructions of a kind */
 #endif

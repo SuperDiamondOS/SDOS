@@ -980,6 +980,13 @@ int glsl_linear(const GlslShader* s, int in, int out) {
     }
     for (int k = 0; k < 4; k++) good &= d[out + k] < 2; free(d); return good;
 }
+unsigned glsl_units(const GlslShader* s, const __m128* regs) {
+    unsigned all = 0; for (int i = 0; i < s->ops; i++) if (s->code[i].op == OP_TEX) {
+        int r = s->code[i].b; for (int j = i - 1; j >= 0 && r >= s->statics; j--) { const GlslOp* o = &s->code[j]; int w = written(o); if (r < o->d || r >= o->d + w) continue; if (o->op != OP_MOV) return ~0u; r = o->a + (o->ba ? 0 : r - o->d); } if (r >= s->statics) return ~0u;       /* a sampler is never assigned, only handed to functions: the copy before counts */
+        for (int j = 0; j < s->ops; j++) { const GlslOp* o = &s->code[j]; int w = written(o); if (r >= o->d && r < o->d + w) return ~0u; } int u = (int)_mm_cvtss_f32(regs[r]); if (u >= 0 && u < 32) all |= 1u << u;
+    }
+    return all;
+}
 int glsl_count(const GlslShader* s, int what) {
     int k = 0; for (int i = 0; i < s->ops; i++) { int o = s->code[i].op; k += what == GLSL_TEXTURES ? o == OP_TEX : what == GLSL_SLOPES ? o == OP_DDX || o == OP_DDY : what == GLSL_DISCARDS ? o == OP_DISCARD : 1; } return k;
 }
