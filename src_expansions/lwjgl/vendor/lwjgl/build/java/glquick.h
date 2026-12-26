@@ -7,7 +7,9 @@
    a becomes the colour of the corner, b the fog: its colour, as much as the corner has of it.
    "discard" becomes an alpha test. Large polygons are looked at in the middle too and cut in
    four where that does not fit. Programs that do more take the slow way of glwide.h: two
-   textures, slopes, gl_FragCoord, depth of their own, loops, a result that is no such sum. */
+   textures, slopes, gl_FragCoord, depth of their own, loops, a result that is no such sum.
+   Programs that take texels of a given level (textureLod) from one or two textures, and nothing
+   else, are drawn by level_draw(): the second texture is added to the first. */
 unsigned sdgl_quick;          /* draws that went this way */
 int sdgl_slow;                /* for tests: none does */
 static struct { __m128 texel[4], at[2]; int unit, mode, asked; } probe;
@@ -16,7 +18,7 @@ static void more_regs(Program* p, int k, int n) { int had = p->code[k]->regs + 1
 static void drop_parts(Program* p) { GlslShader** all[] = {&p->place, &p->place1, &p->rest, &p->rest1, &p->paint, &p->paint1, &p->test}; for (int i = 0; i < 7; i++) { glsl_free(*all[i]); *all[i] = 0; } p->quick = 0; }
 /* After linking: can this program go the quick way at all? */
 static void prepare_quick(Program* p) {
-    const GlslShader *v = p->code[0], *f = p->code[1]; p->quick = 0; p->dirty = 1; p->id_ = p->turn = -1; if (!v || !f || p->color < 0 || p->position < 0 || p->fragdepth >= 0 || p->clipvertex >= 0) return;
+    const GlslShader *v = p->code[0], *f = p->code[1]; p->quick = 0; p->dirty = 1; p->id_ = p->turn = p->place_at = -1; if (!v || !f || p->color < 0 || p->position < 0 || p->fragdepth >= 0 || p->clipvertex >= 0) return;
     int flat = 0, n = 0; for (int i = 0; i < p->ins; i++) { if (p->in[i].slot < V_USER) return; n += p->in[i].n; flat |= p->in[i].flat; } if (n > V_ALL - V_USER) return;
     for (int i = 0; i < v->inputs; i++) { const GlslVar* q = &v->input[i]; if (!q->builtin || !v->used[q->reg]) { int any = 0; for (int k = 0; q->builtin && k < glsl_size(v, q->t); k++) any |= v->used[q->reg + k]; if (!any) continue; } if (!strcmp(q->name, "gl_VertexID")) p->id_ = q->reg; else if (!strcmp(q->name, "gl_InstanceID")) p->turn = q->reg; else return; }
     uint8_t* w = calloc(1, (size_t)(v->statics > f->statics ? v->statics : f->statics) + 1); if (!w) return;
@@ -25,9 +27,10 @@ static void prepare_quick(Program* p) {
     if (p->place) p->rest = glsl_part(v, w, 0, p->place->regs, &p->rest1); memset(w, 0, (size_t)v->statics);
     memset(w + p->color, 1, 4); p->paint = glsl_part(f, w, 0, 0, &p->paint1); if (glsl_count(f, GLSL_DISCARDS)) p->test = glsl_part(f, w, 1, 0, 0); free(w);
     if (!p->place || !p->rest || !p->paint || (glsl_count(f, GLSL_DISCARDS) && !p->test) || glsl_count(p->paint, GLSL_SLOPES) || (p->test && glsl_count(p->test, GLSL_SLOPES))) { drop_parts(p); return; }
-    p->textures = glsl_count(p->paint, GLSL_TEXTURES); if (p->textures > 1 || (p->test && glsl_count(p->test, GLSL_TEXTURES) != p->textures)) { drop_parts(p); return; }
-    p->quick = 1; p->flat = flat; p->looks = glsl_count(v, GLSL_TEXTURES) != 0; more_regs(p, 0, p->rest->regs); more_regs(p, 1, p->paint->regs);
+    p->textures = glsl_count(p->paint, GLSL_TEXTURES); if (p->textures > 2 || (p->textures == 2 && p->test) || (p->test && glsl_count(p->test, GLSL_TEXTURES) != p->textures)) { drop_parts(p); return; }
+    p->quick = p->textures == 2 ? 2 : 1; p->flat = flat; p->looks = glsl_count(v, GLSL_TEXTURES) != 0; more_regs(p, 0, p->rest->regs); more_regs(p, 1, p->paint->regs);
     p->place_atts = p->rest_atts = 0; for (int i = 0; i < p->atts; i++) { int k = p->att[i].t.rows * p->att[i].t.cols; if (glsl_uses(p->place, p->att[i].reg, k)) p->place_atts |= 1u << i; else if (glsl_uses(p->rest, p->att[i].reg, k)) p->rest_atts |= 1u << i; }
+    for (int i = 0; i < p->atts; i++) if (p->place_atts == 1u << i && p->att[i].t.base == GB_FLOAT && p->att[i].t.rows == 3 && p->att[i].t.cols == 1 && (p->id_ < 0 || !glsl_uses(p->place, p->id_, 1)) && glsl_linear(p->place, p->att[i].reg, p->position)) p->place_at = i;
     p->builtins = 0; for (int k = 0; k < 2; k++) for (int i = 0; i < p->code[k]->uniforms; i++) if (p->code[k]->uniform[i].builtin) p->builtins = 1;
 }
 
@@ -108,31 +111,95 @@ static void piece(const Corner* c, const Shade* h, int vars, int deep) {
     for (int i = 0; i < 3; i++) { int j = (i + 2) % 3; n[0] = c[i]; n[1] = m[i]; n[2] = m[j]; TAKE_(0, *h, i, 0); TAKE_(1, g, i, 0); TAKE_(2, g, j, 0); piece(n, &t, vars, deep + 1); }
     for (int i = 0; i < 3; i++) { n[i] = m[i]; TAKE_(i, g, i, 0); } piece(n, &t, vars, deep + 1);
 }
+/* Where the usual attributes lie: float, 4 x byte, 2 x short; of all others n is 0, and fetch() reads them. */
+static struct { const unsigned char* p; int step, kind, size; unsigned n; } src[16];
+static void find_sources(const Program* p) {
+    for (int i = 0; i < p->atts; i++) for (int loc = p->att[i].loc; loc < p->att[i].loc + p->att[i].t.cols; loc++) {
+        const Array* a = &attr[loc].a; src[loc].n = 0; if (!(attr_on >> loc & 1) || attr[loc].div || !a->buf || !a->buf->data) continue;
+        size_t bytes = (size_t)(a->size * type_size(a->type)), at_ = (size_t)a->p, size = a->buf->size, need = a->type == GL_FLOAT ? 16 : 4, step = a->stride ? (size_t)a->stride : bytes;
+        src[loc].kind = a->type == GL_FLOAT ? 0 : a->type == GL_UNSIGNED_BYTE && a->size == 4 ? 1 + !attr[loc].unit : a->type == GL_SHORT && a->size == 2 && !attr[loc].unit ? 3 : -1; if (src[loc].kind < 0 || at_ > size || size - at_ < need) continue;
+        size_t n = (size - at_ - need) / step + 1; src[loc].p = a->buf->data + at_; src[loc].step = (int)step; src[loc].size = a->size; src[loc].n = n > 0x7fffffff ? 0x7fffffff : (unsigned)n;
+    }
+}
+static inline __m128 read_source(int loc, int i) {
+    static const uint32_t keep[5][4] __attribute__((aligned(16))) = {{0}, {~0u}, {~0u, ~0u}, {~0u, ~0u, ~0u}, {~0u, ~0u, ~0u, ~0u}}; static const float rest_[5][4] __attribute__((aligned(16))) = {{0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1}, {0}};
+    if ((unsigned)i >= src[loc].n) { float v[4] = {0, 0, 0, 1}; fetch(&attr[loc].a, attr[loc].div ? instance / attr[loc].div : i, v, attr[loc].unit); return _mm_loadu_ps(v); }
+    const unsigned char* p = src[loc].p + (ptrdiff_t)i * src[loc].step; const __m128i none = _mm_setzero_si128(); int k = src[loc].kind;
+    if (!k) return _mm_or_ps(_mm_and_ps(_mm_loadu_ps((const float*)p), _mm_load_ps((const float*)keep[src[loc].size])), _mm_load_ps(rest_[src[loc].size]));
+    int32_t x; memcpy(&x, p, 4); __m128i v = _mm_cvtsi32_si128(x);
+    if (k == 3) return _mm_add_ps(_mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpacklo_epi16(none, v), 16)), _mm_setr_ps(0, 0, 0, 1));
+    __m128 f = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(v, none), none)); return k == 1 ? _mm_div_ps(f, _mm_set1_ps(255)) : f;
+}
 static void load_attributes(unsigned which, const int* id) {
     __m128* r = program->regs[0];
     for (int i = 0; which >> i; i++) if (which >> i & 1) { const Att* a = &program->att[i];
-        for (int m = 0; m < a->t.cols; m++) { int loc = a->loc + m; float v[4][4]; if (!(attr_on >> loc & 1)) { for (int k = 0; k < a->t.rows; k++) r[a->reg + m * a->t.rows + k] = _mm_set1_ps(s.at[loc][k]); continue; }
-            for (int l = 0; l < 4; l++) { v[l][0] = v[l][1] = v[l][2] = 0; v[l][3] = 1; fetch(&attr[loc].a, attr[loc].div ? instance / attr[loc].div : id[l], v[l], attr[loc].unit); }
-            __m128 t[4]; for (int l = 0; l < 4; l++) t[l] = _mm_loadu_ps(v[l]); _MM_TRANSPOSE4_PS(t[0], t[1], t[2], t[3]); memcpy(r + a->reg + m * a->t.rows, t, (size_t)a->t.rows * 16); } }
+        for (int m = 0; m < a->t.cols; m++) { int loc = a->loc + m; if (!(attr_on >> loc & 1)) { for (int k = 0; k < a->t.rows; k++) r[a->reg + m * a->t.rows + k] = _mm_set1_ps(s.at[loc][k]); continue; }
+            __m128 t[4]; for (int l = 0; l < 4; l++) t[l] = read_source(loc, id[l]); _MM_TRANSPOSE4_PS(t[0], t[1], t[2], t[3]); memcpy(r + a->reg + m * a->t.rows, t, (size_t)a->t.rows * 16); } }
 }
-/* 1: drawn; 0: not for this way, nothing has been drawn. */
-static int quick_polygon(const int* id_, int n) {
-    int id[4] = {id_[0], id_[1], id_[2], n == 4 ? id_[3] : id_[2]}; Program* p = program; __m128 *r = p->regs[0], *f = p->regs[1]; float o[4][4]; Out q[4];
+/* Runs the vertex shader; the registers of the fragment shader get what it hands on. 0: nothing of the polygon can be seen. */
+static int run_corners(const int* id_, int n, Out* q) {
+    int id[4] = {id_[0], id_[1], id_[2], n == 4 ? id_[3] : id_[2]}; Program* p = program; __m128 *r = p->regs[0], *f = p->regs[1]; float o[4][4];
     if (p->id_ >= 0) r[p->id_] = _mm_setr_ps((float)id[0], (float)id[1], (float)id[2], (float)id[3]);
-    load_attributes(p->place_atts, id); (void)glsl_run(p->place, r, 15, shader_texture, 0); aos(r + p->position, o); for (int i = 0; i < n; i++) memcpy(&q[i].x, o[i], 16); if (hidden(q, n)) return 1;
+    load_attributes(p->place_atts, id); (void)glsl_run(p->place, r, 15, shader_texture, 0); aos(r + p->position, o); for (int i = 0; i < n; i++) memcpy(&q[i].x, o[i], 16); if (hidden(q, n)) return 0;
     load_attributes(p->rest_atts, id); (void)glsl_run(p->rest, r, 15, shader_texture, 0);
     for (int i = 0; i < p->ins; i++) for (int j = 0; j < p->outs; j++) if (p->out[j].slot == p->in[i].slot) { for (int k = 0; k < p->in[i].n; k++) { __m128 v = r[p->out[j].reg + k]; if (p->in[i].flat) v = n == 4 ? _mm_shuffle_ps(v, v, 0xff) : _mm_shuffle_ps(v, v, 0xaa); f[p->in[i].reg + k] = v; } break; }
+    return 1;
+}
+/* 1: drawn; 0: not for this way, nothing has been drawn. */
+static int quick_polygon(const int* id, int n) {
+    Program* p = program; __m128* f = p->regs[1]; Out q[4]; if (!run_corners(id, n, q)) return 1;
     Shade h; shade_corners(&h); if (!quick.begun) { if (!begin_quick(&h, n)) return 0; } else if (p->test && quick.textured && fabsf(h.a[0][3] - quick.seen) > .01f && alpha_limit(h.a[0][3])) quick_state();
     if (extent(q, n) < 48) { give(q, &h, n); return 1; }
     Corner c[4]; int vars = 0; for (int i = 0; i < p->ins; i++) for (int k = 0; k < p->in[i].n; k++, vars++) { float v[4]; _mm_storeu_ps(v, f[p->in[i].reg + k]); for (int l = 0; l < n; l++) c[l].v[vars] = v[l]; } for (int l = 0; l < n; l++) c[l].o = q[l];
     piece(c, &h, vars, 0); if (n == 4) { Corner d[3] = {c[0], c[2], c[3]}; Shade t = h; memcpy(t.a[1], h.a[2], 32); memcpy(t.b[1], h.b[2], 32); t.s[1] = h.s[2]; t.s[2] = h.s[3]; t.t[1] = h.t[2]; t.t[2] = h.t[3]; piece(d, &t, vars, 0); } return 1;
 }
 static inline int number_at(const void* p, GLenum t, int i) { return !p ? i : t == GL_UNSIGNED_SHORT ? ((const GLushort*)p)[i] : t == GL_UNSIGNED_INT ? (int)((const GLuint*)p)[i] : ((const GLubyte*)p)[i]; }
+/* One or two textures, a given level of each, times something: for triangles without blending, depth and tests. */
+static struct { __m128 texel[2], at[2][4]; int unit[2], mode[2], n; } pair;
+static void pair_texture(void* user, int unit, int mode, const __m128* at, __m128* out) { (void)user; int i = pair.n > 1 ? 1 : pair.n; pair.n++; pair.unit[i] = unit; pair.mode[i] = mode; memcpy(pair.at[i], at, 64); for (int k = 0; k < 4; k++) out[k] = pair.texel[i]; }
+static void paint_pair(float a, float b, float o[4][4]) { pair.texel[0] = _mm_set1_ps(a); pair.texel[1] = _mm_set1_ps(b); pair.n = 0; __m128* r = program->regs[1]; (void)glsl_run(program->paint, r, 15, pair_texture, r); aos(r + program->color, o); }
+/* As sample_quad() finds it, where that is one level; 0: it is not. */
+static const Level* level_at(int unit, const __m128* at, int* linear) {
+    if (unit < 0 || unit >= XU) return 0; const Tex* t = cur[unit]; if (!t || !t->level[0].px || t->ownbias != 0 || s.lodbias[unit] != 0 || !plain_tex(t, GL_MODULATE)) return 0;
+    float l[4]; _mm_storeu_ps(l, at[3]); float lod = l[0]; if (!(l[0] == l[1] && l[0] == l[2]) || !isfinite(lod)) return 0; if (lod < t->lodmin) lod = t->lodmin; if (lod > t->lodmax) lod = t->lodmax;
+    if (lod <= (t->mag == GL_LINEAR && (t->min == GL_NEAREST_MIPMAP_NEAREST || t->min == GL_NEAREST_MIPMAP_LINEAR) ? .5f : 0)) { *linear = t->mag == GL_LINEAR; return &t->level[0]; }
+    *linear = t->min == GL_LINEAR || t->min == GL_LINEAR_MIPMAP_NEAREST || t->min == GL_LINEAR_MIPMAP_LINEAR; if (t->min == GL_NEAREST || t->min == GL_LINEAR) return &t->level[0];
+    int last = 0; while (last + 1 < LEVELS && t->level[last + 1].px) last++; if (lod > (float)last) lod = (float)last; if (t->min == GL_NEAREST_MIPMAP_NEAREST || t->min == GL_LINEAR_MIPMAP_NEAREST) return &t->level[(int)(lod + .5f)]; return lod == floorf(lod) ? &t->level[(int)lod] : 0;
+}
+static int level_draw(GLenum mode, int n, GLenum type, const void* index, int base) {
+    if (mode != GL_TRIANGLES || (n != 3 && n != 6) || s.blend || s.depth || s.alpha || program->test) return 0;
+    static struct { Out q[3]; float a[2][4][4], at[2][2][4]; const Level* l[2]; int linear[2], unit[2], n; } k[2]; raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return 1;
+    for (int i = 0; i < n / 3; i++) {
+        __typeof__(k[0])* e = &k[i]; int id[3] = {base + number_at(index, type, i * 3), base + number_at(index, type, i * 3 + 1), base + number_at(index, type, i * 3 + 2)}; e->n = 0; if (!run_corners(id, 3, e->q)) continue;
+        float none[4][4], some[4][4]; paint_pair(0, 0, none); e->n = pair.n; if (e->n < 1 || e->n > 2) return 0; paint_pair(1, 0, e->a[0]); paint_pair(0, 1, e->a[1]); paint_pair(.8f, .3f, some);
+        for (int c = 0; c < 3; c++) for (int j = 0; j < 4; j++) { float a = e->a[0][c][j], b = e->a[1][c][j]; if (!(fabsf(none[c][j]) < .002f) || !(a > -.002f && a < 1.002f) || !(b > -.002f && b < 1.002f) || !(fabsf(some[c][j] - (a * .8f + b * .3f)) < .003f)) return 0; }
+        for (int t = 0; t < e->n; t++) { if (pair.mode[t] != (2 | 32) || !(e->l[t] = level_at(pair.unit[t], pair.at[t], &e->linear[t])) || !e->l[t]->px || e->l[t]->px == fb) return 0; e->unit[t] = pair.unit[t]; for (int j = 0; j < 2; j++) _mm_storeu_ps(e->at[t][j], pair.at[t][j]); }
+    }
+    int was = sdgl_stage(T_DRAW); (void)was; COUNT(0, n); struct { int fog, blend; GLenum env, shade, f[4]; } old_ = {s.fog, s.blend, s.env[0], s.shade, {s.bsrc, s.bdst, s.bsrca, s.bdsta}}; __typeof__(easy) easy_ = easy;
+    memset(&easy, 0, sizeof(easy)); easy.from[1] = 1; ras.t[1] = 0; ras.l[1] = 0; s.fog = 0; s.env[0] = GL_MODULATE; s.shade = GL_SMOOTH;
+    for (int i = 0; i < n / 3; i++) for (int t = 0; t < k[i].n; t++) {
+        __typeof__(k[0])* e = &k[i]; ras.t[0] = cur[e->unit[t]]; ras.l[0] = given.l = e->l[t]; given.linear = e->linear[t]; s.blend = t; if (t) s.bsrc = s.bdst = s.bsrca = s.bdsta = GL_ONE; quick_state();
+        for (int c = 0; c < 3; c++) { float* a = e->q[c].a; memset(a, 0, sizeof(e->q[c].a)); a[A_W] = a[A_FOG] = 1; for (int j = 0; j < 4; j++) a[A_R + j] = clamp01(e->a[t][c][j]) * 255; a[A_S0] = e->at[t][0][c]; a[A_T0] = e->at[t][1][c]; } polygon(e->q, 3);
+    }
+    given.l = 0; s.fog = old_.fog; s.blend = old_.blend; s.env[0] = old_.env; s.shade = old_.shade; s.bsrc = old_.f[0]; s.bdst = old_.f[1]; s.bsrca = old_.f[2]; s.bdsta = old_.f[3]; easy = easy_; (void)sdgl_stage(was); sdgl_quick++; return 1;
+}
+/* The faces of a draw, if they are squares in a buffer that stays as it is and gl_Position is linear; both and o are made for them. */
+static Faces* quick_faces(GLenum mode, int n, GLenum type, const void* index, int base, View* o, int* first) {
+    const Program* p = program; if (p->place_at < 0 || p->flat || n < 192) return 0; const Att* t = &p->att[p->place_at]; const Array* a = &attr[t->loc].a; int k;
+    if (!(attr_on >> t->loc & 1) || attr[t->loc].div || a->type != GL_FLOAT || a->size != 3 || !a->buf || !a->buf->data || a->buf->mapped) return 0;
+    if (mode == GL_QUADS && !index) { *first = base; k = n / 4; }
+    else if (mode == GL_TRIANGLES && index && index_buf && n % 6 == 0) { size_t at_ = (size_t)((const unsigned char*)index - index_buf->data), size = (size_t)type_size(type); if (at_ % (size * 6) || !in_row(index_buf, type, at_ / size + (size_t)n)) return 0; size_t f = at_ / size / 6 * 4 + (size_t)base; if (base < 0 || f > 0x7ffffff) return 0; *first = (int)f; k = n / 6; }
+    else return 0;
+    if (!covers(a, *first, k * 4)) return 0; int step; const unsigned char* q = array_at(a, *first, &step); Faces* e = faces_of(a->buf, q, step, 4, k); if (!e) return 0;
+    __m128* r = p->regs[0]; const float size = 16; r[t->reg] = _mm_setr_ps(0, size, 0, 0); r[t->reg + 1] = _mm_setr_ps(0, 0, size, 0); r[t->reg + 2] = _mm_setr_ps(0, 0, 0, size); (void)glsl_run(p->place, r, 15, shader_texture, 0);
+    for (int i = 0; i < 4; i++) { float v[4]; _mm_storeu_ps(v, r[p->position + i]); both.m[12 + i] = v[0]; for (int c = 0; c < 3; c++) both.m[c * 4 + i] = (v[c + 1] - v[0]) / size; } for (int i = 0; i < 16; i++) if (!isfinite(both.m[i])) return 0;
+    look_from(o); return e;
+}
 /* index 0: vertices base, base + 1 ... Otherwise base is added to each number. */
 static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int base) {
     Program* p = program;
     if (inside_fbo && W * H <= 4096) return 0;             /* a table such as Minecraft's 16 x 16 light map: each pixel counts, and there are few */
-    if (p && !p->quick && p->simple && !sdgl_slow) {        /* the plainer shader, while it does the same */
+    if (p && p->quick != 1 && p->simple && !sdgl_slow) {        /* the plainer shader, while it does the same */
         for (int i = 0; i < p->zeros; i++) { const __typeof__(block_buf[0])* u = &block_buf[p->block[p->zero[i].block].bind]; size_t at_ = u->at + (size_t)p->zero[i].off; int32_t x = 1; if (u->buf && u->buf->data && at_ + 4 <= u->buf->size) memcpy(&x, u->buf->data + at_, 4); if (x) return 0; }
         for (int i = 0; i < p->blocks; i++) p->simple->block[i].bind = p->block[i].bind; program = p->simple; int done = quick_draw(mode, n, type, index, base); program = p; return done;
     } if (!p || !p->quick || sdgl_slow || !fb || no_target || rec || n < 3 || (mode != GL_TRIANGLES && mode != GL_QUADS && mode != GL_TRIANGLE_STRIP && mode != GL_TRIANGLE_FAN)) return 0;
@@ -142,14 +209,16 @@ static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int ba
     int unit = -1; if (p->builtins) { both = mul(&pr[pri], &mv[mvi]); w.inv = inverse(&mv[mvi]); for (int k = 0; k < 2; k++) for (int i = 0; i < p->code[k]->uniforms; i++) if (p->code[k]->uniform[i].builtin) built_in(&p->code[k]->uniform[i], p->regs[k], glsl_size(p->code[k], p->code[k]->uniform[i].t)); p->dirty = 1; }
     fill_blocks(p); if (p->dirty) { (void)glsl_run(p->place1, p->regs[0], 15, shader_texture, 0); (void)glsl_run(p->rest1, p->regs[0], 15, shader_texture, 0); (void)glsl_run(p->paint1, p->regs[1], 15, shader_texture, 0); p->dirty = 0; }
     if (p->looks) for (int u = 0; u < XU; u++) { Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i]) { all[i]->bias = s.lodbias[u] + all[i]->ownbias; for (int l = 0; l < LEVELS; l++) gpu_fetch(&all[i]->level[l]); } }
-    Tex* t = 0; if (p->textures) { probe.asked = 0; float o[4][4]; run_paint(0, o); if (!probe.asked || probe.mode != 2) return 0; unit = probe.unit; t = unit >= 0 && unit < XU ? cur[unit] : 0; if (!t || !t->level[0].px || t->ownbias != 0 || !plain_tex(t, GL_MODULATE)) return 0; }
+    find_sources(p); if (p->turn >= 0) p->regs[0][p->turn] = _mm_set1_ps((float)instance); if (p->quick == 2) return level_draw(mode, n, type, index, base);
+    Tex* t = 0; if (p->textures) { probe.asked = 0; float o[4][4]; run_paint(0, o); if (probe.asked && probe.mode == (2 | 32)) return level_draw(mode, n, type, index, base); if (!probe.asked || probe.mode != 2) return 0; unit = probe.unit; t = unit >= 0 && unit < XU ? cur[unit] : 0; if (!t || !t->level[0].px || t->ownbias != 0 || !plain_tex(t, GL_MODULATE)) return 0; }
     raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return 1; GLenum min_ = t ? t->min : 0, mag_ = t ? t->mag : 0;
     if (t && p->code[1]->snap) { t->mag = GL_NEAREST; t->min = min_ == GL_LINEAR ? GL_NEAREST : min_ == GL_LINEAR_MIPMAP_NEAREST ? GL_NEAREST_MIPMAP_NEAREST : min_ == GL_LINEAR_MIPMAP_LINEAR ? GL_NEAREST_MIPMAP_LINEAR : min_; }
     int was = sdgl_stage(T_DRAW), done = 1, own = s.alpha; (void)was; COUNT(0, n);
     struct { int alpha, fog; GLenum afunc, env, shade; float aref, fogc[4]; } old_ = {s.alpha, s.fog, s.afunc, s.env[0], s.shade, s.aref, {0}}; memcpy(old_.fogc, s.fogc, 16); __typeof__(easy) easy_ = easy; (void)own;
-    memset(&easy, 0, sizeof(easy)); easy.from[1] = 1; ras.t[0] = t; ras.l[0] = t ? &t->level[0] : 0; ras.t[1] = 0; ras.l[1] = 0; s.fog = 0; s.env[0] = GL_MODULATE; s.shade = GL_SMOOTH; quick.textured = t != 0; quick.begun = 0; quick.fog[0] = quick.fog[1] = quick.fog[2] = 0; if (p->turn >= 0) p->regs[0][p->turn] = _mm_set1_ps((float)instance);
+    memset(&easy, 0, sizeof(easy)); easy.from[1] = 1; ras.t[0] = t; ras.l[0] = t ? &t->level[0] : 0; ras.t[1] = 0; ras.l[1] = 0; s.fog = 0; s.env[0] = GL_MODULATE; s.shade = GL_SMOOTH; quick.textured = t != 0; quick.begun = 0; quick.fog[0] = quick.fog[1] = quick.fog[2] = 0; View view; int first; Mat both_ = both; Faces* faces = quick_faces(mode, n, type, index, base, &view, &first); both = both_;
 #define ID(k) (base + number_at(index, type, k))
-    if (mode == GL_QUADS) { for (int i = 0; i + 3 < n && done; i += 4) { int id[4] = {ID(i), ID(i + 1), ID(i + 2), ID(i + 3)}; done = quick_polygon(id, 4); } }
+    if (faces) { int k = n / (mode == GL_QUADS ? 4 : 6); for (int f = 0; f < k && done; f += 8) { int seen = in_sight(faces, f >> 3, &view); for (int j = f; seen && j < k && done; j++, seen >>= 1) if (seen & 1) { int id[4] = {first + j * 4, first + j * 4 + 1, first + j * 4 + 2, first + j * 4 + 3}; done = quick_polygon(id, 4); } } }
+    else if (mode == GL_QUADS) { for (int i = 0; i + 3 < n && done; i += 4) { int id[4] = {ID(i), ID(i + 1), ID(i + 2), ID(i + 3)}; done = quick_polygon(id, 4); } }
     else if (mode == GL_TRIANGLES) for (int i = 0; i + 2 < n && done;) {
         int id[4] = {ID(i), ID(i + 1), ID(i + 2), 0}; if (index && !p->flat && i + 5 < n && ID(i + 3) == id[2] && ID(i + 5) == id[0]) { id[3] = ID(i + 4); done = quick_polygon(id, 4); i += 6; continue; } /* two triangles that are a rectangle */
         done = quick_polygon(id, 3); i += 3; }

@@ -53,7 +53,7 @@ typedef struct {
     int stencil, logic, colorsum, sprite, psize_on, ptwoside, twoside, localviewer, sepspec, nodraw, clipon, clearst, texx[XU][3], genon[XU], replace[XU], rvalid; Sten sten[2]; Comb comb[XU]; Gen gen[XU][4]; GLuint boundx[XU][4];
     GLenum logicop, beq[2], fogsrc, pcorner; float bconst[4], lodbias[XU], clipp[6][4], pmin, pmax, pfade, patt[3], m_spec[4], shine, sec[4], fogat, at[16][4], rpos[4], rcolor[4];
 } State;
-typedef struct Buf { GLuint id; struct Buf* next; unsigned char* data; size_t size; GLenum usage, mapped; struct Faces* faces; } Buf;
+typedef struct Buf { GLuint id; struct Buf* next; unsigned char* data; size_t size; GLenum usage, mapped; struct Faces* faces; int row; GLenum rowtype; } Buf;       /* row: so many of its numbers are 0 1 2 2 3 0, 4 5 6 6 7 4 ...; -1: not all */
 typedef struct { int on, size, stride; GLenum type; const unsigned char* p; Buf* buf; } Array;      /* with buf, p is a distance */
 
 static State s; static State attrib[16]; static int attribs;
@@ -151,8 +151,9 @@ static void raster_state(void) {
     for (int u = 0; u < UNITS; u++) { int k = easy.from[u]; ras.t[u] = s.tex2d[k] && cur[k] && cur[k]->level[0].px ? cur[k] : 0; ras.l[u] = ras.t[u] ? &cur[k]->level[0] : 0; }
 }
 /* Smaller copies of a texture for surfaces that are far away. */
+static struct { const Level* l; int linear; } given;        /* by a shader (glquick.h) */
 static void choose_level(int u, float area_ratio) {
-    Tex* t = ras.t[u]; int n = 0; ras.l[u] = &t->level[0]; ras.lin[u] = t->mag == GL_LINEAR;
+    if (given.l && !u) { ras.l[0] = given.l; ras.lin[0] = given.linear; return; } Tex* t = ras.t[u]; int n = 0; ras.l[u] = &t->level[0]; ras.lin[u] = t->mag == GL_LINEAR;
     if (area_ratio <= 1) return;
     ras.lin[u] = t->min == GL_LINEAR || t->min == GL_LINEAR_MIPMAP_NEAREST || t->min == GL_LINEAR_MIPMAP_LINEAR;
     if (t->min == GL_NEAREST || t->min == GL_LINEAR) return;

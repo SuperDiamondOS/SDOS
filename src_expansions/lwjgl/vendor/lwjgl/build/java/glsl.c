@@ -170,7 +170,7 @@ static void preprocess(const char* source, Toks* out) {
 /* ---- code -------------------------------------------------------------------------- */
 enum { OP_NOP, OP_MOV, OP_MOVM, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_IDIV, OP_MAD, OP_LT, OP_LE, OP_EQ, OP_NE, OP_AND, OP_OR, OP_XOR, OP_NOT, OP_SEL, OP_MIN, OP_MAX, OP_NEG, OP_ABS, OP_FLOOR, OP_CEIL, OP_FRACT, OP_TRUNC, OP_SIGN,
        OP_SQRT, OP_RSQ, OP_EXP2, OP_LOG2, OP_EXP, OP_LOG, OP_POW, OP_SIN, OP_COS, OP_TAN, OP_ASIN, OP_ACOS, OP_ATAN, OP_ATAN2, OP_MOD, OP_DOT, OP_DDX, OP_DDY, OP_LOADI, OP_STOREI, OP_TEX, OP_BITS, OP_UINT, OP_FTOU, OP_UTOF, OP_UTOI,
-       OP_IF, OP_ELSE, OP_ENDIF, OP_LOOP, OP_WHILE, OP_BREAK, OP_CONT, OP_NEXT, OP_ENDLOOP, OP_CALLB, OP_RET, OP_CALLE, OP_DISCARD, OP_END };
+       OP_IF, OP_ELSE, OP_ENDIF, OP_LOOP, OP_WHILE, OP_BREAK, OP_CONT, OP_NEXT, OP_ENDLOOP, OP_CALLB, OP_RET, OP_CALLE, OP_DISCARD, OP_END, OP_X64 };
 static GlslOp* emit(int op, int n, int d, int a, int b, int c) {
     if (C.ops == C.op_room) { int r = C.op_room ? C.op_room * 2 : 1024; if (r > 1 << 20) err("the shader is too long"); GlslOp* p = realloc(C.code, (size_t)r * sizeof(GlslOp)); if (!p) longjmp(C.out, 1); C.code = p; C.op_room = r; }
     GlslOp* o = &C.code[C.ops++]; *o = (GlslOp){(uint8_t)op, (uint8_t)n, 0, 0, d, a, b, c}; if (op >= OP_IF) C.barrier = C.ops; return o;
@@ -803,8 +803,9 @@ static GlslShader* compile(int stage, const char* source, const char* const* att
 }
 GlslShader* glsl_compile(int stage, const char* source, const char* const* attributes) { return compile(stage, source, attributes, 0); }
 GlslShader* glsl_simple(int stage, const char* source) { return compile(stage, source, 0, 1); }
+static void x_free(GlslShader* s);
 void glsl_free(GlslShader* o) {
-    if (!o) return;
+    if (!o) return; x_free(o);
     GlslVar* l[3] = {o->uniform, o->input, o->output}; int n[3] = {o->uniforms, o->inputs, o->outputs}; for (int k = 0; k < 3; k++) { for (int i = 0; i < n[k]; i++) free(l[k][i].name); free(l[k]); }
     for (int i = 0; i < o->structs; i++) { for (int k = 0; k < o->st[i].n; k++) free(o->st[i].f[k].name); free(o->st[i].f); free(o->st[i].name); }
     for (int i = 0; i < o->blocks; i++) free(o->block[i].name); free(o->block);
@@ -831,9 +832,13 @@ static VI uint4(int k, VI a, VI b) {
 }
 static V to_uint(V a) { VI i = _mm_cvttps_epi32(a); if (!_mm_movemask_epi8(_mm_cmpeq_epi32(i, _mm_set1_epi32((int)0x80000000u)))) return _mm_castsi128_ps(i); float v[4]; uint32_t x[4]; _mm_storeu_ps(v, a); for (int k = 0; k < 4; k++) x[k] = v[k] > -9e18f && v[k] < 9e18f ? (uint32_t)(int64_t)v[k] : 0; return _mm_castsi128_ps(_mm_loadu_si128((const VI*)x)); }
 static V from_uint(V a) { VI i = _mm_castps_si128(a); if (!_mm_movemask_ps(a)) return _mm_cvtepi32_ps(i); uint32_t x[4]; _mm_storeu_si128((VI*)x, i); return _mm_setr_ps((float)x[0], (float)x[1], (float)x[2], (float)x[3]); }
+#include "glslx64.h"
+#define LANE_BITS(i) {i & 1 ? ~0u : 0, i & 2 ? ~0u : 0, i & 4 ? ~0u : 0, i & 8 ? ~0u : 0}
+static const uint32_t lane_bits[16][4] __attribute__((aligned(16))) = {LANE_BITS(0), LANE_BITS(1), LANE_BITS(2), LANE_BITS(3), LANE_BITS(4), LANE_BITS(5), LANE_BITS(6), LANE_BITS(7), LANE_BITS(8), LANE_BITS(9), LANE_BITS(10), LANE_BITS(11), LANE_BITS(12), LANE_BITS(13), LANE_BITS(14), LANE_BITS(15)};
 int glsl_run(const GlslShader* s, __m128* r, int lanes, GlslTexture texture, void* user) {
-    const V one = _mm_set1_ps(1), minus = _mm_set1_ps(-0.f); V bits[16];
-    for (int i = 0; i < 16; i++) bits[i] = _mm_castsi128_ps(_mm_set_epi32(i & 8 ? -1 : 0, i & 4 ? -1 : 0, i & 2 ? -1 : 0, i & 1 ? -1 : 0));
+    const V one = _mm_set1_ps(1), minus = _mm_set1_ps(-0.f); const V* bits = (const V*)lane_bits;
+    if (s->heat >= 0 && !glsl_plain && ++((GlslShader*)s)->heat > 100) { ((GlslShader*)s)->heat = -1; x_translate((GlslShader*)s); }
+    const GlslOp* const code = s->fast ? s->fast : s->code;
     int cm = lanes, brk = 0, cnt = 0, ret = 0, kill = 0, deep = 0, turns = 0; struct { int cm, brk, cnt, ret; } st[256];
 #define ACTIVE (cm & ~(brk | cnt | ret | kill))
 #define EACH(x) for (int i = 0; i < n; i++) { V A = a[o->ba ? 0 : i], B = b[o->bb ? 0 : i]; (void)A; (void)B; d[i] = (x); } break
@@ -841,10 +846,11 @@ int glsl_run(const GlslShader* s, __m128* r, int lanes, GlslTexture texture, voi
 #define TRUE(m) _mm_and_ps(m, one)
 #define LIBM(f) for (int i = 0; i < n; i++) { float v[4]; _mm_storeu_ps(v, a[i]); for (int k = 0; k < 4; k++) v[k] = f(v[k]); d[i] = _mm_loadu_ps(v); } break
 #define LIBM2(f) for (int i = 0; i < n; i++) { float v[4], w[4]; _mm_storeu_ps(v, a[o->ba ? 0 : i]); _mm_storeu_ps(w, b[o->bb ? 0 : i]); for (int k = 0; k < 4; k++) v[k] = f(v[k], w[k]); d[i] = _mm_loadu_ps(v); } break
-    for (const GlslOp* o = s->code;; o++) {
+    for (const GlslOp* o = code;; o++) {
         V* d = r + o->d; const V *a = r + o->a, *b = r + o->b; int n = o->n;
         switch (o->op) {
         case OP_NOP: break;
+        case OP_X64: ((void (*)(V*, const V*))(void*)(s->native + o->a))(r, &bits[ACTIVE]); o += o->d; break;
         case OP_MOV: if (o->ba) { V A = *a; for (int i = 0; i < n; i++) d[i] = A; } else for (int i = 0; i < n; i++) d[i] = a[i]; break;
         case OP_MOVM: { V m = bits[ACTIVE]; for (int i = 0; i < n; i++) d[i] = pick(m, a[i], d[i]); break; }
         case OP_ADD: EACH(_mm_add_ps(A, B)); case OP_SUB: EACH(_mm_sub_ps(A, B)); case OP_MUL: EACH(_mm_mul_ps(A, B)); case OP_DIV: EACH(_mm_div_ps(A, B));
@@ -864,13 +870,13 @@ int glsl_run(const GlslShader* s, __m128* r, int lanes, GlslTexture texture, voi
         case OP_BITS: for (int i = 0; i < n; i++) { float v[4], w[4]; _mm_storeu_ps(v, a[o->ba ? 0 : i]); _mm_storeu_ps(w, b[o->bb ? 0 : i]); for (int k = 0; k < 4; k++) v[k] = bits_of(o->c, v[k], w[k]); d[i] = _mm_loadu_ps(v); } break;
         case OP_UINT: EACH(_mm_castsi128_ps(uint4(o->c, _mm_castps_si128(A), _mm_castps_si128(B)))); case OP_FTOU: UNARY(to_uint(A)); case OP_UTOF: UNARY(from_uint(A)); case OP_UTOI: UNARY(_mm_cvtepi32_ps(_mm_castps_si128(A)));
         case OP_TEX: { V out[4]; texture(user, (int)_mm_cvtss_f32(*b), o->c, a, out); memcpy(d, out, sizeof(out)); break; }
-        case OP_IF: { if (deep == 256) return 0; int m = _mm_movemask_ps(_mm_cmpneq_ps(*a, _mm_setzero_ps())), now = ACTIVE; st[deep].cm = cm; st[deep].brk = now & ~m; deep++; cm = now & m; if (!cm) o = s->code + o->c - 1; break; }
-        case OP_ELSE: cm = st[deep - 1].brk; if (!cm) o = s->code + o->c - 1; break;
+        case OP_IF: { if (deep == 256) return 0; int m = _mm_movemask_ps(_mm_cmpneq_ps(*a, _mm_setzero_ps())), now = ACTIVE; st[deep].cm = cm; st[deep].brk = now & ~m; deep++; cm = now & m; if (!cm) o = code + o->c - 1; break; }
+        case OP_ELSE: cm = st[deep - 1].brk; if (!cm) o = code + o->c - 1; break;
         case OP_ENDIF: cm = st[--deep].cm; break;
-        case OP_LOOP: if (deep == 256) return 0; st[deep].cm = cm; st[deep].brk = brk; st[deep].cnt = cnt; deep++; cm = ACTIVE; brk = cnt = 0; if (!cm) o = s->code + o->c - 1; break;
-        case OP_WHILE: brk |= ACTIVE & ~_mm_movemask_ps(_mm_cmpneq_ps(*a, _mm_setzero_ps())); if (!ACTIVE) o = s->code + o->c - 1; break;
+        case OP_LOOP: if (deep == 256) return 0; st[deep].cm = cm; st[deep].brk = brk; st[deep].cnt = cnt; deep++; cm = ACTIVE; brk = cnt = 0; if (!cm) o = code + o->c - 1; break;
+        case OP_WHILE: brk |= ACTIVE & ~_mm_movemask_ps(_mm_cmpneq_ps(*a, _mm_setzero_ps())); if (!ACTIVE) o = code + o->c - 1; break;
         case OP_BREAK: brk |= ACTIVE; break; case OP_CONT: cnt |= ACTIVE; break; case OP_NEXT: cnt = 0; break;
-        case OP_ENDLOOP: if (ACTIVE && ++turns < 1000000) { o = s->code + o->c - 1; break; } deep--; cm = st[deep].cm; brk = st[deep].brk; cnt = st[deep].cnt; break;
+        case OP_ENDLOOP: if (ACTIVE && ++turns < 1000000) { o = code + o->c - 1; break; } deep--; cm = st[deep].cm; brk = st[deep].brk; cnt = st[deep].cnt; break;
         case OP_CALLB: if (deep == 256) return 0; st[deep].cm = cm; st[deep].ret = ret; deep++; cm = ACTIVE; ret = 0; break;
         case OP_RET: ret |= ACTIVE; break; case OP_CALLE: deep--; cm = st[deep].cm; ret = st[deep].ret; break;
         case OP_DISCARD: kill |= ACTIVE; if (!(lanes & ~kill)) return 0; break;
@@ -949,18 +955,31 @@ static Split split(const GlslShader* sh, const GlslOp* code, int ops, const uint
     for (int i = 0; i < s.main.n && !s.main.bad; i++) if (s.main.p[i].op == OP_IF || s.main.p[i].op == OP_ELSE) s.main.p[i].c = pos[s.main.p[i].c];
     add_op(&s.once, (GlslOp){OP_END, 0, 0, 0, 0, 0, 0, 0}); free(fixed_); free(pos); return s;
 }
-static GlslShader* only_code(Code* c, int regs) { GlslShader* o = calloc(1, sizeof(*o)); if (!o || c->bad) { free(o); free(c->p); return 0; } o->ok = 1; o->code = c->p; o->ops = c->n; o->regs = regs; return o; }
+static GlslShader* only_code(const GlslShader* s, Code* c, int regs) { GlslShader* o = calloc(1, sizeof(*o)); if (!o || c->bad) { free(o); free(c->p); return 0; } o->ok = 1; if (s->constants && (o->constant = malloc((size_t)s->constants * sizeof(*s->constant)))) { memcpy(o->constant, s->constant, (size_t)s->constants * sizeof(*s->constant)); o->constants = s->constants; } o->code = c->p; o->ops = c->n; o->regs = regs; return o; }
 GlslShader* glsl_part(const GlslShader* s, const uint8_t* wanted, int discards, int from, GlslShader** once) {
     if (once) *once = 0;
     for (int i = 0; i < s->ops; i++) if (s->code[i].op >= OP_LOOP && s->code[i].op <= OP_ENDLOOP) return 0;
     uint8_t* live = calloc(1, (size_t)s->regs + 1); if (!live) return 0; memcpy(live, wanted, (size_t)s->statics); Code a = needed(s->code, s->ops, live, discards); if (a.bad) { free(live); free(a.p); return 0; }
-    if (!once) { free(live); return only_code(&a, s->regs); }
+    if (!once) { free(live); return only_code(s, &a, s->regs); }
     Split p = split(s, a.p, a.n, wanted, from); free(a.p); free(p.map); free(p.same); if (p.main.bad || p.once.bad) { free(live); free(p.main.p); free(p.once.p); return 0; }
     /* once more: what was put back for nothing goes */
     uint8_t* l = realloc(live, (size_t)p.fresh + 1); if (!l) { free(live); free(p.main.p); free(p.once.p); return 0; } memset(l, 0, (size_t)p.fresh); memcpy(l, wanted, (size_t)s->statics);
-    Code b = needed(p.main.p, p.main.n, l, discards); free(p.main.p); free(l); GlslShader* o = only_code(&b, p.fresh); *once = only_code(&p.once, p.fresh); if (!o || !*once) { glsl_free(o); glsl_free(*once); *once = 0; return 0; } return o;
+    Code b = needed(p.main.p, p.main.n, l, discards); free(p.main.p); free(l); GlslShader* o = only_code(s, &b, p.fresh); *once = only_code(s, &p.once, p.fresh); if (!o || !*once) { glsl_free(o); glsl_free(*once); *once = 0; return 0; } return o;
 }
 int glsl_uses(const GlslShader* s, int reg, int n) { for (int i = 0; i < s->ops; i++) { int *at[3], k[3], r = reads(&s->code[i], at, k); for (int j = 0; j < r; j++) if (*at[j] < reg + n && *at[j] + k[j] > reg) return 1; } return 0; }
+int glsl_linear(const GlslShader* s, int in, int out) {
+    uint8_t* d = calloc(1, (size_t)s->regs + 1); int good = d != 0; if (!d) return 0; memset(d + in, 1, 3);        /* 0: the same for all, 1: a sum as wanted, 2: something else */
+    for (int i = 0; i < s->ops && good; i++) {
+        const GlslOp* o = &s->code[i]; if (o->op == OP_NOP) continue; if (o->op == OP_END) break; if (o->op >= OP_IF || o->op == OP_MOVM || o->op == OP_STOREI) { good = 0; break; }
+#define MORE(a, b) ((a) > (b) ? (a) : (b))
+#define TIMES(a, b) ((a) && (b) ? 2 : MORE(a, b))
+        if (o->op == OP_MOV || (o->op >= OP_ADD && o->op <= OP_DIV) || o->op == OP_MAD || o->op == OP_NEG) {
+            for (int k = 0; k < o->n; k++) { int a = d[o->a + (o->ba ? 0 : k)], b = o->op == OP_MOV || o->op == OP_NEG ? 0 : d[o->b + (o->bb ? 0 : k)]; d[o->d + k] = (uint8_t)(o->op == OP_MUL ? TIMES(a, b) : o->op == OP_DIV ? b ? 2 : a : o->op == OP_MAD ? MORE(TIMES(a, b), d[o->c + k]) : MORE(a, b)); }
+        } else if (o->op == OP_DOT) { int m = 0; for (int k = 0; k < o->c; k++) { int t = TIMES(d[o->a + k], d[o->b + k]); m = MORE(m, t); } d[o->d] = (uint8_t)m; }
+        else { int *at[3], n[3], r = reads(o, at, n), any = 0; for (int k = 0; k < r; k++) for (int j = 0; j < n[k]; j++) any |= d[*at[k] + j]; memset(d + o->d, any ? 2 : 0, (size_t)written(o)); }
+    }
+    for (int k = 0; k < 4; k++) good &= d[out + k] < 2; free(d); return good;
+}
 int glsl_count(const GlslShader* s, int what) {
     int k = 0; for (int i = 0; i < s->ops; i++) { int o = s->code[i].op; k += what == GLSL_TEXTURES ? o == OP_TEX : what == GLSL_SLOPES ? o == OP_DDX || o == OP_DDY : what == GLSL_DISCARDS ? o == OP_DISCARD : 1; } return k;
 }

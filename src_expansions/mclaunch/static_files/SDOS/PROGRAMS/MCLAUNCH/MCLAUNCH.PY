@@ -288,7 +288,7 @@ def first_settings(folder):
     file = os.path.join(folder, "options.txt")
     if os.path.exists(file): return
     os.makedirs(folder, exist_ok=True)
-    with open(file, "w", newline="\n") as f: f.write("viewDistance:2\nrenderDistance:4\nsimulationDistance:5\nfancyGraphics:false\ngraphicsMode:0\n")    # before 1.7, since 1.7, since 1.18; before 1.16, since 1.16
+    with open(file, "w", newline="\n") as f: f.write("viewDistance:2\nrenderDistance:4\nsimulationDistance:5\nfancyGraphics:false\ngraphicsMode:0\ngraphicsPreset:\"custom\"\ncloudRange:16\n")    # before 1.7, since 1.7, since 1.18; before 1.16, since 1.16; since 1.21.11, where another preset would set the distances itself; since 1.21.6
 
 
 def memory_choices(files, version):
@@ -327,8 +327,12 @@ def java_arguments(files, version, memory):
     finally: command.get_libraries = libraries
     line = ["legacy" if before == "--userType" else a for before, a in zip([""] + line, line)]
     line.insert(line.index(data["mainClass"]), "sdos.McRun")
-    # Folders for libraries of Linux, and settings of another VM.
-    return [a for a in line if not a.startswith(("-Djava.library.path", "-Djna.tmpdir", "-Dorg.lwjgl.system.SharedLibraryExtractPath", "-Dio.netty.native.workdir", "-XX:"))]
+    # Folders for libraries of Linux, and settings of another VM. Minecraft 26 tries whether it can write to these folders.
+    if new:
+        for part in ("jna", "lwjgl", "netty"): os.makedirs(files.path("natives", part), exist_ok=True)
+        own = ["-Djna.tmpdir=" + files.path("natives", "jna"), "-Dorg.lwjgl.system.SharedLibraryExtractPath=" + files.path("natives", "lwjgl"), "-Dio.netty.native.workdir=" + files.path("natives", "netty")]
+    line = ["0" if a in ("${clientid}", "${auth_xuid}") else a for a in line]
+    return own * new + [a for a in line if not a.startswith(("-Djava.library.path", "-Djna.tmpdir", "-Dorg.lwjgl.system.SharedLibraryExtractPath", "-Dio.netty.native.workdir", "-XX:"))]
 
 
 def play(files, version, say):

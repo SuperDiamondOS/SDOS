@@ -5,7 +5,7 @@
    same as without it. load_corner() is read_element() and attributes() for the usual arrays. */
 typedef struct Faces { const unsigned char* at; int step, k, n, uses; float* f; } Faces;     /* for eight faces: x, y, z, d of the planes, 2 x 4 each; middle and half size of the box */
 enum { FACE_GROUP = 40 };
-static void buf_changed(Buf* b) { if (b->faces) { free(b->faces->f); free(b->faces); b->faces = 0; } }
+static void buf_changed(Buf* b) { b->row = 0; if (b->faces) { free(b->faces->f); free(b->faces); b->faces = 0; } }
 static double det3(const double* a, const double* b, const double* c, int i, int j, int k) { return a[i] * (b[j] * c[k] - c[j] * b[k]) - b[i] * (a[j] * c[k] - c[j] * a[k]) + c[i] * (a[j] * b[k] - b[j] * a[k]); }
 static Faces* faces_of(Buf* b, const unsigned char* p, int step, int k, int n) {
     Faces* q = b->faces; if (n < 32) return 0;
@@ -23,6 +23,12 @@ static Faces* faces_of(Buf* b, const unsigned char* p, int step, int k, int n) {
         if (odd) { memset(f, 0, 128); for (int m = 0; m < 3; m++) { f[32 + m] = 0; f[36 + m] = INFINITY; } }
     }
     return q;
+}
+/* Are the first n numbers in a buffer those of squares, one after the other, as two triangles each? n: a multiple of 6. */
+static int in_row(Buf* b, GLenum type, size_t n) {
+    if (b->mapped || !b->data || (type != GL_UNSIGNED_SHORT && type != GL_UNSIGNED_INT)) return 0; if (b->row && b->rowtype != type) return 0; if (b->row < 0 || n > 0x7ffffff0) return 0; b->rowtype = type;
+    static const unsigned char k[6] = {0, 1, 2, 2, 3, 0}; for (size_t i = (size_t)b->row; i < n; i++) { size_t want = i / 6 * 4 + k[i % 6]; if ((type == GL_UNSIGNED_SHORT ? ((const GLushort*)b->data)[i] : ((const GLuint*)b->data)[i]) != want) { b->row = -1; return 0; } }
+    if ((size_t)b->row < n) b->row = (int)n; return 1;
 }
 typedef struct { float side[6][4], row[3][4]; __m128 eye[4]; int turn; } View;      /* turn: 1 faces with a positive value are left out, -1 negative ones, 0 none, 2 all */
 static void look_from(View* o) {

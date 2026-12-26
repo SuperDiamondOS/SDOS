@@ -21,6 +21,7 @@ typedef struct {
     struct { int reg; float v; } *constant; int constants;
     GlslStruct* st; int structs; uint8_t* used; int discards;                       /* used: static registers that are read */
     int snap, zeros; struct { int block, off; } zero[8];                            /* of glsl_simple() */
+    int heat; GlslOp* fast; uint8_t* native; void* chunk;                           /* of glslx64.h: runs so far; code with parts of it translated */
 } GlslShader;
 enum { GLSL_VERTEX, GLSL_FRAGMENT };
 /* mode: 1 to 3 dimensions or 4 (cube) | 8 with comparison | 16 at has a bias | 32 at has a level |
@@ -43,6 +44,7 @@ int glsl_run(const GlslShader*, __m128* regs, int lanes, GlslTexture, void* user
    go to glsl_free(). 0: there are loops, use the whole shader. */
 GlslShader* glsl_part(const GlslShader*, const uint8_t* wanted, int discards, int from, GlslShader** once);
 int glsl_uses(const GlslShader*, int reg, int n);       /* does it read one of these registers? */
+int glsl_linear(const GlslShader*, int in, int out);    /* are the four registers from out on sums of the three from in on, each times something that is the same for all vertices? 0: not known */
 enum { GLSL_TEXTURES, GLSL_SLOPES, GLSL_DISCARDS, GLSL_ALL };
 int glsl_count(const GlslShader*, int what);          /* instructions of a kind */
 #endif

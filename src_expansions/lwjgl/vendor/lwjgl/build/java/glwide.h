@@ -24,7 +24,7 @@ typedef struct Program {
     struct Program* simple; struct { int block, off; } zero[8]; int zeros;      /* a plainer one for glquick.h, while these numbers are 0 */
     struct { int reg, slot, n, flat; } out[64], in[64]; int outs, ins, position, clipvertex, color, fragdepth;
     /* glquick.h: gl_Position alone, the other outputs, the colour without discard, all of the fragment shader; ...1: what runs once */
-    GlslShader *place, *place1, *rest, *rest1, *paint, *paint1, *test; int quick, dirty, flat, textures, looks, builtins, id_, turn; unsigned place_atts, rest_atts;
+    GlslShader *place, *place1, *rest, *rest1, *paint, *paint1, *test; int quick, dirty, flat, textures, looks, builtins, id_, turn, place_at; unsigned place_atts, rest_atts;
 } Program;
 static Shader* shaders; static Program *programs, *program; static GLuint next_object = 1;
 #define L1(f) static void r_##f(const int* i);
@@ -147,9 +147,9 @@ static void link_program(Program* p, int simple) {
     p->linked = 1; prepare_quick(p);
 }
 API void glLinkProgram(GLuint id) {
-    Program* p = prog(id); if (!p) return; link_program(p, 0); if (!p->linked || p->quick || !p->part[0] || !p->part[1] || !strstr(p->part[1]->text, "textureGrad")) return;
+    Program* p = prog(id); if (!p) return; link_program(p, 0); if (!p->linked || p->quick == 1 || !p->part[0] || !p->part[1] || !strstr(p->part[1]->text, "textureGrad")) return;
     Program* q = calloc(1, sizeof(*q)); if (!q) return; memcpy(q->part, p->part, sizeof(p->part)); memcpy(q->bind, p->bind, sizeof(p->bind)); q->binds = p->binds; link_program(q, 1);
-    int same = q->quick && q->blocks == p->blocks; for (int i = 0; same && i < p->blocks; i++) same = !strcmp(q->block[i].name, p->block[i].name);
+    int same = q->quick == 1 && q->blocks == p->blocks; for (int i = 0; same && i < p->blocks; i++) same = !strcmp(q->block[i].name, p->block[i].name);
     const GlslShader* c = q->code[1]; for (int i = 0; same && i < c->zeros; i++) { int k = 0; while (k < p->blocks && strcmp(p->block[k].name, c->block[c->zero[i].block].name)) k++; if (k == p->blocks) same = 0; else { p->zero[i].block = k; p->zero[i].off = c->zero[i].off; } }
     if (!same) { unlink_program(q); free(q); return; } p->zeros = c->zeros; p->simple = q;
 }
