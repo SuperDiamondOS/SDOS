@@ -85,6 +85,15 @@ void app_main(const struct KernelApi* api) {
         api->print("OPENGL.LIB: Radeon uses GCN shader rendering, not CPU spans.\n");
         api->print(gpu_demo(api,eq(name,"3D"),!*extra?-1:eq(extra,"RADEON"))?"OpenGL demo could not start or its device failed.\n":"OpenGL demo closed.\n");return;
     }
+    if(eq(op,"VULKAN")) { /* a program of its own, from the source expansion lwjgl */
+        static const char program[]="/SDOS/TERM/TOOLS/VULKAN.BIN";
+        const char* all=args;
+        if(token(&args,extra,sizeof(extra)) || (*extra && !eq(extra,"RADEON") && !eq(extra,"SOFTWARE")) || (!eq(name,"2D") && !eq(name,"3D") && !eq(name,"TEST")))goto help;
+        put(name);put(all);
+        if(!api->fs_is_file(program))api->print("VULKAN.BIN is missing: it comes with the source expansion lwjgl (x86_64).\n");
+        else if(api->run_bin_with_args(program,report)<0)api->print("VULKAN.BIN could not be started.\n");
+        return;
+    }
     if(eq(op,"CLOCK")){if(*args)goto help;clock_setting(api,name);return;}
     if(eq(op,"DMA") || eq(op,"SHADER")) {
         int shader=eq(op,"SHADER");
@@ -128,5 +137,5 @@ void app_main(const struct KernelApi* api) {
     else api->print(report);
     return;
 help:
-    api->print("GPU INFO [-o /gpu.txt]\nGPU LIST | GPU REFRESH\nGPU USE <render/copy driver>\nGPU DISPLAY <display adapter>\nGPU CLOCK [300|400|650]\nGPU DMA TEST [-o /gpu-dma.txt]\nGPU SHADER TEST [-o /gpu-shader.txt]\nGPU OPENGL 2D [RADEON|SOFTWARE] | GPU OPENGL 3D [RADEON|SOFTWARE]\nHainan uses GPU shader coverage/depth and CPU readback for its window.\nHardware is experimental and requires the self-test to pass.\nFPS footer: completed app frames/second, sampled over at least one second.\nIncludes render/readback/present time; excludes mouse-only redraws.\nThe demo retains its 33ms limiter; this is not an uncapped GPU benchmark.\nUse SCREENREC --help for background desktop recording.\n");
+    api->print("GPU INFO [-o /gpu.txt]\nGPU LIST | GPU REFRESH\nGPU USE <render/copy driver>\nGPU DISPLAY <display adapter>\nGPU CLOCK [300|400|650]\nGPU DMA TEST [-o /gpu-dma.txt]\nGPU SHADER TEST [-o /gpu-shader.txt]\nGPU OPENGL 2D [RADEON|SOFTWARE] | GPU OPENGL 3D [RADEON|SOFTWARE]\nGPU VULKAN 2D|3D|TEST [RADEON|SOFTWARE] [SECONDS]\nHainan uses GPU shader coverage/depth and CPU readback for its window.\nHardware is experimental and requires the self-test to pass.\nFPS footer: completed app frames/second, sampled over at least one second.\nIncludes render/readback/present time; excludes mouse-only redraws.\nThe demo retains its 33ms limiter; this is not an uncapped GPU benchmark.\nUse SCREENREC --help for background desktop recording.\n");
 }

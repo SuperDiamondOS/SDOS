@@ -4,7 +4,7 @@
    deleted. shared: the program may change it at any time, so nothing about it is remembered. */
 int sdgl_buffer_at(GLuint id, void* data, size_t size, int shared) {
     Buf* b = buffer(id); if (!b) { Buf* was = array_buf; glBindBuffer(GL_ARRAY_BUFFER, id); array_buf = was; if (!(b = buffer(id))) return 0; }
-    buf_changed(b); if (data && b->data) return 0; b->data = data; b->size = data ? size : 0; b->mapped = data && shared ? GL_READ_WRITE : 0; b->usage = GL_DYNAMIC_DRAW; return 1;
+    buf_changed(b); if (data && b->data) return 0; b->data = data; b->size = b->full = data ? size : 0; b->mapped = data && shared ? GL_READ_WRITE : 0; b->usage = GL_DYNAMIC_DRAW; return 1;
 }
 void sdgl_buffer_changed(GLuint id) { Buf* b = buffer(id); if (b) buf_changed(b); }
 /* The pixels of a level, taken back from the card; change: they will be written, rows y to y + h. No framebuffer object may be bound. */

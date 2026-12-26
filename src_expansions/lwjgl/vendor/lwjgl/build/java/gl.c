@@ -37,7 +37,9 @@ typedef struct { float x, y, z, w, a[ATTRS]; } Out;                             
 typedef struct { float tc[XU][4], sec[4], fog, at[16][4]; int id; } Extra;                       /* of a vertex, when it has more than Vert holds */
 typedef struct { int w, h, d; GLenum base; int srgb; uint32_t* px; uint32_t off, used; int from, to, stale; uint16_t slot; } Level; /* from off on: glgpu.h */
 /* more: the other five sides of a cube. A depth texture has floats in px. */
-typedef struct Tex { GLuint id; struct Tex* next; Level level[LEVELS]; GLenum min, mag, ws, wt, wr, base, cmpfunc, dmode; int cmp, make_mips; float border[4], lodmin, lodmax, ownbias, bias; Level* more; struct Buf* buf; GLenum bufform; } Tex;     /* buf: a buffer texture */
+typedef struct Tex { GLuint id; struct Tex* next; Level level[LEVELS]; GLenum min, mag, ws, wt, wr, base, cmpfunc, dmode; int cmp, make_mips; float border[4], lodmin, lodmax, ownbias, bias; Level* more; struct Buf* buf; GLenum bufform; int low, most; } Tex;     /* buf: a buffer texture; low, most: GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_MAX_LEVEL */
+#define LOW(t) (&(t)->level[(t)->low])     /* what a shader sees as level 0 */
+static int last_level(const Tex* t) { int n = t->low; while (n + 1 < LEVELS && n < t->most && t->level[n + 1].px) n++; return n - t->low; }
 typedef struct { float ambient[4], diffuse[4], pos[4], specular[4], dir[3], exponent, cutoff, att[3]; int on; } Light;
 typedef struct { GLenum func; int ref; GLuint mask, wmask; GLenum fail, zfail, zpass; } Sten;
 typedef struct { GLenum f[2], src[2][3], op[2][3]; float scale[2]; } Comb;                /* colour, alpha */
@@ -53,14 +55,15 @@ typedef struct {
     int stencil, logic, colorsum, sprite, psize_on, ptwoside, twoside, localviewer, sepspec, nodraw, clipon, clearst, texx[XU][3], genon[XU], replace[XU], rvalid; Sten sten[2]; Comb comb[XU]; Gen gen[XU][4]; GLuint boundx[XU][4];
     GLenum logicop, beq[2], fogsrc, pcorner; float bconst[4], lodbias[XU], clipp[6][4], pmin, pmax, pfade, patt[3], m_spec[4], shine, sec[4], fogat, at[16][4], rpos[4], rcolor[4];
 } State;
-typedef struct Buf { GLuint id; struct Buf* next; unsigned char* data; size_t size; GLenum usage, mapped; struct Faces* faces; int row; GLenum rowtype; } Buf;       /* row: so many of its numbers are 0 1 2 2 3 0, 4 5 6 6 7 4 ...; -1: not all */
+typedef struct Buf { GLuint id; struct Buf* next; unsigned char* data; size_t size, full; GLenum usage, mapped; struct Faces* faces; int row; GLenum rowtype; } Buf;       /* full: as large as it was made; size: what of it has memory (hold()); row: so many of its numbers are 0 1 2 2 3 0, 4 5 6 6 7 4 ...; -1: not all */
 typedef struct { int on, size, stride; GLenum type; const unsigned char* p; Buf* buf; } Array;      /* with buf, p is a distance */
 
 static State s; static State attrib[16]; static int attribs;
 static struct { Array v, n, c, t[XU], sec, fog; int unit; } arr, carr[16]; static int carrs;
-static struct { Array a; int unit, div; } attr[16]; static int attr_on;                       /* glVertexAttribPointer; unit: 1 for normalized */
-static Buf *array_buf, *index_buf, *pack_buf, *unpack_buf, *other_buf[5]; static struct { Buf* buf; size_t at, n; } block_buf[32];     /* glBindBufferRange(GL_UNIFORM_BUFFER) */
-static int instance, base_vertex, restart_on; static GLuint restart_at;                /* gl3.h */
+static struct { Array a; int unit, div, place, rel, vs, vd; Buf* vb; size_t vo; } attr[16]; static int attr_on;      /* glVertexAttribPointer; unit: 1 for normalized; place (+ 1) and rel: glVertexAttribBinding (gl4.h), whose places are vb, vo, vs, vd */
+static Buf *array_buf, *index_buf, *pack_buf, *unpack_buf, *other_buf[6]; static struct { Buf* buf; size_t at, n; } block_buf[32];     /* glBindBufferRange(GL_UNIFORM_BUFFER) */
+static int instance, first_instance, base_vertex, restart_on; static GLuint restart_at;                /* gl3.h */
+#define ELEMENT(k, i) (!attr[k].div ? (i) : attr[k].div == 0x7fffffff ? 0 : first_instance + instance / attr[k].div)     /* of attribute k for vertex i */
 static void vao_forget(const Buf* b); static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int base);
 static Mat mv[64], pr[8], tx[XU][8]; static int mvi, pri, txi[XU];
 static Tex* table[256]; static Tex *cur[XU], *curx[XU][4];                                /* curx: 1D, 3D, cube, buffer */ static GLuint next_tex = 1; static GLenum error;
@@ -148,17 +151,17 @@ static struct { int tint, alpha[UNITS], from[UNITS], overlay, each; uint32_t col
 static void raster_state(void) {
     ras.x0 = 0; ras.y0 = 0; ras.x1 = W; ras.y1 = H;
     if (s.scissor) { int a = s.sc[0], b = s.sc[1], c = a + s.sc[2], d = b + s.sc[3]; if (a > 0) ras.x0 = a; if (b > 0) ras.y0 = b; if (c < W) ras.x1 = c; if (d < H) ras.y1 = d; }
-    for (int u = 0; u < UNITS; u++) { int k = easy.from[u]; ras.t[u] = s.tex2d[k] && cur[k] && cur[k]->level[0].px ? cur[k] : 0; ras.l[u] = ras.t[u] ? &cur[k]->level[0] : 0; }
+    for (int u = 0; u < UNITS; u++) { int k = easy.from[u]; ras.t[u] = s.tex2d[k] && cur[k] && LOW(cur[k])->px ? cur[k] : 0; ras.l[u] = ras.t[u] ? LOW(cur[k]) : 0; }
 }
 /* Smaller copies of a texture for surfaces that are far away. */
 static struct { const Level* l; int linear; } given;        /* by a shader (glquick.h) */
 static void choose_level(int u, float area_ratio) {
-    if (given.l && !u) { ras.l[0] = given.l; ras.lin[0] = given.linear; return; } Tex* t = ras.t[u]; int n = 0; ras.l[u] = &t->level[0]; ras.lin[u] = t->mag == GL_LINEAR;
+    if (given.l && !u) { ras.l[0] = given.l; ras.lin[0] = given.linear; return; } Tex* t = ras.t[u]; int n = 0; ras.l[u] = LOW(t); ras.lin[u] = t->mag == GL_LINEAR;
     if (area_ratio <= 1) return;
     ras.lin[u] = t->min == GL_LINEAR || t->min == GL_LINEAR_MIPMAP_NEAREST || t->min == GL_LINEAR_MIPMAP_LINEAR;
     if (t->min == GL_NEAREST || t->min == GL_LINEAR) return;
-    while (area_ratio > 2 && n + 1 < LEVELS && t->level[n + 1].px) { area_ratio /= 4; n++; }
-    ras.l[u] = &t->level[n];
+    int last = last_level(t); while (area_ratio > 2 && n < last) { area_ratio /= 4; n++; }
+    ras.l[u] = LOW(t) + n;
 }
 /* The usual cases of span(), with the same results: textures that multiply, "over" or no
    blending, all colours written. Colours are four 16-bit numbers. */
@@ -287,7 +290,7 @@ static void triangle(const Scr* p, const Scr* q, const Scr* r) {
     if (s.offset_fill) { float m = fabsf(zx) > fabsf(zy) ? fabsf(zx) : fabsf(zy); zo = m * s.factor + s.units * (1.f / 16777216.f); }
     for (int u = 0; u < UNITS; u++) if (ras.t[u]) {
         float s0[3], t0[3]; for (int i = 0; i < 3; i++) { float w = 1.f / v[i]->a[A_W]; s0[i] = v[i]->a[A_S0+2*u] * w; t0[i] = v[i]->a[A_T0+2*u] * w; }
-        float ta = fabsf((s0[1]-s0[0]) * (t0[2]-t0[0]) - (s0[2]-s0[0]) * (t0[1]-t0[0])) * (float)ras.t[u]->level[0].w * (float)ras.t[u]->level[0].h; choose_level(u, ta * ia);
+        float ta = fabsf((s0[1]-s0[0]) * (t0[2]-t0[0]) - (s0[2]-s0[0]) * (t0[1]-t0[0])) * (float)LOW(ras.t[u])->w * (float)LOW(ras.t[u])->h; choose_level(u, ta * ia);
     }
     for (int y = y0; y < y1; y++) {
         int64_t left = ras.x0, right = ras.x1 - 1, cy = ((int64_t)y << 8) + 128;
@@ -559,9 +562,10 @@ API void glDrawArrays(GLenum mode, GLint first, GLsizei n) {
     SAMPLERS; if (quick_draw(mode, n, 0, 0, first) || draw_direct(mode, first, n)) return;
     count = extras = 0; extra_arrays(); for (int i = 0; i < n; i++) element(first + i); finish(mode);
 }
+static int hold(Buf* b, size_t end);
 API void glDrawElements(GLenum mode, GLsizei n, GLenum type, const void* p) {
     if (n < 0) { fail(GL_INVALID_VALUE); return; } if ((!arr.v.on && !(attr_on & 1) && !program_on()) || inside) return; const void* given = p;
-    if (index_buf) { size_t at_ = (size_t)p; if (!index_buf->data || at_ > index_buf->size || (index_buf->size - at_) / (size_t)type_size(type) < (size_t)n) { fail(GL_INVALID_OPERATION); return; } p = index_buf->data + at_; } else if (!p) return;
+    if (index_buf) { size_t at_ = (size_t)p; if (!index_buf->data || at_ > index_buf->full || (index_buf->full - at_) / (size_t)type_size(type) < (size_t)n) { fail(GL_INVALID_OPERATION); return; } if (!hold(index_buf, at_ + (size_t)n * (size_t)type_size(type))) return; p = index_buf->data + at_; } else if (!p) return;
 #define NUMBER(i) (type == GL_UNSIGNED_BYTE ? ((const GLubyte*)p)[i] : type == GL_UNSIGNED_SHORT ? ((const GLushort*)p)[i] : ((const GLuint*)p)[i])
     if (restart_on) { int from = 0; restart_on = 0; for (int i = 0; i <= n; i++) if (i == n || NUMBER(i) == restart_at) { if (i > from) glDrawElements(mode, i - from, type, (const char*)given + (size_t)from * (size_t)type_size(type)); from = i + 1; } restart_on = 1; return; }
     SAMPLERS; if (quick_draw(mode, n, type, p, base_vertex)) return;
@@ -720,7 +724,7 @@ API void glPopAttrib(void) {
 /* ---- textures ---------------------------------------------------------- */
 static Tex* texture(GLuint id, int make) {
     Tex** p = &table[id & 255]; while (*p && (*p)->id != id) p = &(*p)->next;
-    if (!*p && make && (*p = calloc(1, sizeof(Tex)))) { Tex* t = *p; t->id = id; t->min = GL_NEAREST_MIPMAP_LINEAR; t->mag = GL_LINEAR; t->ws = t->wt = t->wr = GL_REPEAT; t->cmpfunc = GL_LEQUAL; t->dmode = GL_LUMINANCE; t->lodmin = -1000; t->lodmax = 1000; }
+    if (!*p && make && (*p = calloc(1, sizeof(Tex)))) { Tex* t = *p; t->id = id; t->min = GL_NEAREST_MIPMAP_LINEAR; t->mag = GL_LINEAR; t->ws = t->wt = t->wr = GL_REPEAT; t->cmpfunc = GL_LEQUAL; t->dmode = GL_LUMINANCE; t->lodmin = -1000; t->lodmax = 1000; t->most = 1000; }
     return *p;
 }
 /* Texture 0 is another one for each kind. */
@@ -742,7 +746,8 @@ API void glActiveTextureARB(GLenum u) { REC_I(O_UNIT, 0, (int)u); if (u - GL_TEX
 API void glTexParameteri(GLenum target, GLenum p, GLint v) {
     REC_I(O_TEXPAR, 0, (int)target, (int)p, v); int face; Tex* t = target_tex(target, &face); if (!t) return;
     switch (p) { case GL_TEXTURE_MIN_FILTER: t->min = (GLenum)v; break; case GL_TEXTURE_MAG_FILTER: t->mag = (GLenum)v; break; case GL_TEXTURE_WRAP_S: t->ws = (GLenum)v; break; case GL_TEXTURE_WRAP_T: t->wt = (GLenum)v; break; case GL_TEXTURE_WRAP_R: t->wr = (GLenum)v; break;
-    case GL_TEXTURE_COMPARE_MODE: t->cmp = v == GL_COMPARE_R_TO_TEXTURE; break; case GL_TEXTURE_COMPARE_FUNC: t->cmpfunc = (GLenum)v; break; case GL_DEPTH_TEXTURE_MODE: t->dmode = (GLenum)v; break; case GL_GENERATE_MIPMAP: t->make_mips = v != 0; break; }
+    case GL_TEXTURE_COMPARE_MODE: t->cmp = v == GL_COMPARE_R_TO_TEXTURE; break; case GL_TEXTURE_COMPARE_FUNC: t->cmpfunc = (GLenum)v; break; case GL_DEPTH_TEXTURE_MODE: t->dmode = (GLenum)v; break; case GL_GENERATE_MIPMAP: t->make_mips = v != 0; break;
+    case GL_TEXTURE_BASE_LEVEL: if (v < 0) fail(GL_INVALID_VALUE); else t->low = v < LEVELS ? v : LEVELS - 1; break; case GL_TEXTURE_MAX_LEVEL: if (v < 0) fail(GL_INVALID_VALUE); else t->most = v; break; }
 }
 static void r_tex_number(const int* i);
 static void tex_number(GLenum target, GLenum p, const float* v) { int a[] = {(int)target, (int)p, bits(v[0]), bits(v[1]), bits(v[2]), bits(v[3])}, face; if (put_call(r_tex_number, 6, a)) return; Tex* t = target_tex(target, &face); if (!t) return; if (p == GL_TEXTURE_BORDER_COLOR) memcpy(t->border, v, 16); else if (p == GL_TEXTURE_MIN_LOD) t->lodmin = v[0]; else if (p == GL_TEXTURE_MAX_LOD) t->lodmax = v[0]; else if (p == GL_TEXTURE_LOD_BIAS) t->ownbias = v[0]; }
@@ -796,8 +801,8 @@ static void write_pixel(unsigned char* p, uint32_t v, GLenum f, GLenum t) {
     int q = pack_of(t); if (q >= 0) { uint32_t o = 0; int at_ = packs[q].turned ? 0 : 8 * packs[q].bytes; for (int k = 0; k < 4 && packs[q].n[k]; k++) { int b = packs[q].n[k]; if (!packs[q].turned) at_ -= b; o |= (c[k] * ((1u << b) - 1) + 127) / 255 << at_; if (packs[q].turned) at_ += b; } memcpy(p, &o, (size_t)packs[q].bytes); return; }
     for (int k = 0; k < n; k++) { if (t == GL_FLOAT) { float x = (float)c[k] / 255.f; memcpy(p + 4*k, &x, 4); } else if (type_size(t) == 1) p[k] = (unsigned char)c[k]; else { memset(p + type_size(t)*k, (int)c[k], (size_t)type_size(t)); } }
 }
-static const void* unpacked(const void* p) { if (!unpack_buf) return p; return unpack_buf->data && (size_t)p < unpack_buf->size ? unpack_buf->data + (size_t)p : 0; }     /* data may come from a buffer */
-static void* packed_to(void* p) { if (!pack_buf) return p; buf_changed(pack_buf); return pack_buf->data && (size_t)p < pack_buf->size ? pack_buf->data + (size_t)p : 0; }
+static const void* unpacked(const void* p) { if (!unpack_buf) return p; (void)hold(unpack_buf, unpack_buf->full); return unpack_buf->data && (size_t)p < unpack_buf->size ? unpack_buf->data + (size_t)p : 0; }     /* data may come from a buffer */
+static void* packed_to(void* p) { if (!pack_buf) return p; buf_changed(pack_buf); (void)hold(pack_buf, pack_buf->full); return pack_buf->data && (size_t)p < pack_buf->size ? pack_buf->data + (size_t)p : 0; }
 static int up_rows, up_images;
 static void upload_any(Level* l, int x, int y, int z, int w, int h, int d, GLenum f, GLenum t, const void* data) {
     if (!data || w <= 0 || h <= 0 || d <= 0) return;
@@ -906,15 +911,19 @@ API void glCallLists(GLsizei n, GLenum t, const void* p) {
 #include "glwide.h"
 #include "glfbo.h"
 #include "gl3.h"
+#include "gl4.h"
 #include "glquick.h"
+#include "glinner.h"
 static int program_on(void) { return program != 0; }
 
 /* ---- questions --------------------------------------------------------- */
 API GLenum glGetError(void) { GLenum e = error; error = 0; return e; }
+#define EXTENSIONS "GL_ARB_multitexture GL_EXT_blend_func_separate GL_EXT_bgra GL_EXT_texture_edge_clamp GL_EXT_rescale_normal GL_ARB_texture_env_add GL_ARB_texture_env_combine GL_ARB_texture_env_crossbar GL_ARB_texture_env_dot3 GL_EXT_texture_env_add GL_EXT_texture_env_combine " \
+            "GL_ARB_texture_cube_map GL_EXT_texture_cube_map GL_ARB_texture_border_clamp GL_ARB_texture_mirrored_repeat GL_ARB_texture_non_power_of_two GL_ARB_depth_texture GL_ARB_shadow GL_ARB_point_sprite GL_EXT_stencil_wrap GL_EXT_texture_lod_bias GL_EXT_packed_pixels GL_EXT_texture_sRGB GL_SGIS_generate_mipmap GL_ARB_shading_language_100 GL_ARB_framebuffer_object GL_EXT_framebuffer_object GL_EXT_framebuffer_blit"
+#define GL4_PARTS " GL_ARB_base_instance GL_ARB_draw_indirect GL_ARB_multi_draw_indirect GL_ARB_texture_storage GL_ARB_vertex_attrib_binding"      /* gl4.h */
 API const GLubyte* glGetString(GLenum n) {
     switch (n) { case GL_VENDOR: return (const GLubyte*)"SDOS"; case GL_RENDERER: return (const GLubyte*)(gpu ? "SDOS on AMD Radeon" : "SDOS software renderer"); case GL_VERSION: return (const GLubyte*)(gl_major > 2 ? gl_minor > 2 ? "3.3 SDOS" : "3.2 SDOS" : "2.1 SDOS"); case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte*)(gl_major > 2 ? gl_minor > 2 ? "3.30 SDOS" : "1.50 SDOS" : "1.20 SDOS");
-        case GL_EXTENSIONS: return (const GLubyte*)"GL_ARB_multitexture GL_EXT_blend_func_separate GL_EXT_bgra GL_EXT_texture_edge_clamp GL_EXT_rescale_normal GL_ARB_texture_env_add GL_ARB_texture_env_combine GL_ARB_texture_env_crossbar GL_ARB_texture_env_dot3 GL_EXT_texture_env_add GL_EXT_texture_env_combine "
-            "GL_ARB_texture_cube_map GL_EXT_texture_cube_map GL_ARB_texture_border_clamp GL_ARB_texture_mirrored_repeat GL_ARB_texture_non_power_of_two GL_ARB_depth_texture GL_ARB_shadow GL_ARB_point_sprite GL_EXT_stencil_wrap GL_EXT_texture_lod_bias GL_EXT_packed_pixels GL_EXT_texture_sRGB GL_SGIS_generate_mipmap GL_ARB_shading_language_100 GL_ARB_framebuffer_object GL_EXT_framebuffer_object GL_EXT_framebuffer_blit"; }
+        case GL_EXTENSIONS: return (const GLubyte*)(gl_major > 2 ? EXTENSIONS GL4_PARTS : EXTENSIONS); }
     fail(GL_INVALID_ENUM); return 0;
 }
 static int values(GLenum p, double* o) {
@@ -938,7 +947,7 @@ static int values(GLenum p, double* o) {
     case GL_MAX_MODELVIEW_STACK_DEPTH: GIVE(1, 64); case GL_MAX_PROJECTION_STACK_DEPTH: case GL_MAX_TEXTURE_STACK_DEPTH: GIVE(1, 8); case GL_MAX_LIST_NESTING: GIVE(1, 64); case GL_MAX_ATTRIB_STACK_DEPTH: case GL_MAX_CLIENT_ATTRIB_STACK_DEPTH: GIVE(1, 16);
     case GL_FRAMEBUFFER_BINDING: GIVE(1, drawing ? drawing->id : 0); case GL_READ_FRAMEBUFFER_BINDING: GIVE(1, reading ? reading->id : 0); case GL_RENDERBUFFER_BINDING: GIVE(1, cur_rb ? cur_rb->id : 0); case GL_MAX_RENDERBUFFER_SIZE: GIVE(1, MAX_TEXTURE); case GL_MAX_COLOR_ATTACHMENTS: GIVE(1, 1); case GL_MAX_SAMPLES: GIVE(1, 0);
     case GL_MAJOR_VERSION: GIVE(1, gl_major); case GL_MINOR_VERSION: GIVE(1, gl_minor); case GL_NUM_EXTENSIONS: GIVE(1, extension(-1, 0, 0)); case GL_CONTEXT_FLAGS: GIVE(1, 0); case GL_CONTEXT_PROFILE_MASK: GIVE(1, gl_major > 2 ? GL_CONTEXT_CORE_PROFILE_BIT : 0); case GL_VERTEX_ARRAY_BINDING: GIVE(1, vao->id);
-    case GL_COPY_READ_BUFFER: GIVE(1, other_buf[0] ? other_buf[0]->id : 0); case GL_COPY_WRITE_BUFFER: GIVE(1, other_buf[1] ? other_buf[1]->id : 0); case GL_UNIFORM_BUFFER_BINDING: GIVE(1, other_buf[2] ? other_buf[2]->id : 0); case GL_PRIMITIVE_RESTART: GIVE(1, restart_on); case GL_PRIMITIVE_RESTART_INDEX: GIVE(1, restart_at);
+    case GL_COPY_READ_BUFFER: GIVE(1, other_buf[0] ? other_buf[0]->id : 0); case GL_COPY_WRITE_BUFFER: GIVE(1, other_buf[1] ? other_buf[1]->id : 0); case GL_UNIFORM_BUFFER_BINDING: GIVE(1, other_buf[2] ? other_buf[2]->id : 0); case GL_DRAW_INDIRECT_BUFFER_BINDING: GIVE(1, other_buf[5] ? other_buf[5]->id : 0); case GL_MAX_VERTEX_ATTRIB_BINDINGS: GIVE(1, 16); case GL_MAX_VERTEX_ATTRIB_RELATIVE_OFFSET: GIVE(1, 2047); case GL_PRIMITIVE_RESTART: GIVE(1, restart_on); case GL_PRIMITIVE_RESTART_INDEX: GIVE(1, restart_at);
     case GL_MAX_VERTEX_OUTPUT_COMPONENTS: case GL_MAX_FRAGMENT_INPUT_COMPONENTS: GIVE(1, 64); case GL_MAX_VERTEX_UNIFORM_VECTORS: case GL_MAX_FRAGMENT_UNIFORM_VECTORS: GIVE(1, 1024); case GL_MAX_ARRAY_TEXTURE_LAYERS: GIVE(1, 0); case GL_MAX_TEXTURE_BUFFER_SIZE: GIVE(1, 1 << 24); case GL_MAX_VERTEX_UNIFORM_BLOCKS: case GL_MAX_FRAGMENT_UNIFORM_BLOCKS: GIVE(1, 16); case GL_MAX_UNIFORM_BUFFER_BINDINGS: case GL_MAX_COMBINED_UNIFORM_BLOCKS: GIVE(1, 32); case GL_MAX_UNIFORM_BLOCK_SIZE: GIVE(1, 65536); case GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT: GIVE(1, 16); case GL_PROVOKING_VERTEX: GIVE(1, GL_LAST_VERTEX_CONVENTION);
     case GL_MATRIX_MODE: GIVE(1, s.mode); case GL_MODELVIEW_STACK_DEPTH: GIVE(1, mvi + 1); case GL_PROJECTION_STACK_DEPTH: GIVE(1, pri + 1); case GL_TEXTURE_STACK_DEPTH: GIVE(1, txi[s.unit] + 1); case GL_TEXTURE_BINDING_2D: GIVE(1, s.bound[s.unit]);
     case GL_ACTIVE_TEXTURE_ARB: GIVE(1, GL_TEXTURE0 + s.unit); case GL_CLIENT_ACTIVE_TEXTURE_ARB: GIVE(1, GL_TEXTURE0 + arr.unit); case GL_DEPTH_FUNC: GIVE(1, s.dfunc); case GL_DEPTH_WRITEMASK: GIVE(1, s.dmask); case GL_DEPTH_CLEAR_VALUE: GIVE(1, s.cleard);
@@ -960,7 +969,7 @@ API void glGetTexLevelParameteriv(GLenum target, GLint level, GLenum p, GLint* v
     switch (p) { case GL_TEXTURE_WIDTH: *v = l ? l->w : 0; break; case GL_TEXTURE_HEIGHT: *v = l ? l->h : 0; break; case GL_TEXTURE_DEPTH: *v = l ? l->d : 0; break; case GL_TEXTURE_COMPRESSED: *v = 0; break; case GL_TEXTURE_INTERNAL_FORMAT: *v = (GLint)(l && l->base && l->base != GL_RGBA ? l->base : GL_RGBA8); break; case GL_TEXTURE_BORDER: *v = 0; break; default: *v = 8; }
 }
 API void glGetTexLevelParameterfv(GLenum t, GLint l, GLenum p, GLfloat* v) { GLint i; glGetTexLevelParameteriv(t, l, p, &i); *v = (float)i; }
-API void glGetTexParameteriv(GLenum target, GLenum p, GLint* v) { int face; const Tex* t = target_tex(target, &face); if (!t) return; *v = (GLint)(p == GL_TEXTURE_WRAP_R ? t->wr : p == GL_TEXTURE_COMPARE_MODE ? (t->cmp ? GL_COMPARE_R_TO_TEXTURE : GL_NONE) : p == GL_TEXTURE_COMPARE_FUNC ? t->cmpfunc : p == GL_DEPTH_TEXTURE_MODE ? t->dmode : p == GL_GENERATE_MIPMAP ? (GLenum)t->make_mips : p == GL_TEXTURE_MIN_FILTER ? t->min : p == GL_TEXTURE_MAG_FILTER ? t->mag : p == GL_TEXTURE_WRAP_S ? t->ws : p == GL_TEXTURE_WRAP_T ? t->wt : 0); }
+API void glGetTexParameteriv(GLenum target, GLenum p, GLint* v) { int face; const Tex* t = target_tex(target, &face); if (!t) return; *v = (GLint)(p == GL_TEXTURE_WRAP_R ? t->wr : p == GL_TEXTURE_COMPARE_MODE ? (t->cmp ? GL_COMPARE_R_TO_TEXTURE : GL_NONE) : p == GL_TEXTURE_COMPARE_FUNC ? t->cmpfunc : p == GL_DEPTH_TEXTURE_MODE ? t->dmode : p == GL_GENERATE_MIPMAP ? (GLenum)t->make_mips : p == GL_TEXTURE_MIN_FILTER ? t->min : p == GL_TEXTURE_MAG_FILTER ? t->mag : p == GL_TEXTURE_WRAP_S ? t->ws : p == GL_TEXTURE_WRAP_T ? t->wt : p == GL_TEXTURE_BASE_LEVEL ? (GLenum)t->low : p == GL_TEXTURE_MAX_LEVEL ? (GLenum)t->most : 0); }
 API void glGetTexParameterfv(GLenum t, GLenum p, GLfloat* v) { int face; const Tex* x = target_tex(t, &face); if (x && p == GL_TEXTURE_BORDER_COLOR) { memcpy(v, x->border, 16); return; } if (x && (p == GL_TEXTURE_MIN_LOD || p == GL_TEXTURE_MAX_LOD || p == GL_TEXTURE_LOD_BIAS)) { *v = p == GL_TEXTURE_MIN_LOD ? x->lodmin : p == GL_TEXTURE_MAX_LOD ? x->lodmax : x->ownbias; return; } GLint i = 0; glGetTexParameteriv(t, p, &i); *v = (float)i; }
 API GLint glRenderMode(GLenum m) { if (m != GL_RENDER) fail(GL_INVALID_OPERATION); return 0; }
 API GLboolean glAreTexturesResident(GLsizei n, const GLuint* t, GLboolean* r) { (void)n; (void)t; (void)r; return 1; }

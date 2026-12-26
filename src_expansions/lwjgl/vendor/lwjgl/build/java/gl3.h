@@ -14,11 +14,11 @@ API void glBindVertexArray(GLuint id) {
 }
 API void glDeleteVertexArrays(GLsizei n, const GLuint* id) { for (int i = 0; i < n; i++) for (Vao** p = &vaos; id[i] && *p; p = &(*p)->next) if ((*p)->id == id[i]) { Vao* v = *p; if (vao == v) glBindVertexArray(0); *p = v->next; free(v); break; } }
 API GLboolean glIsVertexArray(GLuint id) { return id && find_vao(id) != 0; }
-static void vao_forget(const Buf* b) { for (Vao* v = &nobody; v; v = v == &nobody ? vaos : v->next) { if (v == vao) continue; if (v->index == b) v->index = 0; for (int k = 0; k < 16; k++) if (v->at[k].a.buf == b) { v->at[k].a.buf = 0; v->at[k].a.p = 0; } } }
+static void vao_forget(const Buf* b) { for (Vao* v = &nobody; v; v = v == &nobody ? vaos : v->next) { if (v == vao) continue; if (v->index == b) v->index = 0; for (int k = 0; k < 16; k++) { if (v->at[k].a.buf == b) { v->at[k].a.buf = 0; v->at[k].a.p = 0; } if (v->at[k].vb == b) { v->at[k].vb = 0; v->at[k].vo = 0; } } } }
 
 /* ---- whole numbers in attributes and uniforms (here every number is a float) ----------------- */
-API void glVertexAttribIPointer(GLuint n, GLint size, GLenum t, GLsizei st, const void* p) { if (n >= 16) { fail(GL_INVALID_VALUE); return; } set(&attr[n].a, size, t, st, p); attr[n].unit = 0; }
-API void glVertexAttribDivisor(GLuint n, GLuint d) { if (n >= 16) fail(GL_INVALID_VALUE); else attr[n].div = (int)d; }
+API void glVertexAttribIPointer(GLuint n, GLint size, GLenum t, GLsizei st, const void* p) { if (n >= 16) { fail(GL_INVALID_VALUE); return; } set(&attr[n].a, size, t, st, p); attr[n].unit = 0; own_place(n); }
+API void glVertexAttribDivisor(GLuint n, GLuint d) { if (n >= 16) fail(GL_INVALID_VALUE); else { attr[n].place = 0; attr[n].vd = attr[n].div = (int)d; } }
 #define WHOLE_AT(x, t) \
     API void glVertexAttribI1##x(GLuint n, t a) { attribute(n, (float)a, 0, 0, 1); } API void glVertexAttribI2##x(GLuint n, t a, t b) { attribute(n, (float)a, (float)b, 0, 1); } API void glVertexAttribI3##x(GLuint n, t a, t b, t c) { attribute(n, (float)a, (float)b, (float)c, 1); } API void glVertexAttribI4##x(GLuint n, t a, t b, t c, t d) { attribute(n, (float)a, (float)b, (float)c, (float)d); } \
     API void glVertexAttribI1##x##v(GLuint n, const t* a) { attribute(n, (float)a[0], 0, 0, 1); } API void glVertexAttribI2##x##v(GLuint n, const t* a) { attribute(n, (float)a[0], (float)a[1], 0, 1); } API void glVertexAttribI3##x##v(GLuint n, const t* a) { attribute(n, (float)a[0], (float)a[1], (float)a[2], 1); } WHOLE_AT4(x, t)
@@ -103,6 +103,8 @@ API void glSampleMaski(GLuint i, GLbitfield m) { (void)i; (void)m; }
 typedef struct { GLenum min, mag, ws, wt, wr, cmpfunc; int cmp; float border[4], lodmin, lodmax, bias; } Look;
 typedef struct Sampler { GLuint id; struct Sampler* next; Look k; } Sampler;
 static Sampler *samplers, *unit_sampler[XU]; static GLuint next_sampler = 1; static int sampling; static struct { Tex* t; Look k; } own_look[XU * 4]; static int own_looks;
+/* A texture that two units see through unlike samplers: the second gets a twin with the same pixels for this draw. */
+static struct { Tex t; Tex** at; Tex* was; } twin[XU]; static int twins;
 static Sampler* sampler(GLuint id) { Sampler* p = samplers; while (p && p->id != id) p = p->next; if (!p) fail(GL_INVALID_OPERATION); return p; }
 static void look(Tex* t, Look* give, const Look* put) {
     if (give) { *give = (Look){t->min, t->mag, t->ws, t->wt, t->wr, t->cmpfunc, t->cmp, {0}, t->lodmin, t->lodmax, t->ownbias}; memcpy(give->border, t->border, 16); }
@@ -110,10 +112,13 @@ static void look(Tex* t, Look* give, const Look* put) {
 }
 static int samplers_in(void) {
     int any = 0; if (sampling) return 0; for (int u = 0; u < XU; u++) any |= unit_sampler[u] != 0; if (!any) return 0; sampling = 1; own_looks = 0;
-    for (int u = 0; u < XU; u++) if (unit_sampler[u]) { Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i] && all[i]->level[0].px) { own_look[own_looks].t = all[i]; look(all[i], &own_look[own_looks++].k, &unit_sampler[u]->k); } }
+    for (int u = 0; u < XU; u++) if (unit_sampler[u]) { Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i] && all[i]->level[0].px) {
+        int before = 0; for (int k = 0; k < own_looks; k++) before |= own_look[k].t == all[i]; Look now = {0}; if (before) look(all[i], &now, 0);
+        if (before && memcmp(&now, &unit_sampler[u]->k, sizeof(now)) && twins < XU) { for (int l = 0; l < LEVELS; l++) gpu_fetch(&all[i]->level[l]); twin[twins].at = i ? &curx[u][i - 1] : &cur[u]; twin[twins].was = all[i]; Tex* t = &twin[twins++].t; *t = *all[i]; for (int l = 0; l < LEVELS; l++) { Level* q = &t->level[l]; q->off = q->used = 0; q->slot = 0; q->from = q->to = q->stale = 0; } look(t, 0, &unit_sampler[u]->k); *twin[twins - 1].at = t; continue; }
+        own_look[own_looks].t = all[i]; look(all[i], &own_look[own_looks++].k, &unit_sampler[u]->k); } }
     return 1;
 }
-static void samplers_out(int* in) { if (!*in) return; while (own_looks) { own_looks--; look(own_look[own_looks].t, 0, &own_look[own_looks].k); } sampling = 0; }
+static void samplers_out(int* in) { if (!*in) return; while (twins) { twins--; for (int l = 0; l < LEVELS; l++) gpu_forget(&twin[twins].t.level[l]); *twin[twins].at = twin[twins].was; } while (own_looks) { own_looks--; look(own_look[own_looks].t, 0, &own_look[own_looks].k); } sampling = 0; }
 API void glGenSamplers(GLsizei n, GLuint* id) { for (int i = 0; i < n; i++) { Sampler* p = calloc(1, sizeof(*p)); if (!p) { fail(GL_OUT_OF_MEMORY); id[i] = 0; continue; } p->id = id[i] = next_sampler++; p->k = (Look){GL_NEAREST_MIPMAP_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, GL_REPEAT, GL_LEQUAL, 0, {0}, -1000, 1000, 0}; p->next = samplers; samplers = p; } }
 API void glDeleteSamplers(GLsizei n, const GLuint* id) { for (int i = 0; i < n; i++) for (Sampler** p = &samplers; id[i] && *p; p = &(*p)->next) if ((*p)->id == id[i]) { Sampler* q = *p; for (int u = 0; u < XU; u++) if (unit_sampler[u] == q) unit_sampler[u] = 0; *p = q->next; free(q); break; } }
 API GLboolean glIsSampler(GLuint id) { for (Sampler* p = samplers; p; p = p->next) if (p->id == id) return 1; return 0; }

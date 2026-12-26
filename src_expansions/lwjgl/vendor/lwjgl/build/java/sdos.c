@@ -1,6 +1,10 @@
 /* LWJGL on SDOS: the window, keyboard, mouse and sound behind Display, Keyboard,
    Mouse and AL, and the loaders of the built-in OpenGL (gl.c) and OpenAL (al.c). */
+#ifndef SDWIN_ONLY      /* only the window, for a program without Java */
 #include <jni.h>
+#endif
+#include <stdio.h>
+#include <time.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -19,6 +23,7 @@
 const struct KernelApi* __sdos_kernel(void);
 void* dlsym(void*, const char*);
 
+#ifndef SDWIN_ONLY
 /* ---- loaders ------------------------------------------------------------------- */
 void* extgl_GetProcAddress(const char* name) { return strncmp(name, "gl", 2) ? 0 : dlsym(0, name); }
 int extgl_Open(JNIEnv* env) { (void)env; return 1; }
@@ -52,6 +57,7 @@ int sdal_start(void) {
 }
 void sdal_stop(void) { if (playing) { playing = 0; pthread_join(player, 0); __sdos_kernel()->audio_stop(); } }
 
+#endif
 /* ---- window -------------------------------------------------------------------- */
 enum { SIDE = 4, TOP = 17, BOTTOM = 5 };
 static struct {
@@ -167,9 +173,10 @@ void sdwin_swap(void) { if (win.open) { int was = sdgl_stage(6); show(0); times(
 void sdwin_swap(void) { if (win.open) show(0); }
 #endif
 /* Triangles are filled by a graphics card that SDOS can use, else by the processor. */
+int sdwin_software; /* set before the first surface: leave the card alone */
 static int with_card; static void card_off(void) { if (with_card) sdgl_device(0); with_card = 0; }
 static void find_card(void) {
-    static struct RadeonGl card; static struct RadeonHwReport report; static int tried; const struct KernelApi* k = __sdos_kernel(); if (tried) return; tried = 1;
+    static struct RadeonGl card; static struct RadeonHwReport report; static int tried; const struct KernelApi* k = __sdos_kernel(); if (tried || sdwin_software) return; tried = 1;
     int lib = k->lib_open("/SDOS/DRIVERS/GPU/RADEON.LIB"); if (lib <= 0) return;
     int (*open)(const struct KernelApi*, struct RadeonGl*, struct RadeonHwReport*, unsigned) = k->lib_get_export(lib, "radeon_gl_open");
     card.raster = k->lib_get_export(lib, "radeon_gl_raster"); card.copy = k->lib_get_export(lib, "radeon_gl_copy"); card.close = k->lib_get_export(lib, "radeon_gl_close");
@@ -229,6 +236,7 @@ int sdwin_key(int v[4]) {
     v[0] = (int)e.type; v[1] = (int)e.scancode; v[2] = (int)e.text; v[3] = (int)e.repeat; return 1;
 }
 
+#ifndef SDWIN_ONLY
 /* ---- the native functions of SdosDisplay ------------------------------------------- */
 #define J(type, name) JNIEXPORT type JNICALL Java_org_lwjgl_opengl_SdosDisplay_##name
 #define UNUSED (void)env; (void)c
@@ -244,3 +252,4 @@ J(void, nScreen)(JNIEnv* env, jclass c, jintArray out) { UNUSED; int w, h; sdwin
 J(void, nMouse)(JNIEnv* env, jclass c, jintArray out) { UNUSED; int v[6]; sdwin_mouse(v); (*env)->SetIntArrayRegion(env, out, 0, 6, (jint*)v); }
 J(void, nGrab)(JNIEnv* env, jclass c, jboolean grab) { UNUSED; sdwin_grab(grab); }
 J(jboolean, nKey)(JNIEnv* env, jclass c, jintArray out) { UNUSED; int v[4]; if (!sdwin_key(v)) return 0; (*env)->SetIntArrayRegion(env, out, 0, 4, (jint*)v); return 1; }
+#endif

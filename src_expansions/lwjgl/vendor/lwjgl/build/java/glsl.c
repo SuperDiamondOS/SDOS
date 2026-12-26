@@ -348,10 +348,16 @@ static E index_of(E e, E i) {
     r = op2(OP_MIN, 1, op2(OP_MAX, 1, r, 0, constant(0), 0), 0, constant((float)((n - 1) * step)), 0);
     e.idx = e.idx < 0 ? r : op2(OP_ADD, 1, e.idx, 0, r, 0); e.lim += (n - 1) * step; e.t = t; return e;
 }
+static int round_up(int x, int a); static int bytes_of(const GlslStruct* st, GlslType t, int* align);
+/* For glsl_simple(): a whole number of a uniform block counts as 0, and is written down. */
+static E taken_as_0(int block, int off) {
+    int k = 0; while (k < C.zeros && (C.zero[k].block != block - 1 || C.zero[k].off != off)) k++; if (k == 8) err("too many whole numbers");
+    C.zero[k].block = block - 1; C.zero[k].off = off; if (k == C.zeros) C.zeros++; return number(0, GB_INT);
+}
 static E field(E e) {
     if (T.k != K_ID) err("a component is expected after '.'");
     const char* s = T.s; next();
-    if (e.t.base == GB_STRUCT && !e.t.array) { GlslStruct* st = &C.st[e.t.st]; for (int i = 0; i < st->n; i++) if (!strcmp(st->f[i].name, s)) { e.reg += st->f[i].off; e.t = st->f[i].t; return e; } err("%s has no field %s", st->name, s); }
+    if (e.t.base == GB_STRUCT && !e.t.array) { GlslStruct* st = &C.st[e.t.st]; for (int i = 0; i < st->n; i++) if (!strcmp(st->f[i].name, s)) { if (C.simple && e.sym && e.sym->block && e.reg == e.sym->reg && e.t.st == e.sym->t.st && e.sym->t.base == GB_STRUCT && !e.sym->off && st->f[i].t.base == GB_INT && scalar(st->f[i].t)) { int at = 0, a; for (int k = 0; k <= i; k++) { int n = bytes_of(C.st, st->f[k].t, &a); at = round_up(at, a); if (k < i) at += n; } return taken_as_0(e.sym->block, at); } e.reg += st->f[i].off; e.t = st->f[i].t; return e; } err("%s has no field %s", st->name, s); }
     if (e.t.array && !strcmp(s, "length") && take('(')) { want(')'); return number((float)e.t.array, GB_INT); }
     int n = (int)strlen(s), set = -1; uint8_t sw[4]; if (!plain(e.t) || e.t.cols > 1 || (e.t.rows < 2) || n > 4) err("%s has no component %s", type_name(e.t), s);
     for (int i = 0; i < n; i++) { static const char* const names[3] = {"xyzw", "rgba", "stpq"}; int k = -1; for (int j = 0; j < 3; j++) { const char* q = strchr(names[j], s[i]); if (q) { k = (int)(q - names[j]); if (set >= 0 && set != j) err("mixed names in %s", s); set = j; } } if (k < 0 || k >= e.t.rows) err("%s has no component %s", type_name(e.t), s); sw[i] = e.swz ? e.sw[k] : (uint8_t)k; }
@@ -545,10 +551,7 @@ static E primary(void) {
     next(); if (peek('(')) return call(t.s);
     Sym* v = find(t.s); if (!v) err("%s is not declared", t.s);
     if (v->konst) { E e = v->t.base == GB_UINT ? unsigned_(v->cu) : number(v->cv, v->t.base); e.t = v->t; return e; }
-    if (C.simple && v->block && v->t.base == GB_INT && scalar(v->t)) {
-        int k = 0; while (k < C.zeros && (C.zero[k].block != v->block - 1 || C.zero[k].off != v->off)) k++; if (k == 8) err("too many whole numbers");
-        C.zero[k].block = v->block - 1; C.zero[k].off = v->off; if (k == C.zeros) C.zeros++; return number(0, GB_INT);
-    }
+    if (C.simple && v->block && v->t.base == GB_INT && scalar(v->t)) return taken_as_0(v->block, v->off);
     place(v); E e = value(v->t, v->reg); e.sym = v; e.outside = v->qual == Q_ATTRIBUTE || v->qual == Q_VARYING || v->qual == Q_OUTPUT; e.lv = v->qual == Q_NONE || v->qual == Q_OUTPUT || (v->qual == Q_VARYING && C.stage == GLSL_VERTEX); return e;
 }
 static E postfix(void) {
@@ -610,13 +613,20 @@ static int starts_declaration(void) {
 static void block(void) { int s = C.syms, t = C.top; want('{'); while (!take('}')) { if (peek(K_END)) err("'}' is missing"); statement(); } C.syms = s; C.top = t; }
 static void body(void) { int s = C.syms, m = C.masked; C.depth++; C.masked = 1; statement(); C.depth--; C.masked = m; C.syms = s; }
 static void after_exit(void) { C.masked = 1; }
+/* A side of an "if" whose condition is known: it always runs, or it is only read for mistakes. */
+static void chosen(int runs) {
+    int s = C.syms, at = C.ops, d = C.discards, ret = C.f.returned, m = C.masked, snap = C.snap; if (runs) { statement(); C.syms = s; return; }
+    body(); cut(at); C.syms = s; C.discards = d; C.f.returned = ret; C.masked = m; C.snap = snap;
+}
 static void statement(void) {
     int top = C.top; C.line = T.line;
     if (peek('{')) { block(); return; }
     if (take(';')) return;
     if (starts_declaration()) { declaration(0); return; }
     if (take_word("if")) {
-        want('('); E c = expression(); want(')'); int r = as_bool(&c), at = C.ops, ret = C.f.returned; emit(OP_IF, 0, 0, r, 0, 0); body();
+        want('('); E c = expression(); want(')'); int r = as_bool(&c), at = C.ops, ret = C.f.returned;
+        if (c.konst) { chosen(c.cv != 0); if (take_word("else")) chosen(c.cv == 0); C.top = top; return; }
+        emit(OP_IF, 0, 0, r, 0, 0); body();
         if (take_word("else")) { int m = C.ops; emit(OP_ELSE, 0, 0, 0, 0, 0); C.code[at].c = m; at = m; body(); }
         C.code[at].c = C.ops; emit(OP_ENDIF, 0, 0, 0, 0, 0); if (C.f.returned != ret) C.masked = 1;
     } else if (word("for") || word("while") || word("do")) {
@@ -733,9 +743,9 @@ static int declaration(int global) {
                     if (size_of(e.t) != n || (e.t.base != v.base && !fits(e.t, v))) err("%s cannot be given to %s", type_name(e.t), type_name(v)); if (plain(v)) e = as(e, v.base);
                     Sym* s = add_sym(name, v, q); s->reg = reg; if (q == Q_CONST && e.konst) { s->konst = 1; s->cv = e.cv; s->cu = e.cu; }
                     if (q == Q_UNIFORM) { place(s); reg = s->reg; }       /* its start value: kept by the caller through a constant */
-                    if (q == Q_UNIFORM && !e.konst) err("the start value of a uniform has to be a number"); if (q == Q_UNIFORM) { C.con[C.cons].reg = reg; if (v.base == GB_UINT) memcpy(&C.con[C.cons++].v, &e.cu, 4); else C.con[C.cons++].v = e.cv; } else { E d = value(v, reg); d.lv = 1; store(&d, load(&e)); }
+                    if (q == Q_UNIFORM && !e.konst) err("the start value of a uniform has to be a number"); if (q == Q_UNIFORM) { C.con[C.cons].reg = reg; if (v.base == GB_UINT) memcpy(&C.con[C.cons++].v, &e.cu, 4); else C.con[C.cons++].v = e.cv; } else { E d = value(v, reg); d.lv = 1; int from = load(&e), m = C.masked; C.masked = 0; store(&d, from); C.masked = m; }     /* it is new: nobody needs what other pixels had there */
                     C.top = top;
-                } else { if (q == Q_CONST) err("%s needs a value", name); Sym* n_ = add_sym(name, v, q); n_->reg = reg; n_->flat = flat; n_->at = at; }
+                } else { if (q == Q_CONST) err("%s needs a value", name); Sym* n_ = add_sym(name, v, q); n_->reg = reg; n_->flat = flat; n_->at = at; if (!global) for (int i = 0; i < n; i += 64) emit(OP_NOP, n - i < 64 ? n - i : 64, reg + i, 0, 0, 0); }
             }
         }
         if (take(';')) return 0;

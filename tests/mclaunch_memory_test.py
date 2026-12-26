@@ -21,5 +21,5 @@ assert run_test(100, "2023-06-12") == (1, [700, 600, 512])
 assert run_test(800, "2018-10-22") == (0, [600]) and run_test(550, "2020-08-10") == (0, [600, 512])
 assert run_test(800, "2015-12-09") == (0, [512]) and run_test(800, "2023-06-12", 1024) == (1, [1024])
 assert run_test(800, "2023-06-12", lasts=60, code_after=1) == (1, [700])        # a crash later on: not again
-assert run_test(900, "2026-10-01", java=25) == (0, [1000, 850])
+assert run_test(650, "2026-10-01", java=25) == (0, [700, 600])
 print("launcher memory: ok")

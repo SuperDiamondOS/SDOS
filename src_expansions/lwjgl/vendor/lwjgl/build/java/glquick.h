@@ -123,7 +123,7 @@ static void find_sources(const Program* p) {
 }
 static inline __m128 read_source(int loc, int i) {
     static const uint32_t keep[5][4] __attribute__((aligned(16))) = {{0}, {~0u}, {~0u, ~0u}, {~0u, ~0u, ~0u}, {~0u, ~0u, ~0u, ~0u}}; static const float rest_[5][4] __attribute__((aligned(16))) = {{0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1}, {0}};
-    if ((unsigned)i >= src[loc].n) { float v[4] = {0, 0, 0, 1}; fetch(&attr[loc].a, attr[loc].div ? instance / attr[loc].div : i, v, attr[loc].unit); return _mm_loadu_ps(v); }
+    if ((unsigned)i >= src[loc].n) { float v[4] = {0, 0, 0, 1}; fetch(&attr[loc].a, ELEMENT(loc, i), v, attr[loc].unit); return _mm_loadu_ps(v); }
     const unsigned char* p = src[loc].p + (ptrdiff_t)i * src[loc].step; const __m128i none = _mm_setzero_si128(); int k = src[loc].kind;
     if (!k) return _mm_or_ps(_mm_and_ps(_mm_loadu_ps((const float*)p), _mm_load_ps((const float*)keep[src[loc].size])), _mm_load_ps(rest_[src[loc].size]));
     int32_t x; memcpy(&x, p, 4); __m128i v = _mm_cvtsi32_si128(x);
@@ -160,11 +160,11 @@ static void pair_texture(void* user, int unit, int mode, const __m128* at, __m12
 static void paint_pair(float a, float b, float o[4][4]) { pair.texel[0] = _mm_set1_ps(a); pair.texel[1] = _mm_set1_ps(b); pair.n = 0; __m128* r = program->regs[1]; (void)glsl_run(program->paint, r, 15, pair_texture, r); aos(r + program->color, o); }
 /* As sample_quad() finds it, where that is one level; 0: it is not. */
 static const Level* level_at(int unit, const __m128* at, int* linear) {
-    if (unit < 0 || unit >= XU) return 0; const Tex* t = cur[unit]; if (!t || !t->level[0].px || t->ownbias != 0 || s.lodbias[unit] != 0 || !plain_tex(t, GL_MODULATE)) return 0;
+    if (unit < 0 || unit >= XU) return 0; const Tex* t = cur[unit]; if (!t || !LOW(t)->px || t->ownbias != 0 || s.lodbias[unit] != 0 || !plain_tex(t, GL_MODULATE)) return 0;
     float l[4]; _mm_storeu_ps(l, at[3]); float lod = l[0]; if (!(l[0] == l[1] && l[0] == l[2]) || !isfinite(lod)) return 0; if (lod < t->lodmin) lod = t->lodmin; if (lod > t->lodmax) lod = t->lodmax;
-    if (lod <= (t->mag == GL_LINEAR && (t->min == GL_NEAREST_MIPMAP_NEAREST || t->min == GL_NEAREST_MIPMAP_LINEAR) ? .5f : 0)) { *linear = t->mag == GL_LINEAR; return &t->level[0]; }
-    *linear = t->min == GL_LINEAR || t->min == GL_LINEAR_MIPMAP_NEAREST || t->min == GL_LINEAR_MIPMAP_LINEAR; if (t->min == GL_NEAREST || t->min == GL_LINEAR) return &t->level[0];
-    int last = 0; while (last + 1 < LEVELS && t->level[last + 1].px) last++; if (lod > (float)last) lod = (float)last; if (t->min == GL_NEAREST_MIPMAP_NEAREST || t->min == GL_LINEAR_MIPMAP_NEAREST) return &t->level[(int)(lod + .5f)]; return lod == floorf(lod) ? &t->level[(int)lod] : 0;
+    if (lod <= (t->mag == GL_LINEAR && (t->min == GL_NEAREST_MIPMAP_NEAREST || t->min == GL_NEAREST_MIPMAP_LINEAR) ? .5f : 0)) { *linear = t->mag == GL_LINEAR; return LOW(t); }
+    *linear = t->min == GL_LINEAR || t->min == GL_LINEAR_MIPMAP_NEAREST || t->min == GL_LINEAR_MIPMAP_LINEAR; if (t->min == GL_NEAREST || t->min == GL_LINEAR) return LOW(t);
+    int last = last_level(t); if (lod > (float)last) lod = (float)last; if (t->min == GL_NEAREST_MIPMAP_NEAREST || t->min == GL_LINEAR_MIPMAP_NEAREST) return LOW(t) + (int)(lod + .5f); return lod == floorf(lod) ? LOW(t) + (int)lod : 0;
 }
 static int level_draw(GLenum mode, int n, GLenum type, const void* index, int base) {
     if (mode != GL_TRIANGLES || (n != 3 && n != 6) || s.blend || s.depth || s.alpha || program->test) return 0;
@@ -210,12 +210,12 @@ static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int ba
     fill_blocks(p); if (p->dirty) { (void)glsl_run(p->place1, p->regs[0], 15, shader_texture, 0); (void)glsl_run(p->rest1, p->regs[0], 15, shader_texture, 0); (void)glsl_run(p->paint1, p->regs[1], 15, shader_texture, 0); p->dirty = 0; }
     if (p->looks) { unsigned units = glsl_units(p->code[0], p->regs[0]); for (int u = 0; u < XU; u++) if (units >> u & 1) { Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i]) { all[i]->bias = s.lodbias[u] + all[i]->ownbias; for (int l = 0; l < LEVELS; l++) gpu_fetch(&all[i]->level[l]); } } }
     find_sources(p); if (p->turn >= 0) p->regs[0][p->turn] = _mm_set1_ps((float)instance); if (p->quick == 2) return level_draw(mode, n, type, index, base);
-    Tex* t = 0; if (p->textures) { probe.asked = 0; float o[4][4]; run_paint(0, o); if (probe.asked && probe.mode == (2 | 32)) return level_draw(mode, n, type, index, base); if (!probe.asked || probe.mode != 2) return 0; unit = probe.unit; t = unit >= 0 && unit < XU ? cur[unit] : 0; if (!t || !t->level[0].px || t->ownbias != 0 || !plain_tex(t, GL_MODULATE)) return 0; }
+    Tex* t = 0; if (p->textures) { probe.asked = 0; float o[4][4]; run_paint(0, o); if (probe.asked && probe.mode == (2 | 32)) return level_draw(mode, n, type, index, base); if (!probe.asked || probe.mode != 2) return 0; unit = probe.unit; t = unit >= 0 && unit < XU ? cur[unit] : 0; if (!t || !LOW(t)->px || t->ownbias != 0 || !plain_tex(t, GL_MODULATE)) return 0; }
     raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return 1; GLenum min_ = t ? t->min : 0, mag_ = t ? t->mag : 0;
     if (t && p->code[1]->snap) { t->mag = GL_NEAREST; t->min = min_ == GL_LINEAR ? GL_NEAREST : min_ == GL_LINEAR_MIPMAP_NEAREST ? GL_NEAREST_MIPMAP_NEAREST : min_ == GL_LINEAR_MIPMAP_LINEAR ? GL_NEAREST_MIPMAP_LINEAR : min_; }
     int was = sdgl_stage(T_DRAW), done = 1, own = s.alpha; (void)was; COUNT(0, n);
     struct { int alpha, fog; GLenum afunc, env, shade; float aref, fogc[4]; } old_ = {s.alpha, s.fog, s.afunc, s.env[0], s.shade, s.aref, {0}}; memcpy(old_.fogc, s.fogc, 16); __typeof__(easy) easy_ = easy; (void)own;
-    memset(&easy, 0, sizeof(easy)); easy.from[1] = 1; ras.t[0] = t; ras.l[0] = t ? &t->level[0] : 0; ras.t[1] = 0; ras.l[1] = 0; s.fog = 0; s.env[0] = GL_MODULATE; s.shade = GL_SMOOTH; quick.textured = t != 0; quick.begun = 0; quick.fog[0] = quick.fog[1] = quick.fog[2] = 0; View view; int first; Mat both_ = both; Faces* faces = quick_faces(mode, n, type, index, base, &view, &first); both = both_;
+    memset(&easy, 0, sizeof(easy)); easy.from[1] = 1; ras.t[0] = t; ras.l[0] = t ? LOW(t) : 0; ras.t[1] = 0; ras.l[1] = 0; s.fog = 0; s.env[0] = GL_MODULATE; s.shade = GL_SMOOTH; quick.textured = t != 0; quick.begun = 0; quick.fog[0] = quick.fog[1] = quick.fog[2] = 0; View view; int first; Mat both_ = both; Faces* faces = quick_faces(mode, n, type, index, base, &view, &first); both = both_;
 #define ID(k) (base + number_at(index, type, k))
     if (faces) { int k = n / (mode == GL_QUADS ? 4 : 6); for (int f = 0; f < k && done; f += 8) { int seen = in_sight(faces, f >> 3, &view); for (int j = f; seen && j < k && done; j++, seen >>= 1) if (seen & 1) { int id[4] = {first + j * 4, first + j * 4 + 1, first + j * 4 + 2, first + j * 4 + 3}; done = quick_polygon(id, 4); } } }
     else if (mode == GL_QUADS) { for (int i = 0; i + 3 < n && done; i += 4) { int id[4] = {ID(i), ID(i + 1), ID(i + 2), ID(i + 3)}; done = quick_polygon(id, 4); } }

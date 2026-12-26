@@ -11,6 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "sdgl.h"
+#include "sdvk.h"
 #include "sdwin.h"
 void* dlsym(void*, const char*);
 
@@ -221,6 +222,20 @@ bool SDL_GL_DestroyContext(SDL_GLContext c) { if (contexts) contexts--; return t
 bool SDL_GL_SetSwapInterval(int n) { return true; }
 bool SDL_GL_SwapWindow(SDL_Window* w) { if (seen == w) sdwin_swap(); return true; }
 
+/* ---- Vulkan ------------------------------------------------------------------------------ */
+#ifndef SDL_vulkan_h_
+typedef void *VkInstance, *VkPhysicalDevice; typedef uint64_t VkSurfaceKHR; struct VkAllocationCallbacks;
+#endif
+SDL_FunctionPointer SDL_Vulkan_GetVkGetInstanceProcAddr(void) { return sdvk_get("vkGetInstanceProcAddr"); }
+bool SDL_Vulkan_LoadLibrary(const char* path) { if (!surface_w) { if (!sdwin_surface(64, 64)) return fail("Not enough memory"); surface_w = surface_h = 64; } return true; /* looks for the card, too */ }
+void SDL_Vulkan_UnloadLibrary(void) {}
+char const* const* SDL_Vulkan_GetInstanceExtensions(uint32_t* n) { static const char* const all[] = {"VK_KHR_surface"}; if (n) *n = 1; return all; }
+static void vk_size(void* w, int* a, int* b) { *a = ((SDL_Window*)w)->w; *b = ((SDL_Window*)w)->h; }
+static void vk_show(void* w) { surface_w = surface_h = -1; if (seen == w) sdwin_swap(); }
+bool SDL_Vulkan_CreateSurface(SDL_Window* w, VkInstance i, const struct VkAllocationCallbacks* a, VkSurfaceKHR* s) { uint64_t n = sdvk_surface(w, vk_size, vk_show); *s = (VkSurfaceKHR)n; return n ? true : fail("Out of memory"); }
+void SDL_Vulkan_DestroySurface(VkInstance i, VkSurfaceKHR s, const struct VkAllocationCallbacks* a) { SdvkFunction f = sdvk_get("vkDestroySurfaceKHR"); ((void (*)(VkInstance, VkSurfaceKHR, const void*))f)(i, s, a); }
+bool SDL_Vulkan_GetPresentationSupport(VkInstance i, VkPhysicalDevice d, uint32_t q) { return true; }
+
 /* Message boxes come as text. */
 bool SDL_ShowMessageBox(const SDL_MessageBoxData* d, int* button) { fprintf(stderr, "%s: %s\n", d->title ? d->title : "", d->message ? d->message : ""); if (button) *button = d->numbuttons > 0 ? d->buttons[0].buttonID : -1; return true; }
 bool SDL_ShowSimpleMessageBox(SDL_MessageBoxFlags f, const char* title, const char* text, SDL_Window* w) { fprintf(stderr, "%s: %s\n", title ? title : "", text ? text : ""); return true; }
@@ -266,5 +281,5 @@ int _dl_find_object(void* at, void* result) { return -1; /* for exceptions, whic
 extern const char* sdos_name_prefix; jint lwjgl3_load(JavaVM*, void*);
 JNIEXPORT jint JNICALL JNI_OnLoad_lwjgl(JavaVM* vm, void* r) { sdos_name_prefix = "L3_"; lwjgl3_load(vm, r); return JNI_VERSION_1_8; }
 #define PART(name) JNIEXPORT jint JNICALL JNI_OnLoad_##name(JavaVM* vm, void* r) { return JNI_VERSION_1_8; }
-PART(lwjgl_opengl) PART(lwjgl_stb)
+PART(lwjgl_opengl) PART(lwjgl_stb) PART(lwjgl_vma)
 #endif

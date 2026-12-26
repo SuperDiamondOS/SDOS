@@ -244,7 +244,7 @@ static int gpu_polygon(const Scr* c, int n) {
         BOTH_ENDS(top, end, Y); { int y0 = (top + 127) >> 8, y1 = ((end + 127) >> 8) + 1; if (y0 < ras.y0) y0 = ras.y0; if (y1 > ras.y1) y1 = ras.y1; if (y0 >= y1) continue; }
         float ia = 1.f / area, offset = 0;
         if (s.offset_fill) { float ex = q->x - p->x, ey = q->y - p->y, fx = r_->x - p->x, fy = r_->y - p->y, za = q->z - p->z, zq = r_->z - p->z, zx = (za * fy - zq * ey) * ia, zy = (zq * ex - za * fx) * ia, m = fabsf(zx) > fabsf(zy) ? fabsf(zx) : fabsf(zy); offset = m * s.factor + s.units * (1.f / 16777216.f); }
-        for (int u = 0; u < UNITS; u++) if (ras.t[u]) { const float *a = k[o[0]].st + 2*u, *b = k[o[1]].st + 2*u, *d = k[o[2]].st + 2*u; choose_level(u, fabsf((b[0]-a[0]) * (d[1]-a[1]) - (d[0]-a[0]) * (b[1]-a[1])) * (float)ras.t[u]->level[0].w * (float)ras.t[u]->level[0].h * ia); }
+        for (int u = 0; u < UNITS; u++) if (ras.t[u]) { const float *a = k[o[0]].st + 2*u, *b = k[o[1]].st + 2*u, *d = k[o[2]].st + 2*u; choose_level(u, fabsf((b[0]-a[0]) * (d[1]-a[1]) - (d[0]-a[0]) * (b[1]-a[1])) * (float)LOW(ras.t[u])->w * (float)LOW(ras.t[u])->h * ia); }
         BOTH_ENDS(lo, hi, X); if (hi > 1 << 22 || lo < -(1 << 22) || end > 1 << 22 || top < -(1 << 22)) continue;
         for (int u = 0; u < UNITS; u++) if (ras.t[u] && gpu_level((Level*)ras.l[u])) return i - 1;
         if (ras.t[0] && ras.l[0]->used != epoch && gpu_level((Level*)ras.l[0])) return i - 1;  /* unit 1 made the first one wait no more */

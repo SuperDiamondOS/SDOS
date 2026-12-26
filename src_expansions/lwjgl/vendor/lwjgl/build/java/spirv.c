@@ -16,7 +16,7 @@ typedef struct { int off, stride, builtin, row; } Member;
 typedef struct {
     int op; const uint32_t* w; int n;                                  /* the instruction that makes it: all its words */
     uint32_t type; char *name, *text;                                  /* text: a constant, or where a pointer points */
-    int set, binding, location, builtin, flat, stride, block, spec;    /* decorations; -1: none */
+    int set, binding, location, component, builtin, flat, stride, block, spec;    /* decorations; -1: none */
     Member* member;
     /* pointers: what they point into. 0: a variable of the text; 1: a buffer: text is the byte, block its number + 1; 2: the parts of the variable are variables of their own; 3: an image or sampler */
     int place, from; uint32_t to; int split; int row; uint32_t image, sampler; int imagei, sampleri;
@@ -99,7 +99,8 @@ static const char* from_buffer(Spv* v, int block, const char* at, uint32_t t, in
 }
 static int constant(Spv* v, uint32_t i, int* x) { const Id* a = id_(v, i); if (a->op == 46) { *x = 0; return 1; } if (a->op != 43 && a->op != 50) return 0; *x = atoi(a->text[0] == '(' ? a->text + 1 : a->text); return 1; }
 static const char* builtin_name(Spv* v, int b) {
-    switch (b) { case 0: return "gl_Position"; case 1: return "gl_PointSize"; case 15: return "gl_FragCoord"; case 16: return "gl_PointCoord"; case 17: return "gl_FrontFacing"; case 22: return "gl_FragDepth"; case 5: case 42: return "gl_VertexID"; case 6: case 43: return "gl_InstanceID"; case 3: return "gl_ClipDistance"; case 4: return "gl_CullDistance"; }
+    switch (b) { case 0: return "gl_Position"; case 1: return "gl_PointSize"; case 15: return "gl_FragCoord"; case 16: return "gl_PointCoord"; case 17: return "gl_FrontFacing"; case 22: return "gl_FragDepth"; case 5: case 42: return "gl_VertexID"; case 6: case 43: return "gl_InstanceID"; case 3: return "gl_ClipDistance"; case 4: return "gl_CullDistance";
+    case 4424: case 4425: case 4426: { static const char* n[3] = {"vk_base_vertex", "vk_base_instance", "vk_draw"}; const char* s = n[b - 4424]; if (!strstr(v->head.s, s)) add(v, &v->head, "uniform int %s;\n", s); return s; } }
     bad(v, "the builtin variable %d", b); return "";
 }
 static void chain(Spv* v, const uint32_t* w, int n) {
@@ -110,7 +111,7 @@ static void chain(Spv* v, const uint32_t* w, int n) {
         if (t->op == T_STRUCT) {
             const Member* m = &t->member[x]; uint32_t to = t->w[2 + x];
             if (d->place == 1) { d->text = (char*)offset(v, d->text, m->off); d->stride = m->stride; d->row = m->row; }
-            else if (d->place == 2) { d->text = m->builtin >= 0 ? (char*)builtin_name(v, m->builtin) : fmt(v, "%s_%d", d->text, x); d->place = 0; }
+            else if (d->place == 2) { d->text = m->builtin >= 0 ? (char*)builtin_name(v, m->builtin) : fmt(v, "l%d_0", m->off); d->place = 0; }
             else d->text = fmt(v, "%s.m%d", d->text, x);
             d->to = to; continue;
         }
@@ -130,6 +131,8 @@ static const char* sampler_of(Spv* v, const Id* a) {
     SpirvThing* p = realloc(v->give->thing, (size_t)(v->give->things + 1) * sizeof(*p)); if (!p) bad(v, "out of memory"); v->give->thing = p; p[v->give->things++] = x; char* name = fmt(v, "%s", x.name); add(v, &v->head, "uniform %s %s;\n", type_(v, t), name); return name;
 }
 
+/* What goes from the vertex to the fragment shader has its place as name, the same in both. */
+static int between(const Spv* v, int sc) { return (sc == SC_OUT) == !v->fragment; }
 /* ---- variables and constants outside functions -------------------------------------------- */
 static void variable(Spv* v, uint32_t i) {
     Id* a = id_(v, i); int sc = (int)a->w[3]; uint32_t t = inner(v, a->type); const Id* q = id_(v, t); a->to = t;
@@ -141,8 +144,8 @@ static void variable(Spv* v, uint32_t i) {
     }
     if (sc == SC_IN || sc == SC_OUT) {
         const char *way = sc == SC_IN ? "in" : "out"; if (a->builtin >= 0) { a->text = (char*)builtin_name(v, a->builtin); return; }
-        if (q->op == T_STRUCT) { a->place = 2; a->text = fmt(v, "v%u", i); int at = a->location; for (int k = 0; k < q->n - 2; k++) if (q->member[k].builtin < 0) { int own = q->member[k].stride < 0 ? -1 - q->member[k].stride : at < 0 ? k : at; add(v, &v->head, "layout(location = %d) %s%s %s %s_%d%s;\n", own, q->member[k].row > 1 || a->flat ? "flat " : "", way, type_(v, q->w[2 + k]), a->text, k, dims(v, q->w[2 + k])); const Id* m = id_(v, q->w[2 + k]); at = own + (m->op == T_MAT ? (int)m->w[3] : m->op == T_ARRAY ? (int)number(v, m->w[3]) : 1); } return; }
-        a->text = fmt(v, "%s%d_%u", way, a->location, i); add(v, &v->head, "layout(location = %d) %s%s %s %s%s;\n", a->location < 0 ? 0 : a->location, a->flat ? "flat " : "", way, type_(v, t), a->text, dims(v, t)); return;
+        if (q->op == T_STRUCT) { a->place = 2; a->text = fmt(v, "v%u", i); int at = a->location; for (int k = 0; k < q->n - 2; k++) if (q->member[k].builtin < 0) { int own = q->member[k].stride < 0 ? -1 - q->member[k].stride : at < 0 ? k : at; q->member[k].off = own; add(v, &v->head, "layout(location = %d) %s%s %s l%d_0%s;\n", own, q->member[k].row > 1 || a->flat ? "flat " : "", way, type_(v, q->w[2 + k]), own, dims(v, q->w[2 + k])); const Id* m = id_(v, q->w[2 + k]); at = own + (m->op == T_MAT ? (int)m->w[3] : m->op == T_ARRAY ? (int)number(v, m->w[3]) : 1); } return; }
+        a->text = between(v, sc) ? fmt(v, "l%d_%d", a->location, a->component) : fmt(v, "%s%d_%u", way, a->location, i); add(v, &v->head, "layout(location = %d) %s%s %s %s%s;\n", a->location < 0 ? 0 : a->location, a->flat ? "flat " : "", way, type_(v, t), a->text, dims(v, t)); return;
     }
     a->text = fmt(v, "p%u", i); if (sc == SC_PRIVATE) add(v, &v->head, "%s %s%s;\n", type_(v, t), a->text, dims(v, t)); else if (sc != SC_FUNCTION) bad(v, "variables of class %d", sc);
 }
@@ -212,7 +215,7 @@ static const char* texture_(Spv* v, int op, const uint32_t* w, int n) {
     return dx ? fmt(v, "textureGrad(%s, %s, %s, %s)", name, c, dx, dy) : lod ? fmt(v, "textureLod(%s, %s, %s)", name, c, lod) : bias ? fmt(v, "texture(%s, %s, %s)", name, c, bias) : fmt(v, "texture(%s, %s)", name, c);
 }
 static void store(Spv* v, uint32_t to, const char* x) { const Id* p = id_(v, to); if (!p->to || p->place) bad(v, p->place == 1 ? "writing to a buffer" : "writing to a texture"); PUT("%s = %s;\n", p->text, x); }
-static const char* load(Spv* v, uint32_t from) { const Id* p = id_(v, from); if (!p->to) bad(v, "%%%u is no pointer", from); if (p->place == 1) return from_buffer(v, p->from, p->text, p->to, p->stride, p->row); if (p->place == 2) { const Id* t = id_(v, p->to); char* s = fmt(v, "S%u(", p->to); for (int k = 0; k < t->n - 2; k++) s = fmt(v, "%s%s%s_%d", s, k ? ", " : "", p->text, k); return fmt(v, "%s)", s); }
+static const char* load(Spv* v, uint32_t from) { const Id* p = id_(v, from); if (!p->to) bad(v, "%%%u is no pointer", from); if (p->place == 1) return from_buffer(v, p->from, p->text, p->to, p->stride, p->row); if (p->place == 2) { const Id* t = id_(v, p->to); char* s = fmt(v, "S%u(", p->to); for (int k = 0; k < t->n - 2; k++) s = fmt(v, "%s%sl%d_0", s, k ? ", " : "", t->member[k].off); return fmt(v, "%s)", s); }
     return p->text; }
 /* Ends with a result: does the instruction say type and number of one? */
 static int has_result(int op) { return !(op < 1 || (op > 1 && op < 12) || (op > 12 && op < 41) || (op > 70 && op < 77) || (op >= 330 && op <= 332) || op >= 5000 || op == 62 || op == 63 || op == 8 || op == 317 || op == 3 || op == 5 || op == 6 || op == 0 || (op >= 246 && op <= 255) || op == 56 || op == 4416 || op == 256 || op == 257); }
@@ -286,7 +289,7 @@ static void function(Spv* v, const uint32_t* f, const uint32_t* end) {
 }
 static int text_is(const uint32_t* w, int n, const char* s) { return strlen(s) < (size_t)n * 4 && !strcmp((const char*)w, s); }
 int spirv_to_glsl(const uint32_t* words, size_t count, int fragment, const char* entry, const SpirvSpec* spec, int specs, SpirvText* out) {
-    memset(out, 0, sizeof(*out)); Spv* v = calloc(1, sizeof(*v)); if (!v) { strcpy(out->error, "out of memory"); return 0; } v->give = out; int good = 0; kept = 0;
+    memset(out, 0, sizeof(*out)); Spv* v = calloc(1, sizeof(*v)); if (!v) { strcpy(out->error, "out of memory"); return 0; } v->give = out; v->fragment = fragment; int good = 0; kept = 0;
     if (setjmp(v->bad)) goto end; if (count < 5 || words[0] != 0x07230203) bad(v, "no SPIR-V"); v->w = words; v->count = count; v->ids = words[3]; if (v->ids > count * 4 || !(v->id = calloc(v->ids, sizeof(Id)))) bad(v, "too many numbers");
     for (uint32_t i = 0; i < v->ids; i++) { Id* a = &v->id[i]; a->set = a->binding = 0; a->location = a->builtin = a->spec = -1; }
     const uint32_t *from = words + 5, *end = words + count; { const uint32_t* p = from; while (p < end) { int n = (int)(*p >> 16); if (!n || p + n > end) bad(v, "cut off"); p += n; } }
@@ -299,7 +302,7 @@ int spirv_to_glsl(const uint32_t* words, size_t count, int fragment, const char*
     if (!v->entry) bad(v, "no function %s", entry);
     EACH(p, from, end) {
         int op = *p & 0xffff, n = (int)(*p >> 16);
-        if (op == 71 && n > 2) { Id* a = id_(v, p[1]); uint32_t x = n > 3 ? p[3] : 0; switch (p[2]) { case 1: a->spec = (int)x; break; case 2: a->block = 1; break; case 3: a->block = 2; break; case 6: a->stride = (int)x; break; case 11: a->builtin = (int)x; break; case 14: a->flat = 1; break; case 30: a->location = (int)x; break; case 33: a->binding = (int)x; break; case 34: a->set = (int)x; } }
+        if (op == 71 && n > 2) { Id* a = id_(v, p[1]); uint32_t x = n > 3 ? p[3] : 0; switch (p[2]) { case 1: a->spec = (int)x; break; case 2: a->block = 1; break; case 3: a->block = 2; break; case 6: a->stride = (int)x; break; case 11: a->builtin = (int)x; break; case 14: a->flat = 1; break; case 30: a->location = (int)x; break; case 31: a->component = (int)x; break; case 33: a->binding = (int)x; break; case 34: a->set = (int)x; } }
         if (op == 72 && n > 3) { Id* a = id_(v, p[1]); if (!a->member || (int)p[2] >= a->n - 2) continue; Member* m = &a->member[p[2]]; uint32_t x = n > 4 ? p[4] : 0; switch (p[3]) { case 4: m->row = 1; break; case 7: m->stride = (int)x; break; case 11: m->builtin = (int)x; break; case 14: m->row = 2; break; case 30: m->stride = -1 - (int)x; break; case 35: m->off = (int)x; } }
     }
     v->out = &v->body; const uint32_t* functions = 0; add(v, &v->head, "#version 330\n");

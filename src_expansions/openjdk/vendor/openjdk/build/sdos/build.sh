@@ -26,7 +26,7 @@ native="java.base/java java.base/jimage java.base/jli java.base/net java.base/ni
   java.desktop/awt java.desktop/awt_headless java.desktop/fontmanager java.desktop/freetype java.desktop/javajpeg java.desktop/lcms java.desktop/mlib_image"
 case $feature in
   21) version=21.0.13.1+2; source_sha=a92fb3c8db108ba36471f441ee61c829cfb22c03999dfd26977c88132eeb6349; linker=;;
-  25) version=25.0.5.1+2; source_sha=a2c962c5270baaace9bc214f69d98dd0125b69ccd475d0ecb2364d887b284409; linker=--enable-fallback-linker; native="$native java.base/fallbackLinker";;
+  25) version=25.0.5.1+2; source_sha=a2c962c5270baaace9bc214f69d98dd0125b69ccd475d0ecb2364d887b284409; linker=--enable-fallback-linker; native="$native java.base/fallbackLinker"; chosen="$chosen java.net.http"; modules="$modules java.net.http";;
   *) echo "OpenJDK: no version $feature" >&2; exit 1;;
 esac
 source_name=openjdk-${feature}_$version.orig.tar.xz

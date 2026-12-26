@@ -3,7 +3,7 @@
     MCLAUNCH                                     menu
     MCLAUNCH list [release|snapshot|beta|alpha|installed] [TEXT]
     MCLAUNCH get VERSION                         download only
-    MCLAUNCH play VERSION [--name NAME] [--size WxH]
+    MCLAUNCH play VERSION [--name NAME] [--size WxH] [--graphics opengl|vulkan]
   Everywhere: --dir FOLDER for the game files.
 
 Plays offline with any player name: worlds of this computer and servers that do not ask
@@ -40,6 +40,7 @@ JARS25 = "/SDOS/PROGRAMS/OPENJDK25/jars/"
 MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 KINDS = {"release": "release", "snapshot": "snapshot", "beta": "old_beta", "alpha": "old_alpha"}
 SHOW = ["all", "release", "snapshot", "beta", "alpha", "installed"]
+GRAPHICS = ["opengl", "vulkan"]
 SIZES = ["427x240", "640x360", "854x480", "1280x720"]
 UNTRIED = "2021-03-10"          # snapshot 21w10a: the first one that wants OpenGL 3.2, which is new in SDOS
 JAVA25 = "2025-12-12"           # after 1.21.11: 26.1 and its snapshots want Java 25, a second Java in SDOS
@@ -67,13 +68,14 @@ class Files:
         os.makedirs(self.root, exist_ok=True)
         self.settings_file = os.path.join(self.root, "launcher.json")
         self.name, self.size = "Player", SIZES[0]
-        self.memory = 512
+        self.memory, self.graphics = 512, "opengl"      # graphics: for Minecraft 26, which could also use Vulkan
         try:
             with open(self.settings_file, encoding="utf-8") as f:
                 s = json.load(f)
             if valid_name(str(s.get("name", ""))): self.name = s["name"]
             if s.get("size") in SIZES: self.size = s["size"]
             self.memory = max(128, int(s.get("memory", 512)))
+            if s.get("graphics") in GRAPHICS: self.graphics = s["graphics"]
         except (OSError, ValueError, AttributeError, TypeError):
             pass
         self.versions = []
@@ -82,7 +84,7 @@ class Files:
 
     def save(self):
         with open(self.settings_file, "w", encoding="utf-8") as f:
-            json.dump({"name": self.name, "size": self.size, "memory": self.memory}, f)
+            json.dump({"name": self.name, "size": self.size, "memory": self.memory, "graphics": self.graphics}, f)
 
     def load_versions(self):
         """The list from Mojang; without a network the one from last time."""
@@ -288,13 +290,13 @@ def first_settings(folder):
     file = os.path.join(folder, "options.txt")
     if os.path.exists(file): return
     os.makedirs(folder, exist_ok=True)
-    with open(file, "w", newline="\n") as f: f.write("viewDistance:2\nrenderDistance:4\nsimulationDistance:5\nfancyGraphics:false\ngraphicsMode:0\ngraphicsPreset:\"custom\"\ncloudRange:16\n")    # before 1.7, since 1.7, since 1.18; before 1.16, since 1.16; since 1.21.11, where another preset would set the distances itself; since 1.21.6
+    with open(file, "w", newline="\n") as f: f.write("viewDistance:2\nrenderDistance:4\nsimulationDistance:5\nfancyGraphics:false\ngraphicsMode:0\ngraphicsPreset:\"custom\"\ncloudRange:16\nimprovedFog:false\nimprovedTransparency:false\n")    # before 1.7, since 1.7, since 1.18; before 1.16, since 1.16; since 1.21.11, where another preset would set the distances itself; since 1.21.6; the last two since 26
 
 
 def memory_choices(files, version):
     """MiB for Java. A new version gets more, if SDOS has that much in one piece: after long use it may not."""
     data = files.data(version); date = data.get("releaseTime", "")          # not more than needed: what Java has, the rest of the game cannot use
-    if files.memory == 512 and new_java(data): return [1000, 850, 700]
+    if files.memory == 512 and new_java(data): return [700, 600]
     if files.memory == 512 and date >= LARGE: return [700, 600, 512] if date >= LARGER else [600, 512]
     return [files.memory]
 
@@ -329,6 +331,7 @@ def java_arguments(files, version, memory):
     line.insert(line.index(data["mainClass"]), "sdos.McRun")
     # Folders for libraries of Linux, and settings of another VM. Minecraft 26 tries whether it can write to these folders.
     if new:
+        line += ["--graphicsBackend", files.graphics]
         for part in ("jna", "lwjgl", "netty"): os.makedirs(files.path("natives", part), exist_ok=True)
         own = ["-Djna.tmpdir=" + files.path("natives", "jna"), "-Dorg.lwjgl.system.SharedLibraryExtractPath=" + files.path("natives", "lwjgl"), "-Dio.netty.native.workdir=" + files.path("natives", "netty")]
     line = ["0" if a in ("${clientid}", "${auth_xuid}") else a for a in line]
@@ -466,7 +469,7 @@ def main(args):
         if i + 1 >= len(args): raise Problem(name + " needs a value")
         value = args[i + 1]; del args[i:i + 2]
         return value
-    folder, name, size = option("--dir"), option("--name"), option("--size")
+    folder, name, size, graphics = option("--dir"), option("--name"), option("--size"), option("--graphics")
     files = Files(folder)
     if name:
         if not valid_name(name): raise Problem("a name has 1 to 16 letters, digits or _")
@@ -474,6 +477,9 @@ def main(args):
     if size:
         if len(size.split("x")) != 2 or not all(n.isdigit() and int(n) for n in size.split("x")): raise Problem("a size looks like 640x360")
         files.size = size
+    if graphics:
+        if graphics.lower() not in GRAPHICS: raise Problem("graphics are opengl or vulkan")
+        files.graphics = graphics.lower()
     if not args: Menu(files).run(); return 0
     what, rest = args[0].lower(), args[1:]
     if what == "list":

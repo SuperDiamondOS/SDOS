@@ -30,11 +30,13 @@ enum { SETS = 8, SLOTS = 16, PUSH = 256, SHARED_TYPE = 1, UNITS = 16, LEVELS_ = 
 #define H(x) ((uint64_t)(uintptr_t)(x))
 #define P(T, h) ((T*)(uintptr_t)(h))
 
-typedef struct { unsigned char* p; size_t size; int type; } Memory;
-typedef struct { GLuint gl; Memory* m; VkDeviceSize at, size; } Buffer;
+/* Memory that only commands see is there as far as it is used: programs ask for 64 MiB and fill a few. */
+typedef struct Memory { unsigned char* p; size_t size, held; int type; struct Part* parts; } Memory;
+typedef struct Part { struct Part *next, **me; Memory* m; GLuint gl; size_t at, size; int shared; } Part;       /* what a buffer or its view has of it */
+typedef struct { GLuint gl; Memory* m; VkDeviceSize at, size; Part part; } Buffer;
 typedef struct { GLuint* gl; int textures, cube, dim, w, h, d, layers, levels; VkFormat f; uint64_t serial; } Image;
 typedef struct { Image* i; VkImageViewType type; int level, levels, layer, layers; uint64_t serial; } View;
-typedef struct { GLuint gl; Buffer* b; VkDeviceSize at, size; } BufferView;
+typedef struct { GLuint gl; Buffer* b; VkDeviceSize at, size; Part part; } BufferView;
 typedef struct { VkSamplerCreateInfo i; uint64_t serial; } Sampler;
 typedef struct { uint32_t* w; size_t words; } Module;
 typedef struct { int n, used, first; VkDescriptorType type; Sampler** fixed; } Binding;
@@ -65,7 +67,8 @@ typedef struct CommandBuffer { void* loader; struct CommandBuffer* next; struct 
 typedef struct CmdPool { CommandBuffer* all; } CmdPool;
 typedef struct { void* loader; } Dispatch;
 
-static Dispatch the_instance, the_card, the_device, the_queue; static uint64_t serials; static pthread_mutex_t lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+static Dispatch the_instance, the_card, the_device, the_queue; static uint64_t serials; static pthread_mutex_t lock; static pthread_once_t lock_made = PTHREAD_ONCE_INIT;
+static void make_lock(void) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); pthread_mutex_init(&lock, &a); pthread_mutexattr_destroy(&a); }
 #define LOCK pthread_mutex_lock(&lock)
 #define UNLOCK pthread_mutex_unlock(&lock)
 static void say(const char* s, const char* t) { fprintf(stderr, "Vulkan: %s%s\n", s, t ? t : ""); }
@@ -194,7 +197,7 @@ VKF void vkGetPhysicalDeviceExternalFenceProperties(VkPhysicalDevice d, const Vk
 VKF void vkGetPhysicalDeviceExternalBufferProperties(VkPhysicalDevice d, const VkPhysicalDeviceExternalBufferInfo* i, VkExternalBufferProperties* p) { (void)d; (void)i; memset(&p->externalMemoryProperties, 0, sizeof(p->externalMemoryProperties)); }
 
 /* ---- device, memory, buffers -------------------------------------------------------------------- */
-static GLuint push_buf, window_fix; static unsigned char push_mem[PUSH] __attribute__((aligned(16)));
+static GLuint push_buf; static unsigned char push_mem[PUSH] __attribute__((aligned(16)));
 static struct Units { uint64_t sampler, view; } unit_now[UNITS]; static GLuint unit_sampler_[UNITS];
 VKF VkResult vkCreateDevice(VkPhysicalDevice d, const VkDeviceCreateInfo* i, const VkAllocationCallbacks* a, VkDevice* out) {
     (void)d; (void)a; for (uint32_t k = 0; k < i->enabledExtensionCount; k++) if (!known(device_ext, COUNT(device_ext), i->ppEnabledExtensionNames[k])) { say("no extension ", i->ppEnabledExtensionNames[k]); return VK_ERROR_EXTENSION_NOT_PRESENT; }
@@ -205,22 +208,33 @@ VKF VkResult vkCreateDevice(VkPhysicalDevice d, const VkDeviceCreateInfo* i, con
 VKF void vkDestroyDevice(VkDevice d, const VkAllocationCallbacks* a) { (void)d; (void)a; }
 VKF void vkGetDeviceQueue(VkDevice d, uint32_t f, uint32_t i, VkQueue* q) { (void)d; (void)f; (void)i; *q = (VkQueue)&the_queue; }
 VKF void vkGetDeviceQueue2(VkDevice d, const VkDeviceQueueInfo2* i, VkQueue* q) { (void)d; (void)i; *q = (VkQueue)&the_queue; }
-VKF VkResult vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo* i, const VkAllocationCallbacks* a, VkDeviceMemory* out) {
-    (void)d; (void)a; Memory* m = NEW(Memory); void* p = 0; if (!m) return VK_ERROR_OUT_OF_HOST_MEMORY; if (posix_memalign(&p, 4096, (size_t)i->allocationSize)) { free(m); return VK_ERROR_OUT_OF_DEVICE_MEMORY; } memset(p, 0, (size_t)i->allocationSize); m->p = p; m->size = (size_t)i->allocationSize; m->type = (int)i->memoryTypeIndex; *out = (VkDeviceMemory)H(m); return VK_SUCCESS;
+static void part_show(const Part* q) { const Memory* m = q->m; size_t n = m->held > q->at ? m->held - q->at : 0; sdgl_buffer_at(q->gl, 0, 0, 0); if (n) sdgl_buffer_at(q->gl, m->p + q->at, n < q->size ? n : q->size, q->shared); }
+static void part_out(Part* q) { if (!q->me) return; sdgl_buffer_at(q->gl, 0, 0, 0); *q->me = q->next; if (q->next) q->next->me = q->me; q->me = 0; }
+static void part_in(Part* q, Memory* m, GLuint gl, size_t at, size_t size, int shared) { part_out(q); *q = (Part){m->parts, &m->parts, m, gl, at, size, shared}; if (q->next) q->next->me = &q->next; m->parts = q; part_show(q); }
+/* Whether the memory is there up to "end". It may move. */
+static int reach(Memory* m, size_t end) {
+    if (end > m->size) end = m->size; if (end <= m->held) return 1;
+    size_t n = m->held + m->held / 2; if (n < end) n = end; n = (n + 0xfffff) & ~(size_t)0xfffff; if (n > m->size) n = m->size;
+    unsigned char* p = realloc(m->p, n); if (!p && n > end) p = realloc(m->p, n = end); if (!p) { ONCE("no memory for a buffer"); return 0; }
+    memset(p + m->held, 0, n - m->held); m->p = p; m->held = n; for (Part* q = m->parts; q; q = q->next) part_show(q); return 1;
 }
-VKF void vkFreeMemory(VkDevice d, VkDeviceMemory h, const VkAllocationCallbacks* a) { (void)d; (void)a; Memory* m = P(Memory, h); if (m) { free(m->p); free(m); } }
+VKF VkResult vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo* i, const VkAllocationCallbacks* a, VkDeviceMemory* out) {
+    (void)d; (void)a; Memory* m = NEW(Memory); void* p = 0; if (!m) return VK_ERROR_OUT_OF_HOST_MEMORY; m->size = (size_t)i->allocationSize; m->type = (int)i->memoryTypeIndex; if (m->type == SHARED_TYPE) { if (posix_memalign(&p, 4096, m->size)) { free(m); return VK_ERROR_OUT_OF_DEVICE_MEMORY; } memset(p, 0, m->size); m->held = m->size; } m->p = p; *out = (VkDeviceMemory)H(m); return VK_SUCCESS;
+}
+VKF void vkFreeMemory(VkDevice d, VkDeviceMemory h, const VkAllocationCallbacks* a) { (void)d; (void)a; Memory* m = P(Memory, h); if (!m) return; LOCK; while (m->parts) part_out(m->parts); UNLOCK; free(m->p); free(m); }
 VKF VkResult vkMapMemory(VkDevice d, VkDeviceMemory h, VkDeviceSize at, VkDeviceSize n, VkMemoryMapFlags f, void** p) { (void)d; (void)n; (void)f; Memory* m = P(Memory, h); if (m->type != SHARED_TYPE) return VK_ERROR_MEMORY_MAP_FAILED; *p = m->p + at; return VK_SUCCESS; }
 VKF void vkUnmapMemory(VkDevice d, VkDeviceMemory h) { (void)d; (void)h; }
 VKF VkResult vkFlushMappedMemoryRanges(VkDevice d, uint32_t n, const VkMappedMemoryRange* r) { (void)d; (void)n; (void)r; return VK_SUCCESS; }
 VKF VkResult vkInvalidateMappedMemoryRanges(VkDevice d, uint32_t n, const VkMappedMemoryRange* r) { (void)d; (void)n; (void)r; return VK_SUCCESS; }
-VKF void vkGetDeviceMemoryCommitment(VkDevice d, VkDeviceMemory h, VkDeviceSize* n) { (void)d; *n = P(Memory, h)->size; }
+VKF void vkGetDeviceMemoryCommitment(VkDevice d, VkDeviceMemory h, VkDeviceSize* n) { (void)d; *n = P(Memory, h)->held; }
 VKF VkResult vkCreateBuffer(VkDevice d, const VkBufferCreateInfo* i, const VkAllocationCallbacks* a, VkBuffer* out) { (void)d; (void)a; Buffer* b = NEW(Buffer); if (!b) return VK_ERROR_OUT_OF_HOST_MEMORY; b->size = i->size; LOCK; glGenBuffers(1, &b->gl); UNLOCK; *out = (VkBuffer)H(b); return VK_SUCCESS; }
 static void drop_buffer(GLuint id) { sdgl_buffer_at(id, 0, 0, 0); glDeleteBuffers(1, &id); }
-VKF void vkDestroyBuffer(VkDevice d, VkBuffer h, const VkAllocationCallbacks* a) { (void)d; (void)a; Buffer* b = P(Buffer, h); if (!b) return; LOCK; drop_buffer(b->gl); UNLOCK; free(b); }
+VKF void vkDestroyBuffer(VkDevice d, VkBuffer h, const VkAllocationCallbacks* a) { (void)d; (void)a; Buffer* b = P(Buffer, h); if (!b) return; LOCK; part_out(&b->part); drop_buffer(b->gl); UNLOCK; free(b); }
 static VkMemoryRequirements need(VkDeviceSize n) { return (VkMemoryRequirements){(n + 63) / 64 * 64, 64, 3}; }
 VKF void vkGetBufferMemoryRequirements(VkDevice d, VkBuffer h, VkMemoryRequirements* r) { (void)d; *r = need(P(Buffer, h)->size); }
-VKF VkResult vkBindBufferMemory(VkDevice d, VkBuffer h, VkDeviceMemory mh, VkDeviceSize at) { (void)d; Buffer* b = P(Buffer, h); b->m = P(Memory, mh); b->at = at; LOCK; int ok = sdgl_buffer_at(b->gl, b->m->p + at, (size_t)b->size, b->m->type == SHARED_TYPE); UNLOCK; return ok ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY; }
-static unsigned char* bytes(const Buffer* b) { return b->m->p + b->at; }
+VKF VkResult vkBindBufferMemory(VkDevice d, VkBuffer h, VkDeviceMemory mh, VkDeviceSize at) { (void)d; Buffer* b = P(Buffer, h); b->m = P(Memory, mh); b->at = at; LOCK; part_in(&b->part, b->m, b->gl, (size_t)at, (size_t)b->size, b->m->type == SHARED_TYPE); UNLOCK; return VK_SUCCESS; }
+/* n bytes of the buffer from "at"; valid until the next call. */
+static unsigned char* bytes(const Buffer* b, VkDeviceSize at, VkDeviceSize n) { return at + n <= b->size && reach(b->m, (size_t)(b->at + at + n)) ? b->m->p + b->at + at : 0; }
 /* The pixels of an image lie in its texture. Only a token of memory is asked for them. */
 VKF void vkGetImageMemoryRequirements(VkDevice d, VkImage h, VkMemoryRequirements* r) { (void)d; (void)h; *r = need(64); r->memoryTypeBits = 1; }
 VKF VkResult vkBindImageMemory(VkDevice d, VkImage h, VkDeviceMemory m, VkDeviceSize at) { (void)d; (void)h; (void)m; (void)at; return VK_SUCCESS; }
@@ -232,9 +246,9 @@ VKF VkResult vkBindBufferMemory2(VkDevice d, uint32_t n, const VkBindBufferMemor
 VKF VkResult vkBindImageMemory2(VkDevice d, uint32_t n, const VkBindImageMemoryInfo* i) { (void)d; (void)n; (void)i; return VK_SUCCESS; }
 VKF VkResult vkCreateBufferView(VkDevice d, const VkBufferViewCreateInfo* i, const VkAllocationCallbacks* a, VkBufferView* out) {
     (void)d; (void)a; GLenum f = texel_format(i->format); if (!f) return VK_ERROR_FORMAT_NOT_SUPPORTED; BufferView* v = NEW(BufferView); if (!v) return VK_ERROR_OUT_OF_HOST_MEMORY; v->b = P(Buffer, i->buffer); v->at = i->offset; v->size = i->range == VK_WHOLE_SIZE ? v->b->size - i->offset : i->range;
-    LOCK; GLuint both[2]; glGenBuffers(1, &both[0]); sdgl_buffer_at(both[0], bytes(v->b) + v->at, (size_t)v->size, 1); glGenTextures(1, &both[1]); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_BUFFER, both[1]); glTexBuffer(GL_TEXTURE_BUFFER, f, both[0]); v->gl = both[1]; v->at = both[0]; UNLOCK; *out = (VkBufferView)H(v); return VK_SUCCESS;
+    LOCK; GLuint both[2]; glGenBuffers(1, &both[0]); part_in(&v->part, v->b->m, both[0], (size_t)(v->b->at + v->at), (size_t)v->size, 1); glGenTextures(1, &both[1]); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_BUFFER, both[1]); glTexBuffer(GL_TEXTURE_BUFFER, f, both[0]); v->gl = both[1]; v->at = both[0]; UNLOCK; *out = (VkBufferView)H(v); return VK_SUCCESS;
 }
-VKF void vkDestroyBufferView(VkDevice d, VkBufferView h, const VkAllocationCallbacks* a) { (void)d; (void)a; BufferView* v = P(BufferView, h); if (!v) return; LOCK; glDeleteTextures(1, &v->gl); drop_buffer((GLuint)v->at); UNLOCK; free(v); }
+VKF void vkDestroyBufferView(VkDevice d, VkBufferView h, const VkAllocationCallbacks* a) { (void)d; (void)a; BufferView* v = P(BufferView, h); if (!v) return; LOCK; glDeleteTextures(1, &v->gl); part_out(&v->part); drop_buffer((GLuint)v->at); UNLOCK; free(v); }
 
 /* ---- images ---------------------------------------------------------------------------------------- */
 static int low(int v, int level) { v >>= level; return v ? v : 1; }
@@ -472,7 +486,7 @@ static int ready(void) {
 }
 /* The number of a triangle's first vertex counts for "flat" in Vulkan, of its last in OpenGL. */
 static void draw_flat(int n, GLenum type, size_t at, int base, int first, int k) {
-    const unsigned char* p = type ? bytes(x.index.b) : 0; size_t size = x.index.b ? x.index.b->size : 0; int strip = x.d.mode == GL_TRIANGLE_STRIP, t = strip ? n - 2 : n / 3; if (t <= 0) return; uint32_t* o = malloc((size_t)t * 12); if (!o) return;
+    size_t size = type ? x.index.b->size : 0; const unsigned char* p = type ? bytes(x.index.b, 0, size) : 0; if (type && !p) return; int strip = x.d.mode == GL_TRIANGLE_STRIP, t = strip ? n - 2 : n / 3; if (t <= 0) return; uint32_t* o = malloc((size_t)t * 12); if (!o) return;
 #define AT(i) (!type ? (uint32_t)at + (uint32_t)(i) : type == GL_UNSIGNED_SHORT ? at + (size_t)(i) * 2 + 2 <= size ? *(const uint16_t*)(p + at + (size_t)(i) * 2) : 0 : at + (size_t)(i) * 4 + 4 <= size ? *(const uint32_t*)(p + at + (size_t)(i) * 4) : 0)
     for (int i = 0; i < t; i++) { int a = strip ? i : i * 3, odd = strip && i & 1; o[i * 3] = AT(a + 1 + odd); o[i * 3 + 1] = AT(a + 2 - odd); o[i * 3 + 2] = AT(a); }
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0); sdgl_draw(GL_TRIANGLES, t * 3, GL_UNSIGNED_INT, (size_t)o, type ? base : 0, first, k); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, x.index.b ? x.index.b->gl : 0); free(o);
@@ -488,8 +502,8 @@ VKF void vkCmdDraw(VkCommandBuffer cb, uint32_t n, uint32_t k, uint32_t first, u
 VKF void vkCmdDrawIndexed(VkCommandBuffer cb, uint32_t n, uint32_t k, uint32_t first, int32_t base, uint32_t from) { REC(CDraw, r_draw, 0); *c = (CDraw){n, k, first, base, from, 1}; }
 typedef struct { Buffer *b, *many; VkDeviceSize at, many_at; uint32_t n, step; int indexed; } CIndirect;
 static void r_indirect(const void* p) {
-    const CIndirect* c = p; uint32_t n = c->n; if (c->many) { uint32_t m; memcpy(&m, bytes(c->many) + c->many_at, 4); if (m < n) n = m; }
-    for (uint32_t i = 0; i < n; i++) { const unsigned char* q = bytes(c->b) + c->at + (size_t)i * c->step; if (c->indexed) { VkDrawIndexedIndirectCommand d; memcpy(&d, q, sizeof(d)); draw(d.indexCount, d.instanceCount, d.firstIndex, d.vertexOffset, d.firstInstance, 1, (int)i); } else { VkDrawIndirectCommand d; memcpy(&d, q, sizeof(d)); draw(d.vertexCount, d.instanceCount, d.firstVertex, 0, d.firstInstance, 0, (int)i); } }
+    const CIndirect* c = p; uint32_t n = c->n; if (c->many) { uint32_t m = 0; const void* q = bytes(c->many, c->many_at, 4); if (q) memcpy(&m, q, 4); if (m < n) n = m; }
+    for (uint32_t i = 0; i < n; i++) { const unsigned char* q = bytes(c->b, c->at + (size_t)i * c->step, c->indexed ? 20 : 16); if (!q) return; if (c->indexed) { VkDrawIndexedIndirectCommand d; memcpy(&d, q, sizeof(d)); draw(d.indexCount, d.instanceCount, d.firstIndex, d.vertexOffset, d.firstInstance, 1, (int)i); } else { VkDrawIndirectCommand d; memcpy(&d, q, sizeof(d)); draw(d.vertexCount, d.instanceCount, d.firstVertex, 0, d.firstInstance, 0, (int)i); } }
 }
 VKF void vkCmdDrawIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize at, uint32_t n, uint32_t step) { REC(CIndirect, r_indirect, 0); *c = (CIndirect){P(Buffer, b), 0, at, 0, n, step, 0}; }
 VKF void vkCmdDrawIndexedIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize at, uint32_t n, uint32_t step) { REC(CIndirect, r_indirect, 0); *c = (CIndirect){P(Buffer, b), 0, at, 0, n, step, 1}; }
@@ -557,17 +571,17 @@ VKF void vkCmdClearAttachments(VkCommandBuffer cb, uint32_t n, const VkClearAtta
 
 /* ---- commands: copies ------------------------------------------------------------------------------------------------------ */
 typedef struct { Buffer *a, *b; int n; VkBufferCopy r[]; } CCopy;
-static void r_copy(const void* p) { const CCopy* c = p; for (int k = 0; k < c->n; k++) memmove(bytes(c->b) + c->r[k].dstOffset, bytes(c->a) + c->r[k].srcOffset, (size_t)c->r[k].size); sdgl_buffer_changed(c->b->gl); }
+static void r_copy(const void* p) { const CCopy* c = p; for (int k = 0; k < c->n; k++) { const VkBufferCopy* r = &c->r[k]; if (!bytes(c->b, r->dstOffset, r->size) || !bytes(c->a, r->srcOffset, r->size)) continue; memmove(bytes(c->b, r->dstOffset, r->size), bytes(c->a, r->srcOffset, r->size), (size_t)r->size); } sdgl_buffer_changed(c->b->gl); }
 VKF void vkCmdCopyBuffer(VkCommandBuffer cb, VkBuffer a, VkBuffer b, uint32_t n, const VkBufferCopy* r) { REC(CCopy, r_copy, n * sizeof(*r)); c->a = P(Buffer, a); c->b = P(Buffer, b); c->n = (int)n; memcpy(c->r, r, n * sizeof(*r)); }
 typedef struct { Buffer* b; VkDeviceSize at, n; uint32_t v; int fill; unsigned char d[]; } CFill;
-static void r_fill(const void* p) { const CFill* c = p; if (!c->fill) memcpy(bytes(c->b) + c->at, c->d, (size_t)c->n); else { size_t n = (size_t)(c->n == VK_WHOLE_SIZE ? c->b->size - c->at : c->n) / 4; unsigned char* o = bytes(c->b) + c->at; for (size_t k = 0; k < n; k++) memcpy(o + k * 4, &c->v, 4); } sdgl_buffer_changed(c->b->gl); }
+static void r_fill(const void* p) { const CFill* c = p; size_t n = (size_t)(c->n == VK_WHOLE_SIZE ? c->b->size - c->at : c->n); unsigned char* o = bytes(c->b, c->at, n); if (!o) return; if (!c->fill) memcpy(o, c->d, n); else { n /= 4; for (size_t k = 0; k < n; k++) memcpy(o + k * 4, &c->v, 4); } sdgl_buffer_changed(c->b->gl); }
 VKF void vkCmdUpdateBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize at, VkDeviceSize n, const void* d) { REC(CFill, r_fill, (size_t)n); c->b = P(Buffer, b); c->at = at; c->n = n; c->fill = 0; memcpy(c->d, d, (size_t)n); }
 VKF void vkCmdFillBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize at, VkDeviceSize n, uint32_t v) { REC(CFill, r_fill, 0); c->b = P(Buffer, b); c->at = at; c->n = n; c->v = v; c->fill = 1; }
 static uint32_t* pixels(const Image* i, int layer, int level, int change, int y, int h) { int face; GLuint t = tex_of(i, layer, &face); return sdgl_texels(t, face, level, change, y, h); }
 typedef struct { Buffer* b; Image* i; int in, n; VkBufferImageCopy r[]; } CImage;
 static void r_image(const void* p) {
     const CImage* c = p; const Form* f = form(c->i->f);
-    for (int k = 0; k < c->n; k++) { const VkBufferImageCopy* r = &c->r[k]; int l = (int)r->imageSubresource.mipLevel, W = low(c->i->w, l), H = low(c->i->h, l), w = (int)r->imageExtent.width, h = (int)r->imageExtent.height; size_t row = (size_t)(r->bufferRowLength ? r->bufferRowLength : (uint32_t)w) * (size_t)f->bytes, slice = row * (size_t)(r->bufferImageHeight ? r->bufferImageHeight : (uint32_t)h); unsigned char* q = bytes(c->b) + r->bufferOffset;
+    for (int k = 0; k < c->n; k++) { const VkBufferImageCopy* r = &c->r[k]; int l = (int)r->imageSubresource.mipLevel, W = low(c->i->w, l), H = low(c->i->h, l), w = (int)r->imageExtent.width, h = (int)r->imageExtent.height; size_t row = (size_t)(r->bufferRowLength ? r->bufferRowLength : (uint32_t)w) * (size_t)f->bytes, slice = row * (size_t)(r->bufferImageHeight ? r->bufferImageHeight : (uint32_t)h); size_t planes = c->i->dim == 3 ? r->imageExtent.depth : r->imageSubresource.layerCount; if (!planes || !h) continue; unsigned char* q = bytes(c->b, r->bufferOffset, slice * (planes - 1) + row * (size_t)(h - 1) + (size_t)w * (size_t)f->bytes); if (!q) { ONCE("a copy leaves its buffer"); continue; }
         if (r->imageSubresource.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) { ONCE("the stencil cannot be copied"); continue; } int layers = c->i->dim == 3 ? (int)r->imageExtent.depth : (int)r->imageSubresource.layerCount; if (r->imageOffset.x < 0 || r->imageOffset.y < 0 || r->imageOffset.x + w > W || r->imageOffset.y + h > H) continue;
         for (int z = 0; z < layers; z++) { int d3 = c->i->dim == 3; uint32_t* t = pixels(c->i, d3 ? 0 : (int)r->imageSubresource.baseArrayLayer + z, l, c->in, r->imageOffset.y, h); if (!t) continue; if (d3) t += (size_t)(r->imageOffset.z + z) * (size_t)W * (size_t)H; for (int y = 0; y < h; y++) { unsigned char* b = q + (size_t)z * slice + (size_t)y * row; uint32_t* o = t + (size_t)(r->imageOffset.y + y) * (size_t)W + r->imageOffset.x; if (c->in) row_in(f, b, o, w); else row_out(f, o, b, w); } } }
     if (!c->in) sdgl_buffer_changed(c->b->gl);
@@ -649,7 +663,7 @@ VKF VkResult vkGetQueryPoolResults(VkDevice d, VkQueryPool h, uint32_t first, ui
 typedef struct { Queries* q; int first, n, what; Buffer* b; VkDeviceSize at, step; VkQueryResultFlags f; } CQuery; static GLuint counter;
 static void r_query(const void* p) {
     const CQuery* c = p; Queries* q = c->q; switch (c->what) { case 0: for (int k = c->first; k < c->first + c->n && k < q->n; k++) q->there[k] = 0; break; case 1: if (c->first < q->n) { q->v[c->first] = now(); q->there[c->first] = 1; } break;
-    case 2: if (!counter) glGenQueries(1, &counter); glBeginQuery(GL_SAMPLES_PASSED, counter); occluding = q; break; case 3: if (occluding) { GLuint v = 0; glEndQuery(GL_SAMPLES_PASSED); glGetQueryObjectuiv(counter, GL_QUERY_RESULT, &v); occluding = 0; if (c->first < q->n) { q->v[c->first] = v; q->there[c->first] = 1; } } break; case 4: give_results(q, (uint32_t)c->first, (uint32_t)c->n, bytes(c->b) + c->at, c->step, c->f); sdgl_buffer_changed(c->b->gl); break; }
+    case 2: if (!counter) glGenQueries(1, &counter); glBeginQuery(GL_SAMPLES_PASSED, counter); occluding = q; break; case 3: if (occluding) { GLuint v = 0; glEndQuery(GL_SAMPLES_PASSED); glGetQueryObjectuiv(counter, GL_QUERY_RESULT, &v); occluding = 0; if (c->first < q->n) { q->v[c->first] = v; q->there[c->first] = 1; } } break; case 4: { unsigned char* o = c->n ? bytes(c->b, c->at, (VkDeviceSize)(c->n - 1) * c->step + (c->f & VK_QUERY_RESULT_64_BIT ? 8 : 4) * (c->f & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT ? 2 : 1)) : 0; if (o) give_results(q, (uint32_t)c->first, (uint32_t)c->n, o, c->step, c->f); } sdgl_buffer_changed(c->b->gl); break; }
 }
 #define QUERY(...) REC(CQuery, r_query, 0); *c = (CQuery){__VA_ARGS__}
 VKF void vkCmdResetQueryPool(VkCommandBuffer cb, VkQueryPool h, uint32_t first, uint32_t n) { QUERY(P(Queries, h), (int)first, (int)n, 0); } VKF void vkCmdWriteTimestamp(VkCommandBuffer cb, VkPipelineStageFlagBits s, VkQueryPool h, uint32_t k) { (void)s; QUERY(P(Queries, h), (int)k, 1, 1); } VKF void vkCmdWriteTimestamp2(VkCommandBuffer cb, VkPipelineStageFlags2 s, VkQueryPool h, uint32_t k) { (void)s; QUERY(P(Queries, h), (int)k, 1, 1); }
@@ -735,5 +749,5 @@ static const struct { const char* n; PFN_vkVoidFunction f; } names[] = {F(vkGetI
     F(vkCreateEvent), F(vkDestroyEvent), F(vkGetEventStatus), F(vkSetEvent), F(vkResetEvent), F(vkCmdSetDeviceMask), F(vkCmdDispatch), F(vkCmdDispatchBase), F(vkCmdDispatchIndirect), F(vkCmdExecuteCommands), F(vkCreateQueryPool), F(vkDestroyQueryPool), F(vkResetQueryPool), G(vkResetQueryPool, EXT), F(vkGetQueryPoolResults), F(vkCmdResetQueryPool), F(vkCmdWriteTimestamp), F(vkCmdWriteTimestamp2), G(vkCmdWriteTimestamp2, KHR), F(vkCmdBeginQuery), F(vkCmdEndQuery), F(vkCmdCopyQueryPoolResults),
     F(vkQueueSubmit), F(vkQueueSubmit2), G(vkQueueSubmit2, KHR), F(vkQueueBindSparse), F(vkQueueWaitIdle), F(vkDeviceWaitIdle), F(vkCreateFence), F(vkDestroyFence), F(vkResetFences), F(vkGetFenceStatus), F(vkWaitForFences), F(vkCreateSemaphore), F(vkDestroySemaphore), F(vkGetSemaphoreCounterValue), G(vkGetSemaphoreCounterValue, KHR), F(vkSignalSemaphore), G(vkSignalSemaphore, KHR), F(vkWaitSemaphores), G(vkWaitSemaphores, KHR),
     F(vkDestroySurfaceKHR), F(vkGetPhysicalDeviceSurfaceSupportKHR), F(vkGetPhysicalDeviceSurfaceCapabilitiesKHR), F(vkGetPhysicalDeviceSurfaceFormatsKHR), F(vkGetPhysicalDeviceSurfacePresentModesKHR), F(vkCreateSwapchainKHR), F(vkDestroySwapchainKHR), F(vkGetSwapchainImagesKHR), F(vkAcquireNextImageKHR), F(vkAcquireNextImage2KHR), F(vkQueuePresentKHR)};
-__attribute__((visibility("default"))) VKAPI_ATTR PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance i, const char* n) { (void)i; (void)window_fix; for (size_t k = 0; k < sizeof(names) / sizeof(names[0]); k++) if (!strcmp(names[k].n, n)) return names[k].f; return 0; }
+__attribute__((visibility("default"))) VKAPI_ATTR PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance i, const char* n) { (void)i; pthread_once(&lock_made, make_lock); for (size_t k = 0; k < sizeof(names) / sizeof(names[0]); k++) if (!strcmp(names[k].n, n)) return names[k].f; return 0; }
 SdvkFunction sdvk_get(const char* n) { return (SdvkFunction)vkGetInstanceProcAddr(0, n); }

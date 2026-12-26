@@ -9,8 +9,8 @@
 # of the version below. The launcher starts Java with -Djdk.util.jar.enableMultiRelease=false: then
 # these classes use the C functions here, not the ones of Java 25.
 #
-# There are the parts core, SDL, OpenGL, OpenAL, stb, FreeType, shaderc and SPIRV-Cross. sdl.c takes the
-# place of SDL; OpenGL, OpenAL and the window are those of ../../../lwjgl/build/java.
+# There are the parts core, SDL, OpenGL, Vulkan, VMA, OpenAL, stb, FreeType, shaderc and SPIRV-Cross. sdl.c takes the
+# place of SDL; OpenGL, Vulkan, OpenAL and the window are those of ../../../lwjgl/build/java.
 # The shader compilers are C++: they come with a C++ library of their own (Alpine's, for musl).
 set -e
 jdk=$1; out=$(realpath -m "$2"); here=$(cd "$(dirname "$0")" && pwd); old=$here/../../../lwjgl/build/java; W=${SDOS_LWJGL34_WORK:-$HOME/.cache/sdos-lwjgl34}
@@ -60,6 +60,12 @@ if [ "$(cat "$W/shaders.sha" 2>/dev/null)" != "$now" ]; then
   echo "$now" > shaders.sha
 fi
 cp "$W/shaders.o" "$O/"
+# ---- native side, the part in C++ ----------------------------------------------------------
+# The Vulkan Memory Allocator is C++ too: another such object.
+c=$M/core/src; for f in Vma LibVma; do "$W/bin/g++" -std=c++17 -O2 -w -fno-exceptions -fno-rtti -fno-strict-aliasing -DLWJGL_LINUX -DLWJGL_x64 -include string.h -I"$jdk/include" -I"$jdk/include/linux" -I"$c/main/c" -I"$c/main/c/linux" -I"$M/vulkan/src/main/c" -I"$M/vma/src/main/c" -c "$M/vma/src/generated/c/org_lwjgl_util_vma_$f.cpp" -o "$W/vma_$f.o"; done
+cd "$W"; printf 'static __thread struct { void* caught; unsigned uncaught; } g;\nvoid* __cxa_get_globals(void) { return &g; }\nvoid* __cxa_get_globals_fast(void) { return &g; }\n' > vma_globals.c; $CC -O2 -c vma_globals.c -o vma_globals.o # the library's own leaves relocations that objcopy does not know
+ld -r --force-group-allocation -o "$O/vma.o" vma_Vma.o vma_LibVma.o vma_globals.o --start-group "$W/cxx/usr/lib/libstdc++.a" "$W/cxx/usr/lib/libsupc++.a" "$(gcc -print-file-name=libgcc_eh.a)" --end-group
+nm -g --defined-only "$O/vma.o" | awk 'NF==3{print $3}' | grep '^Java_' > vma.show; objcopy --keep-global-symbols=vma.show --strip-debug "$O/vma.o"
 
 # ---- native side ------------------------------------------------------------------------
 c=$M/core/src; cd "$W"
@@ -69,10 +75,10 @@ if [ ! -e "$W/gl/ready" ]; then # the public headers of OpenGL (Mesa and Khronos
 fi
 sed -e 's/return JNI_VERSION_1_[0-9]*;/return JNI_VERSION_1_8;/' -e 's/JNICALL JNI_OnLoad(/JNICALL lwjgl3_load(/' -e 's/JNICALL JNI_OnUnload(/JNICALL lwjgl3_unload(/' "$c/main/c/common_tools.c" > "$W/common_tools.c"
 grep -q 'lwjgl3_load(' "$W/common_tools.c" || { echo "LWJGL 3.4: common_tools.c has changed" >&2; exit 1; }
-{ echo "$W/common_tools.c"; ls "$here/sdl.c" "$old"/{sdos,gl,glforms,glsl,nop,al}.c "$c"/main/c/org_*.c "$c"/generated/c/org_*.c "$c"/generated/c/linux/org_lwjgl_system_linux_{DynamicLinkLoader,FCNTL,MMAN,PThread,Stat,UNISTD}.c "$M"/stb/src/generated/c/*.c
+{ echo "$W/common_tools.c"; ls "$here/sdl.c" "$old"/{sdos,gl,glforms,glsl,nop,al,spirv,vulkan}.c "$c"/main/c/org_*.c "$c"/generated/c/org_*.c "$c"/generated/c/linux/org_lwjgl_system_linux_{DynamicLinkLoader,FCNTL,MMAN,PThread,Stat,UNISTD}.c "$M"/stb/src/generated/c/*.c
   grep -LE 'Windows|macos|MacOS|GLX|WGL|CGL' "$M"/opengl/src/generated/c/*.c; } > "$W/sources"
 flags="${LWJGL_FLAGS:-} -O2 -w -fno-strict-aliasing -DLWJGL_LINUX -DLWJGL_x64 -DX86_64 -include string.h -I$c/main/c -I$c/main/c/linux -I$c/main/c/libffi -I$c/main/c/libffi/x86 -I$M/opengl/src/main/c -I$M/stb/src/main/c"
-sdos="${LWJGL_FLAGS:-} -O2 -w -fno-strict-aliasing -I$old -I$SDOS_FILES -I$SDOS_FILES/SDOS/LIBS/KERNEL.LIB -idirafter $SDOS_FILES/../kernel/core/types -idirafter $W/gl/usr/include"
+sdos="${LWJGL_FLAGS:-} -O2 -w -fno-strict-aliasing -I$old -I$SDOS_FILES -I$SDOS_FILES/SDOS/LIBS/KERNEL.LIB -idirafter $SDOS_FILES/../kernel/core/types -idirafter $W/gl/usr/include -idirafter $M/vulkan/src/main/c"
 export CC flags sdos O old here; xargs -P "${SDOS_JOBS:-6}" -I{} sh -c 'case $1 in "$old"/*|"$here"/*) f=$sdos;; *) f=$flags;; esac; $CC $f -c "$1" -o "$O/$(basename "$1" .c).o"' _ {} < "$W/sources"
 # Functions that LWJGL looks up when its classes load, but nobody has here: they return 0 (SDL,
 # the shader compilers) or "unimplemented" (FreeType).
@@ -82,9 +88,9 @@ LC_ALL=C comm -23 "$W/ask" "$W/have" | sed -E 's/^FT_Error_String$/char* &(void)
 # One object: only what is looked up stays visible, and the functions of the classes get "L3_" in front (see sdl.c).
 ld -r --force-group-allocation -o "$W/all.o" "$O"/*.o
 nm -g --defined-only "$W/all.o" | awk 'NF==3{print $3}' > "$W/defined"
-{ grep -E '^(Java_|JNI_|FT|gl[A-Z]|al[A-Z]|alc[A-Z]|ffi_)' "$W/defined"; LC_ALL=C comm -12 <(LC_ALL=C sort -u "$W/defined") "$W/ask"; } | LC_ALL=C sort -u > "$W/keep"
+{ grep -E '^(Java_|JNI_|FT|gl[A-Z]|al[A-Z]|alc[A-Z]|ffi_|vkGetInstanceProcAddr$)' "$W/defined"; LC_ALL=C comm -12 <(LC_ALL=C sort -u "$W/defined") "$W/ask"; } | LC_ALL=C sort -u > "$W/keep"
 grep '^Java_' "$W/keep" | sed 's/.*/& L3_&/' > "$W/rename"
 objcopy --keep-global-symbols="$W/keep" "$W/all.o"; objcopy --redefine-syms="$W/rename" "$W/all.o"
 rm -f "$out/liblwjgl34.a"; ar rcs "$out/liblwjgl34.a" "$W/all.o"
-{ sed 's/.* //' "$W/rename"; grep -E '^(JNI_|gl[A-Z]|al[A-Z]|alc[A-Z])' "$W/keep"; cat "$W/ask"; } | LC_ALL=C sort -u > "$out/names"
-printf '%s\n' liblwjgl.so liblwjgl_opengl.so liblwjgl_stb.so libSDL3.so libshaderc.so libspirv-cross.so libfreetype.so libGLX.so.0 libGL.so.1 libGL.so libopenal.so > "$out/libraries"
+{ sed 's/.* //' "$W/rename"; grep -E '^(JNI_|gl[A-Z]|al[A-Z]|alc[A-Z]|vkGetInstanceProcAddr$)' "$W/keep"; cat "$W/ask"; } | LC_ALL=C sort -u > "$out/names"
+printf '%s\n' liblwjgl.so liblwjgl_opengl.so liblwjgl_stb.so libSDL3.so libshaderc.so libspirv-cross.so libfreetype.so libGLX.so.0 libGL.so.1 libGL.so libopenal.so libvulkan.so.1 liblwjgl_vma.so > "$out/libraries"

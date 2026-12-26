@@ -228,7 +228,9 @@ ATTRIBUTE(s, GLshort) ATTRIBUTE(f, GLfloat) ATTRIBUTE(d, GLdouble)
 ATTRIBUTE4(b, GLbyte, 127.f) ATTRIBUTE4(i, GLint, 2147483647.f) ATTRIBUTE4(ub, GLubyte, 255.f) ATTRIBUTE4(us, GLushort, 65535.f) ATTRIBUTE4(ui, GLuint, 4294967295.f)
 API void glVertexAttrib4Nsv(GLuint n, const GLshort* a) { attribute(n, (float)a[0] / 32767.f, (float)a[1] / 32767.f, (float)a[2] / 32767.f, (float)a[3] / 32767.f); }
 API void glVertexAttrib4Nub(GLuint n, GLubyte a, GLubyte b, GLubyte c, GLubyte d) { attribute(n, a / 255.f, b / 255.f, c / 255.f, d / 255.f); }
-API void glVertexAttribPointer(GLuint n, GLint size, GLenum t, GLboolean unit, GLsizei st, const void* p) { if (n >= 16) { fail(GL_INVALID_VALUE); return; } set(&attr[n].a, size, t, st, p); attr[n].unit = unit; }
+/* glVertexAttribPointer() in the words of gl4.h: the attribute has its own place. */
+static void own_place(GLuint n) { Array* a = &attr[n].a; attr[n].place = attr[n].rel = 0; attr[n].vb = a->buf; attr[n].vo = (size_t)a->p; attr[n].vs = a->stride ? a->stride : a->size * type_size(a->type); attr[n].div = attr[n].vd; }
+API void glVertexAttribPointer(GLuint n, GLint size, GLenum t, GLboolean unit, GLsizei st, const void* p) { if (n >= 16) { fail(GL_INVALID_VALUE); return; } set(&attr[n].a, size, t, st, p); attr[n].unit = unit; own_place(n); }
 API void glEnableVertexAttribArray(GLuint n) { if (n >= 16) fail(GL_INVALID_VALUE); else attr_on |= 1 << n; }
 API void glDisableVertexAttribArray(GLuint n) { if (n >= 16) fail(GL_INVALID_VALUE); else attr_on &= ~(1 << n); }
 API void glGetVertexAttribPointerv(GLuint n, GLenum p, void** v) { (void)p; if (n < 16) *v = (void*)attr[n].a.p; else fail(GL_INVALID_VALUE); }
@@ -244,7 +246,7 @@ static void extra_element(int i, Extra* x) {
     x->id = i;
     for (int u = 0; u < XU; u++) if (arr.t[u].on) { float* t = x->tc[u]; t[0] = t[1] = t[2] = 0; t[3] = 1; fetch(&arr.t[u], i, t, 0); }
     if (arr.sec.on) fetch(&arr.sec, i, x->sec, 1); if (arr.fog.on) fetch(&arr.fog, i, &x->fog, 0);
-    for (int k = 0; k < 16; k++) if (attr_on >> k & 1) { float* t = x->at[k]; t[0] = t[1] = t[2] = 0; t[3] = 1; fetch(&attr[k].a, attr[k].div ? instance / attr[k].div : i, t, attr[k].unit); }
+    for (int k = 0; k < 16; k++) if (attr_on >> k & 1) { float* t = x->at[k]; t[0] = t[1] = t[2] = 0; t[3] = 1; fetch(&attr[k].a, ELEMENT(k, i), t, attr[k].unit); }
 }
 
 /* ---- textures of all kinds --------------------------------------------------- */
@@ -272,12 +274,12 @@ static void cube_at(int face, const float* r, float* o) { float m, a, b; switch 
 /* Four pixels at once: their neighbours tell how small the texture gets. slope 0: use lod alone. */
 static void sample_quad(const Tex* t, int dims, const __m128* at, int slope, const float* more, __m128* out) {
     float c[4][4], q[4][3], o[4][4] = {{0}}; for (int i = 0; i < 3; i++) { float v[4]; _mm_storeu_ps(v, at[i]); for (int k = 0; k < 4; k++) c[k][i] = v[k]; }
-    if (!t || !t->level[0].px) { out[0] = out[1] = out[2] = _mm_setzero_ps(); out[3] = _mm_set1_ps(1); return; }
-    const Level* l0 = &t->level[0]; float base = 0; int face = dims == 4 ? cube_face(c[0]) : 0; for (int k = 0; k < 4; k++) if (dims == 4) { cube_at(face, c[k], q[k]); q[k][2] = 0; } else memcpy(q[k], c[k], 12);
+    if (!t || !LOW(t)->px) { out[0] = out[1] = out[2] = _mm_setzero_ps(); out[3] = _mm_set1_ps(1); return; }
+    const Level* l0 = LOW(t); float base = 0; int face = dims == 4 ? cube_face(c[0]) : 0; for (int k = 0; k < 4; k++) if (dims == 4) { cube_at(face, c[k], q[k]); q[k][2] = 0; } else memcpy(q[k], c[k], 12);
     if (slope) { float n[3] = {(float)l0->w, dims > 1 ? (float)l0->h : 0, dims == 3 ? (float)l0->d : 0}, big = 0; for (int k = 1; k < 3; k++) { float sum = 0; for (int i = 0; i < 3; i++) { float d = (q[k][i] - q[0][i]) * n[i]; sum += d * d; } if (sum > big) big = sum; } base = big > 0 && big < 1e30f ? .5f * log2f(big) : big > 0 ? 100 : -100; }
-    int last = 0; while (last + 1 < LEVELS && t->level[last + 1].px) last++;
+    int last = last_level(t);
     for (int k = 0; k < 4; k++) {
-        float lod = base + (more ? more[k] : 0) + t->bias; int f = 0; if (dims == 4) { f = cube_face(c[k]); cube_at(f, c[k], q[k]); } const Level* l = f && t->more ? &t->more[(f - 1) * LEVELS] : l0; if (!l->px) { o[k][3] = 1; continue; }
+        float lod = base + (more ? more[k] : 0) + t->bias; int f = 0; if (dims == 4) { f = cube_face(c[k]); cube_at(f, c[k], q[k]); } const Level* l = f && t->more ? &t->more[(f - 1) * LEVELS + t->low] : l0; if (!l->px) { o[k][3] = 1; continue; }
         float ref = c[k][2]; if (t->cmp) ref = ref < 0 ? 0 : ref > 1 ? 1 : ref; if (lod < t->lodmin) lod = t->lodmin; if (lod > t->lodmax) lod = t->lodmax; int mip = t->min != GL_NEAREST && t->min != GL_LINEAR;
         if (lod <= (t->mag == GL_LINEAR && (t->min == GL_NEAREST_MIPMAP_NEAREST || t->min == GL_NEAREST_MIPMAP_LINEAR) ? .5f : 0)) { sample_level(t, l, dims, q[k][0], q[k][1], q[k][2], ref, t->mag == GL_LINEAR, 1, o[k]); continue; }
         int linear = t->min == GL_LINEAR || t->min == GL_LINEAR_MIPMAP_NEAREST || t->min == GL_LINEAR_MIPMAP_LINEAR; if (!mip) { sample_level(t, l, dims, q[k][0], q[k][1], q[k][2], ref, linear, 1, o[k]); continue; }
@@ -295,7 +297,7 @@ static int buffer_format(GLenum f, int* bytes, int* kind) {
     for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) if (t[i].f == f) { *bytes = t[i].b; *kind = t[i].k; return t[i].n; } return 0;
 }
 static void buffer_texels(const Tex* t, int size, int bits, const __m128* at, __m128* out) {
-    int b = 1, kind = 0, n = t && t->buf && t->buf->data ? buffer_format(t->bufform, &b, &kind) : 0; size_t all = n ? t->buf->size / (size_t)(n * b) : 0; if (size) { out[0] = _mm_set1_ps((float)all); out[1] = out[2] = out[3] = _mm_setzero_ps(); return; }
+    int b = 1, kind = 0, n = t && t->buf && t->buf->data ? buffer_format(t->bufform, &b, &kind) : 0; size_t all = n ? (size ? t->buf->full : t->buf->size) / (size_t)(n * b) : 0; if (size) { out[0] = _mm_set1_ps((float)all); out[1] = out[2] = out[3] = _mm_setzero_ps(); return; }
     float x[4], o[4][4] = {{0}}; _mm_storeu_ps(x, at[0]);
     for (int k = 0; k < 4; k++) { if (bits) memcpy(&o[k][3], &(uint32_t){1}, 4); else o[k][3] = 1; if (!(x[k] >= 0 && x[k] < (float)all)) continue; const unsigned char* p = t->buf->data + (size_t)x[k] * (size_t)(n * b);
         for (int i = 0; i < n; i++, p += b) { uint32_t u = 0; memcpy(&u, p, (size_t)b); if (bits && !kind && b < 4) u = (uint32_t)(b == 1 ? (int)(int8_t)u : (int)(int16_t)u); if (kind == 3 || bits) memcpy(&o[k][i], &u, 4); else if (kind) o[k][i] = kind == 1 ? (float)u : (float)u / (b == 1 ? 255.f : 65535.f); else o[k][i] = (float)(b == 1 ? (int)(int8_t)u : b == 2 ? (int)(int16_t)u : (int)u); } }
@@ -303,15 +305,15 @@ static void buffer_texels(const Tex* t, int size, int bits, const __m128* at, __
 }
 static void shader_texture(void* fragment, int unit, int mode, const __m128* at, __m128* out) {
     int dims = mode & 7; float m[4]; if (dims == 5) { buffer_texels(unit < 0 || unit >= XU ? 0 : curx[unit][3], mode & 64, mode & 256, at, out); return; } _mm_storeu_ps(m, at[3]); const Tex* t = bound_tex(unit, dims);
-    if (mode & 64) { int l = (int)m[0]; const Level* e = t && l >= 0 && l < LEVELS ? &t->level[l] : 0; out[0] = _mm_set1_ps(e ? (float)e->w : 0); out[1] = _mm_set1_ps(e ? (float)e->h : 0); out[2] = _mm_set1_ps(e ? (float)e->d : 0); out[3] = _mm_setzero_ps(); return; }
+    if (mode & 64) { int l = (int)m[0]; const Level* e = t && l >= 0 && l + t->low < LEVELS ? LOW(t) + l : 0; out[0] = _mm_set1_ps(e ? (float)e->w : 0); out[1] = _mm_set1_ps(e ? (float)e->h : 0); out[2] = _mm_set1_ps(e ? (float)e->d : 0); out[3] = _mm_setzero_ps(); return; }
     int plain_ = t && t->base != GL_DEPTH_COMPONENT;
     if (mode & 128) {                                   /* whole texels */
         float c[3][4], o[4][4] = {{0}}; for (int i = 0; i < 3; i++) _mm_storeu_ps(c[i], at[i]);
-        for (int k = 0; k < 4 && t; k++) { int x = (int)c[0][k], y = dims > 1 ? (int)c[1][k] : 0, z = dims == 3 ? (int)c[2][k] : 0, l = (int)m[k]; const Level* e = l >= 0 && l < LEVELS ? &t->level[l] : 0; if (e && e->px && x >= 0 && y >= 0 && z >= 0 && x < e->w && y < e->h && z < (e->d ? e->d : 1)) texel_at(t, e, x, y, z, 0, 1, o[k]); }
+        for (int k = 0; k < 4 && t; k++) { int x = (int)c[0][k], y = dims > 1 ? (int)c[1][k] : 0, z = dims == 3 ? (int)c[2][k] : 0, l = (int)m[k]; const Level* e = l >= 0 && l + t->low < LEVELS ? LOW(t) + l : 0; if (e && e->px && x >= 0 && y >= 0 && z >= 0 && x < e->w && y < e->h && z < (e->d ? e->d : 1)) texel_at(t, e, x, y, z, 0, 1, o[k]); }
         for (int i = 0; i < 4; i++) out[i] = _mm_setr_ps(o[0][i], o[1][i], o[2][i], o[3][i]); return;
     }
-    if (dims == 2 && !fragment && !(mode & ~7) && plain_ && t->level[0].px && t->lodmin <= 0 && t->bias <= 0 && (t->ws == GL_REPEAT || t->ws == GL_CLAMP_TO_EDGE || t->ws == GL_CLAMP) && (t->wt == GL_REPEAT || t->wt == GL_CLAMP_TO_EDGE || t->wt == GL_CLAMP)) { /* light maps */
-        const Level* e = &t->level[0]; int linear = t->mag == GL_LINEAR; float u[4], v[4]; _mm_storeu_ps(u, at[0]); _mm_storeu_ps(v, at[1]); __m128 r[4]; const __m128i none = _mm_setzero_si128();
+    if (dims == 2 && !fragment && !(mode & ~7) && plain_ && LOW(t)->px && t->lodmin <= 0 && t->bias <= 0 && (t->ws == GL_REPEAT || t->ws == GL_CLAMP_TO_EDGE || t->ws == GL_CLAMP) && (t->wt == GL_REPEAT || t->wt == GL_CLAMP_TO_EDGE || t->wt == GL_CLAMP)) { /* light maps */
+        const Level* e = LOW(t); int linear = t->mag == GL_LINEAR; float u[4], v[4]; _mm_storeu_ps(u, at[0]); _mm_storeu_ps(v, at[1]); __m128 r[4]; const __m128i none = _mm_setzero_si128();
         for (int k = 0; k < 4; k++) { float x = fabsf(u[k]) < 1e5f ? u[k] * (float)e->w : 0, y = fabsf(v[k]) < 1e5f ? v[k] * (float)e->h : 0; if (linear) { x -= .5f; y -= .5f; } float a = floorf(x), b = floorf(y); int i = (int)a, j = (int)b;
 #define UNPACK(p) _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)(p)), none), none))
             const uint32_t* r0 = e->px + wrap(j, e->h, t->wt) * e->w; int i0 = wrap(i, e->w, t->ws); if (!linear) { r[k] = UNPACK(r0[i0]); continue; }
@@ -346,7 +348,7 @@ static int multiplies(int u, int unit, int first) {
     GLenum a = c->src[1][0]; if (c->f[1] == GL_MODULATE) return c->op[1][1] == GL_SRC_ALPHA && two_of(c->src[1], u, unit, first) ? 0 : -1;
     return c->f[1] != GL_REPLACE ? -1 : a == GL_PREVIOUS || (first && a == GL_PRIMARY_COLOR) ? 1 : a == GL_TEXTURE0 + (GLenum)unit || (a == GL_TEXTURE && u == unit) ? 2 : -1;
 }
-static int has_tex(int u) { return s.tex2d[u] && cur[u] && cur[u]->level[0].px; }
+static int has_tex(int u) { return s.tex2d[u] && cur[u] && LOW(cur[u])->px; }
 /* The combiners of Minecraft 1.8: 1 if the quick way can do them. A hurt creature: unit 1 mixes
    in its constant colour, unit 2 multiplies with the texture of unit 1.
    1.15 and 1.16: unit 2 has the light, unit 1 mixes in the colour of a texture that says how
@@ -420,7 +422,7 @@ static void built_in(const GlslVar* q, __m128* r, int size) {
     put_reg(r + q->reg, f, size < 256 ? size : 256);
 }
 static void use_slots(int slot, int n) { for (int i = 0; i < n; i++) { int k = 0; while (k < w.n && w.act[k] != slot + i) k++; if (k == w.n) w.act[w.n++] = slot + i; } if (slot + n > w.slots) w.slots = slot + n; }
-static int unit_dims(int u) { return s.texx[u][2] && curx[u][2] && curx[u][2]->level[0].px ? 4 : s.texx[u][1] && curx[u][1] && curx[u][1]->level[0].px ? 3 : s.tex2d[u] && cur[u] && cur[u]->level[0].px ? 2 : s.texx[u][0] && curx[u][0] && curx[u][0]->level[0].px ? 1 : 0; }
+static int unit_dims(int u) { return s.texx[u][2] && curx[u][2] && LOW(curx[u][2])->px ? 4 : s.texx[u][1] && curx[u][1] && LOW(curx[u][1])->px ? 3 : s.tex2d[u] && cur[u] && LOW(cur[u])->px ? 2 : s.texx[u][0] && curx[u][0] && LOW(curx[u][0])->px ? 1 : 0; }
 static void wide_start(void) {
     if (byte_to[255] == 0) for (int i = 0; i < 256; i++) byte_to[i] = (float)i / 255.f;
     w.n = 0; w.slots = V_USER; both = mul(&pr[pri], &mv[mvi]); w.inv = inverse(&mv[mvi]);
@@ -763,7 +765,7 @@ API void glCompressedTexSubImage3D(GLenum a, GLint b, GLint c, GLint d, GLint e,
 API void glGetCompressedTexImage(GLenum a, GLint b, void* c) { (void)a; (void)b; (void)c; fail(GL_INVALID_OPERATION); }
 
 /* ---- buffers, queries ------------------------------------------------------------------------- */
-static Buf** buffer_place(GLenum t) { switch (t) { case GL_ARRAY_BUFFER: return &array_buf; case GL_ELEMENT_ARRAY_BUFFER: return &index_buf; case GL_PIXEL_PACK_BUFFER: return &pack_buf; case GL_PIXEL_UNPACK_BUFFER: return &unpack_buf; case GL_COPY_READ_BUFFER: return &other_buf[0]; case GL_COPY_WRITE_BUFFER: return &other_buf[1]; case GL_UNIFORM_BUFFER: return &other_buf[2]; case GL_TEXTURE_BUFFER: return &other_buf[3]; case GL_TRANSFORM_FEEDBACK_BUFFER: return &other_buf[4]; } fail(GL_INVALID_ENUM); return 0; }
+static Buf** buffer_place(GLenum t) { switch (t) { case GL_ARRAY_BUFFER: return &array_buf; case GL_ELEMENT_ARRAY_BUFFER: return &index_buf; case GL_PIXEL_PACK_BUFFER: return &pack_buf; case GL_PIXEL_UNPACK_BUFFER: return &unpack_buf; case GL_COPY_READ_BUFFER: return &other_buf[0]; case GL_COPY_WRITE_BUFFER: return &other_buf[1]; case GL_UNIFORM_BUFFER: return &other_buf[2]; case GL_TEXTURE_BUFFER: return &other_buf[3]; case GL_TRANSFORM_FEEDBACK_BUFFER: return &other_buf[4]; case GL_DRAW_INDIRECT_BUFFER: return &other_buf[5]; } fail(GL_INVALID_ENUM); return 0; }
 static Buf* buffers; static GLuint next_buffer = 1;
 static Buf* buffer(GLuint id) { Buf* b = buffers; while (b && b->id != id) b = b->next; return b; }
 static Buf* bound_buffer(GLenum t) { Buf** p = buffer_place(t); if (p && !*p) fail(GL_INVALID_OPERATION); return p ? *p : 0; }
@@ -773,20 +775,27 @@ API GLboolean glIsBuffer(GLuint id) { return id && buffer(id) != 0; }
 static void let_go(Array* a, const Buf* b) { if (a->buf == b) { a->buf = 0; a->p = 0; a->on = 0; } }
 API void glDeleteBuffers(GLsizei n, const GLuint* id) {
     for (int i = 0; i < n; i++) for (Buf** p = &buffers; *p; p = &(*p)->next) if ((*p)->id == id[i] && id[i]) {
-        Buf* b = *p; Buf** all[] = {&array_buf, &index_buf, &pack_buf, &unpack_buf}; for (int k = 0; k < 4; k++) if (*all[k] == b) *all[k] = 0; for (int k = 0; k < 5; k++) if (other_buf[k] == b) other_buf[k] = 0; vao_forget(b);
+        Buf* b = *p; Buf** all[] = {&array_buf, &index_buf, &pack_buf, &unpack_buf}; for (int k = 0; k < 4; k++) if (*all[k] == b) *all[k] = 0; for (int k = 0; k < 6; k++) if (other_buf[k] == b) other_buf[k] = 0; vao_forget(b);
         for (int k = 0; k < 32; k++) if (block_buf[k].buf == b) block_buf[k].buf = 0; for (int k = 0; k < 256; k++) for (Tex* t = table[k]; t; t = t->next) if (t->buf == b) t->buf = 0;
-        let_go(&arr.v, b); let_go(&arr.n, b); let_go(&arr.c, b); let_go(&arr.sec, b); let_go(&arr.fog, b); for (int k = 0; k < XU; k++) let_go(&arr.t[k], b); for (int k = 0; k < 16; k++) if (attr[k].a.buf == b) { attr[k].a.buf = 0; attr[k].a.p = 0; }     /* it stays enabled: Minecraft 1.21.5 enables it once and then only gives new buffers */
+        let_go(&arr.v, b); let_go(&arr.n, b); let_go(&arr.c, b); let_go(&arr.sec, b); let_go(&arr.fog, b); for (int k = 0; k < XU; k++) let_go(&arr.t[k], b); for (int k = 0; k < 16; k++) { if (attr[k].a.buf == b) { attr[k].a.buf = 0; attr[k].a.p = 0; } if (attr[k].vb == b) { attr[k].vb = 0; attr[k].vo = 0; } }     /* it stays enabled: Minecraft 1.21.5 enables it once and then only gives new buffers */
         for (int j = 0; j < carrs; j++) { let_go(&carr[j].v, b); let_go(&carr[j].n, b); let_go(&carr[j].c, b); let_go(&carr[j].sec, b); let_go(&carr[j].fog, b); for (int k = 0; k < XU; k++) let_go(&carr[j].t[k], b); }
         *p = b->next; buf_changed(b); free(b->data); free(b); break;
     }
 }
-API void glBufferData(GLenum t, GLsizeiptr n, const void* data, GLenum usage) { Buf* b = bound_buffer(t); if (!b) return; if (n < 0) { fail(GL_INVALID_VALUE); return; } buf_changed(b); if ((size_t)n != b->size || !b->data) { unsigned char* p = malloc(n ? (size_t)n : 1); if (!p) { fail(GL_OUT_OF_MEMORY); return; } free(b->data); b->data = p; b->size = (size_t)n; } if (data) memcpy(b->data, data, (size_t)n); b->usage = usage; b->mapped = 0; }
-static int in_buffer(const Buf* b, GLintptr at_, GLsizeiptr n) { if (at_ >= 0 && n >= 0 && (size_t)at_ <= b->size && (size_t)n <= b->size - (size_t)at_) return 1; fail(GL_INVALID_VALUE); return 0; }
+/* Minecraft 26 makes buffers of 64 MiB and fills a few of them: one that is made empty gets its memory as it is written. */
+static int hold(Buf* b, size_t end) {
+    if (end <= b->size) return 1;
+    size_t n = b->size + b->size / 2; if (n < end) n = end; n = (n + 0xfffff) & ~(size_t)0xfffff; if (n > b->full) n = b->full;
+    unsigned char* p = realloc(b->data, n); if (!p && n > end) p = realloc(b->data, n = end); if (!p) { fail(GL_OUT_OF_MEMORY); return 0; }
+    memset(p + b->size, 0, n - b->size); b->data = p; b->size = n; return 1;
+}
+API void glBufferData(GLenum t, GLsizeiptr n, const void* data, GLenum usage) { Buf* b = bound_buffer(t); if (!b) return; if (n < 0) { fail(GL_INVALID_VALUE); return; } buf_changed(b); if ((size_t)n != b->full || !b->data) { size_t first = !data && n > 0x100000 ? 0x10000 : (size_t)n; unsigned char* p = malloc(first ? first : 1); if (!p) { fail(GL_OUT_OF_MEMORY); return; } free(b->data); b->data = p; b->size = first; b->full = (size_t)n; } if (data && !hold(b, (size_t)n)) return; if (data) memcpy(b->data, data, (size_t)n); b->usage = usage; b->mapped = 0; }
+static int in_buffer(const Buf* b, GLintptr at_, GLsizeiptr n) { if (at_ >= 0 && n >= 0 && (size_t)at_ <= b->full && (size_t)n <= b->full - (size_t)at_) return hold((Buf*)b, (size_t)at_ + (size_t)n); fail(GL_INVALID_VALUE); return 0; }
 API void glBufferSubData(GLenum t, GLintptr at_, GLsizeiptr n, const void* data) { Buf* b = bound_buffer(t); if (b && in_buffer(b, at_, n) && n) { buf_changed(b); memcpy(b->data + at_, data, (size_t)n); } }
 API void glGetBufferSubData(GLenum t, GLintptr at_, GLsizeiptr n, void* data) { Buf* b = bound_buffer(t); if (b && in_buffer(b, at_, n) && n) memcpy(data, b->data + at_, (size_t)n); }
-API void* glMapBuffer(GLenum t, GLenum access) { Buf* b = bound_buffer(t); if (!b) return 0; if (b->mapped || !b->data) { fail(GL_INVALID_OPERATION); return 0; } buf_changed(b); b->mapped = access; return b->data; }
+API void* glMapBuffer(GLenum t, GLenum access) { Buf* b = bound_buffer(t); if (!b) return 0; if (b->mapped || !b->data) { fail(GL_INVALID_OPERATION); return 0; } if (!hold(b, b->full)) return 0; buf_changed(b); b->mapped = access; return b->data; }
 API GLboolean glUnmapBuffer(GLenum t) { Buf* b = bound_buffer(t); if (!b) return 0; if (!b->mapped) { fail(GL_INVALID_OPERATION); return 0; } b->mapped = 0; return 1; }
-API void glGetBufferParameteriv(GLenum t, GLenum p, GLint* v) { Buf* b = bound_buffer(t); if (!b) return; switch (p) { case GL_BUFFER_SIZE: *v = (GLint)b->size; break; case GL_BUFFER_USAGE: *v = (GLint)b->usage; break; case GL_BUFFER_ACCESS: *v = (GLint)(b->mapped ? b->mapped : GL_READ_WRITE); break; case GL_BUFFER_MAPPED: *v = b->mapped != 0; break; default: fail(GL_INVALID_ENUM); } }
+API void glGetBufferParameteriv(GLenum t, GLenum p, GLint* v) { Buf* b = bound_buffer(t); if (!b) return; switch (p) { case GL_BUFFER_SIZE: *v = (GLint)b->full; break; case GL_BUFFER_USAGE: *v = (GLint)b->usage; break; case GL_BUFFER_ACCESS: *v = (GLint)(b->mapped ? b->mapped : GL_READ_WRITE); break; case GL_BUFFER_MAPPED: *v = b->mapped != 0; break; default: fail(GL_INVALID_ENUM); } }
 API void glGetBufferPointerv(GLenum t, GLenum p, void** v) { (void)p; Buf* b = bound_buffer(t); if (b) *v = b->mapped ? b->data : 0; }
 typedef struct Query { GLuint id; struct Query* next; uint64_t n; } Query; static Query *queries, *asking, *timing; static GLuint next_query = 1;
 static uint64_t now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
