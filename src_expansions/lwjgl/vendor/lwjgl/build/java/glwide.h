@@ -23,8 +23,8 @@ typedef struct Program {
     GlslShader* code[2]; __m128* regs[2]; Uni* uni; int unis; Att* att; int atts; Block* block; int blocks;
     struct Program* simple; struct { int block, off; } zero[8]; int zeros;      /* a plainer one for glquick.h, while these numbers are 0 */
     struct { int reg, slot, n, flat; } out[64], in[64]; int outs, ins, position, clipvertex, color, fragdepth;
-    /* glquick.h: gl_Position alone, the other outputs, the colour without discard, all of the fragment shader; ...1: what runs once */
-    GlslShader *place, *place1, *rest, *rest1, *paint, *paint1, *test; int quick, dirty, flat, textures, looks, builtins, id_, turn, place_at; unsigned place_atts, rest_atts;
+    /* glquick.h: gl_Position alone, the other outputs, the colour without discard, all of the fragment shader; ...1: what runs once; inner, outer: glfetch.h */
+    GlslShader *place, *place1, *rest, *rest1, *paint, *paint1, *test, *inner, *outer; int unit_, points, keys, key[32]; int quick, dirty, flat, textures, looks, builtins, id_, turn, place_at; unsigned place_atts, rest_atts;
 } Program;
 static Shader* shaders; static Program *programs, *program; static GLuint next_object = 1;
 #define L1(f) static void r_##f(const int* i);
@@ -292,6 +292,7 @@ static void sample_quad(const Tex* t, int dims, const __m128* at, int slope, con
 static Tex* bound_tex(int unit, int dims) { return unit < 0 || unit >= XU ? 0 : dims == 2 ? cur[unit] : curx[unit][dims == 1 ? 0 : dims - 2]; }
 /* A buffer texture: how many numbers a texel has, how many bytes each; kind: 0 whole, 1 whole without sign, 2 of 0 to 1, 3 float. */
 static int buffer_format(GLenum f, int* bytes, int* kind) {
+    if (f == GL_RGBA32UI) { *bytes = 4; *kind = 1; return 4; }
     static const struct { GLenum f; signed char n, b, k; } t[] = {{GL_R8, 1, 1, 2}, {GL_R16, 1, 2, 2}, {GL_R32F, 1, 4, 3}, {GL_R8I, 1, 1, 0}, {GL_R16I, 1, 2, 0}, {GL_R32I, 1, 4, 0}, {GL_R8UI, 1, 1, 1}, {GL_R16UI, 1, 2, 1}, {GL_R32UI, 1, 4, 1}, {GL_RG8, 2, 1, 2}, {GL_RG16, 2, 2, 2}, {GL_RG32F, 2, 4, 3}, {GL_RG8I, 2, 1, 0}, {GL_RG16I, 2, 2, 0}, {GL_RG32I, 2, 4, 0}, {GL_RG8UI, 2, 1, 1}, {GL_RG16UI, 2, 2, 1}, {GL_RG32UI, 2, 4, 1},
         {GL_RGB32F, 3, 4, 3}, {GL_RGB32I, 3, 4, 0}, {GL_RGB32UI, 3, 4, 1}, {GL_RGBA8, 4, 1, 2}, {GL_RGBA16, 4, 2, 2}, {GL_RGBA32F, 4, 4, 3}, {GL_RGBA8I, 4, 1, 0}, {GL_RGBA16I, 4, 2, 0}, {GL_RGBA32I, 4, 4, 0}, {GL_RGBA8UI, 4, 1, 1}, {GL_RGBA16UI, 4, 2, 1}, {GL_RGBA32UI, 4, 4, 1}};
     for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) if (t[i].f == f) { *bytes = t[i].b; *kind = t[i].k; return t[i].n; } return 0;
@@ -299,6 +300,10 @@ static int buffer_format(GLenum f, int* bytes, int* kind) {
 static void buffer_texels(const Tex* t, int size, int bits, const __m128* at, __m128* out) {
     int b = 1, kind = 0, n = t && t->buf && t->buf->data ? buffer_format(t->bufform, &b, &kind) : 0; size_t all = n ? (size ? t->buf->full : t->buf->size) / (size_t)(n * b) : 0; if (size) { out[0] = _mm_set1_ps((float)all); out[1] = out[2] = out[3] = _mm_setzero_ps(); return; }
     float x[4], o[4][4] = {{0}}; _mm_storeu_ps(x, at[0]);
+    if (n == 4 && b == 4 && (bits || kind == 3)) {                      /* Minecraft 26's scenery */
+        const __m128 none = bits ? _mm_castsi128_ps(_mm_setr_epi32(0, 0, 0, 1)) : _mm_setr_ps(0, 0, 0, 1); __m128 r[4]; for (int k = 0; k < 4; k++) r[k] = x[k] >= 0 && x[k] < (float)all ? _mm_loadu_ps((const float*)(t->buf->data + (size_t)x[k] * 16)) : none;
+        _MM_TRANSPOSE4_PS(r[0], r[1], r[2], r[3]); memcpy(out, r, sizeof(r)); return;
+    }
     for (int k = 0; k < 4; k++) { if (bits) memcpy(&o[k][3], &(uint32_t){1}, 4); else o[k][3] = 1; if (!(x[k] >= 0 && x[k] < (float)all)) continue; const unsigned char* p = t->buf->data + (size_t)x[k] * (size_t)(n * b);
         for (int i = 0; i < n; i++, p += b) { uint32_t u = 0; memcpy(&u, p, (size_t)b); if (bits && !kind && b < 4) u = (uint32_t)(b == 1 ? (int)(int8_t)u : (int)(int16_t)u); if (kind == 3 || bits) memcpy(&o[k][i], &u, 4); else if (kind) o[k][i] = kind == 1 ? (float)u : (float)u / (b == 1 ? 255.f : 65535.f); else o[k][i] = (float)(b == 1 ? (int)(int8_t)u : b == 2 ? (int)(int16_t)u : (int)u); } }
     for (int i = 0; i < 4; i++) out[i] = _mm_setr_ps(o[0][i], o[1][i], o[2][i], o[3][i]);
@@ -779,7 +784,7 @@ API void glDeleteBuffers(GLsizei n, const GLuint* id) {
         for (int k = 0; k < 32; k++) if (block_buf[k].buf == b) block_buf[k].buf = 0; for (int k = 0; k < 256; k++) for (Tex* t = table[k]; t; t = t->next) if (t->buf == b) t->buf = 0;
         let_go(&arr.v, b); let_go(&arr.n, b); let_go(&arr.c, b); let_go(&arr.sec, b); let_go(&arr.fog, b); for (int k = 0; k < XU; k++) let_go(&arr.t[k], b); for (int k = 0; k < 16; k++) { if (attr[k].a.buf == b) { attr[k].a.buf = 0; attr[k].a.p = 0; } if (attr[k].vb == b) { attr[k].vb = 0; attr[k].vo = 0; } }     /* it stays enabled: Minecraft 1.21.5 enables it once and then only gives new buffers */
         for (int j = 0; j < carrs; j++) { let_go(&carr[j].v, b); let_go(&carr[j].n, b); let_go(&carr[j].c, b); let_go(&carr[j].sec, b); let_go(&carr[j].fog, b); for (int k = 0; k < XU; k++) let_go(&carr[j].t[k], b); }
-        *p = b->next; buf_changed(b); free(b->data); free(b); break;
+        *p = b->next; buf_new(b); free(b->data); free(b); break;
     }
 }
 /* Minecraft 26 makes buffers of 64 MiB and fills a few of them: one that is made empty gets its memory as it is written. */
@@ -789,9 +794,9 @@ static int hold(Buf* b, size_t end) {
     unsigned char* p = realloc(b->data, n); if (!p && n > end) p = realloc(b->data, n = end); if (!p) { fail(GL_OUT_OF_MEMORY); return 0; }
     memset(p + b->size, 0, n - b->size); b->data = p; b->size = n; return 1;
 }
-API void glBufferData(GLenum t, GLsizeiptr n, const void* data, GLenum usage) { Buf* b = bound_buffer(t); if (!b) return; if (n < 0) { fail(GL_INVALID_VALUE); return; } buf_changed(b); if ((size_t)n != b->full || !b->data) { size_t first = !data && n > 0x100000 ? 0x10000 : (size_t)n; unsigned char* p = malloc(first ? first : 1); if (!p) { fail(GL_OUT_OF_MEMORY); return; } free(b->data); b->data = p; b->size = first; b->full = (size_t)n; } if (data && !hold(b, (size_t)n)) return; if (data) memcpy(b->data, data, (size_t)n); b->usage = usage; b->mapped = 0; }
+API void glBufferData(GLenum t, GLsizeiptr n, const void* data, GLenum usage) { Buf* b = bound_buffer(t); if (!b) return; if (n < 0) { fail(GL_INVALID_VALUE); return; } if ((size_t)n != b->full) buf_new(b); else buf_changed(b); if ((size_t)n != b->full || !b->data) { size_t first = !data && n > 0x100000 ? 0x10000 : (size_t)n; unsigned char* p = malloc(first ? first : 1); if (!p) { fail(GL_OUT_OF_MEMORY); return; } free(b->data); b->data = p; b->size = first; b->full = (size_t)n; } if (data && !hold(b, (size_t)n)) return; if (data) memcpy(b->data, data, (size_t)n); b->usage = usage; b->mapped = 0; }
 static int in_buffer(const Buf* b, GLintptr at_, GLsizeiptr n) { if (at_ >= 0 && n >= 0 && (size_t)at_ <= b->full && (size_t)n <= b->full - (size_t)at_) return hold((Buf*)b, (size_t)at_ + (size_t)n); fail(GL_INVALID_VALUE); return 0; }
-API void glBufferSubData(GLenum t, GLintptr at_, GLsizeiptr n, const void* data) { Buf* b = bound_buffer(t); if (b && in_buffer(b, at_, n) && n) { buf_changed(b); memcpy(b->data + at_, data, (size_t)n); } }
+API void glBufferSubData(GLenum t, GLintptr at_, GLsizeiptr n, const void* data) { Buf* b = bound_buffer(t); if (b && in_buffer(b, at_, n) && n) { buf_wrote(b, (size_t)at_, (size_t)n); memcpy(b->data + at_, data, (size_t)n); } }
 API void glGetBufferSubData(GLenum t, GLintptr at_, GLsizeiptr n, void* data) { Buf* b = bound_buffer(t); if (b && in_buffer(b, at_, n) && n) memcpy(data, b->data + at_, (size_t)n); }
 API void* glMapBuffer(GLenum t, GLenum access) { Buf* b = bound_buffer(t); if (!b) return 0; if (b->mapped || !b->data) { fail(GL_INVALID_OPERATION); return 0; } if (!hold(b, b->full)) return 0; buf_changed(b); b->mapped = access; return b->data; }
 API GLboolean glUnmapBuffer(GLenum t) { Buf* b = bound_buffer(t); if (!b) return 0; if (!b->mapped) { fail(GL_INVALID_OPERATION); return 0; } b->mapped = 0; return 1; }

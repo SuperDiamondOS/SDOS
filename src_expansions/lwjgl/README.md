@@ -37,7 +37,10 @@ What there is:
   OpenGL 4: the version that programs see stays 3.3.
 - Vulkan 1.2 (`vulkan.c`, `spirv.c`) for LWJGL 3.4, on top of the same renderer: it covers what
   Minecraft 26 asks for. Compute, storage images, multisampling, several colour targets and array
-  textures are missing, so it is not a complete 1.2 either.
+  textures are missing, so it is not a complete 1.2 either. Pictures of floats keep only 0 to 1, in
+  steps of 1/255, so Minecraft's "improved transparency" is not drawn as it should be.
+- Triangles that a vertex shader makes from buffers are kept as long as those buffers stay the same
+  (`glfetch.h`), so a world that stands still costs less.
 - Buffers get memory as they are filled, not when they are made: Minecraft 26 makes some of 64 MiB
   and uses a small part.
 - Not there: more than one draw buffer, multisampling, compressed textures; accumulation, evaluators, selection, feedback and stipples

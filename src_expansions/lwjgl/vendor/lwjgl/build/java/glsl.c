@@ -17,7 +17,7 @@ typedef struct { int k, line, first; char* s; float v; int uns; uint32_t u; } To
 typedef struct { Tok* t; int n, room; } Toks;
 typedef struct Macro { struct Macro* next; char* name; int params, busy, line; char* param[16]; Toks body; } Macro;
 
-typedef struct { char* name; GlslType t; int reg, qual, konst, builtin, flat, at, block, off; float cv; uint32_t cu; } Sym;
+typedef struct { char* name; GlslType t; int reg, qual, konst, builtin, flat, at, block, off; float cv; uint32_t cu; int known; float now; } Sym;
 enum { Q_NONE, Q_CONST, Q_ATTRIBUTE, Q_VARYING, Q_UNIFORM, Q_IN, Q_OUT, Q_INOUT, Q_OUTPUT };
 typedef struct { char* name; GlslType ret, t[24]; int qual[24], n, body, busy; char* pn[24]; } Func;
 typedef struct { GlslType t; int reg, idx, lim, lv, swz, konst; uint8_t sw[4]; float cv; Sym* sym; uint32_t cu; int outside; } E;      /* cu: the value of a constant uint; outside: from or for another stage, where uint is a float */
@@ -211,13 +211,13 @@ static int load_(E* e) {
 }
 static void store(E* e, int src) {
     int n = size_of(e->t), m = C.masked;
-    if (!e->lv) err("this cannot be assigned to");
+    if (!e->lv) err("this cannot be assigned to"); if (e->sym) e->sym->known = 0;
     if (e->outside && e->t.base == GB_UINT) src = op1(OP_UTOF, n, src);
     if (e->idx >= 0) { for (int i = 0; i < n; i++) emit(OP_STOREI, 1, e->reg + (e->swz ? e->sw[i] : i), src + i, e->idx, e->lim); return; }
     if (e->swz) { for (int i = 0; i < n; i++) for (int j = 0; j < i; j++) if (e->sw[i] == e->sw[j]) err("the same component is assigned twice"); int t = src; if (n > 1) { t = temp(n); move(t, src, n, 0); } for (int i = 0; i < n; i++) emit(m ? OP_MOVM : OP_MOV, 1, e->reg + e->sw[i], t + i, 0, 0); return; }
-    /* The last instruction may write to the right place at once. */
+    /* The last instruction may write to the right place at once. Only once: what it wrote to is a variable then, and "b = a" must not take the value away from a. */
     GlslOp* o = C.ops > C.barrier ? &C.code[C.ops - 1] : 0;
-    if (!m && o && src >= TEMP && o->d == src && o->n == n && o->op >= OP_ADD && o->op <= OP_MOD && !(o->a < e->reg + n && o->a + n > e->reg) && !(o->b < e->reg + n && o->b + n > e->reg) && !(o->c < e->reg + n && o->c + n > e->reg)) { o->d = e->reg; return; }
+    if (!m && o && src >= TEMP && o->d == src && o->n == n && o->op >= OP_ADD && o->op <= OP_MOD && !(o->a < e->reg + n && o->a + n > e->reg) && !(o->b < e->reg + n && o->b + n > e->reg) && !(o->c < e->reg + n && o->c + n > e->reg)) { o->d = e->reg; C.barrier = C.ops; return; }
     move(e->reg, src, n, m);
 }
 static int op3(int op, int n, int a, int wa, int b, int wb, int c) { int d = temp(n); GlslOp* o = emit(op, n, d, a, b, c); o->ba = wa != 0; o->bb = wb != 0; return d; }     /* wa, wb: one register for all */
@@ -468,6 +468,7 @@ static int builtin_call(const char* s, E* a, int n, E* out) {
     if (IS("inverse")) { ARGS(1); need_plain(&a[0]); *out = inverted(a[0]); return 1; }
     for (int i = 0; i < n; i++) if (!plain(a[i].t) && !IS("ftransform")) return 0;
     if (IS("uintBitsToFloat") || IS("intBitsToFloat")) { ARGS(1); E x = as(a[0], GB_UINT); GlslType y = x.t; y.base = GB_FLOAT; *out = value(y, load(&x)); return 1; }
+    if (C.simple && n == 1 && IS("floatBitsToInt") && a[0].sym && a[0].sym->block && a[0].idx < 0 && scalar(a[0].t) && a[0].sym->t.array && a[0].sym->t.base == GB_FLOAT && a[0].sym->t.rows == 4 && a[0].sym->t.cols == 1) { *out = taken_as_0(a[0].sym->block, a[0].sym->off + (a[0].reg - a[0].sym->reg + (a[0].swz ? a[0].sw[0] : 0)) * 4); return 1; }      /* as spirv.c writes it */
     if (IS("floatBitsToUint") || IS("floatBitsToInt")) { ARGS(1); E x = as(a[0], GB_FLOAT); GlslType y = x.t; y.base = GB_UINT; E z = value(y, load(&x)); *out = s[11] == 'I' ? as(z, GB_INT) : z; return 1; }
     int uns = 0, real = 0; for (int i = 0; i < n; i++) { uns |= a[i].t.base == GB_UINT; real |= a[i].t.base == GB_FLOAT; }
     if (uns) {
@@ -552,7 +553,7 @@ static E primary(void) {
     Sym* v = find(t.s); if (!v) err("%s is not declared", t.s);
     if (v->konst) { E e = v->t.base == GB_UINT ? unsigned_(v->cu) : number(v->cv, v->t.base); e.t = v->t; return e; }
     if (C.simple && v->block && v->t.base == GB_INT && scalar(v->t)) return taken_as_0(v->block, v->off);
-    place(v); E e = value(v->t, v->reg); e.sym = v; e.outside = v->qual == Q_ATTRIBUTE || v->qual == Q_VARYING || v->qual == Q_OUTPUT; e.lv = v->qual == Q_NONE || v->qual == Q_OUTPUT || (v->qual == Q_VARYING && C.stage == GLSL_VERTEX); return e;
+    place(v); E e = value(v->t, v->reg); e.sym = v; if (v->known) { e.konst = 1; e.cv = v->now; } e.outside = v->qual == Q_ATTRIBUTE || v->qual == Q_VARYING || v->qual == Q_OUTPUT; e.lv = v->qual == Q_NONE || v->qual == Q_OUTPUT || (v->qual == Q_VARYING && C.stage == GLSL_VERTEX); return e;
 }
 static E postfix(void) {
     E e = primary();
@@ -597,7 +598,10 @@ static E assignment(void) {
     next(); E b = assignment();
     if (k >= K_MODA && k <= K_SHRA) { static const int plain_[] = {'%', '&', '|', '^', K_SHL, K_SHR}; b = whole(plain_[k - K_MODA], a, b); } else if (k != '=') b = arith(k == K_ADDA ? '+' : k == K_SUBA ? '-' : k == K_MULA ? '*' : '/', a, b);
     if (!fits(b.t, a.t)) err("%s cannot be given to %s", type_name(b.t), type_name(a.t));
-    if (plain(a.t)) b = as(b, a.t.base); store(&a, load(&b)); return a;
+    if (plain(a.t)) b = as(b, a.t.base); store(&a, load(&b)); a.konst = 0;
+    /* For glsl_simple(): a local variable that has a constant now. Only where the code runs in any case; loops forget it. */
+    if (C.simple && b.konst && !C.masked && a.sym && a.sym - C.sym >= C.base && a.sym->qual == Q_NONE && scalar(a.sym->t) && (a.t.base == GB_INT || a.t.base == GB_BOOL)) { a.sym->known = 1; a.sym->now = b.cv; }
+    return a;
 }
 static E expression(void) { E e = assignment(); while (take(',')) e = assignment(); return e; }
 
@@ -632,6 +636,7 @@ static void statement(void) {
     } else if (word("for") || word("while") || word("do")) {
         int kind = T.s[0], s = C.syms, m = C.masked, ret = C.f.returned, loop = C.loop, step = -1, start, whiles = -1; next(); C.depth++;
         if (kind == 'f') { want('('); if (!take(';')) { if (starts_declaration()) declaration(0); else { expression(); want(';'); } } }
+        for (int i = 0; i < C.syms; i++) C.sym[i].known = 0;
         int keep = C.top; C.masked = 1; emit(OP_LOOP, 0, 0, 0, 0, 0); start = C.ops; C.loop = 1;
         if (kind == 'w') want('(');
         if (kind != 'd') { if (!(kind == 'f' && peek(';'))) { E c = expression(); int r = as_bool(&c); whiles = C.ops; emit(OP_WHILE, 0, 0, r, 0, 0); } if (kind == 'f') { want(';'); step = C.p; for (int d = 0; d || !peek(')'); next()) { if (peek('(')) d++; if (peek(')')) d--; if (peek(K_END)) err("')' is missing"); } } want(')'); }
@@ -989,6 +994,43 @@ int glsl_linear(const GlslShader* s, int in, int out) {
         else { int *at[3], n[3], r = reads(o, at, n), any = 0; for (int k = 0; k < r; k++) for (int j = 0; j < n[k]; j++) any |= d[*at[k] + j]; memset(d + o->d, any ? 2 : 0, (size_t)written(o)); }
     }
     for (int k = 0; k < 4; k++) good &= d[out + k] < 2; free(d); return good;
+}
+/* cls: 1 always the same, 2 a constant, 3 of inner, 4 of outer. */
+int glsl_cut(const GlslShader* s, const GlslShader* once, int id, int out, int from, GlslShader** inner, GlslShader** outer, int* unit, int* key) {
+    int ops = s->ops, regs = from + 3, keys = -1, room = 1, cuts = 0, cut[3][2] = {{0}}; Code a = {0}, b = {0}, c = {0}, d = {0}; *inner = *outer = 0; *unit = -1;
+    for (int i = 0; i < ops; i++) { const GlslOp* o = &s->code[i]; int *at[3], n[3], r; if (o->op == OP_END) { ops = i; break; } if (o->op >= OP_IF || o->op == OP_MOVM || o->op == OP_STOREI || o->op == OP_LOADI || o->op == OP_DDX || o->op == OP_DDY || (o->op == OP_TEX && ((o->c & 7) != 5 || o->c & 64))) return -1; r = reads(o, at, n); for (int k = 0; k < r; k++) room += n[k]; }
+    uint8_t *cls = calloc((size_t)ops + 1, 1), *addr = calloc((size_t)ops + 1, 1), *fixed_ = calloc((size_t)regs + 1, 1), *live = calloc((size_t)regs + 1, 1); int *def = malloc(((size_t)regs + 1) * sizeof(int)), *link = malloc((size_t)room * sizeof(int)), *start = malloc(((size_t)ops + 1) * sizeof(int)), used = 0;
+    if (!cls || !addr || !fixed_ || !live || !def || !link || !start) goto end;
+    for (int i = 0; i < s->constants; i++) fixed_[s->constant[i].reg] = 1;
+    for (int i = 0; once && i < once->ops; i++) { const GlslOp* o = &once->code[i]; int *at[3], n[3], r = reads(o, at, n), w = written(o), all = o->op < OP_IF && o->op != OP_LOADI && o->op != OP_STOREI && o->op != OP_TEX; for (int k = 0; k < r; k++) for (int j = 0; j < n[k]; j++) all &= fixed_[*at[k] + j]; if (o->op != OP_NOP) for (int k = 0; k < w; k++) fixed_[o->d + k] = (uint8_t)all; }
+    for (int i = 0; i <= regs; i++) def[i] = -1;
+#define EACH_READ(o) int *at[3], n[3], r = reads(o, at, n); for (int k = 0; k < r; k++) for (int j = 0; j < n[k]; j++)
+    for (int i = 0; i < ops; i++) {                                     /* who made what it reads; does it depend on the corner? */
+        const GlslOp* o = &s->code[i]; start[i] = used; if (o->op == OP_NOP) continue; int moves = 0, all = 1;
+        EACH_READ(o) { int q = *at[k] + j, e = def[q]; link[used++] = e; moves |= e >= 0 ? cls[e] == 3 : q == id; all &= e >= 0 ? cls[e] == 2 : fixed_[q]; }
+        cls[i] = moves || o->op == OP_TEX ? 3 : all ? 2 : 1; if (o->op == OP_TEX) { if (def[o->b] >= 0 || (*unit >= 0 && *unit != o->b)) goto end; *unit = o->b; } for (int k = 0; k < written(o); k++) def[o->d + k] = i;
+    }
+    if (*unit < 0) goto end; for (int k = 0; k < 4; k++) if (def[out + k] < 0) goto end;
+    for (int i = ops - 1; i >= 0; i--) { const GlslOp* o = &s->code[i]; if (o->op == OP_NOP) continue; int u = start[i], tex = o->op == OP_TEX; EACH_READ(o) { int e = link[u++]; if (e >= 0 && (addr[i] || (tex && !k))) addr[e] = 1; } }
+    for (int i = 0; i < ops; i++) {                                     /* the camera comes in: from there on it is outer */
+        const GlslOp* o = &s->code[i]; if (cls[i] != 3) continue; int u = start[i], all = 1, far_ = 0; EACH_READ(o) { int q = *at[k] + j, e = link[u++]; all &= e >= 0 ? cls[e] == 2 || cls[e] == 3 : fixed_[q] || q == id; far_ |= e >= 0 && cls[e] == 4; }
+        if (addr[i] || o->op == OP_TEX) { if (far_) goto end; } else if (!all) cls[i] = 4;
+    }
+    for (int i = 0; i < ops; i++) {
+        const GlslOp* o = &s->code[i]; if (cls[i] != 4) continue; int u = start[i];
+        EACH_READ(o) { int q = *at[k] + j, e = link[u++], m = 0; if (e < 0 && q == id) goto end; if (e < 0 || cls[e] != 3) continue; while (m < cuts && (cut[m][0] != e || cut[m][1] != q)) m++; if (m < cuts) continue; if (cuts == 3) goto end; cut[cuts][0] = e; cut[cuts++][1] = q; }
+    }
+    if (cuts != 3) goto end; for (int k = 0; k < 4; k++) if (cls[def[out + k]] == 3) goto end;
+    for (int i = 0; i < ops; i++) {
+        if (s->code[i].op == OP_NOP) continue; if (cls[i] < 4) add_op(&a, s->code[i]); if (cls[i] != 3) add_op(&b, s->code[i]);
+        for (int m = 0; m < 3; m++) if (cut[m][0] == i) { add_op(&a, (GlslOp){OP_MOV, 1, 0, 0, from + m, cut[m][1], 0, 0}); add_op(&b, (GlslOp){OP_MOV, 1, 0, 0, cut[m][1], from + m, 0, 0}); }
+    }
+    add_op(&a, (GlslOp){OP_END, 0, 0, 0, 0, 0, 0, 0}); add_op(&b, (GlslOp){OP_END, 0, 0, 0, 0, 0, 0, 0}); if (a.bad || b.bad) goto end;
+    memset(live + from, 1, 3); c = needed(a.p, a.n, live, 0); memset(live, 0, (size_t)regs); memset(live + out, 1, 4); d = needed(b.p, b.n, live, 0); if (c.bad || d.bad) goto end;
+    keys = 0; memset(live, 0, (size_t)regs); live[id] = 1;              /* what is there or known */
+    for (int i = 0; i < c.n && keys >= 0; i++) { const GlslOp* o = &c.p[i]; { EACH_READ(o) { int q = *at[k] + j; if (live[q] || fixed_[q]) continue; live[q] = 1; if (keys == 32) { keys = -1; goto end; } key[keys++] = q; } } for (int k = 0; k < written(o); k++) live[o->d + k] = 1; }
+    *inner = only_code(s, &c, regs); *outer = only_code(s, &d, regs); c.p = d.p = 0; if (!*inner || !*outer || !glsl_linear(*outer, from, out)) { glsl_free(*inner); glsl_free(*outer); *inner = *outer = 0; keys = -1; }
+end: free(cls); free(addr); free(fixed_); free(live); free(def); free(link); free(start); free(a.p); free(b.p); free(c.p); free(d.p); return keys;
 }
 unsigned glsl_units(const GlslShader* s, const __m128* regs) {
     unsigned all = 0; for (int i = 0; i < s->ops; i++) if (s->code[i].op == OP_TEX) {

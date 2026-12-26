@@ -55,7 +55,7 @@ typedef struct {
     int stencil, logic, colorsum, sprite, psize_on, ptwoside, twoside, localviewer, sepspec, nodraw, clipon, clearst, texx[XU][3], genon[XU], replace[XU], rvalid; Sten sten[2]; Comb comb[XU]; Gen gen[XU][4]; GLuint boundx[XU][4];
     GLenum logicop, beq[2], fogsrc, pcorner; float bconst[4], lodbias[XU], clipp[6][4], pmin, pmax, pfade, patt[3], m_spec[4], shine, sec[4], fogat, at[16][4], rpos[4], rcolor[4];
 } State;
-typedef struct Buf { GLuint id; struct Buf* next; unsigned char* data; size_t size, full; GLenum usage, mapped; struct Faces* faces; int row; GLenum rowtype; } Buf;       /* full: as large as it was made; size: what of it has memory (hold()); row: so many of its numbers are 0 1 2 2 3 0, 4 5 6 6 7 4 ...; -1: not all */
+typedef struct Buf { GLuint id; struct Buf* next; unsigned char* data; size_t size, full; GLenum usage, mapped; struct Faces* faces; int row; GLenum rowtype; uint32_t *when, age; } Buf;       /* full: as large as it was made; size: what of it has memory (hold()); row: so many of its numbers are 0 1 2 2 3 0, 4 5 6 6 7 4 ...; -1: not all; when: of each 64 KiB, the time of the last change, if glfetch.h wants to know; age: since when */
 typedef struct { int on, size, stride; GLenum type; const unsigned char* p; Buf* buf; } Array;      /* with buf, p is a distance */
 
 static State s; static State attrib[16]; static int attribs;

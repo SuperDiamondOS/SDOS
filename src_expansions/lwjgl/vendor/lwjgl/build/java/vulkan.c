@@ -76,16 +76,29 @@ static void once(int* said, const char* s) { if (!*said) { *said = 1; say(s, 0);
 #define ONCE(s) do { static int said_; once(&said_, s); } while (0)
 
 /* ---- formats ------------------------------------------------------------------------------- */
-/* Pictures are kept as R, G, B, A bytes, depths as floats. */
-typedef struct { VkFormat f; int bytes, depth, srgb, bgr, n; } Form;
+/* Pictures are kept as R, G, B, A bytes, depths as floats. A picture of floats is bytes as well, so of its numbers
+   only those from 0 to 1 are kept, in steps of 1/255: "real" is how many bytes one has where the program sees it. */
+typedef struct { VkFormat f; int bytes, depth, srgb, bgr, n, real; } Form;
 static const Form forms[] = {{VK_FORMAT_R8G8B8A8_UNORM, 4, 0, 0, 0, 4}, {VK_FORMAT_B8G8R8A8_UNORM, 4, 0, 0, 1, 4}, {VK_FORMAT_R8G8B8A8_SRGB, 4, 0, 1, 0, 4}, {VK_FORMAT_B8G8R8A8_SRGB, 4, 0, 1, 1, 4}, {VK_FORMAT_A8B8G8R8_UNORM_PACK32, 4, 0, 0, 0, 4}, {VK_FORMAT_A8B8G8R8_SRGB_PACK32, 4, 0, 1, 0, 4}, {VK_FORMAT_R8_UNORM, 1, 0, 0, 0, 1}, {VK_FORMAT_R8G8_UNORM, 2, 0, 0, 0, 2},
+    {VK_FORMAT_R16_SFLOAT, 2, 0, 0, 0, 1, 2}, {VK_FORMAT_R16G16_SFLOAT, 4, 0, 0, 0, 2, 2}, {VK_FORMAT_R16G16B16A16_SFLOAT, 8, 0, 0, 0, 4, 2}, {VK_FORMAT_R32_SFLOAT, 4, 0, 0, 0, 1, 4}, {VK_FORMAT_R32G32_SFLOAT, 8, 0, 0, 0, 2, 4}, {VK_FORMAT_R32G32B32A32_SFLOAT, 16, 0, 0, 0, 4, 4},
     {VK_FORMAT_D32_SFLOAT, 4, 1, 0, 0, 1}, {VK_FORMAT_D16_UNORM, 2, 2, 0, 0, 1}, {VK_FORMAT_X8_D24_UNORM_PACK32, 4, 3, 0, 0, 1}, {VK_FORMAT_D24_UNORM_S8_UINT, 4, 3, 0, 0, 1}, {VK_FORMAT_D32_SFLOAT_S8_UINT, 4, 1, 0, 0, 1}};
 static const Form* form(VkFormat f) { for (size_t i = 0; i < sizeof(forms) / sizeof(forms[0]); i++) if (forms[i].f == f) return &forms[i]; return 0; }
 static unsigned char light[2][256];
 static void make_light(void) { if (light[0][255]) return; for (int i = 0; i < 256; i++) { double x = i / 255., a = x <= .04045 ? x / 12.92 : __builtin_pow((x + .055) / 1.055, 2.4), b = x <= .0031308 ? x * 12.92 : 1.055 * __builtin_pow(x, 1 / 2.4) - .055; light[0][i] = (unsigned char)(a * 255 + .5); light[1][i] = (unsigned char)(b * 255 + .5); } }
 static uint32_t lit(uint32_t v, int way) { return (v & 0xff000000u) | light[way][v & 255] | (uint32_t)light[way][v >> 8 & 255] << 8 | (uint32_t)light[way][v >> 16 & 255] << 16; }
 static uint32_t turn(uint32_t v) { return (v & 0xff00ff00u) | (v & 255) << 16 | (v >> 16 & 255); }
+static float half_in(unsigned v) { int e = v >> 10 & 31; float m = (float)(v & 1023); m = !e ? m / 16777216.f : e == 31 ? 65536.f : (1024.f + m) * __builtin_ldexpf(1.f, e - 25); return v & 0x8000 ? -m : m; }
+/* x from 0 to 1. */
+static unsigned half_out(float x) { int e; if (x < 1.f / 16384) return (unsigned)(x * 16777216.f + .5f); float m = __builtin_frexpf(x, &e); return (unsigned)(e + 13) * 1024u + (unsigned)(m * 2048.f + .5f); }
+static uint32_t byte_of(float x) { return !(x > 0) ? 0 : x >= 1 ? 255 : (uint32_t)(x * 255 + .5f); }
+static void reals_in(const Form* f, const unsigned char* p, uint32_t* o, int n) {
+    for (int i = 0; i < n; i++) { uint32_t v = f->n < 4 ? 0xff000000u : 0; for (int k = 0; k < f->n; k++, p += f->real) { float x; unsigned short h; if (f->real == 2) { memcpy(&h, p, 2); x = half_in(h); } else memcpy(&x, p, 4); v |= byte_of(x) << 8 * k; } o[i] = v; }
+}
+static void reals_out(const Form* f, const uint32_t* in, unsigned char* p, int n) {
+    for (int i = 0; i < n; i++) for (int k = 0; k < f->n; k++, p += f->real) { float x = (float)(in[i] >> 8 * k & 255) / 255.f; unsigned short h = (unsigned short)half_out(x); if (f->real == 2) memcpy(p, &h, 2); else memcpy(p, &x, 4); }
+}
 static void row_in(const Form* f, const unsigned char* p, uint32_t* o, int n) {
+    if (f->real) { reals_in(f, p, o, n); return; }
     if (f->depth == 1 || (f->bytes == 4 && !f->depth && !f->bgr && !f->srgb)) { memcpy(o, p, (size_t)n * 4); return; }
     for (int i = 0; i < n; i++, p += f->bytes) {
         uint32_t v = 0; memcpy(&v, p, (size_t)f->bytes); if (f->depth) { float d = f->depth == 2 ? (float)v / 65535.f : (float)(v & 0xffffff) / 16777215.f; memcpy(&o[i], &d, 4); continue; }
@@ -93,6 +106,7 @@ static void row_in(const Form* f, const unsigned char* p, uint32_t* o, int n) {
     }
 }
 static void row_out(const Form* f, const uint32_t* in, unsigned char* p, int n) {
+    if (f->real) { reals_out(f, in, p, n); return; }
     if (f->depth == 1 || (f->bytes == 4 && !f->depth && !f->bgr && !f->srgb)) { memcpy(p, in, (size_t)n * 4); return; }
     for (int i = 0; i < n; i++, p += f->bytes) { uint32_t v = in[i]; if (f->depth) { float d; memcpy(&d, &v, 4); v = (uint32_t)(d * (f->depth == 2 ? 65535.f : 16777215.f) + .5f); } else { if (f->srgb) v = lit(v, 1); if (f->bgr) v = turn(v); } memcpy(p, &v, (size_t)f->bytes); }
 }
@@ -174,7 +188,9 @@ VKF void vkGetPhysicalDeviceProperties2(VkPhysicalDevice d, VkPhysicalDeviceProp
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_PROPERTIES: ((VkPhysicalDeviceVertexAttributeDivisorProperties*)p)->maxVertexAttribDivisor = 0x7fffffff; ((VkPhysicalDeviceVertexAttributeDivisorProperties*)p)->supportsNonZeroFirstInstance = 1; break;
         default: break; }
 }
-VKF void vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice d, uint32_t* n, VkQueueFamilyProperties* p) { (void)d; if (!p) { *n = 1; return; } if (!*n) return; *n = 1; *p = (VkQueueFamilyProperties){VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_TRANSFER_BIT, 1, 64, {1, 1, 1}}; }
+/* Vulkan wants a queue for both drawing and computing on each device that draws, and Minecraft 26 takes no other (it computes nothing).
+   There are no compute shaders all the same: vkCreateComputePipelines says VK_ERROR_FEATURE_NOT_PRESENT. */
+VKF void vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice d, uint32_t* n, VkQueueFamilyProperties* p) { (void)d; if (!p) { *n = 1; return; } if (!*n) return; *n = 1; *p = (VkQueueFamilyProperties){VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT, 1, 64, {1, 1, 1}}; }
 VKF void vkGetPhysicalDeviceQueueFamilyProperties2(VkPhysicalDevice d, uint32_t* n, VkQueueFamilyProperties2* p) { vkGetPhysicalDeviceQueueFamilyProperties(d, n, p ? &p->queueFamilyProperties : 0); }
 /* Type 0 is seen by commands only, so what lies there changes only through them: gl.c then remembers
    things about triangles. Both are the same memory in truth. */
@@ -255,7 +271,7 @@ static int low(int v, int level) { v >>= level; return v ? v : 1; }
 static GLuint tex_of(const Image* i, int layer, int* face) { if (i->cube) { *face = layer % 6; return i->gl[layer / 6]; } *face = 0; return i->gl[layer < i->textures ? layer : 0]; }
 static void free_image(Image* i) { if (!i) return; if (i->gl) glDeleteTextures(i->textures, i->gl); free(i->gl); free(i); }
 static VkResult make_image(const VkImageCreateInfo* c, Image** out) {
-    const Form* f = form(c->format); if (!f || c->samples != 1 || c->usage & VK_IMAGE_USAGE_STORAGE_BIT) return VK_ERROR_FORMAT_NOT_SUPPORTED; Image* i = NEW(Image); if (!i) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    const Form* f = form(c->format); if (!f || c->samples != 1 || c->usage & VK_IMAGE_USAGE_STORAGE_BIT) return VK_ERROR_FORMAT_NOT_SUPPORTED; if (f->real) ONCE("pictures of floats keep only 0 to 1, in 8 bits"); Image* i = NEW(Image); if (!i) return VK_ERROR_OUT_OF_HOST_MEMORY;
     i->f = c->format; i->w = (int)c->extent.width; i->h = (int)c->extent.height; i->d = (int)c->extent.depth; i->layers = (int)c->arrayLayers; i->levels = (int)c->mipLevels; i->dim = c->imageType == VK_IMAGE_TYPE_3D ? 3 : 2; i->cube = c->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT && i->layers % 6 == 0; i->textures = i->cube ? i->layers / 6 : i->layers; i->serial = ++serials;
     if (!(i->gl = calloc((size_t)i->textures, sizeof(GLuint)))) { free(i); return VK_ERROR_OUT_OF_HOST_MEMORY; } while (glGetError()) {} glBindFramebuffer(GL_FRAMEBUFFER, 0); glGenTextures(i->textures, i->gl); glActiveTexture(GL_TEXTURE0);
     GLint inner = f->depth ? GL_DEPTH_COMPONENT32F : GL_RGBA8; GLenum gf = f->depth ? GL_DEPTH_COMPONENT : GL_RGBA, t = f->depth ? GL_FLOAT : GL_UNSIGNED_BYTE, target = i->cube ? GL_TEXTURE_CUBE_MAP : i->dim == 3 ? GL_TEXTURE_3D : GL_TEXTURE_2D;
@@ -571,10 +587,10 @@ VKF void vkCmdClearAttachments(VkCommandBuffer cb, uint32_t n, const VkClearAtta
 
 /* ---- commands: copies ------------------------------------------------------------------------------------------------------ */
 typedef struct { Buffer *a, *b; int n; VkBufferCopy r[]; } CCopy;
-static void r_copy(const void* p) { const CCopy* c = p; for (int k = 0; k < c->n; k++) { const VkBufferCopy* r = &c->r[k]; if (!bytes(c->b, r->dstOffset, r->size) || !bytes(c->a, r->srcOffset, r->size)) continue; memmove(bytes(c->b, r->dstOffset, r->size), bytes(c->a, r->srcOffset, r->size), (size_t)r->size); } sdgl_buffer_changed(c->b->gl); }
+static void r_copy(const void* p) { const CCopy* c = p; for (int k = 0; k < c->n; k++) { const VkBufferCopy* r = &c->r[k]; if (!bytes(c->b, r->dstOffset, r->size) || !bytes(c->a, r->srcOffset, r->size)) continue; memmove(bytes(c->b, r->dstOffset, r->size), bytes(c->a, r->srcOffset, r->size), (size_t)r->size); sdgl_buffer_wrote(c->b->gl, (size_t)r->dstOffset, (size_t)r->size); } }
 VKF void vkCmdCopyBuffer(VkCommandBuffer cb, VkBuffer a, VkBuffer b, uint32_t n, const VkBufferCopy* r) { REC(CCopy, r_copy, n * sizeof(*r)); c->a = P(Buffer, a); c->b = P(Buffer, b); c->n = (int)n; memcpy(c->r, r, n * sizeof(*r)); }
 typedef struct { Buffer* b; VkDeviceSize at, n; uint32_t v; int fill; unsigned char d[]; } CFill;
-static void r_fill(const void* p) { const CFill* c = p; size_t n = (size_t)(c->n == VK_WHOLE_SIZE ? c->b->size - c->at : c->n); unsigned char* o = bytes(c->b, c->at, n); if (!o) return; if (!c->fill) memcpy(o, c->d, n); else { n /= 4; for (size_t k = 0; k < n; k++) memcpy(o + k * 4, &c->v, 4); } sdgl_buffer_changed(c->b->gl); }
+static void r_fill(const void* p) { const CFill* c = p; size_t n = (size_t)(c->n == VK_WHOLE_SIZE ? c->b->size - c->at : c->n); unsigned char* o = bytes(c->b, c->at, n); if (!o) return; if (!c->fill) memcpy(o, c->d, n); else { n /= 4; for (size_t k = 0; k < n; k++) memcpy(o + k * 4, &c->v, 4); } sdgl_buffer_wrote(c->b->gl, (size_t)c->at, (size_t)(c->n == VK_WHOLE_SIZE ? c->b->size - c->at : c->n)); }
 VKF void vkCmdUpdateBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize at, VkDeviceSize n, const void* d) { REC(CFill, r_fill, (size_t)n); c->b = P(Buffer, b); c->at = at; c->n = n; c->fill = 0; memcpy(c->d, d, (size_t)n); }
 VKF void vkCmdFillBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize at, VkDeviceSize n, uint32_t v) { REC(CFill, r_fill, 0); c->b = P(Buffer, b); c->at = at; c->n = n; c->v = v; c->fill = 1; }
 static uint32_t* pixels(const Image* i, int layer, int level, int change, int y, int h) { int face; GLuint t = tex_of(i, layer, &face); return sdgl_texels(t, face, level, change, y, h); }
@@ -612,12 +628,12 @@ typedef struct { Image *a, *b; int n; VkImageCopy r[]; } CImages;
 static void r_images(const void* p) {
     const CImages* c = p; const Form *fa = form(c->a->f), *fb = form(c->b->f); if (fa->bytes != fb->bytes || !fa->depth != !fb->depth) { ONCE("a copy between unlike formats is not there"); return; }
     for (int k = 0; k < c->n; k++) { const VkImageCopy* r = &c->r[k]; int la = (int)r->srcSubresource.mipLevel, lb = (int)r->dstSubresource.mipLevel, aw = low(c->a->w, la), ah = low(c->a->h, la), bw = low(c->b->w, lb), bh = low(c->b->h, lb), w = (int)r->extent.width, h = (int)r->extent.height, layers = c->a->dim == 3 || c->b->dim == 3 ? (int)r->extent.depth : (int)r->srcSubresource.layerCount;
-        if (r->srcOffset.x + w > aw || r->srcOffset.y + h > ah || r->dstOffset.x + w > bw || r->dstOffset.y + h > bh) continue; int same = c->a->f == c->b->f || (fa->bgr == fb->bgr && fa->srgb == fb->srgb);
+        if (r->srcOffset.x + w > aw || r->srcOffset.y + h > ah || r->dstOffset.x + w > bw || r->dstOffset.y + h > bh) continue; int same = c->a->f == c->b->f || (fa->bgr == fb->bgr && fa->srgb == fb->srgb && fa->real == fb->real && fa->n == fb->n);
         for (int z = 0; z < layers; z++) {
             int sa = (int)r->srcSubresource.baseArrayLayer + (c->a->dim == 3 ? 0 : z), sb = (int)r->dstSubresource.baseArrayLayer + (c->b->dim == 3 ? 0 : z);
             if (same && !fa->depth && fa->n == 4 && !c->a->cube && c->a->dim == 2 && c->b->dim == 2 && (c->a != c->b || la != lb)) { View v = target_view(c->b, sb, lb); glBindFramebuffer(GL_FRAMEBUFFER, fbo_for(&v, 0)); float X = (float)r->dstOffset.x, Y = (float)r->dstOffset.y, S = (float)r->srcOffset.x, T = (float)r->srcOffset.y; quad(c->a, sa, la, bw, bh, X, Y, X + (float)w, Y + (float)h, S, T, S + (float)w, T + (float)h, 0); glBindFramebuffer(GL_FRAMEBUFFER, 0); continue; }
             const uint32_t* in = pixels(c->a, sa, la, 0, 0, 0); uint32_t* out = pixels(c->b, sb, lb, 1, r->dstOffset.y, h); if (!in || !out) continue; if (c->a->dim == 3) in += (size_t)(r->srcOffset.z + z) * (size_t)aw * (size_t)ah; if (c->b->dim == 3) out += (size_t)(r->dstOffset.z + z) * (size_t)bw * (size_t)bh;
-            for (int y = 0; y < h; y++) { const uint32_t* i = in + (size_t)(r->srcOffset.y + y) * (size_t)aw + r->srcOffset.x; uint32_t* o = out + (size_t)(r->dstOffset.y + y) * (size_t)bw + r->dstOffset.x; if (same) memmove(o, i, (size_t)w * 4); else { uint32_t t[2048]; for (int q = 0; q < w; q += 2048) { int m = w - q < 2048 ? w - q : 2048; row_out(fa, i + q, (unsigned char*)t, m); row_in(fb, (const unsigned char*)t, o + q, m); } } } } }
+            for (int y = 0; y < h; y++) { const uint32_t* i = in + (size_t)(r->srcOffset.y + y) * (size_t)aw + r->srcOffset.x; uint32_t* o = out + (size_t)(r->dstOffset.y + y) * (size_t)bw + r->dstOffset.x; if (same) memmove(o, i, (size_t)w * 4); else { uint32_t t[2048]; for (int q = 0; q < w; q += 512) { int m = w - q < 512 ? w - q : 512; row_out(fa, i + q, (unsigned char*)t, m); row_in(fb, (const unsigned char*)t, o + q, m); } } } } }
 }
 VKF void vkCmdCopyImage(VkCommandBuffer cb, VkImage a, VkImageLayout la, VkImage b, VkImageLayout lb, uint32_t n, const VkImageCopy* r) { (void)la; (void)lb; REC(CImages, r_images, n * sizeof(*r)); c->a = P(Image, a); c->b = P(Image, b); c->n = (int)n; memcpy(c->r, r, n * sizeof(*r)); }
 VKF void vkCmdResolveImage(VkCommandBuffer cb, VkImage a, VkImageLayout la, VkImage b, VkImageLayout lb, uint32_t n, const VkImageResolve* r) { vkCmdCopyImage(cb, a, la, b, lb, n, (const VkImageCopy*)r); }

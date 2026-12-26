@@ -15,7 +15,8 @@ int sdgl_slow;                /* for tests: none does */
 static struct { __m128 texel[4], at[2]; int unit, mode, asked; } probe;
 static void probe_texture(void* user, int unit, int mode, const __m128* at, __m128* out) { (void)user; probe.unit = unit; probe.mode = mode; probe.at[0] = at[0]; probe.at[1] = at[1]; probe.asked = 1; memcpy(out, probe.texel, 64); }
 static void more_regs(Program* p, int k, int n) { int had = p->code[k]->regs + 1; __m128* r = _mm_malloc((size_t)(n + 1) * 16, 16); if (!r) { p->quick = 0; return; } memset(r, 0, (size_t)(n + 1) * 16); memcpy(r, p->regs[k], (size_t)had * 16); _mm_free(p->regs[k]); p->regs[k] = r; }
-static void drop_parts(Program* p) { GlslShader** all[] = {&p->place, &p->place1, &p->rest, &p->rest1, &p->paint, &p->paint1, &p->test}; for (int i = 0; i < 7; i++) { glsl_free(*all[i]); *all[i] = 0; } p->quick = 0; }
+static void forget_fetched(void);
+static void drop_parts(Program* p) { if (p->inner) forget_fetched(); GlslShader** all[] = {&p->place, &p->place1, &p->rest, &p->rest1, &p->paint, &p->paint1, &p->test, &p->inner, &p->outer}; for (int i = 0; i < 9; i++) { glsl_free(*all[i]); *all[i] = 0; } p->quick = 0; }
 /* After linking: can this program go the quick way at all? */
 static void prepare_quick(Program* p) {
     const GlslShader *v = p->code[0], *f = p->code[1]; p->quick = 0; p->dirty = 1; p->id_ = p->turn = p->place_at = -1; if (!v || !f || p->color < 0 || p->position < 0 || p->fragdepth >= 0 || p->clipvertex >= 0) return;
@@ -31,6 +32,7 @@ static void prepare_quick(Program* p) {
     p->quick = p->textures == 2 ? 2 : 1; p->flat = flat; p->looks = glsl_count(v, GLSL_TEXTURES) != 0; more_regs(p, 0, p->rest->regs); more_regs(p, 1, p->paint->regs);
     p->place_atts = p->rest_atts = 0; for (int i = 0; i < p->atts; i++) { int k = p->att[i].t.rows * p->att[i].t.cols; if (glsl_uses(p->place, p->att[i].reg, k)) p->place_atts |= 1u << i; else if (glsl_uses(p->rest, p->att[i].reg, k)) p->rest_atts |= 1u << i; }
     for (int i = 0; i < p->atts; i++) if (p->place_atts == 1u << i && p->att[i].t.base == GB_FLOAT && p->att[i].t.rows == 3 && p->att[i].t.cols == 1 && (p->id_ < 0 || !glsl_uses(p->place, p->id_, 1)) && glsl_linear(p->place, p->att[i].reg, p->position)) p->place_at = i;
+    if (p->place_at < 0 && p->id_ >= 0 && glsl_count(p->place, GLSL_TEXTURES)) { p->points = p->place->regs > p->rest->regs ? p->place->regs : p->rest->regs; p->keys = glsl_cut(p->place, p->place1, p->id_, p->position, p->points, &p->inner, &p->outer, &p->unit_, p->key); if (p->inner) more_regs(p, 0, p->points + 3); }
     p->builtins = 0; for (int k = 0; k < 2; k++) for (int i = 0; i < p->code[k]->uniforms; i++) if (p->code[k]->uniform[i].builtin) p->builtins = 1;
 }
 
@@ -183,17 +185,24 @@ static int level_draw(GLenum mode, int n, GLenum type, const void* index, int ba
     }
     given.l = 0; s.fog = old_.fog; s.blend = old_.blend; s.env[0] = old_.env; s.shade = old_.shade; s.bsrc = old_.f[0]; s.bdst = old_.f[1]; s.bsrca = old_.f[2]; s.bdsta = old_.f[3]; easy = easy_; (void)sdgl_stage(was); sdgl_quick++; return 1;
 }
+/* Are these squares, in the order of their corners? How many, and the number of their first corner. */
+static int squares(GLenum mode, int n, GLenum type, const void* index, int base, int* first) {
+    if (mode == GL_QUADS && !index) { *first = base; return n / 4; } if (mode != GL_TRIANGLES || !index || !index_buf || n % 6) return 0;
+    size_t at_ = (size_t)((const unsigned char*)index - index_buf->data), size = (size_t)type_size(type); if (at_ % (size * 6) || !in_row(index_buf, type, at_ / size + (size_t)n)) return 0; size_t f = at_ / size / 6 * 4 + (size_t)base; if (base < 0 || f > 0x7ffffff) return 0; *first = (int)f; return n / 6;
+}
+/* both and o for faces whose corners are in the three registers from at on when s runs. */
+static int view_of(const GlslShader* sh, int at_, View* o) {
+    __m128* r = program->regs[0]; const float size = 16; r[at_] = _mm_setr_ps(0, size, 0, 0); r[at_ + 1] = _mm_setr_ps(0, 0, size, 0); r[at_ + 2] = _mm_setr_ps(0, 0, 0, size); (void)glsl_run(sh, r, 15, shader_texture, 0);
+    for (int i = 0; i < 4; i++) { float v[4]; _mm_storeu_ps(v, r[program->position + i]); both.m[12 + i] = v[0]; for (int c = 0; c < 3; c++) both.m[c * 4 + i] = (v[c + 1] - v[0]) / size; } for (int i = 0; i < 16; i++) if (!isfinite(both.m[i])) return 0;
+    look_from(o); return 1;
+}
+#include "glfetch.h"
 /* The faces of a draw, if they are squares in a buffer that stays as it is and gl_Position is linear; both and o are made for them. */
 static Faces* quick_faces(GLenum mode, int n, GLenum type, const void* index, int base, View* o, int* first) {
     const Program* p = program; if (p->place_at < 0 || p->flat || n < 192) return 0; const Att* t = &p->att[p->place_at]; const Array* a = &attr[t->loc].a; int k;
     if (!(attr_on >> t->loc & 1) || attr[t->loc].div || a->type != GL_FLOAT || a->size != 3 || !a->buf || !a->buf->data || a->buf->mapped) return 0;
-    if (mode == GL_QUADS && !index) { *first = base; k = n / 4; }
-    else if (mode == GL_TRIANGLES && index && index_buf && n % 6 == 0) { size_t at_ = (size_t)((const unsigned char*)index - index_buf->data), size = (size_t)type_size(type); if (at_ % (size * 6) || !in_row(index_buf, type, at_ / size + (size_t)n)) return 0; size_t f = at_ / size / 6 * 4 + (size_t)base; if (base < 0 || f > 0x7ffffff) return 0; *first = (int)f; k = n / 6; }
-    else return 0;
-    if (!covers(a, *first, k * 4)) return 0; int step; const unsigned char* q = array_at(a, *first, &step); Faces* e = faces_of(a->buf, q, step, 4, k); if (!e) return 0;
-    __m128* r = p->regs[0]; const float size = 16; r[t->reg] = _mm_setr_ps(0, size, 0, 0); r[t->reg + 1] = _mm_setr_ps(0, 0, size, 0); r[t->reg + 2] = _mm_setr_ps(0, 0, 0, size); (void)glsl_run(p->place, r, 15, shader_texture, 0);
-    for (int i = 0; i < 4; i++) { float v[4]; _mm_storeu_ps(v, r[p->position + i]); both.m[12 + i] = v[0]; for (int c = 0; c < 3; c++) both.m[c * 4 + i] = (v[c + 1] - v[0]) / size; } for (int i = 0; i < 16; i++) if (!isfinite(both.m[i])) return 0;
-    look_from(o); return e;
+    if (!(k = squares(mode, n, type, index, base, first)) || !covers(a, *first, k * 4)) return 0; int step; const unsigned char* q = array_at(a, *first, &step); Faces* e = faces_of(a->buf, q, step, 4, k); if (!e) return 0;
+    return view_of(p->place, t->reg, o) ? e : 0;
 }
 /* index 0: vertices base, base + 1 ... Otherwise base is added to each number. */
 static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int base) {
@@ -215,7 +224,7 @@ static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int ba
     if (t && p->code[1]->snap) { t->mag = GL_NEAREST; t->min = min_ == GL_LINEAR ? GL_NEAREST : min_ == GL_LINEAR_MIPMAP_NEAREST ? GL_NEAREST_MIPMAP_NEAREST : min_ == GL_LINEAR_MIPMAP_LINEAR ? GL_NEAREST_MIPMAP_LINEAR : min_; }
     int was = sdgl_stage(T_DRAW), done = 1, own = s.alpha; (void)was; COUNT(0, n);
     struct { int alpha, fog; GLenum afunc, env, shade; float aref, fogc[4]; } old_ = {s.alpha, s.fog, s.afunc, s.env[0], s.shade, s.aref, {0}}; memcpy(old_.fogc, s.fogc, 16); __typeof__(easy) easy_ = easy; (void)own;
-    memset(&easy, 0, sizeof(easy)); easy.from[1] = 1; ras.t[0] = t; ras.l[0] = t ? LOW(t) : 0; ras.t[1] = 0; ras.l[1] = 0; s.fog = 0; s.env[0] = GL_MODULATE; s.shade = GL_SMOOTH; quick.textured = t != 0; quick.begun = 0; quick.fog[0] = quick.fog[1] = quick.fog[2] = 0; View view; int first; Mat both_ = both; Faces* faces = quick_faces(mode, n, type, index, base, &view, &first); both = both_;
+    memset(&easy, 0, sizeof(easy)); easy.from[1] = 1; ras.t[0] = t; ras.l[0] = t ? LOW(t) : 0; ras.t[1] = 0; ras.l[1] = 0; s.fog = 0; s.env[0] = GL_MODULATE; s.shade = GL_SMOOTH; quick.textured = t != 0; quick.begun = 0; quick.fog[0] = quick.fog[1] = quick.fog[2] = 0; View view; int first; Mat both_ = both; Faces* faces = p->inner ? fetched_faces(mode, n, type, index, base, &view, &first) : quick_faces(mode, n, type, index, base, &view, &first); both = both_;
 #define ID(k) (base + number_at(index, type, k))
     if (faces) { int k = n / (mode == GL_QUADS ? 4 : 6); for (int f = 0; f < k && done; f += 8) { int seen = in_sight(faces, f >> 3, &view); for (int j = f; seen && j < k && done; j++, seen >>= 1) if (seen & 1) { int id[4] = {first + j * 4, first + j * 4 + 1, first + j * 4 + 2, first + j * 4 + 3}; done = quick_polygon(id, 4); } } }
     else if (mode == GL_QUADS) { for (int i = 0; i + 3 < n && done; i += 4) { int id[4] = {ID(i), ID(i + 1), ID(i + 2), ID(i + 3)}; done = quick_polygon(id, 4); } }

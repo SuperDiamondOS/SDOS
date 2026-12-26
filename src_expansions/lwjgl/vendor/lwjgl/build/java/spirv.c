@@ -49,7 +49,7 @@ static const char* type_(Spv* v, uint32_t t) {
     case T_MAT: { int c = (int)i->w[3], r = parts(v, i->w[2]); return c == r ? fmt(v, "mat%d", c) : fmt(v, "mat%dx%d", c, r); }
     case T_ARRAY: return type_(v, i->w[2]); case T_STRUCT: return fmt(v, "S%u", t);
     case T_SAMPLED: return type_(v, i->w[2]);
-    case T_IMAGE: { int k = kind(v, i->w[2]); const char* p = k == 'i' ? "i" : k == 'u' ? "u" : ""; if (i->w[5] || i->w[6]) bad(v, "array or multisampled textures"); switch (i->w[3]) { case 0: return fmt(v, "%ssampler1D%s", p, i->w[4] == 1 ? "Shadow" : ""); case 1: return fmt(v, "%ssampler2D%s", p, i->w[4] == 1 ? "Shadow" : ""); case 2: return fmt(v, "%ssampler3D", p); case 3: return fmt(v, "%ssamplerCube", p); case 5: return fmt(v, "%ssamplerBuffer", p); } bad(v, "a kind of texture"); return ""; }
+    case T_IMAGE: { int k = kind(v, i->w[2]); const char* p = k == 'i' ? "i" : k == 'u' ? "u" : ""; if (i->w[5] || i->w[6]) bad(v, "array or multisampled textures"); switch (i->w[3]) { case 0: return fmt(v, "%ssampler1D%s", p, i->w[4] == 1 ? "Shadow" : ""); case 1: return fmt(v, "%ssampler2D%s", p, i->w[4] == 1 ? "Shadow" : ""); case 2: return fmt(v, "%ssampler3D", p); case 3: return fmt(v, "%ssamplerCube", p); case 5: return fmt(v, "%ssamplerBuffer", p); case 6: return fmt(v, "%ssampler2D", p); } bad(v, "a kind of texture"); return ""; }
     default: bad(v, "type %d", i->op); } return "";
 }
 /* [n] behind a name, for arrays. */
@@ -266,6 +266,7 @@ static void instruction(Spv* v, const uint32_t* p, int op, int n) {
     case 86: { const Id *a = id_(v, p[3]), *b = id_(v, p[4]); d->place = 3; d->to = p[1]; d->image = a->image; d->imagei = a->imagei; d->sampler = b->sampler; d->sampleri = b->sampleri; return; }
     case 100: { const Id* a = id_(v, p[3]); d->place = 3; d->to = p[1]; d->image = a->image; d->imagei = a->imagei; d->sampler = a->sampler; d->sampleri = a->sampleri; return; }
     case 87: case 88: case 89: case 90: case 91: case 92: case 93: case 94: case 95: x = texture_(v, op, p, n); break;
+    case 98: { const Id* a = id_(v, p[3]); uint32_t it = a->image ? inner(v, type_of(v, a->image)) : 0; while (id_(v, it)->op == T_ARRAY) it = inner(v, it); if (id_(v, it)->op != T_IMAGE || id_(v, it)->w[3] != 6) bad(v, "reading a storage image"); x = fmt(v, "texelFetch(%s, ivec2(gl_FragCoord.xy) + %s, 0)", sampler_of(v, a), as(v, p[4], 'i')); break; }      /* subpassLoad(): the same pixel of another attachment */
     case 103: case 104: { const Id* a = id_(v, p[3]); x = op == 103 ? fmt(v, "textureSize(%s, %s)", sampler_of(v, a), as(v, p[4], 'i')) : fmt(v, "textureSize(%s)", sampler_of(v, a)); if (kind(v, p[1]) == 'u') x = fmt(v, "%s(%s)", type_(v, p[1]), x); break; }
     case 12: x = extended(v, p[1], (int)p[4], p + 5, n - 5); break;
     case 57: { char* s = fmt(v, "f%u(", p[3]); for (int k = 4; k < n; k++) { const Id* a = id_(v, p[k]); const char* y; if (a->place == 3) y = sampler_of(v, a); else if (a->to) { if (a->place) bad(v, "a pointer into a buffer as argument"); y = a->text; } else y = val(v, p[k]); s = fmt(v, "%s%s%s", s, k > 4 ? ", " : "", y); } x = fmt(v, "%s)", s); if (id_(v, p[1])->op == T_VOID) { PUT("%s;\n", x); return; } break; }

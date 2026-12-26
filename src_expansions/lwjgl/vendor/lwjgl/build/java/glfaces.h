@@ -5,13 +5,14 @@
    same as without it. load_corner() is read_element() and attributes() for the usual arrays. */
 typedef struct Faces { const unsigned char* at; int step, k, n, uses; float* f; } Faces;     /* for eight faces: x, y, z, d of the planes, 2 x 4 each; middle and half size of the box */
 enum { FACE_GROUP = 40 };
-static void buf_changed(Buf* b) { b->row = 0; if (b->faces) { free(b->faces->f); free(b->faces); b->faces = 0; } }
+static uint32_t buf_clock;
+static void drop_faces(Buf* b) { b->row = 0; if (b->faces) { free(b->faces->f); free(b->faces); b->faces = 0; } }
+static void buf_wrote(Buf* b, size_t at_, size_t n) { drop_faces(b); if (b->when && n) { buf_clock++; for (size_t i = at_ >> 16; i <= (at_ + n - 1) >> 16 && i <= b->full >> 16; i++) b->when[i] = buf_clock; } }
+static void buf_changed(Buf* b) { buf_wrote(b, 0, b->full); }
+static void buf_new(Buf* b) { drop_faces(b); free(b->when); b->when = 0; }          /* it goes, or gets another size */
 static double det3(const double* a, const double* b, const double* c, int i, int j, int k) { return a[i] * (b[j] * c[k] - c[j] * b[k]) - b[i] * (a[j] * c[k] - c[j] * a[k]) + c[i] * (a[j] * b[k] - b[j] * a[k]); }
-static Faces* faces_of(Buf* b, const unsigned char* p, int step, int k, int n) {
-    Faces* q = b->faces; if (n < 32) return 0;
-    if (!q || q->at != p || q->step != step || q->k != k || q->n != n) { buf_changed(b); if (!(q = b->faces = calloc(1, sizeof(*q)))) return 0; q->at = p; q->step = step; q->k = k; q->n = n; return 0; }
-    if (q->f) return q; if (++q->uses < 2) return 0;                  /* it may be drawn only once */
-    int groups = (n + 7) / 8; float* f = q->f = malloc((size_t)groups * FACE_GROUP * 4); if (!f) return 0; memset(f, 0, (size_t)groups * FACE_GROUP * 4);
+static float* planes_of(const unsigned char* p, int step, int k, int n) {
+    int groups = (n + 7) / 8; float *all = calloc((size_t)groups, FACE_GROUP * 4), *f = all; if (!f) return 0;
     for (int g = 0; g < groups; g++, f += FACE_GROUP) {
         float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY}; int odd = 0;
         for (int i = 0; i < 8 && g * 8 + i < n; i++) {
@@ -22,7 +23,13 @@ static Faces* faces_of(Buf* b, const unsigned char* p, int step, int k, int n) {
         for (int m = 0; m < 3; m++) { f[32 + m] = (lo[m] + hi[m]) * .5f; f[36 + m] = (hi[m] - lo[m]) * .5f * 1.00001f; }
         if (odd) { memset(f, 0, 128); for (int m = 0; m < 3; m++) { f[32 + m] = 0; f[36 + m] = INFINITY; } }
     }
-    return q;
+    return all;
+}
+static Faces* faces_of(Buf* b, const unsigned char* p, int step, int k, int n) {
+    Faces* q = b->faces; if (n < 32) return 0;
+    if (!q || q->at != p || q->step != step || q->k != k || q->n != n) { drop_faces(b); if (!(q = b->faces = calloc(1, sizeof(*q)))) return 0; q->at = p; q->step = step; q->k = k; q->n = n; return 0; }
+    if (q->f) return q; if (++q->uses < 2) return 0;                  /* it may be drawn only once */
+    return (q->f = planes_of(p, step, k, n)) ? q : 0;
 }
 /* Are the first n numbers in a buffer those of squares, one after the other, as two triangles each? n: a multiple of 6. */
 static int in_row(Buf* b, GLenum type, size_t n) {

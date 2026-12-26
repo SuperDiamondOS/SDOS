@@ -62,7 +62,7 @@ fi
 cp "$W/shaders.o" "$O/"
 # ---- native side, the part in C++ ----------------------------------------------------------
 # The Vulkan Memory Allocator is C++ too: another such object.
-c=$M/core/src; for f in Vma LibVma; do "$W/bin/g++" -std=c++17 -O2 -w -fno-exceptions -fno-rtti -fno-strict-aliasing -DLWJGL_LINUX -DLWJGL_x64 -include string.h -I"$jdk/include" -I"$jdk/include/linux" -I"$c/main/c" -I"$c/main/c/linux" -I"$M/vulkan/src/main/c" -I"$M/vma/src/main/c" -c "$M/vma/src/generated/c/org_lwjgl_util_vma_$f.cpp" -o "$W/vma_$f.o"; done
+c=$M/core/src; for f in Vma LibVma; do "$W/bin/g++" -std=c++17 -O2 -w -fno-exceptions -fno-rtti -fno-strict-aliasing -DNDEBUG -DLWJGL_LINUX -DLWJGL_x64 -include string.h -I"$jdk/include" -I"$jdk/include/linux" -I"$c/main/c" -I"$c/main/c/linux" -I"$M/vulkan/src/main/c" -I"$M/vma/src/main/c" -c "$M/vma/src/generated/c/org_lwjgl_util_vma_$f.cpp" -o "$W/vma_$f.o"; done
 cd "$W"; printf 'static __thread struct { void* caught; unsigned uncaught; } g;\nvoid* __cxa_get_globals(void) { return &g; }\nvoid* __cxa_get_globals_fast(void) { return &g; }\n' > vma_globals.c; $CC -O2 -c vma_globals.c -o vma_globals.o # the library's own leaves relocations that objcopy does not know
 ld -r --force-group-allocation -o "$O/vma.o" vma_Vma.o vma_LibVma.o vma_globals.o --start-group "$W/cxx/usr/lib/libstdc++.a" "$W/cxx/usr/lib/libsupc++.a" "$(gcc -print-file-name=libgcc_eh.a)" --end-group
 nm -g --defined-only "$O/vma.o" | awk 'NF==3{print $3}' | grep '^Java_' > vma.show; objcopy --keep-global-symbols=vma.show --strip-debug "$O/vma.o"
