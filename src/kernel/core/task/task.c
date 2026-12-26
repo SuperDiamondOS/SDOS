@@ -411,7 +411,7 @@ int task_wake(usize key,u32 space,int count) {
 }
 /* Calls that never use files, drives or what a storage call may have changed halfway. */
 static int storage_free(const char* name) {
-    static const char* const names[]={"yield","thread_wait","thread_wake","thread_set_tls","thread_set_fault_handler",
+    static const char* const names[]={"yield","thread_wait","thread_wake","thread_set_tls","thread_set_fault_handler","thread_set_syscall_handler",
         "uptime_ms","mem_alloc","mem_realloc","mem_free","mem_protect","proc_getpid","mouse_get_state","keyboard_read_event",
         "keyboard_get_state","read_char_nonblock","audio_write","audio_poll","audio_buffered_frames","audio_writable_frames",
         "video_get_info","window_present","desktop_control","print","put_char",

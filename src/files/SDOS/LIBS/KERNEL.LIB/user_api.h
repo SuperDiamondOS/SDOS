@@ -212,6 +212,7 @@ struct CpuFault {
     usize regs[15], vector, error, ip, cs, flags, sp, ss, address;
 };
 typedef void (*sdos_fault_handler_t)(struct CpuFault* fault);
+typedef void (*sdos_syscall_handler_t)(void);
 /* mem_protect modes. */
 #define MEM_PROTECT_NONE 0U      /* normal memory again */
 #define MEM_PROTECT_FAULT 1U     /* any access is a page fault */
@@ -393,6 +394,13 @@ struct KernelApi {
        The file does not grow. 0, or -1 (also for files in SDFS volumes and mounted
        network folders: write those whole). NULL on arm32. */
     int (*fs_write_area)(const char* path,usize offset,const void* data,usize size);
+    /* x86_64 ring 3, for running programs of other systems: a SYSCALL instruction of
+       the calling thread outside of the functions in this table does not enter SDOS
+       but jumps to handler (0: ends that). rsp then points to 10 words below the red
+       zone, 16-byte aligned: RAX, RDI, RSI, RDX, R10, R8, R9, RFLAGS, RIP (behind the
+       instruction), RSP; the other registers are unchanged. The handler reloads them
+       and jumps back itself. Every thread sets its own. -1 on other targets. */
+    int (*thread_set_syscall_handler)(sdos_syscall_handler_t handler);
 };
 
 typedef void (*user_entry_t)(const struct KernelApi* api);

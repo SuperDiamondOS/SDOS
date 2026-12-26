@@ -1,0 +1,59 @@
+/* The connections of the program to its display servers, and the SDOS window both
+   draw in. The servers have no task of their own: display_pump() runs on the first
+   thread of the program, whenever that waits and after its system calls. */
+enum { D_X11 = 1, D_WAYLAND };
+struct Client {
+    int kind, dead; struct Open* o; char* in; size_t have, room;
+    char out[65536]; size_t used;
+};
+static struct Client* clients[16];
+static int display_on;
+
+static void reply_flush(struct Client* c) { if (c->used && !c->dead && pipe_write(c->o->net->out, c->out, c->used, 0) < 0) c->dead = 1; c->used = 0; }
+static void reply(struct Client* c, const void* data, size_t n) {
+    if (n > sizeof(c->out)) { reply_flush(c); if (!c->dead && pipe_write(c->o->net->out, data, n, 0) < 0) c->dead = 1; return; }
+    if (c->used + n > sizeof(c->out)) reply_flush(c);
+    memcpy(c->out + c->used, data, n); c->used += n;
+}
+#include "window.h"
+#include "x11.h"
+#include "wayland.h"
+
+static int display_kind(const char* p) {
+    size_t n = strlen(p);
+    return !strcmp(p, "/tmp/.X11-unix/X0") ? D_X11 : n >= 10 && !strcmp(p + n - 10, "/wayland-0") ? D_WAYLAND : 0;
+}
+static int display_add(int kind, struct Open* o) {
+    for (int i = 0; i < 16; i++) if (!clients[i]) {
+        struct Client* c = api->mem_alloc(sizeof(*c)); if (!c) return 0;
+        memset(c, 0, sizeof(*c)); c->kind = kind; c->o = o; clients[i] = c; display_on = 1; return 1;
+    }
+    return 0;
+}
+static void display_pump(void) {
+    static int busy; static unsigned long last; if (busy) return;
+    busy = 1; int changed = 0;
+    for (int i = 0; i < 16; i++) {
+        struct Client* c = clients[i]; if (!c) continue;
+        struct Pipe* p = c->o->pipe;
+        while (p->bytes && !c->dead) {
+            size_t n = p->bytes; if (c->have + n > c->room) { size_t room = c->room ? c->room : 65536; while (room < c->have + n) room *= 2; char* t = api->mem_realloc(c->in, room); if (!t) { c->dead = 1; break; } c->in = t; c->room = room; }
+            long got = pipe_read(p, c->in + c->have, n); if (got <= 0) break;
+            c->have += (size_t)got; size_t done = c->kind == D_X11 ? x11_take(c, c->in, c->have) : wl_take(c, c->in, c->have);
+            memmove(c->in, c->in + done, c->have - done); c->have -= done; changed = 1;
+        }
+        if (c->dead || (!p->bytes && !p->writers)) {
+            if (c->kind == D_X11) x11_gone(c); else wl_gone(c);
+            clients[i] = 0; open_drop(c->o); api->mem_free(c->in); api->mem_free(c); int any = 0; for (int k = 0; k < 16; k++) any |= clients[k] != 0;
+            if (!any) { display_on = 0; win_close(); }
+        }
+    }
+    unsigned long now = now_ms();
+    if (now - last >= 8 || changed) {
+        if (now - last >= 8) { struct WinEvent e; last = now; for (int k = 0; k < 32 && win_event(&e); k++) { x11_event(&e); wl_event(&e); } }
+        x11_show(); wl_frame(now);
+    }
+    for (int i = 0; i < 16; i++) if (clients[i]) reply_flush(clients[i]);
+    busy = 0;
+}
+static void display_close(void) { win_close(); win_text(); }

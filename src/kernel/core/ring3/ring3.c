@@ -264,7 +264,7 @@ int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_s
     sp = (usize*)(top - 20);         /* esp = 12 mod 16 at function entry */
     sp[0] = g_exit_stub; sp[1] = arg;
 #endif
-    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault, 0, 0, args_area, 0};
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault, 0, 0, args_area, 0, 0};
     if (fault) fault->vector = 0xffffffffU;
     usize tls = task_set_tls(0);     /* a program run inside another one's task */
     usize rc = ring3_enter((usize)entry, arg, (usize)sp, &frame);
@@ -286,7 +286,7 @@ int ring0_run(const void* entry, usize arg, usize code_low, usize code_high, int
        fault vectors that check CPL). */
     (void)ring3_init();
     if (bsod) { ((void (*)(usize))entry)(arg); return 0; }
-    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING0), 0, 0, fault, code_low, code_high, 0, 0};
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING0), 0, 0, fault, code_low, code_high, 0, 0, 0};
     task_set_data(task_current(), TASK_DATA_RING0, &frame);
     usize rc = ring0_enter((usize)entry, arg, &frame);
     task_set_data(task_current(), TASK_DATA_RING0, frame.prev);
@@ -319,6 +319,12 @@ int ring3_set_fault_handler(usize handler) {
     frame->fault_handler = handler;
     return 0;
 }
+int ring3_set_syscall_handler(usize handler) {
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+    if (!frame || handler >> 47) return -1;
+    frame->syscall_handler = handler;
+    return 0;
+}
 int ring3_fault_deliver(usize* f) {
     struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
     usize vector = f[15];
@@ -334,8 +340,19 @@ int ring3_fault_deliver(usize* f) {
     return 1;
 }
 /* regs: nr, rdi, rsi, rdx, r10, r8, r9, rflags, rip, user rsp. */
-r3_u64 ring3_syscall64(const usize* regs) {
+r3_u64 ring3_syscall64(usize* regs) {
     usize a[14];
+    /* A SYSCALL that is not in one of our stubs belongs to a program of another
+       system: its handler goes on in ring 3, with regs on the user stack. */
+    if (regs[8] - (usize)g_stub_code >= (R3_API_COUNT + 1U + R3_THUNK_COUNT) * R3_STUB_BYTES) {
+        struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+        usize* out = (usize*)((regs[9] - 128U - 80U) & ~(usize)15);
+        if (frame && frame->syscall_handler && paging_user_writable((unsigned long)out, 80U)) {
+            for (unsigned i = 0; i < 10U; i++) ((volatile usize*)out)[i] = regs[i];
+            regs[9] = (usize)out; regs[8] = frame->syscall_handler; regs[7] = 0x202U;
+            return 0;
+        }
+    }
     for (unsigned i = 0; i < 6; i++) a[i] = regs[1 + i];
     usize sp = regs[9];
     const usize* stack = sp && sp < 0xffffff00UL ? (const usize*)(sp + 8) : 0;

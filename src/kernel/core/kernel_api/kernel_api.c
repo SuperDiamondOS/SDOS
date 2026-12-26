@@ -955,6 +955,13 @@ static int api_thread_set_fault_handler(void (*handler)(struct CpuFault*)){
     (void)handler;return -1;
 #endif
 }
+static int api_thread_set_syscall_handler(void (*handler)(void)){
+#ifdef SDOS_X86_64
+    return ring3_set_syscall_handler((usize)handler);
+#else
+    (void)handler;return -1;
+#endif
+}
 static int kernel_api_mem_protect(void* address,usize size,u32 mode);
 /* No task switch can happen between the look at *word and the sleep. */
 static int api_thread_wait(const volatile u32* word,u32 value,u32 timeout_ms){
@@ -2018,7 +2025,8 @@ static const struct KernelApi g_kernel_api = {
     kernel_api_mem_protect,
     api_thread_wait,
     api_thread_wake,
-    api_fs_write_area
+    api_fs_write_area,
+    api_thread_set_syscall_handler
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"

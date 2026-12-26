@@ -39,6 +39,7 @@ struct Ring3Frame {
     usize code_low, code_high;       /* ring 0 runs: the app image */
     usize args_area;                 /* ring 3: get_command_line copy (user memory) */
     usize fault_handler;             /* x86_64 ring 3: KernelApi.thread_set_fault_handler */
+    usize syscall_handler;           /* the same for thread_set_syscall_handler */
 };
 
 /* Runs entry(api) at CPL 3 on a private user stack. Returns 0 when the app
@@ -85,6 +86,7 @@ void ring3_fault(unsigned vector, usize ip, usize error, usize sp, const usize* 
    pushed frame f (faults.asm) that the CPU then resumes. 0: it has none. */
 int ring3_fault_deliver(usize* f);
 int ring3_set_fault_handler(usize handler);
+int ring3_set_syscall_handler(usize handler);
 /* "page fault", "general protection fault", ... */
 const char* ring3_fault_name(unsigned vector);
 #endif

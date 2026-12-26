@@ -47,6 +47,21 @@
 #define EXEC_MAGIC 0x31584f5053534f44UL
 #define BASH_PATH "/SDOS/TERM/TOOLS/BASH.BIN"
 
+/* src_expansions/linux includes this file to run unchanged Linux programs, and
+   defines these before; for programs built on this library they are nothing. */
+#ifndef SDOS_LINUX
+#define LX_PATH(p) (void)0
+#define LX_NATIVE(p) 1
+#define LX_LOADER(p) (p)
+#define LX_SHELL 1
+#define LX_KEEP(m) (m)
+#define LX_READY(o, w)
+#define LX_DROP(o)
+#define LX_STAT(o, k)
+#define LX_SERVICE()
+#define LX_CALL
+#define LX_STATIC _Thread_local
+#endif
 static const struct KernelApi* api;
 /* Keeps .tdata in every program: posix64.ld takes the start and the alignment of
    the thread-local data from it. */
@@ -247,6 +262,7 @@ struct Watches { struct Shared* home; int count, room; struct Watch* list; };
 static struct Watches* watches(struct Open* o) { struct Watches* w; memcpy(&w, o->path, sizeof(w)); return w; }
 static void open_drop(struct Open* o) {
     if (__sync_sub_and_fetch(&o->refs, 1)) return;
+    LX_DROP(o);
     if (o->type == F_EPOLL && watches(o)->home == S) { struct Watches* w = watches(o); api->mem_free(w->list); api->mem_free(w); }
     if (o->net) socket_drop(o);
     if (o->pipe) {
@@ -347,7 +363,8 @@ static int absolute(int dir, const char* path, char* out) {
     }
     if (!k) out[k++] = '/';
     out[k] = 0;
-    if (!strcmp(out, "/bin/sh") || !strcmp(out, "/bin/bash")) strcpy(out, BASH_PATH);
+    if (LX_SHELL && (!strcmp(out, "/bin/sh") || !strcmp(out, "/bin/bash"))) strcpy(out, BASH_PATH);
+    LX_PATH(out);
     return 0;
 }
 /* SDOS commands are found by their Unix-style name: "dir" is DIR.BIN. */
@@ -592,7 +609,7 @@ __asm__(".text\n__sdos_fault: mov %rdi,%rbx; sub $512,%rsp; fxsave (%rsp); mov %
 __attribute__((used)) void __sdos_faulted(struct CpuFault* f, void* fpu) {
     static const signed char at[15] = {REG_R15, REG_R14, REG_R13, REG_R12, REG_R11, REG_R10, REG_R9, REG_R8, REG_RBP, REG_RDI, REG_RSI, REG_RDX, REG_RCX, REG_RBX, REG_RAX};
     /* A fault inside a handler lies further down the stack; one after a longjmp() out of it does not. */
-    static _Thread_local int depth; static _Thread_local struct CpuFault* inner; struct CpuFault* outer = inner; int s = f->vector == 0 ? SIGFPE : f->vector == 6 ? SIGILL : SIGSEGV; void (*h)(int) = actions[s].handler;
+    static LX_STATIC int depth; static LX_STATIC struct CpuFault* inner; struct CpuFault* outer = inner; int s = f->vector == 0 ? SIGFPE : f->vector == 6 ? SIGILL : SIGSEGV; void (*h)(int) = actions[s].handler;
     if (!outer || f >= outer) { depth = 0; outer = 0; }
     if (h == SIG_DFL || h == SIG_IGN || depth > 8) { (void)api->thread_set_fault_handler(0); return; }
     ucontext_t c; siginfo_t i; memset(&c, 0, sizeof(c)); memset(&i, 0, sizeof(i)); greg_t* g = c.uc_mcontext.gregs;
@@ -638,6 +655,7 @@ static int do_fork(void) {
     /* A thread's stack is a region; only the first thread has this one. */
     char* low = (char*)f->back.rsp - 256; if (low < stack_top && low > stack_top - STACK_SIZE) m = keep(m, low, (size_t)(stack_top - low));
     for (struct Region* r = S->regions.next; r; r = r->next) if (!r->dead) m = keep(m, r->base, r->size);
+    m = LX_KEEP(m);
     if (m == (void*)-1) { unfreeze(1); if (!S->fork) guards(1); api->mem_free(f); api->mem_free(c); resume(); return -ENOMEM; }
     f->memory = m; S->fork = f; S->depth++;
     parent_pid = self_pid; self_pid = f->pid; pending = 0; return 0;
@@ -673,6 +691,7 @@ static int running(int pid) { struct ProcessInfo* p = api->mem_alloc(sizeof(*p))
 static void run_free(struct Exec* x) { for (int i = 0; i < FDS; i++) if (x->fd[i].from) open_drop(x->fd[i].from); api->mem_free(x); }
 /* Called while waiting and after system calls: children that ended, pipes that need room. */
 static void service(void) {
+    LX_SERVICE();
     if (!S->children && !S->pipes) return;
     struct Child* gone = 0; lock(); int look = !(++S->ticks & 63);
     for (struct Child* c = S->children; c; c = c->next) if (c->run && !c->busy && (c->run->done || look) && !running(c->real)) { c->busy = 1; gone = c; break; }
@@ -706,7 +725,7 @@ static int start(const char* path, char* const* argv, char* const* envp) {
         x->fd[i].open = *o; x->fd[i].open.refs = 1000; x->fd[i].open.frozen = 0;       /* we own what it refers to */
     }
     char arg[32] = "@sdx:"; for (int i = 0; i < 16; i++) arg[5 + i] = "0123456789abcdef"[(uintptr_t)x >> (60 - 4 * i) & 15];
-    int pid = api->proc_spawn(path, arg, 0); if (pid <= 0) { run_free(x); return -EAGAIN; }
+    int pid = api->proc_spawn(LX_LOADER(path), arg, 0); if (pid <= 0) { run_free(x); return -EAGAIN; }
     c->real = pid; c->run = x; child_add(c, self_pid, S->fork ? S->depth - 1 : S->depth); S->started = c; return 0;
 }
 /* An ordinary SDOS program: arguments as one line, console or captured output. */
@@ -749,13 +768,13 @@ static long do_exec(const char* given, char* const* argv, char* const* envp) {
         int k = 0; char *w = strtok(line, " \t"), *program = w; if (!w) return -ENOEXEC;
         char* base = strrchr(w, '/'); if (base && !strcmp(base, "/env")) program = w = strtok(0, " \t");
         if (!program) return -ENOEXEC;
-        base = strrchr(program, '/'); base = base ? base + 1 : program; int shell = !strcmp(base, "sh") || !strcmp(base, "bash");
+        base = strrchr(program, '/'); base = base ? base + 1 : program; int shell = LX_SHELL && (!strcmp(base, "sh") || !strcmp(base, "bash"));
         v[k++] = program; if ((w = strtok(0, ""))) v[k++] = w;
         v[k++] = path; for (int i = 1; i < n; i++) v[k++] = argv[i];
         return do_exec(shell ? BASH_PATH : program, v, envp);
     }
     if (memcmp(head, "\177ELF", 4)) return -ENOEXEC;
-    if (memcmp(head + 9, "SDPOSIX", 7)) leave(run_native(path, argv));
+    if (memcmp(head + 9, "SDPOSIX", 7) && LX_NATIVE(path)) leave(run_native(path, argv));
     rc = start(path, argv, envp); if (rc) return rc;
     if (!S->fork) { struct Child* c = S->started; while (c->run || c->busy) rest(); leave(c->status); }
     leave(0);
@@ -793,7 +812,11 @@ struct Thread { struct Thread* next; int (*call)(void*); void *arg, *tls, *stack
 static struct Thread* threads;
 static void lock(void) { while (__sync_lock_test_and_set(&S->lock, 1)) api->yield(); }
 static void unlock(void) { __sync_lock_release(&S->lock); }
+#ifndef SDOS_LINUX
 static void* self(void) { void* p; __asm__("mov %%fs:0,%0" : "=r"(p)); return p; }
+#else
+static int lx_tls; static void* self(void) { void* p = 0; if (lx_tls) __asm__("mov %%fs:0,%0" : "=r"(p)); return p; }
+#endif
 static struct Thread* current(void) { void* tls = self(); struct Thread* t; lock(); for (t = threads; t && t->tls != tls; t = t->next); unlock(); return t; }
 /* fork() copies the memory of a program and puts it back later, so its other
    threads must not run meanwhile. They wait at their next system call, on a stack
@@ -871,6 +894,7 @@ static long futex(int* at, int op, int value, const struct timespec* t) {
 static int socket_ready(struct Open* o, int write);
 static int epoll_scan(struct Open* o, struct epoll_event* out, int room);
 static int ready(struct Open* o, int write) {
+    LX_READY(o, write);
     if (o->type == F_EVENT) return write || *(volatile off_t*)&o->pos;
     if (o->type == F_EPOLL) return !write && epoll_scan(o, 0, 1);
     if (o->type == F_SOCKET) return socket_ready(o, write);
@@ -1213,6 +1237,7 @@ static long two_paths(int d1, const char* a, int d2, const char* b) {
 }
 static long sys(long n, long a, long b, long c, long d, long e, long f) {
     char path[512]; struct Open* o; int rc; (void)f;
+    LX_CALL
     if (c_on()) switch (n) {        /* other programs may look */
     case SYS_sync: case SYS_execve: case SYS_wait4: case SYS_kill: flush();
     }
@@ -1241,7 +1266,7 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_close: if ((o = at_fd((int)a)) && hot_is(o)) { flush(); (void)fd_close((int)a); return late(); } return fd_close((int)a);
     case SYS_stat: case SYS_lstat: rc = absolute(AT_FDCWD, (char*)a, path); return rc ? rc : stat_path(path, (void*)b);
     case SYS_newfstatat: if ((d & AT_EMPTY_PATH) && !*(char*)b) return sys(SYS_fstat, a, c, 0, 0, 0, 0); rc = absolute((int)a, (char*)b, path); return rc ? rc : stat_path(path, (void*)c);
-    case SYS_fstat: if (!(o = at_fd((int)a))) return -EBADF; if (!c_on() && hot_is(o)) flush(); if (o->type == F_FILE || o->type == F_DIR) { strcpy(path, o->path); return stat_path(path, (void*)b); } stat_fill((void*)b, o->type, "", 0); if (o->pipe) ((struct kstat*)b)->st_ino = (ino_t)o->pipe; return 0;
+    case SYS_fstat: if (!(o = at_fd((int)a))) return -EBADF; if (!c_on() && hot_is(o)) flush(); if (o->type == F_FILE || o->type == F_DIR) { strcpy(path, o->path); return stat_path(path, (void*)b); } stat_fill((void*)b, o->type, "", 0); LX_STAT(o, (struct kstat*)b); if (o->pipe) ((struct kstat*)b)->st_ino = (ino_t)o->pipe; return 0;
     case SYS_access: case SYS_faccessat: case SYS_faccessat2: { struct kstat k; rc = n == SYS_access ? absolute(AT_FDCWD, (char*)a, path) : absolute((int)a, (char*)b, path); return rc ? rc : stat_path(path, &k); }
     case SYS_lseek: {
         if (!(o = at_fd((int)a))) return -EBADF; if (o->type != F_FILE && o->type != F_DIR) return -ESPIPE;
@@ -1366,6 +1391,7 @@ long __sdos_syscall(long n, long a, long b, long c, long d, long e, long f) {
     return r;
 }
 
+#ifndef SDOS_LINUX
 /* ---- start ------------------------------------------------------------ */
 int main(int, char**, char**);
 int __libc_start_main(int (*)(int, char**, char**), int, char**, void (*)(void), void (*)(void), void (*)(void));
@@ -1432,3 +1458,4 @@ void app_main(const struct KernelApi* given) {
     s = S; for (struct Region* r = s->regions.next; r;) { struct Region* next = r->next; api->mem_free(r); r = next; }
     (void)api->thread_set_tls(0); (void)api->thread_set_fault_handler(0); api->mem_free(s->hot.data); api->mem_free(s->helper_stack); api->mem_free(stack); api->mem_free(s);
 }
+#endif
