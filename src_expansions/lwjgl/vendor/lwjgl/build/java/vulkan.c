@@ -262,9 +262,11 @@ VKF VkResult vkBindBufferMemory2(VkDevice d, uint32_t n, const VkBindBufferMemor
 VKF VkResult vkBindImageMemory2(VkDevice d, uint32_t n, const VkBindImageMemoryInfo* i) { (void)d; (void)n; (void)i; return VK_SUCCESS; }
 VKF VkResult vkCreateBufferView(VkDevice d, const VkBufferViewCreateInfo* i, const VkAllocationCallbacks* a, VkBufferView* out) {
     (void)d; (void)a; GLenum f = texel_format(i->format); if (!f) return VK_ERROR_FORMAT_NOT_SUPPORTED; BufferView* v = NEW(BufferView); if (!v) return VK_ERROR_OUT_OF_HOST_MEMORY; v->b = P(Buffer, i->buffer); v->at = i->offset; v->size = i->range == VK_WHOLE_SIZE ? v->b->size - i->offset : i->range;
-    LOCK; GLuint both[2]; glGenBuffers(1, &both[0]); part_in(&v->part, v->b->m, both[0], (size_t)(v->b->at + v->at), (size_t)v->size, 1); glGenTextures(1, &both[1]); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_BUFFER, both[1]); glTexBuffer(GL_TEXTURE_BUFFER, f, both[0]); v->gl = both[1]; v->at = both[0]; UNLOCK; *out = (VkBufferView)H(v); return VK_SUCCESS;
+    /* From the start of a buffer that only copies write to, the buffer itself will do: games make a view for every drawing, and what is kept about the buffer (glfetch.h) stays good. */
+    LOCK; GLuint both[2]; int own = v->at || v->b->m->type == SHARED_TYPE; if (own) { glGenBuffers(1, &both[0]); part_in(&v->part, v->b->m, both[0], (size_t)(v->b->at + v->at), (size_t)v->size, 1); } else both[0] = v->b->gl;
+    glGenTextures(1, &both[1]); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_BUFFER, both[1]); glTexBuffer(GL_TEXTURE_BUFFER, f, both[0]); v->gl = both[1]; v->at = own ? both[0] : 0; UNLOCK; *out = (VkBufferView)H(v); return VK_SUCCESS;
 }
-VKF void vkDestroyBufferView(VkDevice d, VkBufferView h, const VkAllocationCallbacks* a) { (void)d; (void)a; BufferView* v = P(BufferView, h); if (!v) return; LOCK; glDeleteTextures(1, &v->gl); part_out(&v->part); drop_buffer((GLuint)v->at); UNLOCK; free(v); }
+VKF void vkDestroyBufferView(VkDevice d, VkBufferView h, const VkAllocationCallbacks* a) { (void)d; (void)a; BufferView* v = P(BufferView, h); if (!v) return; LOCK; glDeleteTextures(1, &v->gl); part_out(&v->part); if (v->at) drop_buffer((GLuint)v->at); UNLOCK; free(v); }
 
 /* ---- images ---------------------------------------------------------------------------------------- */
 static int low(int v, int level) { v >>= level; return v ? v : 1; }
