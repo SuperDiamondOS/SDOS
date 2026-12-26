@@ -35,6 +35,7 @@ final class SdosDisplay implements DisplayImplementation {
 	static native boolean nSurface(int width, int height);
 	static native void nTitle(String title);
 	static native boolean nCloseRequested();
+	/** The size for the whole screen (a large screen: half of it, each pixel is shown as four), then its real size. */
 	static native void nScreen(int[] size);
 	static native void nMouse(int[] state);
 	static native void nGrab(boolean grab);
@@ -62,11 +63,11 @@ final class SdosDisplay implements DisplayImplementation {
 	public void setGammaRamp(FloatBuffer ramp) throws LWJGLException { throw new LWJGLException("No gamma ramp"); }
 	public String getAdapter() { return "SDOS"; }
 	public String getVersion() { return "1.0"; }
-	public DisplayMode init() { int[] s = new int[2]; nScreen(s); return new DisplayMode(s[0], s[1], 32, 60); }
+	public DisplayMode init() { int[] s = new int[4]; nScreen(s); return new DisplayMode(s[0], s[1], 32, 60); }
 	public DisplayMode[] getAvailableDisplayModes() {
-		DisplayMode screen = init(); int[][] sizes = { { 320, 240 }, { 427, 240 }, { 640, 360 }, { 640, 480 }, { 854, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 720 } };
+		DisplayMode screen = init(); int[] real = new int[4]; nScreen(real); int[][] sizes = { { real[2], real[3] }, { 320, 240 }, { 427, 240 }, { 640, 360 }, { 640, 480 }, { 854, 480 }, { 800, 600 }, { 1024, 768 }, { 1280, 720 } };
 		java.util.ArrayList<DisplayMode> all = new java.util.ArrayList<DisplayMode>(); all.add(screen);
-		for ( int[] s : sizes ) if ( s[0] <= screen.getWidth() && s[1] <= screen.getHeight() && !(s[0] == screen.getWidth() && s[1] == screen.getHeight()) ) all.add(new DisplayMode(s[0], s[1], 32, 60));
+		for ( int[] s : sizes ) if ( s[0] <= real[2] && s[1] <= real[3] && !(s[0] == screen.getWidth() && s[1] == screen.getHeight()) ) all.add(new DisplayMode(s[0], s[1], 32, 60));
 		return all.toArray(new DisplayMode[all.size()]);
 	}
 	public void setTitle(String title) { this.title = title; if ( open ) nTitle(title); }

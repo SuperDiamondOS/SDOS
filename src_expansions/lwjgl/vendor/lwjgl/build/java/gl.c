@@ -38,6 +38,8 @@ typedef struct { float tc[XU][4], sec[4], fog, at[16][4]; int id; } Extra;      
 typedef struct { int w, h, d; GLenum base; int srgb; uint32_t* px; uint32_t off, used; int from, to, stale; uint16_t slot; } Level; /* from off on: glgpu.h */
 /* more: the other five sides of a cube. A depth texture has floats in px. */
 typedef struct Tex { GLuint id; struct Tex* next; Level level[LEVELS]; GLenum min, mag, ws, wt, wr, base, cmpfunc, dmode; int cmp, make_mips; float border[4], lodmin, lodmax, ownbias, bias; Level* more; struct Buf* buf; GLenum bufform; int low, most; } Tex;     /* buf: a buffer texture; low, most: GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_MAX_LEVEL */
+#define ALL_LEVELS(t) ((t)->more ? 6 * LEVELS : LEVELS)          /* with the other sides of a cube */
+#define ANY_LEVEL(t, k) ((k) < LEVELS ? &(t)->level[k] : &(t)->more[(k) - LEVELS])
 #define LOW(t) (&(t)->level[(t)->low])     /* what a shader sees as level 0 */
 static int last_level(const Tex* t) { int n = t->low; while (n + 1 < LEVELS && n < t->most && t->level[n + 1].px) n++; return n - t->low; }
 typedef struct { float ambient[4], diffuse[4], pos[4], specular[4], dir[3], exponent, cutoff, att[3]; int on; } Light;
@@ -738,7 +740,7 @@ API void glBindTexture(GLenum target, GLuint id) { REC_I(O_BIND, 0, (int)target,
 API void glDeleteTextures(GLsizei n, const GLuint* id) {
     for (int i = 0; i < n; i++) { const Tex* t = id[i] ? texture(id[i], 0) : 0; if (t) fbo_forget_texture(t); }
     for (int i = 0; i < n; i++) { if (!id[i]) continue; Tex** p = &table[id[i] & 255]; while (*p && (*p)->id != id[i]) p = &(*p)->next;
-        if (*p) { Tex* t = *p; *p = t->next; for (int l = 0; l < LEVELS; l++) { gpu_forget(&t->level[l]); free(t->level[l].px); } if (t->more) for (int l = 0; l < 5 * LEVELS; l++) free(t->more[l].px); free(t->more); free(t); } for (int u = 0; u < XU; u++) { if (s.bound[u] == id[i]) s.bound[u] = 0; for (int k = 0; k < 4; k++) if (s.boundx[u][k] == id[i]) s.boundx[u][k] = 0; } }
+        if (*p) { Tex* t = *p; *p = t->next; for (int l = 0; l < LEVELS; l++) { gpu_forget(&t->level[l]); free(t->level[l].px); } if (t->more) for (int l = 0; l < 5 * LEVELS; l++) { gpu_forget(&t->more[l]); free(t->more[l].px); } free(t->more); free(t); } for (int u = 0; u < XU; u++) { if (s.bound[u] == id[i]) s.bound[u] = 0; for (int k = 0; k < 4; k++) if (s.boundx[u][k] == id[i]) s.boundx[u][k] = 0; } }
     rebind();
 }
 API GLboolean glIsTexture(GLuint id) { return id && texture(id, 0) != 0; }

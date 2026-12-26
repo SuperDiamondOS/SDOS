@@ -8,6 +8,7 @@ typedef struct Rb { GLuint id; struct Rb* next; Level l; int inner; } Rb;
 typedef struct { Tex* t; int face, level; Rb* r; } Attached;
 struct Fbo { GLuint id; struct Fbo* next; Attached color, depth; Level spare[2]; unsigned char* sb; int sw, sh, nodraw; };
 static Fbo *fbos, *reading, *drawing; static Rb *rbs, *cur_rb; static GLuint next_fbo = 1, next_rb = 1;
+extern unsigned sdgl_quick;
 static int inside_fbo;                                                        /* fb and the others are those of "drawing" */
 
 static Fbo* find_fbo(GLuint id) { Fbo* f = fbos; while (f && f->id != id) f = f->next; return f; }
@@ -20,7 +21,8 @@ static GLenum fbo_status(const Fbo* f) {
     if (c && c->base != GL_RGBA && c->base != GL_RGB) return GL_FRAMEBUFFER_UNSUPPORTED;
     return c && d && (c->w != d->w || c->h != d->h) ? GL_FRAMEBUFFER_UNSUPPORTED : GL_FRAMEBUFFER_COMPLETE;
 }
-/* What is not attached exists all the same, so that nobody has to ask. */
+/* What is not attached exists all the same, so that nobody has to ask; but not on the card: there it lies
+   behind the end of the memory (gpu->size), where the card reads 0 and what it writes is lost. */
 static Level* spare(Fbo* f, int depth_, int w, int h) {
     Level* l = &f->spare[depth_]; if (l->px && l->w == w && l->h == h) return l;
     gpu_forget(l); free(l->px); memset(l, 0, sizeof(*l)); if (!(l->px = calloc((size_t)w * (size_t)h, 4))) return 0;
@@ -33,7 +35,7 @@ static void fbo_leave(void) {
     if (gpu) (void)gpu_flush();
     Fbo* f = drawing; Level *c = attached(&f->color), *d = attached(&f->depth); if (!c) c = &f->spare[0]; if (!d) d = &f->spare[1];
     if (gpu) {
-        c->used = d->used = epoch - 1; if (gpu_ahead & 1) c->stale = 1; if (gpu_ahead & 2) d->stale = 1;
+        c->used = d->used = epoch - 1; if (gpu_ahead & 1 && at.color < gpu->size) c->stale = 1; if (gpu_ahead & 2 && at.depth < gpu->size) d->stale = 1;
         if (soft_ahead) { gpu_changed(c, 0, c->h); gpu_changed(d, 0, d->h); }
         at.color = window.color; at.depth = window.depth; gpu_ahead = window.ahead; soft_ahead = window.soft; state_known = 0;
     }
@@ -46,11 +48,11 @@ static void fbo_enter(void) {
     if (!c) c = spare(f, 0, w, h); if (!d) d = spare(f, 1, w, h); if (!c || !d) { fail(GL_OUT_OF_MEMORY); no_target = 1; return; }
     if (gpu) (void)gpu_flush();
     if (gpu && (uint32_t)w * (uint32_t)h > GPU_LARGEST) gpu_leave();
-    if (gpu && !gpu_level(c)) (void)gpu_level(d);
+    TALLY((tally_to(w, h), 0)); if (gpu && (c == &f->spare[0] || !gpu_level(c)) && d != &f->spare[1]) (void)gpu_level(d);
     window.fb = fb; window.zb = zb; window.sb = sb; window.w = W; window.h = H; window.color = at.color; window.depth = at.depth; window.ahead = gpu_ahead; window.soft = soft_ahead;
     if (f->sb && (f->sw != w || f->sh != h)) { free(f->sb); f->sb = 0; }
     fb = c->px; zb = (float*)d->px; sb = f->sb; W = w; H = h; tiles_x = (W + 7) / 8; tiles_y = (H + 7) / 8; inside_fbo = window.away = fbo_used = 1; opaque = c->base == GL_RGB;
-    if (gpu) { at.color = c->off; at.depth = d->off; gpu_ahead = (c->stale ? 1 : 0) | (d->stale ? 2 : 0); c->stale = d->stale = 0; soft_ahead = 0; state_known = 0; }
+    if (gpu) { at.color = c == &f->spare[0] ? gpu->size : c->off; at.depth = d == &f->spare[1] ? gpu->size : d->off; gpu_ahead = (c->stale ? 1 : 0) | (d->stale ? 2 : 0); c->stale = d->stale = 0; soft_ahead = 0; state_known = 0; }
 }
 /* Around everything that changes or reads levels which may be attached. */
 static void fbo_to(Fbo* f) { if (f == drawing) return; fbo_leave(); *(drawing ? &drawing->nodraw : &window.nodraw) = s.nodraw; drawing = f; s.nodraw = f ? f->nodraw : window.nodraw; fbo_enter(); }
@@ -134,10 +136,25 @@ API void glGenerateMipmap(GLenum target) {
     int face; Tex* t = target_tex(target, &face); if (!t) { fail(GL_INVALID_ENUM); return; } if (!t->level[0].px) return;
     fbo_leave(); int was = t->make_mips; t->make_mips = 1; for (face = 0; face < (target == GL_TEXTURE_CUBE_MAP ? 6 : 1); face++) mipmaps(t, face, 0); t->make_mips = was; fbo_enter();
 }
-/* Copies through memory: both pictures are read back if the card has them. */
+/* The colours of a framebuffer object as a rectangle with a texture, so that the card copies them and nobody
+   waits. Minecraft puts each finished picture into the window this way. 1: done; 0: not for this way. */
+static int blit_card(const int* from, const int* to) {
+    if (!gpu || !reading || reading == drawing || no_target || !fb || at.color >= gpu->size) return 0;
+    Level* l = attached(&reading->color); if (!l || fbo_status(reading) != GL_FRAMEBUFFER_COMPLETE || fbo_uses(l) || l->srgb) return 0;
+    for (int i = 0; i < 4; i++) if (from[i] < 0 || from[i] > (i & 1 ? l->h : l->w) || abs(to[i]) > 8192) return 0;
+    raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return 1;
+    static Tex plain; plain.ws = plain.wt = GL_CLAMP_TO_EDGE; plain.min = plain.mag = GL_NEAREST; plain.base = GL_RGBA;
+    struct { int blend, alpha, fog, depth, offset; GLenum env; } old_ = {s.blend, s.alpha, s.fog, s.depth, s.offset_fill, s.env[0]}; __typeof__(easy) easy_ = easy; __typeof__(s.cmask[0]) mask_[4]; memcpy(mask_, s.cmask, sizeof(mask_));
+    memset(&easy, 0, sizeof(easy)); easy.from[1] = 1; s.blend = s.alpha = s.fog = s.depth = s.offset_fill = 0; s.env[0] = GL_MODULATE; for (int k = 0; k < 4; k++) s.cmask[k] = 1;
+    ras.t[0] = &plain; ras.t[1] = 0; ras.l[0] = given.l = l; ras.l[1] = 0; ras.lin[0] = given.linear = 0; gpu_state(); Scr c[4]; memset(c, 0, sizeof(c));
+    for (int i = 0; i < 4; i++) { int x = i == 1 || i == 2, y = i > 1; float* a = c[i].a; c[i].x = (float)to[x * 2]; c[i].y = (float)to[y * 2 + 1]; a[A_W] = a[A_FOG] = 1; for (int k = 0; k < 4; k++) a[A_R + k] = 255; a[A_S0] = (float)from[x * 2] / (float)l->w; a[A_T0] = (float)from[y * 2 + 1] / (float)l->h; }
+    int done = gpu_polygon(c, 4) == 2 && gpu; given.l = 0; ras.t[0] = 0; easy = easy_; memcpy(s.cmask, mask_, sizeof(mask_)); s.blend = old_.blend; s.alpha = old_.alpha; s.fog = old_.fog; s.depth = old_.depth; s.offset_fill = old_.offset; s.env[0] = old_.env; if (done) sdgl_quick++; return done;
+}
+/* Otherwise through memory: both pictures are read back if the card has them. */
 API void glBlitFramebuffer(GLint x0, GLint y0, GLint x1, GLint y1, GLint u0, GLint v0, GLint u1, GLint v1, GLbitfield mask, GLenum filter) {
     (void)filter; int w = abs(x1 - x0), h = abs(y1 - y0), tw = abs(u1 - u0), th = abs(v1 - v0); if (!w || !h || !tw || !th) return;
     int col = (mask & GL_COLOR_BUFFER_BIT) != 0, dep = (mask & GL_DEPTH_BUFFER_BIT) != 0; if (!col && !dep) return;
+    if (col && !dep) { int from[4] = {x0, y0, x1, y1}, to[4] = {u0, v0, u1, v1}; if (blit_card(from, to)) return; }
     uint32_t* c = col ? calloc((size_t)w * (size_t)h, 4) : 0; float* d = dep ? calloc((size_t)w * (size_t)h, 4) : 0; Fbo* to_ = drawing; if ((col && !c) || (dep && !d)) { free(c); free(d); fail(GL_OUT_OF_MEMORY); return; }
     int sx = x0 < x1 ? x0 : x1, sy = y0 < y1 ? y0 : y1, dx = u0 < u1 ? u0 : u1, dy = v0 < v1 ? v0 : v1, turn_x = (x1 < x0) != (u1 < u0), turn_y = (y1 < y0) != (v1 < v0);
     fbo_to(reading); if (no_target) { fbo_to(to_); fail(GL_INVALID_FRAMEBUFFER_OPERATION); free(c); free(d); return; } gpu_look(dep);

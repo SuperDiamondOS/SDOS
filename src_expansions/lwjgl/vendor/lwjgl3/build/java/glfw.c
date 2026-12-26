@@ -45,7 +45,7 @@ int glfwPlatformSupported(int p) { return p == 0x60005; }
 void** glfwGetMonitors(int* n) { *n = 1; return (void**)monitors; }
 void* glfwGetPrimaryMonitor(void) { return &monitor; }
 void glfwGetMonitorPos(void* m, int* x, int* y) { (void)m; if (x) *x = 0; if (y) *y = 0; }
-static void screen(int* w, int* h) { static int sw, sh; if (!the.full || !sw) sdwin_screen(&sw, &sh); *w = sw; *h = sh; }
+static void screen(int* w, int* h) { static int sw, sh; if (!the.full || !sw) sdwin_full(&sw, &sh); *w = sw; *h = sh; }
 void glfwGetMonitorWorkarea(void* m, int* x, int* y, int* w, int* h) { int a, b; glfwGetMonitorPos(m, x, y); screen(&a, &b); if (w) *w = a; if (h) *h = b; }
 void glfwGetMonitorPhysicalSize(void* m, int* w, int* h) { int a, b; (void)m; screen(&a, &b); if (w) *w = a * 254 / 960; if (h) *h = b * 254 / 960; }
 void glfwGetMonitorContentScale(void* m, float* x, float* y) { (void)m; if (x) *x = 1; if (y) *y = 1; }
@@ -53,10 +53,12 @@ const char* glfwGetMonitorName(void* m) { (void)m; return "SDOS screen"; }
 void glfwSetMonitorUserPointer(void* m, void* p) { (void)m; monitor_user = p; }
 void* glfwGetMonitorUserPointer(void* m) { (void)m; return monitor_user; }
 const struct mode* glfwGetVideoMode(void* m) { static struct mode v; (void)m; v = (struct mode){0, 0, 8, 8, 8, 60}; screen(&v.width, &v.height); return &v; }
-/* From small to big, as in GLFW; the last one is the real size of the screen. */
+/* From small to big, as in GLFW; the last one is the real size of the screen. The usual one of a large
+   screen (glfwGetVideoMode) is half of it, see sdwin_full(). */
 const struct mode* glfwGetVideoModes(void* m, int* n) {
-    static const int sizes[][2] = {{320, 240}, {427, 240}, {640, 360}, {640, 480}, {854, 480}, {800, 600}, {1024, 768}, {1280, 720}}; static struct mode v[9]; const struct mode* s = glfwGetVideoMode(m); int c = 0;
-    for (int i = 0; i < 8; i++) if (sizes[i][0] <= s->width && sizes[i][1] <= s->height && !(sizes[i][0] == s->width && sizes[i][1] == s->height)) v[c++] = (struct mode){sizes[i][0], sizes[i][1], 8, 8, 8, 60};
+    static const int sizes[][2] = {{320, 240}, {427, 240}, {640, 360}, {640, 480}, {854, 480}, {800, 600}, {1024, 768}, {1280, 720}}; static struct mode v[10]; struct mode u = *glfwGetVideoMode(m), real = u, *s = &real; int c = 0, own = 0; sdwin_screen(&real.width, &real.height); if (u.width == real.width && u.height == real.height) own = 1;
+    for (int i = 0; i < 8; i++) { if (!own && (sizes[i][0] > u.width || (sizes[i][0] == u.width && sizes[i][1] >= u.height))) { own = 1; v[c++] = u; } if (sizes[i][0] == u.width && sizes[i][1] == u.height) continue; if (sizes[i][0] <= s->width && sizes[i][1] <= s->height && !(sizes[i][0] == s->width && sizes[i][1] == s->height)) v[c++] = (struct mode){sizes[i][0], sizes[i][1], 8, 8, 8, 60}; }
+    if (!own) v[c++] = u;
     v[c++] = *s; *n = c; return v;
 }
 

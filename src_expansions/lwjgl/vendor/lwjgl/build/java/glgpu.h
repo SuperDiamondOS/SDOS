@@ -11,7 +11,7 @@
 #define GPU_STATES 4096u
 #define GPU_LEVELS 8192u
 #define GPU_BINS (1u << 20)
-#define GPU_PIXELS (2u << 20)
+#define GPU_PIXELS (2u << 20)     /* of the largest window */
 #define GPU_LARGEST (4u << 20)   /* pixels of the largest texture, which can be drawn into */
 #define GPU_BLOCKS 4096
 #define GPU_RUNS 8              /* given to the card and not finished */
@@ -20,7 +20,7 @@ static struct RadeonGl* gpu; static int gpu_ahead, soft_ahead;      /* soft_ahea
 static struct { uint32_t copy, levels, color, depth, textures; } at;
 static struct { uint32_t batch, ticket; int busy, pool; } sets[GPU_RUNS], *to = sets;      /* to: being filled */
 static struct { uint32_t params, starts, bins, tris, states; } pools[2], used; static int pool, unready;      /* used: how much of pools[pool] earlier runs have, in records */
-static uint32_t colors[2], ended; static int leaving;                         /* batches up to ended are drawn */
+static uint32_t colors[2], window_bytes /* of each of them and of the depth */, ended; static int leaving;                         /* batches up to ended are drawn */
 static struct { uint32_t off, batch; int valid; } shown;                      /* the last picture given to sdgl_present() */
 static struct { uint32_t off, size, batch; uint16_t slot; } old[GPU_LEVELS]; static int olds;      /* texture memory that a batch may still read */
 static struct { uint32_t off, size; } gap[GPU_BLOCKS]; static int gaps;      /* free texture memory, in order */
@@ -28,6 +28,29 @@ static uint32_t (*bin)[2], *bin_out, *tile_count; static uint32_t bins, tris, st
 static uint32_t now_state[16], last_state[16]; static int state_known;
 static uint16_t free_slot[GPU_LEVELS]; static int free_slots;
 
+#ifdef SDGL_TIMES
+#include <stdio.h>
+#define TALLY(x) (void)(x)
+enum { P_OTHER, P_SIGHT, P_PLACE, P_REST, P_PAINT, P_SPLIT, P_GIVE, P_CARD, P_ALL }; enum { N_FACES, N_SEEN, N_PIECES, N_KEPT, N_LOOSE, N_ALL };
+static struct { uint64_t t[P_ALL], mark; int in; unsigned n[N_ALL]; } steps_;
+static inline int step_to(int k) { uint64_t t = __builtin_ia32_rdtsc(); steps_.t[steps_.in] += t - steps_.mark; steps_.mark = t; int was = steps_.in; steps_.in = k; return was; }
+#define PART(k) (void)step_to(k)
+#define PARTS_BEGIN() (steps_.mark = __builtin_ia32_rdtsc(), steps_.in = P_OTHER)
+#define PARTS_COUNT(k, m) (steps_.n[k] += (unsigned)(m))
+static struct { unsigned in, out; size_t bytes; struct { int w, h, n; } to[12]; } tally;
+static void tally_to(int w, int h) { for (int i = 0; i < 12; i++) if (!tally.to[i].n || (tally.to[i].w == w && tally.to[i].h == h)) { tally.to[i].w = w; tally.to[i].h = h; tally.to[i].n++; return; } }
+/* Per picture: textures sent and thrown out, free memory; and how often it was drawn into framebuffer objects of each size. */
+void sdgl_tally(char* b, size_t n, int pictures) { uint32_t all = 0, big = 0; for (int i = 0; i < gaps; i++) { all += gap[i].size; if (gap[i].size > big) big = gap[i].size; } int o = snprintf(b, n, "GLT   sent %.1f textures, %.2f MB, thrown out %.1f; free %u MB, %u in one piece; drawn into", (double)tally.in / pictures, (double)tally.bytes / pictures / 1e6, (double)tally.out / pictures, all >> 20, big >> 20);
+    for (int i = 0; i < 12 && tally.to[i].n && o < (int)n - 40; i++) o += snprintf(b + o, n - (size_t)o, " %dx%d:%.1f", tally.to[i].w, tally.to[i].h, (double)tally.to[i].n / pictures); o += snprintf(b + o, n - (size_t)o, "\n"); memset(&tally, 0, sizeof(tally));
+    static const char* const name[P_ALL] = {"other", "sight", "place", "rest", "paint", "split", "give", "card"}, *const what[N_ALL] = {"faces", "seen", "pieces", "kept", "loose"};
+    o += snprintf(b + o, n - (size_t)o, "GLT   parts, thousands of cycles:"); for (int i = 0; i < P_ALL && o < (int)n - 40; i++) o += snprintf(b + o, n - (size_t)o, " %s %u", name[i], (unsigned)(steps_.t[i] / 1000 / (unsigned)pictures));
+    o += snprintf(b + o, n - (size_t)o, " |"); for (int i = 0; i < N_ALL && o < (int)n - 40; i++) o += snprintf(b + o, n - (size_t)o, " %s %u", what[i], steps_.n[i] / (unsigned)pictures); snprintf(b + o, n - (size_t)o, "\n"); memset(&steps_, 0, sizeof(steps_)); }
+#else
+#define TALLY(x) ((void)0)
+#define PART(k) ((void)0)
+#define PARTS_BEGIN() ((void)0)
+#define PARTS_COUNT(k, m) ((void)0)
+#endif
 static void gpu_leave(void);
 /* glfbo.h: what belongs to the window while drawing goes elsewhere */
 static struct { uint32_t* fb; float* zb; unsigned char* sb; int w, h, ahead, soft, nodraw, away; uint32_t color, depth; } window; static int fbo_used;
@@ -136,8 +159,8 @@ static void gpu_look(int depth) {
     if (!gpu) return;
     if (gpu_flush() || (gpu_ahead && gpu_idle() && !leaving)) return;
     int was = sdgl_stage(T_READ); (void)was;
-    if (gpu_ahead & 1) from_card(at.color, fb, (size_t)W * (size_t)H * 4);
-    if (depth && gpu_ahead & 2) from_card(at.depth, zb, (size_t)W * (size_t)H * 4);
+    if (gpu_ahead & 1 && at.color < gpu->size) from_card(at.color, fb, (size_t)W * (size_t)H * 4);
+    if (depth && gpu_ahead & 2 && at.depth < gpu->size) from_card(at.depth, zb, (size_t)W * (size_t)H * 4);
     gpu_ahead &= depth ? 0 : 2; (void)sdgl_stage(was);
 }
 /* For sdgl_present(): the picture before this one, if pictures come quickly, so that nobody waits long. */
@@ -158,7 +181,7 @@ static void gpu_present(void) {
     if (fbo_used) { at.color = colors[at.color == colors[0]]; gpu_ahead |= 1; fbo_used = 0; }
 }
 /* A texture in memory that glCopyTexSubImage2D changed on the card. */
-static void gpu_fetch(Level* l) { if (gpu && l->stale) { l->stale = 0; if (!gpu_flush() && !gpu_idle() && gpu) from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); } }
+static void gpu_fetch(Level* l) { if (gpu && l->stale) { l->stale = 0; if (!gpu_flush() && !gpu_idle() && gpu) { int was = sdgl_stage(T_READ); (void)was; from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); (void)sdgl_stage(was); } } }
 static void gpu_forget(Level* l) {
     if (gpu && l->slot) {
         uint32_t n = (uint32_t)(l->w * l->h * 4);
@@ -172,10 +195,10 @@ static void gpu_changed(Level* l, int y, int h) { if (l->from >= l->to) { l->fro
    leaves the card, and comes back when it is needed. 0: there is none. */
 static int gpu_evict(void) {
     Level* l = 0; int keep = 0; gpu_ended(epoch - 1);
-    for (int i = 0; i < 256; i++) for (Tex* t = table[i]; t; t = t->next) for (int k = 0; k < LEVELS; k++) { Level* x = &t->level[k]; if (x->slot && x->used != epoch && !fbo_uses(x) && (!l || later(l->used, x->used))) l = x; }
+    for (int i = 0; i < 256; i++) for (Tex* t = table[i]; t; t = t->next) for (int k = 0; k < ALL_LEVELS(t); k++) { Level* x = ANY_LEVEL(t, k); if (x->slot && x->used != epoch && !fbo_uses(x) && (!l || later(l->used, x->used))) l = x; }
     fbo_oldest(&l, &keep); if (!l) return 0;
     if (l->stale && !keep) { from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); }
-    l->used = ended; gpu_forget(l); return 1;
+    TALLY(tally.out++); l->used = ended; gpu_forget(l); return 1;
 }
 /* 0: the card has the texture as it is now. */
 static int gpu_level(Level* l) {
@@ -187,7 +210,7 @@ static int gpu_level(Level* l) {
         while (!o) { if (gpu_flush() || gpu_idle()) return -1; if (!gpu_evict()) { gpu_leave(); return -1; } o = free_slots ? gpu_take(n) : 0; }
         l->off = o; l->slot = free_slot[--free_slots]; l->from = 0; l->to = l->h; uint32_t e[2] = {o, (uint32_t)l->w | (uint32_t)l->h << 16}; to_card(at.levels + l->slot * RGL_LEVEL_BYTES, e, 8);
     }
-    int was = sdgl_stage(T_TEXTURE); (void)was; to_card(l->off + (uint32_t)(l->from * l->w * 4), l->px + l->from * l->w, (size_t)(l->to - l->from) * (size_t)l->w * 4); l->from = l->to = 0; l->used = epoch; (void)sdgl_stage(was); return 0;
+    int was = sdgl_stage(T_TEXTURE); (void)was; TALLY((tally.in++, tally.bytes += (size_t)(l->to - l->from) * (size_t)l->w * 4)); to_card(l->off + (uint32_t)(l->from * l->w * 4), l->px + l->from * l->w, (size_t)(l->to - l->from) * (size_t)l->w * 4); l->from = l->to = 0; l->used = epoch; (void)sdgl_stage(was); return 0;
 }
 static uint32_t gpu_factor(GLenum f) {
     switch (f) { case GL_ZERO: return RGL_ZERO; case GL_SRC_COLOR: return RGL_SRC_COLOR; case GL_ONE_MINUS_SRC_COLOR: return RGL_ONE_MINUS_SRC_COLOR; case GL_DST_COLOR: return RGL_DST_COLOR; case GL_ONE_MINUS_DST_COLOR: return RGL_ONE_MINUS_DST_COLOR;
@@ -199,8 +222,8 @@ static uint32_t gpu_color(const float* c, float add) { uint32_t v = 0; for (int 
 /* After raster_state(): what the next triangles have in common. */
 static void gpu_state(void) {
     if (!gpu) return;
-    uint32_t f = 0, m = 0; for (int k = 0; k < 4; k++) if (writes(k)) m |= 0xffu << 8 * k;
-    if (s.depth) f |= RGL_DEPTH; if (s.depth && s.dmask) f |= RGL_DEPTH_WRITE; if (s.blend) f |= RGL_BLENDING; if (s.alpha) f |= RGL_ALPHA; if (s.fog) f |= RGL_FOG;
+    uint32_t f = 0, m = 0; int depth = s.depth && at.depth < gpu->size; for (int k = 0; k < 4; k++) if (writes(k)) m |= 0xffu << 8 * k;
+    if (depth) f |= RGL_DEPTH; if (depth && s.dmask) f |= RGL_DEPTH_WRITE; if (s.blend) f |= RGL_BLENDING; if (s.alpha) f |= RGL_ALPHA; if (s.fog) f |= RGL_FOG;
     for (int u = 0; u < UNITS; u++) if (ras.t[u]) f |= RGL_TEXTURE0 << u | (uint32_t)(ras.t[u]->ws == GL_REPEAT) << (RGL_REPEAT_SHIFT + 2 * u) | (uint32_t)(ras.t[u]->wt == GL_REPEAT) << (RGL_REPEAT_SHIFT + 1 + 2 * u);
     if (easy.tint) f |= RGL_TINT; for (int u = 0; u < UNITS; u++) if (easy.alpha[u]) f |= (easy.alpha[u] == 1 ? RGL_KEEP_ALPHA0 : RGL_TAKE_ALPHA0) << u;
     memset(now_state, 0, sizeof(now_state)); if (easy.tint) now_state[RGL_S_TINT] = easy.color; now_state[RGL_S_FLAGS] = f; now_state[RGL_S_MASK] = m;
@@ -212,7 +235,7 @@ static void gpu_state(void) {
 /* The picture that was drawn in memory goes to the card. */
 static void gpu_put(void) {
     soft_ahead = 0; if (gpu_idle() || !gpu) return;
-    int was = sdgl_stage(T_READ); (void)was; to_card(at.color, fb, (size_t)W * (size_t)H * 4); to_card(at.depth, zb, (size_t)W * (size_t)H * 4); (void)sdgl_stage(was);
+    int was = sdgl_stage(T_READ); (void)was; if (at.color < gpu->size) to_card(at.color, fb, (size_t)W * (size_t)H * 4); if (at.depth < gpu->size) to_card(at.depth, zb, (size_t)W * (size_t)H * 4); (void)sdgl_stage(was);
 }
 /* Puts a record in the tiles of a rectangle; e: edge functions a*x + b*y + c >= 0 in pixels, to leave out tiles of large ones. */
 static void gpu_add(uint32_t* r, int x0, int y0, int x1, int y1, double (*e)[3]) {
@@ -276,7 +299,9 @@ static int gpu_size(void) {
     if (!gpu) return 0;
     if ((uint32_t)W * (uint32_t)H > GPU_PIXELS) { gpu_leave(); return -1; }
     int tx = (W + 7) / 8, ty = (H + 7) / 8; uint32_t* t = calloc(GPU_LARGEST / 64 + 1024, 4); if (!t) { gpu_leave(); return -1; }
-    free(tile_count); tile_count = t; tiles_x = tx; tiles_y = ty; if (gpu_idle()) return -1; direct_size(); gpu_restart(); gpu_ahead = soft_ahead = 0; shown.valid = 0;
+    free(tile_count); tile_count = t; tiles_x = tx; tiles_y = ty; if (gpu_idle()) return -1;
+    if (window_bytes) { gpu_give(colors[0], window_bytes); gpu_give(colors[1], window_bytes); gpu_give(at.depth, window_bytes); } window_bytes = (uint32_t)W * (uint32_t)H * 4;
+    for (int i = 0; i < 3; i++) { uint32_t o; while (!(o = gpu_take(window_bytes))) if (!gpu_evict()) { window_bytes = 0; gpu_leave(); return -1; } *(i < 2 ? &colors[i] : &at.depth) = o; } at.color = colors[0]; direct_size(); gpu_restart(); gpu_ahead = soft_ahead = 0; shown.valid = 0;
     to_card(at.color, fb, (size_t)W * (size_t)H * 4); to_card(at.depth, zb, (size_t)W * (size_t)H * 4); return 0;
 }
 /* Back to software. The picture is read if the card still answers. */
@@ -285,7 +310,7 @@ static void gpu_leave(void) {
     if (leaving) return;
     leaving = 1; if (!gpu_flush() && fb) gpu_look(1);
     for (int i = 0; i < GPU_RUNS; i++) { (void)gpu_wait(i, 1); sets[i].busy = 0; } olds = 0; shown.valid = 0;
-    for (int i = 0; i < 256; i++) for (Tex* t = table[i]; t; t = t->next) for (int k = 0; k < LEVELS; k++) { Level* l = &t->level[k]; if (l->stale) { from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); l->stale = 0; } l->slot = 0; l->from = 0; l->to = l->h; }
+    for (int i = 0; i < 256; i++) for (Tex* t = table[i]; t; t = t->next) for (int k = 0; k < ALL_LEVELS(t); k++) { Level* l = ANY_LEVEL(t, k); if (l->stale) { from_card(l->off, l->px, (size_t)l->w * (size_t)l->h * 4); l->stale = 0; } l->slot = 0; l->from = 0; l->to = l->h; }
     fbo_rescue(); if (!closing && sdgl_card_lost) sdgl_card_lost();
     direct_off(); gpu = 0; gpu_ahead = soft_ahead = 0; g->close(g->state); leaving = 0; free(direct.block); memset(&direct, 0, sizeof(direct)); free(bin); free(bin_out); free(tile_count); bin = 0; bin_out = 0; tile_count = 0;
 }
@@ -294,10 +319,9 @@ static int start_card(struct RadeonGl* g) {
     if (!g || g->version != 1) return -1;
     uint32_t o = (g->first + 65535) & ~65535u;
 #define PLACE(f, n) do { f = o; o += ((uint32_t)(n) + 4095) & ~4095u; } while (0)
-    for (int i = 0; i < 2; i++) PLACE(colors[i], GPU_PIXELS * 4);
     for (int i = 0; i < 2; i++) { PLACE(pools[i].params, 64 * 64); PLACE(pools[i].starts, 2 * GPU_STARTS); PLACE(pools[i].states, GPU_STATES * RGL_STATE_BYTES); PLACE(pools[i].tris, GPU_TRIANGLES * RGL_TRIANGLE_BYTES); PLACE(pools[i].bins, GPU_BINS * 4); }
     memset(sets, 0, sizeof(sets)); memset(&used, 0, sizeof(used)); pool = unready = 0;
-    PLACE(at.copy, 64); PLACE(at.levels, GPU_LEVELS * RGL_LEVEL_BYTES); PLACE(at.depth, GPU_PIXELS * 4); at.textures = o; at.color = colors[0]; to = sets; olds = 0; ended = epoch++; shown.valid = 0;
+    PLACE(at.copy, 64); PLACE(at.levels, GPU_LEVELS * RGL_LEVEL_BYTES); at.textures = o; window_bytes = 0; to = sets; olds = 0; ended = epoch++; shown.valid = 0;
     if (o + (8u << 20) > g->size) return -1;
     bin = malloc((size_t)GPU_BINS * 8); bin_out = malloc((size_t)GPU_BINS * 4); if (!bin || !bin_out) { free(bin); free(bin_out); bin = 0; bin_out = 0; return -1; }
     gaps = 1; gap[0].off = o; gap[0].size = (g->size - o) & ~4095u; free_slots = 0; for (int i = GPU_LEVELS - 1; i > 0; i--) free_slot[free_slots++] = (uint16_t)i;

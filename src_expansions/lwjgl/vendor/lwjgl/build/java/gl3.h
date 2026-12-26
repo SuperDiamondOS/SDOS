@@ -110,9 +110,12 @@ static void look(Tex* t, Look* give, const Look* put) {
     if (give) { *give = (Look){t->min, t->mag, t->ws, t->wt, t->wr, t->cmpfunc, t->cmp, {0}, t->lodmin, t->lodmax, t->ownbias}; memcpy(give->border, t->border, 16); }
     if (put) { t->min = put->min; t->mag = put->mag; t->ws = put->ws; t->wt = put->wt; t->wr = put->wr; t->cmpfunc = put->cmpfunc; t->cmp = put->cmp; t->lodmin = put->lodmin; t->lodmax = put->lodmax; t->ownbias = put->bias; memcpy(t->border, put->border, 16); }
 }
+/* Only for units that the program reads: Minecraft leaves its whole picture bound to others, with other
+   samplers, and a twin of that would have to come from the card for every draw. */
 static int samplers_in(void) {
     int any = 0; if (sampling) return 0; for (int u = 0; u < XU; u++) any |= unit_sampler[u] != 0; if (!any) return 0; sampling = 1; own_looks = 0;
-    for (int u = 0; u < XU; u++) if (unit_sampler[u]) { Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i] && all[i]->level[0].px) {
+    unsigned units = ~0u; if (program && program->code[0] && program->code[1]) units = glsl_units(program->code[0], program->regs[0]) | glsl_units(program->code[1], program->regs[1]);
+    for (int u = 0; u < XU; u++) if (unit_sampler[u] && units >> u & 1) { Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i] && all[i]->level[0].px) {
         int before = 0; for (int k = 0; k < own_looks; k++) before |= own_look[k].t == all[i]; Look now = {0}; if (before) look(all[i], &now, 0);
         if (before && memcmp(&now, &unit_sampler[u]->k, sizeof(now)) && twins < XU) { for (int l = 0; l < LEVELS; l++) gpu_fetch(&all[i]->level[l]); twin[twins].at = i ? &curx[u][i - 1] : &cur[u]; twin[twins].was = all[i]; Tex* t = &twin[twins++].t; *t = *all[i]; for (int l = 0; l < LEVELS; l++) { Level* q = &t->level[l]; q->off = q->used = 0; q->slot = 0; q->from = q->to = q->stale = 0; } look(t, 0, &unit_sampler[u]->k); *twin[twins - 1].at = t; continue; }
         own_look[own_looks].t = all[i]; look(all[i], &own_look[own_looks++].k, &unit_sampler[u]->k); } }

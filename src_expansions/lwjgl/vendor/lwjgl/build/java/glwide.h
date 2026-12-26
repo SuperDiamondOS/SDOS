@@ -24,7 +24,7 @@ typedef struct Program {
     struct Program* simple; struct { int block, off; } zero[8]; int zeros;      /* a plainer one for glquick.h, while these numbers are 0 */
     struct { int reg, slot, n, flat; } out[64], in[64]; int outs, ins, position, clipvertex, color, fragdepth;
     /* glquick.h: gl_Position alone, the other outputs, the colour without discard, all of the fragment shader; ...1: what runs once; inner, outer: glfetch.h */
-    GlslShader *place, *place1, *rest, *rest1, *paint, *paint1, *test, *inner, *outer; int unit_, points, keys, key[32]; int quick, dirty, flat, textures, looks, builtins, id_, turn, place_at; unsigned place_atts, rest_atts;
+    GlslShader *place, *place1, *rest, *rest1, *paint, *paint1, *test, *inner, *outer, *inner2, *outer2; int unit_, points, keys, key[32], unit2, points2, keys2, key2[32], cuts2; int quick, dirty, flat, textures, looks, builtins, id_, turn, place_at; unsigned place_atts, rest_atts;
 } Program;
 static Shader* shaders; static Program *programs, *program; static GLuint next_object = 1;
 #define L1(f) static void r_##f(const int* i);
@@ -317,7 +317,7 @@ static void shader_texture(void* fragment, int unit, int mode, const __m128* at,
         for (int k = 0; k < 4 && t; k++) { int x = (int)c[0][k], y = dims > 1 ? (int)c[1][k] : 0, z = dims == 3 ? (int)c[2][k] : 0, l = (int)m[k]; const Level* e = l >= 0 && l + t->low < LEVELS ? LOW(t) + l : 0; if (e && e->px && x >= 0 && y >= 0 && z >= 0 && x < e->w && y < e->h && z < (e->d ? e->d : 1)) texel_at(t, e, x, y, z, 0, 1, o[k]); }
         for (int i = 0; i < 4; i++) out[i] = _mm_setr_ps(o[0][i], o[1][i], o[2][i], o[3][i]); return;
     }
-    if (dims == 2 && !fragment && !(mode & ~7) && plain_ && LOW(t)->px && t->lodmin <= 0 && t->bias <= 0 && (t->ws == GL_REPEAT || t->ws == GL_CLAMP_TO_EDGE || t->ws == GL_CLAMP) && (t->wt == GL_REPEAT || t->wt == GL_CLAMP_TO_EDGE || t->wt == GL_CLAMP)) { /* light maps */
+    if (dims == 2 && !fragment && (!(mode & ~7) || (mode == (2 | 32) && m[0] <= 0 && m[1] <= 0 && m[2] <= 0 && m[3] <= 0)) && plain_ && LOW(t)->px && t->lodmin <= 0 && t->bias <= 0 && (t->ws == GL_REPEAT || t->ws == GL_CLAMP_TO_EDGE || t->ws == GL_CLAMP) && (t->wt == GL_REPEAT || t->wt == GL_CLAMP_TO_EDGE || t->wt == GL_CLAMP)) { /* light maps */
         const Level* e = LOW(t); int linear = t->mag == GL_LINEAR; float u[4], v[4]; _mm_storeu_ps(u, at[0]); _mm_storeu_ps(v, at[1]); __m128 r[4]; const __m128i none = _mm_setzero_si128();
         for (int k = 0; k < 4; k++) { float x = fabsf(u[k]) < 1e5f ? u[k] * (float)e->w : 0, y = fabsf(v[k]) < 1e5f ? v[k] * (float)e->h : 0; if (linear) { x -= .5f; y -= .5f; } float a = floorf(x), b = floorf(y); int i = (int)a, j = (int)b;
 #define UNPACK(p) _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)(p)), none), none))
@@ -639,6 +639,7 @@ unsigned sdgl_wide;      /* times that the slow way was taken */
    only this part comes from the card and goes back. */
 static struct { int on, x0, y0, x1, y1; } part;
 static void part_move(uint32_t card, void* mem, int out) {
+    if (card >= gpu->size) return;
     int x = part.x0 & ~3, n = (((part.x1 + 3) & ~3) - x) * 4; if (x * 4 + n > W * 4) n = (W - x) * 4;
     for (int y = part.y0; y < part.y1; y++) { size_t o = ((size_t)y * (size_t)W + (size_t)x) * 4; if (out) to_card(card + (uint32_t)o, (char*)mem + o, (size_t)n); else from_card(card + (uint32_t)o, (char*)mem + o, (size_t)n); }
 }
@@ -655,8 +656,17 @@ static int part_begin(GLenum mode, const WV* o, int n) {
     return part.on = 1;
 }
 static void part_end(void) { if (!part.on) return; part.on = 0; if (!gpu) return; int was = sdgl_stage(T_READ); (void)was; part_move(at.color, fb, 1); if (s.depth && s.dmask) part_move(at.depth, zb, 1); (void)sdgl_stage(was); }
+#ifdef SDGL_TIMES
+/* Per program: how often it goes the slow way in how many cycles, and the length of its shaders, by which one finds them. */
+struct SdglSlow { unsigned id, vs, fs, n, w, h, blend, corners; uint64_t t; } sdgl_slows[16]; static void slow_end(uint64_t* t) {
+    unsigned id = program ? program->id : 0; int k = 0; while (k < 15 && sdgl_slows[k].n && (sdgl_slows[k].id != id || sdgl_slows[k].w != (unsigned)W)) k++; struct SdglSlow* e = &sdgl_slows[k]; e->id = id; e->n++; e->w = (unsigned)W; e->h = (unsigned)H; e->corners = (unsigned)count; e->t += __builtin_ia32_rdtsc() - *t;
+    e->blend = s.blend ? s.bsrc << 16 | s.bdst : 0; e->vs = program && program->part[0] && program->part[0]->text ? (unsigned)strlen(program->part[0]->text) : 0; e->fs = program && program->part[1] && program->part[1]->text ? (unsigned)strlen(program->part[1]->text) : 0; }
+#endif
 static void wide_draw(GLenum mode, const Vert* v, const Extra* x, int n) {
     sdgl_wide++;
+#ifdef SDGL_TIMES
+    uint64_t begun_ __attribute__((cleanup(slow_end))) = __builtin_ia32_rdtsc();
+#endif
     static WV* o; static Extra* own; static int room_, own_room; if (!fb) return; if (no_target) { fail(GL_INVALID_FRAMEBUFFER_OPERATION); return; }
     if (n > room_) { WV* q = realloc(o, (size_t)n * sizeof(WV)); if (!q) { fail(GL_OUT_OF_MEMORY); return; } o = q; room_ = n; }
     if (!x) { if (n > own_room) { Extra* q = realloc(own, (size_t)n * sizeof(Extra)); if (!q) { fail(GL_OUT_OF_MEMORY); return; } own = q; own_room = n; } for (int i = 0; i < n; i++) { fill_extra(&own[i]); for (int u = 0; u < VU; u++) { own[i].tc[u][0] = v[i].t[u][0]; own[i].tc[u][1] = v[i].t[u][1]; own[i].tc[u][2] = 0; own[i].tc[u][3] = 1; } } x = own; }

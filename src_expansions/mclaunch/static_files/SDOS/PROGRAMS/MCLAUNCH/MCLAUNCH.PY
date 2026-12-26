@@ -296,7 +296,7 @@ def first_settings(folder):
 def memory_choices(files, version):
     """MiB for Java. A new version gets more, if SDOS has that much in one piece: after long use it may not."""
     data = files.data(version); date = data.get("releaseTime", "")          # not more than needed: what Java has, the rest of the game cannot use
-    if files.memory == 512 and new_java(data): return [700, 600]
+    if files.memory == 512 and new_java(data): return [640, 600]
     if files.memory == 512 and date >= LARGE: return [700, 600, 512] if date >= LARGER else [600, 512]
     return [files.memory]
 

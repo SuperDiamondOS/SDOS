@@ -9,6 +9,9 @@ void sdwin_swap(void);
 void sdwin_title(const char* title);
 int sdwin_close_requested(void); /* once for each click on the close button */
 void sdwin_screen(int* w, int* h);
+/* The size to offer for the whole screen: half of a large screen's. A window of just this size is
+   shown twice as wide and high; the picture then has a quarter of the pixels to draw. */
+void sdwin_full(int* w, int* h);
 void sdwin_place(int* x, int* y); /* of the picture on the screen */
 /* x and y in the window counted from its bottom left, movement since the last call, buttons, inside */
 void sdwin_mouse(int out[6]);

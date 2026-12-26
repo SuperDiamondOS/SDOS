@@ -62,7 +62,7 @@ void sdal_stop(void) { if (playing) { playing = 0; pthread_join(player, 0); __sd
 enum { SIDE = 4, TOP = 17, BOTTOM = 5 };
 static struct {
     const struct KernelApi* k; struct GuiCanvas c; struct GuiWindowFrame f; char title[64];
-    int open, w, h, bare, close, dragging, dx, dy, grabbed, painted, framed; u8 buttons;
+    int open, w, h, times /* 2: each pixel is four on the screen */, bare, close, dragging, dx, dy, grabbed, painted, framed; u8 buttons;
     u32* exact; /* 0xffRRGGBB pixels of the window; 0: this SDOS only has 256 colours */
 } win;
 static u8 shade[16][256]; /* position in a 4x4 pattern, 8-bit colour -> level 0..5 */
@@ -96,15 +96,16 @@ int sdwin_open(int w, int h, const char* title) {
     for (int tries = 0; tries < 10000 && rc > 0; tries++) { rc = k->desktop_start(DESKTOP_CONNECT); if (rc > 0) k->yield(); }
     if (rc) { k->desktop_start(DESKTOP_DISCONNECT); return 0; }
     int vw = 640, vh = 480; gui_load_resolution(k, &vw, &vh);
-    struct DeskRect size = {0};
+    struct DeskRect size = {0}; int fits;
     if (k->desktop_control && !k->desktop_control(DESK_SURFACE_SIZE, &size, sizeof(size))) { /* a surface that fits; else the usual one */
+        fits = size.w >= 1024 && w * 2 == size.w && h * 2 == size.h;
         int fw = w + 2 * SIDE < 96 ? 96 : w + 2 * SIDE, fh = h + TOP + BOTTOM < 64 ? 64 : h + TOP + BOTTOM;
-        if (fw <= size.w && fh <= size.h) { size.w = fw; size.h = fh; }
+        if (!fits && fw <= size.w && fh <= size.h) { size.w = fw; size.h = fh; }
         size.x = size.y = 0; k->desktop_control(DESK_SURFACE_SIZE, &size, sizeof(size));
     }
     gui_canvas_init(&win.c, k, vw, vh);
     if (!win.c.managed) { gui_canvas_close(&win.c); k->desktop_start(DESKTOP_DISCONNECT); return 0; }
-    sdwin_title(title); make_shades(); win.w = w; win.h = h; win.close = win.dragging = win.grabbed = win.painted = 0; win.buttons = 0;
+    sdwin_title(title); make_shades(); win.w = w; win.h = h; win.times = win.c.view_w >= 1024 && w * 2 == win.c.view_w && h * 2 == win.c.view_h ? 2 : 1; w *= win.times; h *= win.times; win.close = win.dragging = win.grabbed = win.painted = 0; win.buttons = 0;
     win.bare = w + 2 * SIDE > win.c.view_w || h + TOP + BOTTOM > win.c.view_h; /* no room for a frame: the whole screen */
     gui_window_init_centered(&win.f, &win.c, 6, 12, 160, 120, win.title, 16, 24);
     win.f.w = win.bare ? win.c.view_w : w + 2 * SIDE; win.f.h = win.bare ? win.c.view_h : h + TOP + BOTTOM;
@@ -127,7 +128,14 @@ void sdwin_close(void) {
         k->yield();
     }
 }
-static void origin(int* x, int* y) { *x = win.bare ? (win.c.view_w - win.w) / 2 : win.f.x + SIDE; *y = win.bare ? (win.c.view_h - win.h) / 2 : win.f.y + TOP; }
+static void origin(int* x, int* y) { *x = win.bare ? (win.c.view_w - win.w * win.times) / 2 : win.f.x + SIDE; *y = win.bare ? (win.c.view_h - win.h * win.times) / 2 : win.f.y + TOP; }
+/* A row for the screen: red and blue change places, and each pixel comes once or twice. */
+static void to_screen(u32* out, const uint32_t* in, int n, int twice) {
+    typedef uint32_t v4 __attribute__((vector_size(16), aligned(4))); const v4 full = {0xff000000u, 0xff000000u, 0xff000000u, 0xff000000u}, low = {255, 255, 255, 255}, mid = {0xff00, 0xff00, 0xff00, 0xff00}; int x = 0;
+    for (; x + 4 <= n; x += 4) { v4 p = *(const v4*)(in + x); p = full | (p & low) << 16 | (p & mid) | (p >> 16 & low); if (!twice) { *(v4*)(out + x) = p; continue; }
+        *(v4*)(out + 2 * x) = (v4){p[0], p[0], p[1], p[1]}; *(v4*)(out + 2 * x + 4) = (v4){p[2], p[2], p[3], p[3]}; }
+    for (; x < n; x++) { u32 p = 0xff000000u | (in[x] & 255) << 16 | (in[x] & 0xff00) | (in[x] >> 16 & 255); if (twice) out[2 * x] = out[2 * x + 1] = p; else out[x] = p; }
+}
 /* Shows what OpenGL has drawn, or the last picture again. */
 static void show(int again) {
     int w, h, x0, y0; const uint32_t* px = again ? sdgl_shown(&w, &h) : sdgl_present(&w, &h); struct GuiCanvas* c = &win.c;
@@ -138,35 +146,43 @@ static void show(int again) {
             gui_clear(c, win.bare ? 0 : 17); if (!win.bare) gui_window_draw_frame(c, &win.f);
             gui_present(c); win.framed = 1; last_x = x0; last_y = y0;
         }
+        if (win.times == 2) {                 /* the whole screen */
+            win.painted = 1; if (!px || x0 < 0 || y0 < 0 || x0 + 2 * w > c->screen_w || y0 + 2 * h > c->screen_h) return;
+            for (int y = 0; y < h; y++) { u32* out = win.exact + (size_t)(y0 + 2 * y) * (size_t)c->screen_w + x0; to_screen(out, px + (size_t)(h - 1 - y) * (size_t)w, w, 1); memcpy(out + c->screen_w, out, (size_t)w * 8); }
+            struct DeskRect all = {x0, y0, 2 * w, 2 * h}; win.k->desktop_control(DESK_PRESENT32, &all, sizeof(all)); return;
+        }
         int from = x0 < 0 ? -x0 : 0, to = x0 + w > c->screen_w ? c->screen_w - x0 : w, top = y0 < 0 ? -y0 : 0, end = y0 + h > c->screen_h ? c->screen_h - y0 : h;
         win.painted = 1; if (!px || from >= to || top >= end) return;
         for (int y = top; y < end; y++) {
             const uint32_t* in = px + (size_t)(h - 1 - y) * (size_t)w + from; u32* out = win.exact + (size_t)(y0 + y) * (size_t)c->screen_w + x0 + from; int n = to - from;
-            for (int x = 0; x < n; x++) out[x] = 0xff000000u | (in[x] & 255) << 16 | (in[x] & 0xff00) | (in[x] >> 16 & 255);
+            to_screen(out, in, n, 0);
         }
         struct DeskRect part = {x0 + from, y0 + top, to - from, end - top}; win.k->desktop_control(DESK_PRESENT32, &part, sizeof(part)); return;
     }
     gui_clear(c, win.bare ? 0 : 17); if (!win.bare) gui_window_draw_frame(c, &win.f);
-    for (int y = 0; px && y < h; y++) {
+    const int t = win.times; for (int y = 0; px && y < h * t; y++) {
         int sy = y0 + y; if (sy < 0 || sy >= c->screen_h) continue;
-        const uint32_t* in = px + (size_t)(h - 1 - y) * (size_t)w; u8* out = c->fb + (size_t)sy * (size_t)c->screen_w;
-        int from = x0 < 0 ? -x0 : 0, to = w; if (x0 + to > c->screen_w) to = c->screen_w - x0;
+        const uint32_t* in = px + (size_t)(h - 1 - y / t) * (size_t)w; u8* out = c->fb + (size_t)sy * (size_t)c->screen_w;
+        int from = x0 < 0 ? -x0 : 0, to = w * t; if (x0 + to > c->screen_w) to = c->screen_w - x0;
         const u8 (*row)[256] = (const u8(*)[256])&shade[(y & 3) * 4];
-        for (int x = from; x < to; x++) { uint32_t p = in[x]; const u8* s = row[x & 3]; out[x0 + x] = (u8)(16 + s[p & 255] * 36 + s[p >> 8 & 255] * 6 + s[p >> 16 & 255]); }
+        for (int x = from; x < to; x++) { uint32_t p = in[x / t]; const u8* s = row[x & 3]; out[x0 + x] = (u8)(16 + s[p & 255] * 36 + s[p >> 8 & 255] * 6 + s[p >> 16 & 255]); }
     }
     gui_present(c); win.painted = 1;
 }
 void sdgl_wait(void) { __sdos_kernel()->yield(); }
 void sdgl_card_lost(void) { __sdos_kernel()->print("OpenGL: the Radeon has failed or is full, drawing in software\n"); }
 #ifdef SDGL_TIMES
-extern uint64_t sdgl_time[8], sdgl_count[4]; extern unsigned sdgl_wide; int sdgl_stage(int);
+extern uint64_t sdgl_time[8], sdgl_count[4]; extern unsigned sdgl_wide; int sdgl_stage(int); extern struct SdglSlow { unsigned id, vs, fs, n, w, h, blend, corners; uint64_t t; } sdgl_slows[16];
+void sdgl_tally(char*, size_t, int);
 static void times(void) {
     static int n; static struct timespec then; if (++n < 40) return;
     static const char* const name[7] = {"rest", "draw", "sort", "wait", "read", "texture", "show"}; struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); char b[256]; int o = 0; uint64_t all = 0;
     double ms = ((double)(t.tv_sec - then.tv_sec) * 1e3 + (double)(t.tv_nsec - then.tv_nsec) / 1e6) / n; for (int i = 0; i < 7; i++) all += sdgl_time[i];
     o = snprintf(b, sizeof(b), "GLT %.1f ms:", ms); for (int i = 0; i < 7; i++) { o += snprintf(b + o, sizeof(b) - (size_t)o, " %s %.1f", name[i], all ? ms * (double)sdgl_time[i] / (double)all : 0); sdgl_time[i] = 0; }
     snprintf(b + o, sizeof(b) - (size_t)o, " | vertices %d triangles %d tiles %d runs %.1f slow %.1f\n", (int)(sdgl_count[0] / (unsigned)n), (int)(sdgl_count[1] / (unsigned)n), (int)(sdgl_count[2] / (unsigned)n), (double)sdgl_count[3] / n, (double)sdgl_wide / n); sdgl_wide = 0;
-    for (int i = 0; i < 4; i++) sdgl_count[i] = 0; if (then.tv_sec) __sdos_kernel()->print(b); then = t; n = 0;
+    for (int i = 0; i < 4; i++) sdgl_count[i] = 0; if (then.tv_sec) __sdos_kernel()->print(b);
+    for (int i = 0; i < 16; i++) { struct SdglSlow* e = &sdgl_slows[i]; if (e->n && then.tv_sec) { snprintf(b, sizeof(b), "GLT   slow: program %u (%u + %u letters) %.1f times, %.2f ms, %u corners in %ux%u, blend %x\n", e->id, e->vs, e->fs, (double)e->n / n, all ? ms * (double)e->t / (double)all : 0, e->corners, e->w, e->h, e->blend); __sdos_kernel()->print(b); } memset(e, 0, sizeof(*e)); }
+    char m[1000]; sdgl_tally(m, sizeof(m), n); if (then.tv_sec) __sdos_kernel()->print(m); then = t; n = 0;
 }
 void sdwin_swap(void) { if (win.open) { int was = sdgl_stage(6); show(0); times(); sdgl_stage(was); } }
 #else
@@ -210,6 +226,7 @@ void sdwin_screen(int* out_w, int* out_h) {
     } else gui_load_resolution(k, &w, &h);
     *out_w = w; *out_h = h;
 }
+void sdwin_full(int* w, int* h) { sdwin_screen(w, h); if (*w >= 1024 && !(*w & 1) && !(*h & 1)) { *w /= 2; *h /= 2; } }
 void sdwin_mouse(int v[6]) {
     static int last_x, last_y; struct GuiMouseInput m; memset(v, 0, 6 * sizeof(int)); if (!win.open) return;
     struct DeskPointer p = {0};
@@ -222,7 +239,7 @@ void sdwin_mouse(int v[6]) {
         if (!(m.buttons & 1)) win.dragging = 0;
         if (win.dragging) { win.f.x = m.view_x - win.dx; win.f.y = m.view_y - win.dy; gui_window_clamp_frame(&win.c, &win.f); if (win.painted) show(1); }
         win.buttons = m.buttons; origin(&x0, &y0);
-        int x = m.screen_x - x0, y = win.h - 1 - (m.screen_y - y0); v[5] = x >= 0 && y >= 0 && x < win.w && y < win.h;
+        int x = m.screen_x - x0, y = m.screen_y - y0; if (win.times == 2) { x >>= 1; y >>= 1; } y = win.h - 1 - y; v[5] = x >= 0 && y >= 0 && x < win.w && y < win.h;
         v[0] = x < 0 ? 0 : x >= win.w ? win.w - 1 : x; v[1] = y < 0 ? 0 : y >= win.h ? win.h - 1 : y;
         v[2] = v[0] - last_x; v[3] = v[1] - last_y; last_x = v[0]; last_y = v[1]; v[4] = v[5] && !win.dragging ? m.buttons : 0;
     }
@@ -248,7 +265,7 @@ J(void, nSwap)(JNIEnv* env, jclass c) { UNUSED; sdwin_swap(); }
 J(jboolean, nSurface)(JNIEnv* env, jclass c, jint w, jint h) { UNUSED; return (jboolean)sdwin_surface(w, h); }
 J(void, nTitle)(JNIEnv* env, jclass c, jstring title) { UNUSED; const char* t = chars(env, title); sdwin_title(t); chars_done(env, title, t); }
 J(jboolean, nCloseRequested)(JNIEnv* env, jclass c) { UNUSED; return (jboolean)sdwin_close_requested(); }
-J(void, nScreen)(JNIEnv* env, jclass c, jintArray out) { UNUSED; int w, h; sdwin_screen(&w, &h); jint v[2] = {w, h}; (*env)->SetIntArrayRegion(env, out, 0, 2, v); }
+J(void, nScreen)(JNIEnv* env, jclass c, jintArray out) { UNUSED; int v[4]; sdwin_full(&v[0], &v[1]); sdwin_screen(&v[2], &v[3]); (*env)->SetIntArrayRegion(env, out, 0, 4, (jint*)v); }
 J(void, nMouse)(JNIEnv* env, jclass c, jintArray out) { UNUSED; int v[6]; sdwin_mouse(v); (*env)->SetIntArrayRegion(env, out, 0, 6, (jint*)v); }
 J(void, nGrab)(JNIEnv* env, jclass c, jboolean grab) { UNUSED; sdwin_grab(grab); }
 J(jboolean, nKey)(JNIEnv* env, jclass c, jintArray out) { UNUSED; int v[4]; if (!sdwin_key(v)) return 0; (*env)->SetIntArrayRegion(env, out, 0, 4, (jint*)v); return 1; }

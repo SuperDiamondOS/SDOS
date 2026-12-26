@@ -854,6 +854,9 @@ int glsl_run(const GlslShader* s, __m128* r, int lanes, GlslTexture texture, voi
     const V one = _mm_set1_ps(1), minus = _mm_set1_ps(-0.f); const V* bits = (const V*)lane_bits;
     if (s->heat >= 0 && !glsl_plain && ++((GlslShader*)s)->heat > 100) { ((GlslShader*)s)->heat = -1; x_translate((GlslShader*)s); }
     const GlslOp* const code = s->fast ? s->fast : s->code;
+#ifdef X64_CODE
+    V masks[X_MASKS];
+#endif
     int cm = lanes, brk = 0, cnt = 0, ret = 0, kill = 0, deep = 0, turns = 0; struct { int cm, brk, cnt, ret; } st[256];
 #define ACTIVE (cm & ~(brk | cnt | ret | kill))
 #define EACH(x) for (int i = 0; i < n; i++) { V A = a[o->ba ? 0 : i], B = b[o->bb ? 0 : i]; (void)A; (void)B; d[i] = (x); } break
@@ -865,7 +868,9 @@ int glsl_run(const GlslShader* s, __m128* r, int lanes, GlslTexture texture, voi
         V* d = r + o->d; const V *a = r + o->a, *b = r + o->b; int n = o->n;
         switch (o->op) {
         case OP_NOP: break;
-        case OP_X64: ((void (*)(V*, const V*))(void*)(s->native + o->a))(r, &bits[ACTIVE]); o += o->d; break;
+        #ifdef X64_CODE
+        case OP_X64: masks[0] = bits[ACTIVE]; ((void (*)(V*, V*))(void*)(s->native + o->a))(r, masks); o += o->d; break;
+#endif
         case OP_MOV: if (o->ba) { V A = *a; for (int i = 0; i < n; i++) d[i] = A; } else for (int i = 0; i < n; i++) d[i] = a[i]; break;
         case OP_MOVM: { V m = bits[ACTIVE]; for (int i = 0; i < n; i++) d[i] = pick(m, a[i], d[i]); break; }
         case OP_ADD: EACH(_mm_add_ps(A, B)); case OP_SUB: EACH(_mm_sub_ps(A, B)); case OP_MUL: EACH(_mm_mul_ps(A, B)); case OP_DIV: EACH(_mm_div_ps(A, B));
@@ -996,9 +1001,9 @@ int glsl_linear(const GlslShader* s, int in, int out) {
     for (int k = 0; k < 4; k++) good &= d[out + k] < 2; free(d); return good;
 }
 /* cls: 1 always the same, 2 a constant, 3 of inner, 4 of outer. */
-int glsl_cut(const GlslShader* s, const GlslShader* once, int id, int out, int from, GlslShader** inner, GlslShader** outer, int* unit, int* key) {
-    int ops = s->ops, regs = from + 3, keys = -1, room = 1, cuts = 0, cut[3][2] = {{0}}; Code a = {0}, b = {0}, c = {0}, d = {0}; *inner = *outer = 0; *unit = -1;
-    for (int i = 0; i < ops; i++) { const GlslOp* o = &s->code[i]; int *at[3], n[3], r; if (o->op == OP_END) { ops = i; break; } if (o->op >= OP_IF || o->op == OP_MOVM || o->op == OP_STOREI || o->op == OP_LOADI || o->op == OP_DDX || o->op == OP_DDY || (o->op == OP_TEX && ((o->c & 7) != 5 || o->c & 64))) return -1; r = reads(o, at, n); for (int k = 0; k < r; k++) room += n[k]; }
+int glsl_cut(const GlslShader* s, const GlslShader* once, int id, const int* out, int outs, int linear, int from, GlslShader** inner, GlslShader** outer, int* unit, int* key, int* made) {
+    int ops = s->ops, most = linear ? 3 : GLSL_CUTS, regs = from + most, keys = -1, room = 1, cuts = 0, cut[GLSL_CUTS][2] = {{0}}; if (regs < s->regs) regs = s->regs; Code a = {0}, b = {0}, c = {0}, d = {0}; *inner = *outer = 0; *unit = -1;
+    for (int i = 0; i < ops; i++) { const GlslOp* o = &s->code[i]; int *at[3], n[3], r; if (o->op == OP_END) { ops = i; break; } if (o->op >= OP_IF || o->op == OP_MOVM || o->op == OP_STOREI || o->op == OP_LOADI || o->op == OP_DDX || o->op == OP_DDY || (o->op == OP_TEX && ((o->c & 7) != 5 ? linear : o->c & 64))) return -1; r = reads(o, at, n); for (int k = 0; k < r; k++) room += n[k]; }
     uint8_t *cls = calloc((size_t)ops + 1, 1), *addr = calloc((size_t)ops + 1, 1), *fixed_ = calloc((size_t)regs + 1, 1), *live = calloc((size_t)regs + 1, 1); int *def = malloc(((size_t)regs + 1) * sizeof(int)), *link = malloc((size_t)room * sizeof(int)), *start = malloc(((size_t)ops + 1) * sizeof(int)), used = 0;
     if (!cls || !addr || !fixed_ || !live || !def || !link || !start) goto end;
     for (int i = 0; i < s->constants; i++) fixed_[s->constant[i].reg] = 1;
@@ -1007,29 +1012,30 @@ int glsl_cut(const GlslShader* s, const GlslShader* once, int id, int out, int f
 #define EACH_READ(o) int *at[3], n[3], r = reads(o, at, n); for (int k = 0; k < r; k++) for (int j = 0; j < n[k]; j++)
     for (int i = 0; i < ops; i++) {                                     /* who made what it reads; does it depend on the corner? */
         const GlslOp* o = &s->code[i]; start[i] = used; if (o->op == OP_NOP) continue; int moves = 0, all = 1;
-        EACH_READ(o) { int q = *at[k] + j, e = def[q]; link[used++] = e; moves |= e >= 0 ? cls[e] == 3 : q == id; all &= e >= 0 ? cls[e] == 2 : fixed_[q]; }
-        cls[i] = moves || o->op == OP_TEX ? 3 : all ? 2 : 1; if (o->op == OP_TEX) { if (def[o->b] >= 0 || (*unit >= 0 && *unit != o->b)) goto end; *unit = o->b; } for (int k = 0; k < written(o); k++) def[o->d + k] = i;
+        EACH_READ(o) { int q = *at[k] + j, e = def[q]; link[used++] = e; moves |= e >= 0 ? cls[e] >= 3 : q == id; all &= e >= 0 ? cls[e] == 2 : fixed_[q]; }
+        int tex = o->op == OP_TEX && (o->c & 7) == 5; cls[i] = tex ? 3 : o->op == OP_TEX ? 4 : moves ? 3 : all ? 2 : 1; if (tex) { if (def[o->b] >= 0 || (*unit >= 0 && *unit != o->b)) goto end; *unit = o->b; } for (int k = 0; k < written(o); k++) def[o->d + k] = i;
     }
-    if (*unit < 0) goto end; for (int k = 0; k < 4; k++) if (def[out + k] < 0) goto end;
-    for (int i = ops - 1; i >= 0; i--) { const GlslOp* o = &s->code[i]; if (o->op == OP_NOP) continue; int u = start[i], tex = o->op == OP_TEX; EACH_READ(o) { int e = link[u++]; if (e >= 0 && (addr[i] || (tex && !k))) addr[e] = 1; } }
+    if (*unit < 0) goto end; for (int k = 0; k < outs && linear; k++) if (def[out[k]] < 0) goto end;
+    for (int i = ops - 1; i >= 0; i--) { const GlslOp* o = &s->code[i]; if (o->op == OP_NOP) continue; int u = start[i], tex = o->op == OP_TEX && cls[i] == 3; EACH_READ(o) { int e = link[u++]; if (e >= 0 && (addr[i] || (tex && !k))) addr[e] = 1; } }
     for (int i = 0; i < ops; i++) {                                     /* the camera comes in: from there on it is outer */
         const GlslOp* o = &s->code[i]; if (cls[i] != 3) continue; int u = start[i], all = 1, far_ = 0; EACH_READ(o) { int q = *at[k] + j, e = link[u++]; all &= e >= 0 ? cls[e] == 2 || cls[e] == 3 : fixed_[q] || q == id; far_ |= e >= 0 && cls[e] == 4; }
         if (addr[i] || o->op == OP_TEX) { if (far_) goto end; } else if (!all) cls[i] = 4;
     }
     for (int i = 0; i < ops; i++) {
         const GlslOp* o = &s->code[i]; if (cls[i] != 4) continue; int u = start[i];
-        EACH_READ(o) { int q = *at[k] + j, e = link[u++], m = 0; if (e < 0 && q == id) goto end; if (e < 0 || cls[e] != 3) continue; while (m < cuts && (cut[m][0] != e || cut[m][1] != q)) m++; if (m < cuts) continue; if (cuts == 3) goto end; cut[cuts][0] = e; cut[cuts++][1] = q; }
+        EACH_READ(o) { int q = *at[k] + j, e = link[u++], m = 0; if (e < 0 && q == id) goto end; if (e < 0 || cls[e] != 3) continue; while (m < cuts && (cut[m][0] != e || cut[m][1] != q)) m++; if (m < cuts) continue; if (cuts == most) goto end; cut[cuts][0] = e; cut[cuts++][1] = q; }
     }
-    if (cuts != 3) goto end; for (int k = 0; k < 4; k++) if (cls[def[out + k]] == 3) goto end;
+    for (int k = 0; k < outs; k++) { int e = def[out[k]], m = 0; if (e < 0 || cls[e] != 3) continue; if (linear) goto end; while (m < cuts && (cut[m][0] != e || cut[m][1] != out[k])) m++; if (m < cuts) continue; if (cuts == most) goto end; cut[cuts][0] = e; cut[cuts++][1] = out[k]; }
+    if (linear ? cuts != 3 : !cuts) goto end;
     for (int i = 0; i < ops; i++) {
         if (s->code[i].op == OP_NOP) continue; if (cls[i] < 4) add_op(&a, s->code[i]); if (cls[i] != 3) add_op(&b, s->code[i]);
-        for (int m = 0; m < 3; m++) if (cut[m][0] == i) { add_op(&a, (GlslOp){OP_MOV, 1, 0, 0, from + m, cut[m][1], 0, 0}); add_op(&b, (GlslOp){OP_MOV, 1, 0, 0, cut[m][1], from + m, 0, 0}); }
+        for (int m = 0; m < cuts; m++) if (cut[m][0] == i) { add_op(&a, (GlslOp){OP_MOV, 1, 0, 0, from + m, cut[m][1], 0, 0}); add_op(&b, (GlslOp){OP_MOV, 1, 0, 0, cut[m][1], from + m, 0, 0}); }
     }
     add_op(&a, (GlslOp){OP_END, 0, 0, 0, 0, 0, 0, 0}); add_op(&b, (GlslOp){OP_END, 0, 0, 0, 0, 0, 0, 0}); if (a.bad || b.bad) goto end;
-    memset(live + from, 1, 3); c = needed(a.p, a.n, live, 0); memset(live, 0, (size_t)regs); memset(live + out, 1, 4); d = needed(b.p, b.n, live, 0); if (c.bad || d.bad) goto end;
+    memset(live + from, 1, (size_t)cuts); c = needed(a.p, a.n, live, 0); memset(live, 0, (size_t)regs); for (int k = 0; k < outs; k++) live[out[k]] = 1; d = needed(b.p, b.n, live, 0); if (c.bad || d.bad) goto end;
     keys = 0; memset(live, 0, (size_t)regs); live[id] = 1;              /* what is there or known */
     for (int i = 0; i < c.n && keys >= 0; i++) { const GlslOp* o = &c.p[i]; { EACH_READ(o) { int q = *at[k] + j; if (live[q] || fixed_[q]) continue; live[q] = 1; if (keys == 32) { keys = -1; goto end; } key[keys++] = q; } } for (int k = 0; k < written(o); k++) live[o->d + k] = 1; }
-    *inner = only_code(s, &c, regs); *outer = only_code(s, &d, regs); c.p = d.p = 0; if (!*inner || !*outer || !glsl_linear(*outer, from, out)) { glsl_free(*inner); glsl_free(*outer); *inner = *outer = 0; keys = -1; }
+    *inner = only_code(s, &c, regs); *outer = only_code(s, &d, regs); c.p = d.p = 0; *made = cuts; if (!*inner || !*outer || (linear && !glsl_linear(*outer, from, out[0]))) { glsl_free(*inner); glsl_free(*outer); *inner = *outer = 0; keys = -1; }
 end: free(cls); free(addr); free(fixed_); free(live); free(def); free(link); free(start); free(a.p); free(b.p); free(c.p); free(d.p); return keys;
 }
 unsigned glsl_units(const GlslShader* s, const __m128* regs) {

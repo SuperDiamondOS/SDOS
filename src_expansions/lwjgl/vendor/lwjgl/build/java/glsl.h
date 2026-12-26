@@ -46,10 +46,12 @@ GlslShader* glsl_part(const GlslShader*, const uint8_t* wanted, int discards, in
 int glsl_uses(const GlslShader*, int reg, int n);       /* does it read one of these registers? */
 int glsl_linear(const GlslShader*, int in, int out);    /* are the four registers from out on sums of the three from in on, each times something that is the same for all vertices? 0: not known */
 /* For a part from glsl_part() (once: its other half) that takes corners from buffer textures by gl_VertexID (the register id):
-   inner makes three numbers of a corner from id, the texels and the registers key[] only; they get into the registers from,
-   from + 1 and from + 2. outer makes the four registers from out on of these, as sums of them. unit: the register with the
+   inner makes some numbers of a corner from id, the texels and the registers key[] only; they get into the registers from
+   "from" on, cuts says how many (GLSL_CUTS at most). outer makes the registers out[] of these. linear: there have to be three,
+   and the four registers from out[0] on are sums of them. unit: the register with the
    sampler. Returns how many keys there are, 32 at most; -1: it is not made like that. */
-int glsl_cut(const GlslShader*, const GlslShader* once, int id, int out, int from, GlslShader** inner, GlslShader** outer, int* unit, int* key);
+enum { GLSL_CUTS = 16 };
+int glsl_cut(const GlslShader*, const GlslShader* once, int id, const int* out, int outs, int linear, int from, GlslShader** inner, GlslShader** outer, int* unit, int* key, int* cuts);
 unsigned glsl_units(const GlslShader*, const __m128* regs);   /* the texture units it may read: a bit for each, all bits if that is not certain */
 enum { GLSL_TEXTURES, GLSL_SLOPES, GLSL_DISCARDS, GLSL_ALL };
 int glsl_count(const GlslShader*, int what);          /* instructions of a kind */

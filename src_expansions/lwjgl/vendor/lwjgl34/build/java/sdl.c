@@ -71,7 +71,7 @@ SDL_Window* SDL_GetWindowFromID(SDL_WindowID id) { for (SDL_Window* w = windows;
 SDL_Window* SDL_GetWindowFromEvent(const SDL_Event* e) { return e->type >= 0x200 && e->type < 0x500 ? SDL_GetWindowFromID(e->window.windowID) : 0; }
 
 /* ---- windows ------------------------------------------------------------------------- */
-static void screen(int* w, int* h) { static int sw, sh; if (!sw || !seen || !(seen->flags & F_FULL)) sdwin_screen(&sw, &sh); *w = sw; *h = sh; }
+static void screen(int* w, int* h) { static int sw, sh; if (!sw || !seen || !(seen->flags & F_FULL)) sdwin_full(&sw, &sh); *w = sw; *h = sh; }
 static bool surface(SDL_Window* w) { if (surface_w == w->w && surface_h == w->h) return true; if (!sdwin_surface(w->w, w->h)) return fail("Not enough memory for a picture of this size"); surface_w = w->w; surface_h = w->h; return true; }
 static bool open_(SDL_Window* w) {
     int sw, sh; sdwin_screen(&sw, &sh); if (w->w > sw) w->w = sw; if (w->h > sh) w->h = sh; if (w->w < 1) w->w = 1; if (w->h < 1) w->h = 1;
@@ -133,11 +133,12 @@ bool SDL_GetDisplayUsableBounds(SDL_DisplayID d, SDL_Rect* r) { return SDL_GetDi
 static SDL_DisplayMode mode_of(int w, int h) { SDL_DisplayMode m; memset(&m, 0, sizeof(m)); m.displayID = 1; m.format = XRGB8888; m.w = w; m.h = h; m.pixel_density = 1; m.refresh_rate = 60; m.refresh_rate_numerator = 60; m.refresh_rate_denominator = 1; return m; }
 const SDL_DisplayMode* SDL_GetCurrentDisplayMode(SDL_DisplayID d) { static SDL_DisplayMode m; int w, h; screen(&w, &h); m = mode_of(w, h); return &m; }
 const SDL_DisplayMode* SDL_GetDesktopDisplayMode(SDL_DisplayID d) { return SDL_GetCurrentDisplayMode(d); }
-/* From big to small, as in SDL; the first one is the real size of the screen. */
+/* From big to small, as in SDL; the first one is the real size of the screen. The desktop's own is
+   half of a large screen, see sdwin_full(). */
 SDL_DisplayMode** SDL_GetFullscreenDisplayModes(SDL_DisplayID d, int* n) {
-    static const int sizes[][2] = {{1280, 720}, {1024, 768}, {800, 600}, {854, 480}, {640, 480}, {640, 360}, {427, 240}, {320, 240}}; int w, h, c = 0; screen(&w, &h);
-    struct { SDL_DisplayMode* at[10]; SDL_DisplayMode m[9]; }* a = calloc(1, sizeof(*a)); if (!a) return 0; a->m[c++] = mode_of(w, h);
-    for (int i = 0; i < 8; i++) if (sizes[i][0] <= w && sizes[i][1] <= h && !(sizes[i][0] == w && sizes[i][1] == h)) a->m[c++] = mode_of(sizes[i][0], sizes[i][1]);
+    static const int sizes[][2] = {{1280, 720}, {1024, 768}, {800, 600}, {854, 480}, {640, 480}, {640, 360}, {427, 240}, {320, 240}}; int w, h, uw, uh, c = 0; screen(&uw, &uh); sdwin_screen(&w, &h); int own = uw == w && uh == h;
+    struct { SDL_DisplayMode* at[11]; SDL_DisplayMode m[10]; }* a = calloc(1, sizeof(*a)); if (!a) return 0; a->m[c++] = mode_of(w, h);
+    for (int i = 0; i < 8; i++) { if (!own && (sizes[i][0] < uw || (sizes[i][0] == uw && sizes[i][1] <= uh))) { own = 1; a->m[c++] = mode_of(uw, uh); } if (sizes[i][0] == uw && sizes[i][1] == uh) continue; if (sizes[i][0] <= w && sizes[i][1] <= h && !(sizes[i][0] == w && sizes[i][1] == h)) a->m[c++] = mode_of(sizes[i][0], sizes[i][1]); }
     for (int i = 0; i < c; i++) a->at[i] = &a->m[i]; if (n) *n = c; return a->at;
 }
 bool SDL_GetClosestFullscreenDisplayMode(SDL_DisplayID d, int w, int h, float rate, bool dense, SDL_DisplayMode* out) {
