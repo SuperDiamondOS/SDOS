@@ -16,7 +16,7 @@ static struct World* W;                          /* what a program shares with t
 static char lx_own[512];                         /* this program: starts others */
 static void lx_path(char* path);
 static int lx_native(const char* path), lx_ready(struct Open* o, int write);
-static struct Saved* lx_keep(struct Saved* m);
+static struct Saved* lx_keep(struct Saved* m); static void area_back(void);
 static void lx_drop(struct Open* o), lx_stat(struct Open* o, struct kstat* k), lx_service(void);
 static void lx_mode(struct kstat* k);
 struct CpuFault; static void lx_fault(const struct CpuFault* f);
@@ -32,6 +32,7 @@ static void lx_file_read(const struct Open* o, char* s, long n, long at), lx_fil
 #define LX_LOADER(p) (lx_native(p) ? (p) : lx_own)
 #define LX_SHELL 0
 #define LX_KEEP(m) lx_keep(m)
+#define LX_BACK() area_back()
 #define LX_READY(o, w) do { int lx = lx_ready(o, w); if (lx >= 0) return lx; } while (0)
 #define LX_DROP(o) lx_drop(o)
 #define LX_SHARE(p) lx_share(p)
@@ -165,6 +166,7 @@ static long mem_map_held(struct Mem* m, size_t size, off_t at) {
     mapped[slot].at = to; mapped[slot].size = size; mapped[slot].m = m; (void)__sync_fetch_and_add(&m->refs, 1); unlock(); return (long)to;
 }
 static long mem_map(struct Mem* m, size_t size, off_t at) { mem_lock(m); long r = mem_map_held(m, size, at); mem_unlock(m); return r; }
+static int shown(const char* at) { for (int i = 0; i < 1024; i++) if (mapped[i].m && at >= mapped[i].at && at < mapped[i].at + mapped[i].size) return 1; return 0; }      /* shared memory */
 static int mem_unmap(char* at) {
     for (int i = 0; i < 1024; i++) if (mapped[i].m && mapped[i].at == at) { struct Mem* m = mapped[i].m; mapped[i].m = 0; if ((long)at >= 1L << 41) (void)api->mem_release(at, (mapped[i].size + 4095) & ~4095UL, MEM_RELEASE_ADDRESSES); mem_drop(m); return 1; }
     return 0;
@@ -361,7 +363,68 @@ static void lx_drop(struct Open* o) { if (o->type == F_MEM) mem_drop(mem_of(o));
 static void lx_stat(struct Open* o, struct kstat* k) {
     if (o->type == F_MEM) { k->st_mode = mem_of(o)->folder ? S_IFDIR | 0555 : S_IFREG | 0600; k->st_size = (off_t)mem_of(o)->size; k->st_blocks = (k->st_size + 511) / 512; k->st_ino = (ino_t)mem_of(o); }
 }
-static struct Saved* lx_keep(struct Saved* m) { return lx_fixed && m != (void*)-1 ? keep(m, (char*)FIXED_LOW, lx_fixed) : m; }
+/* ---- the area for mappings -------------------------------------------------------- */
+/* Anonymous mappings lie in one large reservation: a page takes memory when it is
+   touched, and any part of a mapping can be given back. holes: what is free in it below
+   area_top, sorted. All of this is in our data segment, which fork() saves. */
+#define AREA_SIZE (256UL << 30)
+#define HOLES 8192
+static uintptr_t area, area_top; static int hole_count;
+static struct { uintptr_t low, high; } holes[HOLES];
+static int in_area(uintptr_t a) { return area && a >= area && a < area + AREA_SIZE; }
+static void hole_drop(int i) { memmove(&holes[i], &holes[i + 1], (size_t)(--hole_count - i) * sizeof(holes[0])); }
+/* With lock(). [low, high) is free from now on; parts of it may have been before. */
+static void area_free(uintptr_t low, uintptr_t high) {
+    if (high > area_top) high = area_top;
+    if (low >= high) return;
+    (void)api->mem_release((void*)low, high - low, MEM_RELEASE_MEMORY);
+    int i = 0, n = hole_count; while (i < n) { int m = (i + n) / 2; if (holes[m].high < low) i = m + 1; else n = m; }
+    while (i < hole_count && holes[i].low <= high) { if (holes[i].low < low) low = holes[i].low; if (holes[i].high > high) high = holes[i].high; hole_drop(i); }
+    if (high == area_top) { area_top = low; return; }
+    if (hole_count == HOLES) return;             /* these addresses are lost, their memory is not */
+    memmove(&holes[i + 1], &holes[i], (size_t)(hole_count++ - i) * sizeof(holes[0])); holes[i].low = low; holes[i].high = high;
+}
+/* With lock(). [low, high) is in use from now on, whatever it was. */
+static void area_take(uintptr_t low, uintptr_t high) {
+    if (high > area_top) { uintptr_t was = area_top; area_top = high; if (low > was) area_free(was, low); }
+    for (int i = 0; i < hole_count;) {
+        uintptr_t a = holes[i].low, b = holes[i].high; if (b <= low) { i++; continue; } if (a >= high) break;
+        if (a < low && b > high) { if (hole_count == HOLES) { holes[i].high = low; return; } memmove(&holes[i + 1], &holes[i], (size_t)(hole_count++ - i) * sizeof(holes[0])); holes[i].high = low; holes[i + 1].low = high; return; }
+        if (a < low) holes[i++].high = low; else if (b > high) { holes[i].low = high; break; } else hole_drop(i);
+    }
+}
+static long area_map(size_t size) {
+    static int tried; size = (size + 4095) & ~4095UL; if (!size || size > AREA_SIZE / 4 || !api->mem_present || !api->mem_reserve) return -ENOMEM;
+    lock(); if (!area && !tried) { tried = 1; area = area_top = (uintptr_t)api->mem_reserve(AREA_SIZE, 0); } if (!area) { unlock(); return -ENOMEM; }
+    uintptr_t align = !(size & (size - 1)) && size >= 65536 ? (size > 4UL << 20 ? 4UL << 20 : size) : 4096, at = 0;       /* many programs want blocks at a multiple of their size */
+    for (int i = 0; i < hole_count && !at; i++) { uintptr_t a = (holes[i].low + align - 1) & ~(align - 1); if (a < holes[i].high && holes[i].high - a >= size) at = a; }
+    if (!at) at = (area_top + align - 1) & ~(align - 1);
+    if (at + size > area + AREA_SIZE) at = 0; else area_take(at, at + size);
+    unlock(); return at ? (long)at : -ENOMEM;
+}
+static long area_remap(uintptr_t a, size_t was, size_t size, int flags) {
+    was = (was + 4095) & ~4095UL; size = (size + 4095) & ~4095UL; if (!size || (flags & ~MREMAP_MAYMOVE)) return -EINVAL;
+    if (size <= was) { lock(); area_free(a + size, a + was); unlock(); return (long)a; }
+    lock(); int grows = a + was >= area_top && a + size <= area + AREA_SIZE;
+    for (int i = 0; i < hole_count && !grows; i++) grows = holes[i].low == a + was && holes[i].high >= a + size;
+    if (grows) area_take(a + was, a + size);
+    unlock(); if (grows) return (long)a;
+    if (!(flags & MREMAP_MAYMOVE)) return -ENOMEM;
+    long to = area_map(size); if (to < 0) return to;
+    for (size_t at = 0; at < was;) { usize run = 0; int there = api->mem_present((void*)(a + at), was - at, &run); if (there < 0 || !run) break; if (there) memcpy((char*)to + at, (void*)(a + at), run); at += run; }
+    lock(); area_free(a, a + was); unlock(); return to;
+}
+static struct Saved* area_keep(struct Saved* m) {
+    for (uintptr_t at = area; at < area_top && m != (void*)-1;) {
+        usize run = 0; int there = api->mem_present((void*)at, area_top - at, &run); if (there < 0 || !run) break;
+        if (there) m = keep(m, (char*)at, run);
+        at += run;
+    }
+    return m;
+}
+/* The child may have touched pages that had no memory, and mapped more: all goes, then our pages come back. */
+static void area_back(void) { if (area) (void)api->mem_release((void*)area, AREA_SIZE, MEM_RELEASE_MEMORY); }
+static struct Saved* lx_keep(struct Saved* m) { if (lx_fixed && m != (void*)-1) m = keep(m, (char*)FIXED_LOW, lx_fixed); return m != (void*)-1 && area ? area_keep(m) : m; }
 
 /* ---- unix sockets ---------------------------------------------------------- */
 static int pass(struct Pipe* p, struct Open* o) {
@@ -672,12 +735,14 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if (f == (long)modes) return 0;
         if ((d & MAP_FIXED) && a >= RESERVED) {
             if (api->mem_release((void*)a, (size_t)b, MEM_RELEASE_MEMORY)) { *r = -ENOMEM; return 1; }
+            if (in_area((uintptr_t)a)) { lock(); area_take((uintptr_t)a, ((uintptr_t)a + (size_t)b + 4095) & ~4095UL); unlock(); }
             if (d & MAP_ANONYMOUS) { *r = a; return 1; }
             if (!(o = at_fd((int)e)) || o->type == F_MEM) { *r = o ? -EINVAL : -EBADF; return 1; }
             off_t at = f; *r = do_read(o, (char*)a, (size_t)b, &at) < 0 ? -EIO : a; return 1;
         }
-        if ((d & MAP_ANONYMOUS) && !(d & (MAP_FIXED | MAP_STACK))) {
+        if ((d & MAP_ANONYMOUS) && !(d & (MAP_FIXED | MAP_STACK | MAP_SHARED))) {
             if (b >= 64L << 20 || (c == PROT_NONE && b >= 4L << 20)) { *r = lx_reserve((size_t)b); if (*r > 0) return 1; }
+            if ((*r = area_map((size_t)b)) > 0) return 1;
             *r = sys(SYS_mmap, a, b, c, d, e, (long)modes); if (*r == -ENOMEM) *r = lx_reserve((size_t)b);
             return 1;
         }
@@ -685,11 +750,13 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if ((d & 15) != MAP_PRIVATE && !(d & (MAP_FIXED | MAP_ANONYMOUS)) && (o = at_fd((int)e)) && o->type == F_FILE) { *r = fm_map(o, (size_t)b, (int)c, f); return 1; }
         if ((d & MAP_FIXED) && !(d & MAP_ANONYMOUS) && (o = at_fd((int)e))) { off_t at = f; memset((void*)a, 0, ((size_t)b + 4095) & ~4095UL); *r = do_read(o, (char*)a, (size_t)b, &at) < 0 ? -EIO : a; return 1; }
         return 0;
-    case SYS_madvise: if (a >= RESERVED && c == 4) (void)api->mem_release((void*)a, (size_t)b, MEM_RELEASE_MEMORY); *r = 0; return 1;     /* 4: MADV_DONTNEED */
+    case SYS_madvise: if (a >= RESERVED && (c == 4 || (c == 8 && in_area((uintptr_t)a))) && !shown((char*)a)) (void)api->mem_release((void*)a, (size_t)b, MEM_RELEASE_MEMORY); *r = 0; return 1;     /* 4: MADV_DONTNEED, 8: MADV_FREE */
     case SYS_mincore: memset((void*)c, 1, ((size_t)b + 4095) / 4096); *r = 0; return 1;
     case SYS_msync: fm_range((char*)a, (size_t)b, 0); *r = 0; return 1;
-    case SYS_mremap: *r = fm_remap((char*)a, (size_t)b, (size_t)c, (int)d); return *r != 0;
-    case SYS_munmap: fm_range((char*)a, (size_t)b, 1); if (a >= RESERVED) { lock(); int alias = mem_unmap((char*)a); unlock(); if (alias) { *r = 0; return 1; } (void)api->mem_release((void*)a, (size_t)b, MEM_RELEASE_ADDRESSES); *r = 0; return 1; } lock(); int was = mem_unmap((char*)a); unlock(); *r = 0; return was;
+    case SYS_mremap: if (in_area((uintptr_t)a)) { *r = area_remap((uintptr_t)a, (size_t)b, (size_t)c, (int)d); return 1; }
+        *r = fm_remap((char*)a, (size_t)b, (size_t)c, (int)d); return *r != 0;
+    case SYS_munmap: if (in_area((uintptr_t)a)) { lock(); area_free((uintptr_t)a, ((uintptr_t)a + (size_t)b + 4095) & ~4095UL); unlock(); *r = 0; return 1; }
+        fm_range((char*)a, (size_t)b, 1); if (a >= RESERVED) { lock(); int alias = mem_unmap((char*)a); unlock(); if (alias) { *r = 0; return 1; } (void)api->mem_release((void*)a, (size_t)b, MEM_RELEASE_ADDRESSES); *r = 0; return 1; } lock(); int was = mem_unmap((char*)a); unlock(); *r = 0; return was;
     case SYS_rt_sigprocmask: if (!current()) return 0;      /* signals run on the first thread: the masks of the others do not matter */
         if (c) memset((void*)c, 0, 8);
         *r = 0; return 1;

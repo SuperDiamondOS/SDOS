@@ -978,6 +978,13 @@ static int api_mem_alias(void* address,void* memory,usize size){
     (void)address;(void)memory;(void)size;return -1;
 #endif
 }
+static int api_mem_present(const void* address,usize size,usize* run){
+#ifdef SDOS_X86_64
+    return run?paging_reserve_present(g_current_pid,address,size,run):-1;
+#else
+    (void)address;(void)size;(void)run;return -1;
+#endif
+}
 static int api_mem_release(void* address,usize size,u32 mode){
 #ifdef SDOS_X86_64
     return mode>MEM_RELEASE_ADDRESSES?-1:paging_reserve_change(g_current_pid,address,size,mode==MEM_RELEASE_ADDRESSES);
@@ -2052,7 +2059,8 @@ static const struct KernelApi g_kernel_api = {
     api_mem_reserve,
     api_mem_release,
     api_mem_alias,
-    kernel_api_mem_give
+    kernel_api_mem_give,
+    api_mem_present
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"

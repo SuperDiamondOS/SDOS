@@ -60,6 +60,7 @@
 #define LX_LOADER(p) (p)
 #define LX_SHELL 1
 #define LX_KEEP(m) (m)
+#define LX_BACK() (void)0             /* before what LX_KEEP kept is put back */
 #define LX_READY(o, w)
 #define LX_DROP(o)
 #define LX_SHARE(p) (p)                /* memory that other programs may still use when this one is gone */
@@ -691,6 +692,7 @@ static int do_fork(void) {
 static void put_back(void* unused) {             /* on the helper stack: the program's own is overwritten */
     (void)unused; struct Fork* f = S->fork; S->depth--;
     for (struct Region* r = S->regions.next; r;) { struct Region* n = r->next; if (r->depth > S->depth) region_free(r); else if (r->dead == 1) r->dead = 0; r = n; }
+    LX_BACK();
     for (struct Saved* s = f->memory; s;) { struct Saved* n = s->next; memcpy(s->at, s->data, s->size); api->mem_free(s); s = n; }
     __sdos_resume(&f->back, 1);
 }

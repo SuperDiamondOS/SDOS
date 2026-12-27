@@ -191,6 +191,28 @@ int paging_reserve_alias(int pid, void* address, void* memory, usize size) {
     rv_unlock(flags);
     return result;
 }
+/* 1: the pages from address on have memory, 0: not yet; *run: for how many bytes that holds. */
+int paging_reserve_present(int pid, const void* address, usize size, usize* run) {
+    unsigned long from = (unsigned long)address & ~4095UL, at = from, end = (unsigned long)address + size;
+    usize flags = rv_lock();
+    struct RvRegion* r = rv_find(from);
+    int result = -1;
+    if (size && end > from && r && r->pid == pid) {
+        if (end > r->high) end = r->high;
+        while (at < end) {
+            unsigned level = 39U;
+            volatile rv_u64* entry = 0;
+            for (;; level -= 9U) { entry = rv_walk(at, level, 0); if (!entry || !(*entry & 1ULL)) { entry = 0; break; } if (level == 12U) break; }
+            if (result < 0) result = entry != 0;
+            else if (result != (entry != 0)) break;
+            at = (at & ~((1UL << level) - 1UL)) + (1UL << level);
+        }
+        if (at > end) at = end;
+        *run = at - (unsigned long)address;
+    }
+    rv_unlock(flags);
+    return result;
+}
 void paging_reserve_release_owner(int pid) {
     usize flags = rv_lock();
     for (unsigned i = 0; i < RV_REGIONS; i++) if (rv_regions[i].span && rv_regions[i].pid == pid) rv_release(&rv_regions[i]);

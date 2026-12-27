@@ -30,6 +30,7 @@ int paging_user_writable(unsigned long address, unsigned long size);
 void* paging_reserve(int pid, usize size, usize align);
 int paging_reserve_change(int pid, void* address, usize size, int release);
 int paging_reserve_alias(int pid, void* address, void* memory, usize size);
+int paging_reserve_present(int pid, const void* address, usize size, usize* run);
 void paging_reserve_release_owner(int pid);
 usize paging_reserve_used(int pid);
 int paging_reserve_fault(unsigned long address);

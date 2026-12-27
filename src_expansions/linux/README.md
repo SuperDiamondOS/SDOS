@@ -44,7 +44,8 @@ It is a translation layer, not a virtual machine, so programs run at full speed.
 - `linux.c` includes `vendor/musl/build/sdos/posix.c`, which already carries out Linux
   system calls for the programs ported to SDOS, and adds what those never use: the ELF
   loader, thread pointers, unix sockets with descriptor passing, memfd, timerfd, `/proc`.
-- Large mappings are addresses without memory until they are touched (`KernelApi.mem_reserve`).
+- Mappings are addresses without memory until they are touched (`KernelApi.mem_reserve`). Those
+  below 64 MB share one area of 256 GB, and any part of them can be given back.
 - Sockets, pipes and shared memory belong to the first program, which outlives the ones it
   started (`KernelApi.mem_give`): the other end of a connection stays usable when one ends.
 - `/proc` lists the programs that were started together, with `stat`, `status` and `cmdline`.

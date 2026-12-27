@@ -419,6 +419,10 @@ struct KernelApi {
        and is freed when that one ends; everybody can use it as before. 0, or -1: not
        ours, no such process, or pages of it are blocked. NULL on arm32. */
     int (*mem_give)(void* memory,int pid);
+    /* Do pages of a reservation have memory behind them (1) or not yet (0)? *run gets
+       the number of bytes from address on, at most size, for which the answer is the
+       same. -1: not from mem_reserve of this process, or not possible. NULL on arm32. */
+    int (*mem_present)(const void* address,usize size,usize* run);
 };
 #define MEM_RELEASE_MEMORY 0U
 #define MEM_RELEASE_ADDRESSES 1U
