@@ -1894,9 +1894,12 @@ static char poll_input_once(void) {
     return decode_keyboard_scancode(data);
 }
 
+/* One round of a loop that waits for something without a wake-up: input, network and
+   the other tasks get their turn, then this task sleeps. */
+static void wait_round(u32 ms) {kernel_api_yield();(void)task_wait(0,0,ms);}
 static char api_read_char_impl(void) {
     char c;
-    while(!(c=kernel_api_read_char_nonblock()))__asm__ volatile("pause");
+    while(!(c=kernel_api_read_char_nonblock()))(void)task_wait(0,0,2);
     return c;
 }
 
@@ -3143,7 +3146,7 @@ int kernel_api_thread_join(int thread_id,u32 timeout_ms) {
         if(!p->thread_owner||p->owner_pid!=g_current_pid)return -1;
         if(timeout_ms!=0xffffffffU&&(u32)(uptime_ms()-start)>=timeout_ms)return 1;
         if(task_termination_requested(task_current()))return 1;
-        kernel_api_yield();
+        wait_round(1);
     }
 }
 static void threads_stop(int owner,int first_pid) {
@@ -3638,7 +3641,7 @@ int kernel_api_term_exec_capture(const char* command,char* data,usize size,usize
         int live=0;
         for(int t=1;t<task_capacity();t++)if(task_live(t) && capture_at(t)==capture)live=1;
         if(!live)break;
-        kernel_api_yield();
+        wait_round(2);
     }
     memory_copy(data,capture->data,capture->length+1U);
     *length=capture->length;
@@ -3656,7 +3659,7 @@ int kernel_api_run_bin_with_args(const char* path, const char* args) {
         return -1;
     }
     pid = kernel_api_proc_spawn(path, args, 1);
-    if(pid>0)while(find_process_slot_by_pid(pid)>=0)kernel_api_yield();
+    if(pid>0)while(find_process_slot_by_pid(pid)>=0)wait_round(2);
     return (pid < 0) ? -1 : 0;
 }
 

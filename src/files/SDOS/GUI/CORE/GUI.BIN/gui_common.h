@@ -19,8 +19,11 @@
 #endif
 #define GUI_FRAMEBUFFER_SLOT_BYTES 0x00200000U
 
+/* Between two looks at the input. Sleeps: a window that only yields takes
+   the processor from the programs that have work. */
 static inline void gui_idle(const struct KernelApi* api) {
-    if(api->yield)api->yield();
+    if(api->thread_wait)(void)api->thread_wait(0,0,2);
+    else if(api->yield)api->yield();
 }
 static inline u32 gui_ticks(const struct KernelApi* api) {
     return api->uptime_ms?api->uptime_ms()/55U:0;

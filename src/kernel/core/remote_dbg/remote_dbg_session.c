@@ -47,7 +47,7 @@ static void append_u(char* out,usize cap,u32 v,int base){
     char t[12];int n=0;do{u32 d=v%(u32)base;t[n++]=(char)(d<10?'0'+d:'a'+d-10);v/=(u32)base;}while(v);
     char r[13];int i=0;while(n)r[i++]=t[--n];r[i]=0;append(out,cap,r);
 }
-static void sleep_ms(u32 ms){u32 start=api->uptime_ms();while(api->uptime_ms()-start<ms)api->yield();}
+static void sleep_ms(u32 ms){u32 start=api->uptime_ms();while(api->uptime_ms()-start<ms)(void)api->thread_wait(0,0,20);}
 static int send_raw(const void* data,usize n){
     const u8* p=data;
     while(n){usize chunk=n>65536?65536:n;
@@ -236,7 +236,7 @@ static void session(void){
            device would wait for it for ever. An empty OUT now and then finds out. */
         if(api->uptime_ms()-told>=10000U){if(send_line("OUT 0\n"))return;told=api->uptime_ms();}
         char in[512];
-        struct NetTransportRequest r={NET_TRANSPORT_VERSION,handle,0,0,{0},in,sizeof(in),0,30};
+        struct NetTransportRequest r={NET_TRANSPORT_VERSION,handle,0,0,{0},in,sizeof(in),0,0};
         int rc=api->net_transport(NET_TCP_RECV,&r,sizeof(r));
         if(rc==1||rc<0)return;                  /* EOF or error */
         if(rc==0)for(usize i=0;i<r.transferred;i++){
@@ -244,7 +244,7 @@ static void session(void){
             if(c=='\n'){line[used]=0;if(used&&line[used-1]=='\r')line[used-1]=0;used=0;if(command(line))return;}
             else if(used+1<sizeof(line))line[used++]=c;
         }
-        api->yield();
+        if(rc)(void)api->thread_wait(0,0,5);else api->yield();   /* nothing came: rest */
     }
 }
 void remote_dbg_session(void* state){
