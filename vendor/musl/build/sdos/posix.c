@@ -203,7 +203,8 @@ static void stir(void);
 static int live(const struct Open* o) { return o && o->refs > o->frozen; }
 static void chunks_free(struct Chunk* c) { while (c) { struct Chunk* n = c->next; api->mem_free(c); c = n; } }
 static void pipe_drop(struct Pipe* p) {          /* with lock() */
-    if (--p->refs) return;
+    int mine = p->home == S;                     /* another program's: that one sees refs == 0 in service() */
+    if (__sync_sub_and_fetch(&p->refs, 1) || !mine) return;
     for (struct Pipe** q = &S->pipes; *q; q = &(*q)->next) if (*q == p) { *q = p->next; break; }
     chunks_free(p->first); chunks_free(p->spare); api->mem_free(p);
 }
@@ -720,6 +721,7 @@ static void service(void) {
     if (!S->children && !S->pipes) return;
     struct Child* gone = 0; lock(); int look = !(++S->ticks & 63);
     for (struct Child* c = S->children; c; c = c->next) if (c->run && !c->busy && (c->run->done || look) && !running(c->real)) { c->busy = 1; gone = c; break; }
+    for (struct Pipe** q = &S->pipes; *q;) { struct Pipe* p = *q; if (p->refs) { q = &p->next; continue; } *q = p->next; chunks_free(p->first); chunks_free(p->spare); api->mem_free(p); }
     for (struct Pipe* p = S->pipes; p; p = p->next) if (p->want == 1) {
         pipe_lock(p); int reader = live(p->reader);
         if (p->spare) p->want = 0;
@@ -960,7 +962,7 @@ static void socket_drop(struct Open* o) {
     struct Socket* n = o->net;
     for (int i = 0; i < 32; i++) if (listening[i] == o) listening[i] = 0;
     for (int i = 0; i < n->waiting; i++) open_drop(n->queue[i]);
-    if (n->out) { lock(); n->out->writers--; pipe_drop(n->out); unlock(); }
+    if (n->out) { lock(); (void)__sync_fetch_and_sub(&n->out->writers, 1); pipe_drop(n->out); unlock(); }
     if (n->handle) {
         struct NetTransportRequest r = {0};
         if (n->state == S_NET && n->kind == SOCK_STREAM) { unsigned long start = now_ms(); while (net_call(n, NET_TCP_DRAIN, &r) == 2 && now_ms() - start < 10000) api->yield(); }
@@ -1146,7 +1148,7 @@ static long socket_call(long n, long a, long b, long c, long d, long e, long f) 
         if (r >= 0) { give(&from, m->msg_name, &m->msg_namelen); m->msg_controllen = 0; m->msg_flags = 0; }
         api->mem_free(t); return r; }
     case SYS_shutdown:
-        if (b != SHUT_RD && s->out) { struct Pipe* p = s->out; s->out = 0; lock(); p->writers--; pipe_drop(p); unlock(); }
+        if (b != SHUT_RD && s->out) { struct Pipe* p = s->out; s->out = 0; lock(); (void)__sync_fetch_and_sub(&p->writers, 1); pipe_drop(p); unlock(); }
         if (b != SHUT_WR) s->ended = 1;
         return 0;
     case SYS_setsockopt:

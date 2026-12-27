@@ -581,6 +581,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if ((d & MAP_FIXED) && !(d & MAP_ANONYMOUS) && (o = at_fd((int)e))) { off_t at = f; memset((void*)a, 0, ((size_t)b + 4095) & ~4095UL); *r = do_read(o, (char*)a, (size_t)b, &at) < 0 ? -EIO : a; return 1; }
         return 0;
     case SYS_madvise: if (a >= RESERVED && c == 4) (void)api->mem_release((void*)a, (size_t)b, MEM_RELEASE_MEMORY); *r = 0; return 1;     /* 4: MADV_DONTNEED */
+    case SYS_mincore: memset((void*)c, 1, ((size_t)b + 4095) / 4096); *r = 0; return 1;
     case SYS_msync: fm_range((char*)a, (size_t)b, 0); *r = 0; return 1;
     case SYS_mremap: *r = fm_remap((char*)a, (size_t)b, (size_t)c, (int)d); return *r != 0;
     case SYS_munmap: fm_range((char*)a, (size_t)b, 1); if (a >= RESERVED) { lock(); int alias = mem_unmap((char*)a); unlock(); if (alias) { *r = 0; return 1; } (void)api->mem_release((void*)a, (size_t)b, MEM_RELEASE_ADDRESSES); *r = 0; return 1; } lock(); int was = mem_unmap((char*)a); unlock(); *r = 0; return was;
