@@ -24,6 +24,7 @@ struct DiskDevice {
     const struct DiskRecoveryOps* recovery;
     struct DiskRecoveryInfo original, candidate;
     int original_valid, candidate_valid;
+    u32 seen;                   /* the tick in which it was last seen there, or 0 */
 };
 
 static struct DiskDevice g_disks[DISK_MAX_DEVICES];
@@ -34,6 +35,17 @@ extern void task_storage_enter(void) __attribute__((weak));
 #define DISK_IO_SCOPE int io_scope __attribute__((cleanup(io_leave),unused))=\
     ((task_storage_enter?task_storage_enter():(void)0),io_depth++,0)
 int disk_io_busy(void){return io_depth!=0;}
+/* Asking a USB port costs as much as copying some sectors, and every sector that comes from a cache
+   asked. Within a tick of 10 ms the answer stays; a transfer to a drive that is gone fails by itself. */
+extern u32 task_millis(void) __attribute__((weak));
+static int still_there(u32 id) {
+    struct DiskDevice* d=&g_disks[id];
+    u32 now=task_millis?task_millis():0;
+    if(now&&d->seen==now)return 1;
+    d->seen=0;
+    if(d->recovery->present(d->location)<=0)return 0;
+    d->seen=now;return 1;
+}
 extern void fat32_disk_changed(u32 id) __attribute__((weak));
 extern void storage_media_changed(u32 id) __attribute__((weak));
 static void changed(u32 id) {
@@ -144,7 +156,7 @@ u32 disk_register(const char* name, disk_read_fn read_sector,
     disk->flush=0;
     disk->reader_info=0;
     disk->flush_unsupported=0;disk->flush_verified=0;
-    disk->recovery=0;disk->original_valid=disk->candidate_valid=0;
+    disk->recovery=0;disk->original_valid=disk->candidate_valid=0;disk->seen=0;
     return id;
 }
 
@@ -190,7 +202,7 @@ static int state_refresh(u32 id,int rescan){
     DISK_IO_SCOPE;
     struct DiskDevice* d=&g_disks[id];
     if(d->quarantined||d->checking)return 0;
-    if(d->recovery&&d->recovery->present(d->location)<=0){disk_media_lost(id);return 0;}
+    if(d->recovery&&!still_there(id)){disk_media_lost(id);return 0;}
     if(!d->state)return !(d->media.flags&STORAGE_NO_MEDIA);
     struct DiskMediaState s={sizeof(s),0,{0}};
     d->checking=1;
@@ -215,7 +227,7 @@ int disk_check_media(u32 id){
 }
 void disk_media_lost(u32 id){
     if(id>=g_disk_count)return;
-    struct DiskDevice* d=&g_disks[id];d->candidate_valid=0;
+    struct DiskDevice* d=&g_disks[id];d->candidate_valid=0;d->seen=0;
     if(!(d->media.flags&STORAGE_NO_MEDIA)){
         d->media.flags|=STORAGE_NO_MEDIA;changed(id);
     }
@@ -361,6 +373,7 @@ static void retry_backoff(u32 retry) {
 }
 static int retry_allowed(u32 id,u32 generation,u32 lba,u32 count,int write,u32* attempt) {
     if(++*attempt>=DISK_IO_ATTEMPTS)return 0;
+    g_disks[id].seen=0;
     if(g_disks[id].quarantined||g_disks[id].media_generation!=generation)return 0;
     retry_backoff(*attempt);
     return media_range(id,lba,count,write)&&g_disks[id].media_generation==generation&&

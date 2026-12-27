@@ -81,7 +81,7 @@ int fat32_set_volume_label(usize index,const char* label){
             build_dir_entry(updated+root_offset,padded,FAT_ATTR_VOLUME_ID,0,0);
             updated[root_offset+11]=FAT_ATTR_VOLUME_ID;
         }
-        if(!disk_write_sector(m->disk_id,root_lba,updated))goto failed;
+        if(!write_counted(m->disk_id,root_lba,updated))goto failed;
     }
     memory_copy(m->boot_identity+71,padded,11);
     memory_copy(m->label,padded,11);m->label[11]=0;

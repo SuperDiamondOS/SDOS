@@ -138,6 +138,9 @@ extern int disk_recovery_accept(u32) __attribute__((weak));
 extern void storage_required_restored(u32) __attribute__((weak));
 static u8 recovery_stage[DISK_MAX_DEVICES];
 static usize recovery_mount[DISK_MAX_DEVICES];
+/* Counts what is written, so that places remembered in folders (list_place) end with any change. */
+static u32 writes_done;
+static int write_counted(u32 disk,u32 lba,const void* data){writes_done++;return disk_write_sector(disk,lba,data);}
 static u32 generation(u32 disk){return disk_media_generation?disk_media_generation(disk):1;}
 static int media_available(u32 disk){return !disk_check_media||disk_check_media(disk);}
 u32 fat32_required_disk_mask(u32 disk){
@@ -191,7 +194,7 @@ static int flush_fat_cache(void) {
         if(!media_available(disk)||!fat_cache[i].valid||fat_cache[i].generation!=generation(disk)){
             fat_cache[i].valid=fat_cache[i].dirty=0;ok=0;continue;
         }
-        if(!disk_write_sector(fat_cache[i].disk,fat_cache[i].lba,fat_cache[i].data)) ok=0;
+        if(!write_counted(fat_cache[i].disk,fat_cache[i].lba,fat_cache[i].data)) ok=0;
         fat_cache[i].dirty=0;
     }
     if(!ok) {
@@ -560,7 +563,7 @@ static int write_fat_entry(const struct Fat32Mount* mount, u32 cluster, u32 valu
         if(!fat_i)fat32_space_fat_changed(mount,cluster,old,value);
         if (fat_batch) {
             for(u32 i=0;i<8;i++) if(data==fat_cache[i].data) fat_cache[i].dirty=1;
-        } else if (!disk_write_sector(mount->disk_id, lba, data)) {
+        } else if (!write_counted(mount->disk_id, lba, data)) {
             for (u32 i=0; i<8; i++) {fat_cache[i].valid=0; read_cursors[i].mount=0;}
             fat32_space_invalidate_mount(mount);
             return 0;
@@ -603,7 +606,7 @@ static int clear_cluster(const struct Fat32Mount* mount, u32 cluster) {
         sector_buffer[i] = 0;
     }
     for (i = 0; i < (u32)mount->sectors_per_cluster; i++) {
-        if (!disk_write_sector(mount->disk_id, cluster_to_lba(mount, cluster) + i, sector_buffer)) {
+        if (!write_counted(mount->disk_id, cluster_to_lba(mount, cluster) + i, sector_buffer)) {
             return 0;
         }
     }
@@ -716,7 +719,7 @@ static int write_directory_entry(const struct Fat32Mount* mount,
         !disk_read_sector(mount->disk_id, lba, sector_buffer)) return 0;
     if(memory_equal(sector_buffer+offset,entry,32U))return 1;
     memory_copy(sector_buffer + offset, entry, 32U);
-    return disk_write_sector(mount->disk_id, lba, sector_buffer);
+    return write_counted(mount->disk_id, lba, sector_buffer);
 }
 
 static int find_free_dir_slots(const struct Fat32Mount* mount, u32 dir_cluster,
@@ -937,6 +940,17 @@ static void resolve_dotdot(const struct Fat32Mount* mount, struct DirEntryInfo* 
         e->cluster = mount->root_cluster;
 }
 
+/* fs_list_dir() asks for entry 0, 1, 2 ... of a folder. Where the last one of a listing lay, so
+   that the next is not counted from the beginning; a few, as several programs list at a time. */
+struct ListPlace {
+    const struct Fat32Mount* mount;
+    u32 directory, cluster, sector, generation, writes;
+    usize index, entry, logical;
+    int mode;
+};
+static struct ListPlace list_place[4];
+static usize list_place_next;
+
 static int scan_directory(const struct Fat32Mount* mount,
                           u32 directory_cluster, const char* wanted_name,
                           usize wanted_index, int by_index,
@@ -952,6 +966,10 @@ static int scan_directory(const struct Fat32Mount* mount,
     usize lfn_first = 0U;
 
     usize guard = 0U;
+    u32 sector_start = 0U;
+    usize entry_start = 0U;
+    struct ListPlace* place = 0;
+    int list_mode = by_index | (users_fs_is_internal() ? 4 : 0);
 
     reset_lfn(lfn_name, &lfn_valid, &lfn_expected, &lfn_count);
 
@@ -960,11 +978,24 @@ static int scan_directory(const struct Fat32Mount* mount,
         read_errors++;
         return 0;
     }
+    if (by_index && wanted_index) {
+        usize i;
+        for (i = 0; i < 4U; i++) {
+            struct ListPlace* p = &list_place[i];
+            if (p->mount == mount && p->directory == directory_cluster && p->index == wanted_index &&
+                p->mode == list_mode && p->writes == writes_done && p->generation == mount->generation) {
+                place = p;
+                cluster = p->cluster; sector_start = p->sector; entry_start = p->entry;
+                logical_index = p->logical; visible_index = wanted_index;
+                break;
+            }
+        }
+    }
     for (;;) {
         u32 sector_index;
         int more;
 
-        for (sector_index = 0;sector_index < (u32)mount->sectors_per_cluster; sector_index++) {
+        for (sector_index = sector_start;sector_index < (u32)mount->sectors_per_cluster; sector_index++) {
             u32 lba = cluster_to_lba(mount, cluster) + sector_index;
             usize entry_index;
 
@@ -972,7 +1003,7 @@ static int scan_directory(const struct Fat32Mount* mount,
                 return 0;
             }
 
-            for (entry_index = 0; entry_index < 16; entry_index++) {
+            for (entry_index = entry_start; entry_index < 16; entry_index++) {
                 const u8* entry = sector_buffer + entry_index * 32U;
                 u8 first = entry[0];
                 u8 attr = entry[11];
@@ -1024,6 +1055,12 @@ static int scan_directory(const struct Fat32Mount* mount,
                                     logical_index, lfn_first, active_lfn_count,
                                     display_name, out_entry);
                                 resolve_dotdot(mount, out_entry);
+                                if (!place) place = &list_place[list_place_next++ & 3U];
+                                place->mount = mount; place->directory = directory_cluster;
+                                place->cluster = cluster; place->sector = sector_index;
+                                place->entry = entry_index + 1U; place->logical = logical_index + 1U;
+                                place->index = wanted_index + 1U; place->mode = list_mode;
+                                place->writes = writes_done; place->generation = mount->generation;
                                 return 1;
                             }
                             visible_index++;
@@ -1042,7 +1079,9 @@ static int scan_directory(const struct Fat32Mount* mount,
                 reset_lfn(lfn_name, &lfn_valid, &lfn_expected, &lfn_count);
                 logical_index++;
             }
+            entry_start = 0U;
         }
+        sector_start = 0U;
 
         more = next_link(mount, &cluster);
         if (more <= 0) return 0;
@@ -1301,7 +1340,7 @@ static int mark_directory_record_deleted(const struct Fat32Mount* mount,
                                       &lba, &offset) ||
             !disk_read_sector(mount->disk_id, lba, sector_buffer)) return 0;
         sector_buffer[offset] = 0xE5U;
-        if (!disk_write_sector(mount->disk_id, lba, sector_buffer)) return 0;
+        if (!write_counted(mount->disk_id, lba, sector_buffer)) return 0;
     }
     return 1;
 }
@@ -1843,6 +1882,34 @@ int fat32_get_mount_info(usize index, struct FsMountInfo* out_info) {
     return 1;
 }
 
+/* The folders of the last listings, while nothing is written. */
+struct ListFolder {
+    char path[256];
+    const struct Fat32Mount* mount;
+    u32 cluster, generation, writes;
+};
+static struct ListFolder list_folder[4];
+static usize list_folder_next;
+static int listed_directory(const char* path, const struct Fat32Mount** mount, u32* cluster) {
+    struct ListFolder* f;
+    usize i, n = 0;
+    for (i = 0; i < 4U; i++) {
+        f = &list_folder[i];
+        if (f->mount == *mount && f->writes == writes_done && f->generation == f->mount->generation &&
+            f->mount->ready) {
+            for (n = 0; f->path[n] && f->path[n] == path[n]; n++);
+            if (f->path[n] == path[n]) { *mount = f->mount; *cluster = f->cluster; return 1; }
+        }
+    }
+    if (!resolve_directory(path, mount, cluster)) return 0;
+    for (n = 0; path[n]; n++) if (n + 1U >= sizeof(list_folder[0].path)) return 1;
+    f = &list_folder[list_folder_next++ & 3U];
+    for (i = 0; i <= n; i++) f->path[i] = path[i];
+    f->mount = *mount; f->cluster = *cluster;
+    f->generation = (*mount)->generation; f->writes = writes_done;
+    return 1;
+}
+
 static int list_dir_result(const char* path, usize index, struct FsDirEntry* out_entry,int include_hidden) {
     FAT_IO_SCOPE;
     char home_path[1024];
@@ -1884,7 +1951,7 @@ static int list_dir_result(const char* path, usize index, struct FsDirEntry* out
             if(raw==(usize)-1)return STORAGE_LIMIT;
         }
     }
-    if (!resolve_directory(path, &mount, &directory_cluster))return STORAGE_IO;
+    if (!listed_directory(path, &mount, &directory_cluster))return STORAGE_IO;
 
     u32 errors=read_errors;
     if (!scan_directory(mount, directory_cluster, 0, index, include_hidden?2:1, &entry)) {
@@ -2051,7 +2118,7 @@ static int file_io(const struct Fat32Mount* mount,u32 first,usize offset,
                    stay streaming and never read payload just to compare it. */
                 if(!memory_equal(sector_buffer+part,p,bytes)) {
                     memory_copy(sector_buffer+part,p,bytes);
-                    if(!disk_write_sector(mount->disk_id,lba,sector_buffer)) return refused(__LINE__,lba);
+                    if(!write_counted(mount->disk_id,lba,sector_buffer)) return refused(__LINE__,lba);
                 }
             } else memory_copy(p,sector_buffer+part,bytes);
         }
@@ -2191,7 +2258,7 @@ static int publish_file_size(const struct Fat32Mount* mount,struct DirEntryInfo*
     write_u16(entry+20,(u16)(first>>16));write_u16(entry+26,(u16)first);
     write_u32(entry+28,(u32)size);fat_time_modified(entry);
     if(!memory_equal(original,entry,sizeof(original))&&
-       !disk_write_sector(mount->disk_id,file->dir_entry_lba,sector_buffer))return 0;
+       !write_counted(mount->disk_id,file->dir_entry_lba,sector_buffer))return 0;
     /* Publish the shorter size before releasing clusters, so an interrupted
        shrink cannot leave a directory referencing already-reused storage. */
     if(!size&&file->cluster>=2U)return free_cluster_chain(mount,file->cluster);
@@ -2462,7 +2529,7 @@ int fat32_mkdir(const char* path) {
     /* The FAT spec stores `..` of a root child as 0; resolve_dotdot maps it. */
     build_dir_entry(sector_buffer + 32, dotdot, FAT_ATTR_DIRECTORY,
                     parent_cluster == mount->root_cluster ? 0U : parent_cluster, 0);
-    if (!disk_write_sector(mount->disk_id, first_lba, sector_buffer)) {
+    if (!write_counted(mount->disk_id, first_lba, sector_buffer)) {
         return -1;
     }
     return 0;
@@ -2536,7 +2603,7 @@ static int set_dotdot(const struct Fat32Mount* mount,u32 folder,u32 parent) {
     u8* up=sector_buffer+32;
     if(up[0]!='.'||up[1]!='.'||up[2]!=' '||!(up[11]&FAT_ATTR_DIRECTORY))return 0;
     write_u16(up+20,(u16)(parent>>16));write_u16(up+26,(u16)parent);
-    return disk_write_sector(mount->disk_id,lba,sector_buffer);
+    return write_counted(mount->disk_id,lba,sector_buffer);
 }
 int fat32_rename(const char* old_path, const char* new_path) {
     FAT_IO_SCOPE;
@@ -2777,7 +2844,7 @@ int fat32_metadata(const char* path,struct FsMetadata* info,u32 fields,int write
     }
     if(fields&FS_META_ACCESSED)write_u16(entry+18,fat_time_date(&info->accessed));
     if(memory_equal(original,entry,sizeof(original)))return STORAGE_OK;
-    return disk_write_sector(mount->disk_id,file.dir_entry_lba,sector_buffer)?STORAGE_OK:STORAGE_IO;
+    return write_counted(mount->disk_id,file.dir_entry_lba,sector_buffer)?STORAGE_OK:STORAGE_IO;
 }
 
 u32 fat32_required_poll(void){
