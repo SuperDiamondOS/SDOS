@@ -423,6 +423,12 @@ struct KernelApi {
        the number of bytes from address on, at most size, for which the answer is the
        same. -1: not from mem_reserve of this process, or not possible. NULL on arm32. */
     int (*mem_present)(const void* address,usize size,usize* run);
+    /* on: for the next 10 seconds, changes to folders and small pieces of files may stay in
+       memory for some seconds before they go to the drive together, which is much faster on
+       USB sticks. Everybody sees them at once, but losing power loses them: call it again
+       every second or so only while that is all right. 0: writes everything now and ends it.
+       0, or -1: not possible, or a write failed. */
+    int (*fs_lazy_writes)(int on);
 };
 #define MEM_RELEASE_MEMORY 0U
 #define MEM_RELEASE_ADDRESSES 1U

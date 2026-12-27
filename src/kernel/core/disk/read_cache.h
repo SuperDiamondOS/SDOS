@@ -23,6 +23,7 @@ void disk_cache_start(void* memory, usize size) {
     for (u32 i = 0; i < sets * CACHE_WAYS; i++) lines[i].used = 0;
     cache_lines = lines;
 }
+static void lazy_overlay(u32 id, u32 lba, u32 count, u8* data);
 static struct CacheLine* cache_set(u32 id, u32 first) {
     return cache_lines + ((first / CACHE_SECTORS + id * 7919U) & (cache_sets - 1U)) * CACHE_WAYS;
 }
@@ -36,6 +37,14 @@ static void cache_drop(u32 id, u32 lba, u32 count) {
         struct CacheLine* set = cache_set(id, first);
         for (u32 i = 0; i < CACHE_WAYS; i++) if (set[i].disk == id && set[i].first == first) set[i].used = 0;
     }
+}
+/* A sector that was not written yet: lazy_writes.h. */
+static void cache_patch(u32 id, u32 lba, const void* data) {
+    if (!cache_lines) return;
+    u32 first = lba & ~(CACHE_SECTORS - 1U);
+    struct CacheLine* set = cache_set(id, first);
+    for (u32 i = 0; i < CACHE_WAYS; i++) if (set[i].used && set[i].disk == id && set[i].first == first)
+        memory_copy(cache_data + (usize)(&set[i] - cache_lines) * CACHE_BYTES + (usize)(lba - first) * DISK_SECTOR_SIZE, data, DISK_SECTOR_SIZE);
 }
 /* The sector at lba and those behind it up to the next multiple of
    CACHE_SECTORS, or 0: the caller reads the drive itself, with its retries.
@@ -58,6 +67,7 @@ static const u8* cache_read(u32 id, u32 lba) {
     line->used = 0;
     if (!d->read_many(d->context, first, CACHE_SECTORS, g_bulk_bounce) || d->media_generation != generation) return 0;
     memory_copy(cache_data + (usize)(line - cache_lines) * CACHE_BYTES, g_bulk_bounce, CACHE_BYTES);
+    lazy_overlay(id, first, CACHE_SECTORS, cache_data + (usize)(line - cache_lines) * CACHE_BYTES);
     line->disk = id; line->first = first; line->generation = generation;
 found:
     line->used = cache_clock;

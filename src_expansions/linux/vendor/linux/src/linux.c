@@ -957,7 +957,9 @@ __attribute__((used)) void lx_syscall(struct Regs* r) {
         put_text(q, "\n"); api->print(t);
     }
 }
-static void lx_service(void) { if (lx_trace == 4 && !S->fork) wait_report(); if (display_on && !S->fork && !current()) display_pump(); }
+/* Linux too keeps what programs write in memory for some seconds. All programs of a start ask for it. */
+static void lazy_ask(int on) { static unsigned last; unsigned now = (unsigned)now_ms(); if (!api->fs_lazy_writes || (on && last && now - last < 1000)) return; last = now | 1; (void)api->fs_lazy_writes(on); }
+static void lx_service(void) { if (!S->fork) lazy_ask(1); if (lx_trace == 4 && !S->fork) wait_report(); if (display_on && !S->fork && !current()) display_pump(); }
 
 /* ---- loading ------------------------------------------------------------------- */
 struct Image { char* bias; unsigned long entry, headers; int count; char loader[256]; };
@@ -1090,7 +1092,7 @@ void app_main(const struct KernelApi* given) {
         memcpy(q, aux, sizeof(aux)); unsigned long go[2] = {start_at, (unsigned long)top};
         if (!__sdos_save(&s->leave)) lx_begin(go);
     }
-    display_close(); world_leave(); if (fixed_owner()[0] == 0x4c584658 && fixed_owner()[1] == api->proc_getpid()) fixed_owner()[0] = 0;
+    display_close(); world_leave(); lazy_ask(0); if (fixed_owner()[0] == 0x4c584658 && fixed_owner()[1] == api->proc_getpid()) fixed_owner()[0] = 0;
     if (threads || S->saver) return;               /* they still stand on this memory; the system frees it */
     s = S; for (struct Region* r = s->regions.next; r;) { struct Region* next = r->next; api->mem_free(r); r = next; }
     (void)api->thread_set_syscall_handler(0); (void)api->thread_set_tls(0); (void)api->thread_set_fault_handler(0); api->mem_free(s->hot.data); api->mem_free(s->helper_stack); api->mem_free(stack); api->mem_free(s);

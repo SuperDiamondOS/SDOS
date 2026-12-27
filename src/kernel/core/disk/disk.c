@@ -91,6 +91,9 @@ static void copy_name(char* destination, const char* source) {
 #else       /* BOOT2 is small and reads little */
 #define cache_forget(id) ((void)(id))
 #define cache_drop(id,lba,count) ((void)0)
+#define lazy_check() ((void)0)
+#define lazy_forget(id,lba,count) ((void)0)
+#define lazy_overlay(id,lba,count,data) ((void)0)
 #endif
 
 #if DISK_BATCH_SECTORS >= 32
@@ -471,10 +474,15 @@ const char* disk_get_name(u32 disk_id) {
     return g_disks[disk_id].name;
 }
 
+#if DISK_BATCH_SECTORS >= 32
+#include "lazy_writes.h"
+#endif
+
 int disk_read_sector(u32 disk_id, u32 lba, void* out_sector) {
     DISK_IO_SCOPE;
     struct DiskDevice* disk;
     service_audio();
+    lazy_check();
 
     if (!media_range(disk_id,lba,1,0) || !out_sector) {
         return 0;
@@ -503,6 +511,7 @@ int disk_read_sector(u32 disk_id, u32 lba, void* out_sector) {
     }
     io_done(disk_id, lba, 1, 0, begin);
     memory_copy(out_sector, g_read_bounce, DISK_SECTOR_SIZE);
+    lazy_overlay(disk_id, lba, 1, out_sector);
     service_audio();
     return 1;
 }
@@ -520,6 +529,7 @@ int disk_write_sector(u32 disk_id, u32 lba, const void* in_sector) {
         return 0;
     }
 
+    lazy_forget(disk_id, lba, 1);
     cache_drop(disk_id, lba, 1);
     /* Hardware drivers only receive an identity-mapped, DMA-safe buffer.
        Refill it on every attempt: a failed driver may have touched it. */
@@ -547,6 +557,7 @@ int disk_set_bulk(u32 id, disk_read_many_fn read, disk_write_many_fn write) {
 
 int disk_read_sectors(u32 id, u32 lba, u32 count, void* out) {
     DISK_IO_SCOPE;
+    lazy_check();
     if (!media_range(id,lba,count,0) || !out) return 0;
     u8* p = out;
     while (count) {
@@ -571,6 +582,7 @@ int disk_read_sectors(u32 id, u32 lba, u32 count, void* out) {
                 if (!retry_allowed(id, generation, lba, n, 0, &attempt)) {io_failed(id);return 0;}
             io_done(id, lba, n, 0, begin);
             memory_copy(p, g_bulk_bounce, n * DISK_SECTOR_SIZE);
+            lazy_overlay(id, lba, n, p);
         } else {
             for (u32 i=0; i<n; i++) if (!disk_read_sector(id,lba+i,p+i*512U)) return 0;
         }
@@ -583,6 +595,7 @@ int disk_read_sectors(u32 id, u32 lba, u32 count, void* out) {
 int disk_write_sectors(u32 id, u32 lba, u32 count, const void* in) {
     DISK_IO_SCOPE;
     if (!media_range(id,lba,count,1) || !in) return 0;
+    lazy_forget(id, lba, count);
     cache_drop(id, lba, count);
     const u8* p = in;
     while (count) {

@@ -938,8 +938,10 @@ static int remote_power(void){
     (void)pty_print("POWER: administrators only.\n");return 1;
 }
 static void power_off(void);
+extern int disk_lazy(int on) __attribute__((weak));
+static int api_fs_lazy_writes(int on){return disk_lazy?disk_lazy(on!=0):-1;}
 static void api_shutdown(void){if(!remote_power()){power_off();kernel_api_power_shutdown();}}
-static void api_reboot(void){if(!remote_power()){driver_shutdown_all();kernel_api_power_reboot();}}
+static void api_reboot(void){if(!remote_power()){(void)api_fs_lazy_writes(0);driver_shutdown_all();kernel_api_power_reboot();}}
 static int api_thread_set_tls(void* base){
 #ifdef SDOS_X86_64
     if((usize)base>>47)return -1;                /* not canonical: would fault here */
@@ -2063,7 +2065,8 @@ static const struct KernelApi g_kernel_api = {
     api_mem_release,
     api_mem_alias,
     kernel_api_mem_give,
-    api_mem_present
+    api_mem_present,
+    api_fs_lazy_writes
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -2073,11 +2076,13 @@ static int video_set_mode_physical(int mode, int width, int height);
    button. Not used when startup failed: its messages must stay readable. */
 static void power_off(void) {
     static struct KernelApi quiet;static char why[96];
+    (void)api_fs_lazy_writes(0);
     int handle=kernel_api_lib_open("/SDOS/LIBS/BATTERY.LIB");
     int (*off)(const struct KernelApi*,char*,usize)=handle>0?kernel_api_lib_get_export(handle,"acpi_power_off"):0;
     if(!off)return;
     terminal_print("Switching off...\n");
     task_kernel_enter();                                   /* no other task writes from here on */
+    (void)api_fs_lazy_writes(0);
     for(usize i=0;i<disk_get_count();i++)(void)disk_flush(disk_get_id(i));
     driver_shutdown_all();
     quiet=g_user_api;quiet.yield=0;
@@ -2103,6 +2108,7 @@ static void shutdown_graphics_status(void) {
 void kernel_api_power_shutdown(void) {
     /* Never resume another task that could repaint the final shutdown frame. */
     task_kernel_enter();
+    (void)api_fs_lazy_writes(0);
     terminal_print("Stopping system activity...\n");
     terminal_print("DEVICE IS READY TO SHUTDOWN.\n");
     terminal_print("HOLD POWER BUTTON TO POWER OFF.\n");
@@ -3472,6 +3478,7 @@ void* kernel_api_mem_alloc(usize size) {
 /* A quarter of the kernel heap, at most 32 MiB. Never the user heap: programs
    could read other users' files there. */
 extern void disk_cache_start(void* memory, usize size) __attribute__((weak));
+extern void disk_lazy_start(void* memory, usize size) __attribute__((weak));
 void kernel_api_start_disk_cache(void) {
     heaps_init();
     usize size=g_kheap.size/4U;
@@ -3479,6 +3486,8 @@ void kernel_api_start_disk_cache(void) {
     if(!disk_cache_start||size<HEAP_MIB)return;
     void* memory=heap_alloc_core(&g_kheap,size);
     if(memory)disk_cache_start(memory,size);
+    memory=disk_lazy_start&&size>=4U*HEAP_MIB?heap_alloc_core(&g_kheap,HEAP_MIB):0;
+    if(memory)disk_lazy_start(memory,HEAP_MIB);
 }
 
 void kernel_api_mem_free(void* pointer) {

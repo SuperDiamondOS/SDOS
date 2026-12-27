@@ -248,7 +248,9 @@ static void clear_high(Wide base,Wide end){
 }
 #endif
 
+extern int disk_lazy(int on) __attribute__((weak));
 void soft_restart_run(void){
+    if(disk_lazy)(void)disk_lazy(0);
     for(usize i=0;i<disk_get_count();i++)(void)disk_flush(disk_get_id(i));
     __asm__ volatile("cli");
     drv_out8(0x70,0x8f);                                   /* no NMI until real mode */

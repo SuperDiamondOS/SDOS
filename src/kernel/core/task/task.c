@@ -420,7 +420,9 @@ static int storage_free(const char* name) {
            proc_list and system_usage tidy up after ended programs only while no storage call
            waits (task_storage_busy). */
         "rtc_get_time","cwd_get","net_transport","net_poll","proc_list","system_usage","mem_give",
-        "mem_reserve","mem_release","mem_alias","mem_present"};
+        "mem_reserve","mem_release","mem_alias","mem_present",
+        /* Waits by itself when it has to write. */
+        "fs_lazy_writes"};
     for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
         const char* a=names[i];const char* b=name;
         while(*a&&*a==*b){a++;b++;}
