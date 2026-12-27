@@ -100,7 +100,7 @@ static void lx_path(char* p) {
 static const char* lx_outside(const char* p) { return !strncmp(p, lx_root, lx_root_size) && (!p[lx_root_size] || p[lx_root_size] == '/') ? p[lx_root_size] ? p + lx_root_size : "/" : p; }
 
 /* ---- shared memory (memfd_create) and timers ------------------------------ */
-struct Mem { int refs; char *raw, *base; size_t size, room; struct Shared *by, *raw_by; };     /* by: who may free it */
+struct Mem { int refs; volatile int lock; char *raw, *base; size_t size, room; struct Shared *by, *raw_by; };     /* by: who may free it */
 /* One table for a program and all that it starts: they live in the same address space, and
    a program stays until its children are gone. */
 struct World {
@@ -122,23 +122,27 @@ static struct Open* mem_open(void) {
     struct Open* o = open_new(F_MEM, O_RDWR); struct Mem* m = api->mem_alloc(sizeof(*m)); if (!o || !m) { api->mem_free(o); api->mem_free(m); return 0; }
     memset(m, 0, sizeof(*m)); m->refs = 1; m->by = m->raw_by = S; memcpy(o->path, &m, sizeof(m)); return o;
 }
-static int mem_resize(struct Mem* m, size_t size) {
+static void mem_lock(struct Mem* m) { while (__sync_lock_test_and_set(&m->lock, 1)) api->yield(); }
+static void mem_unlock(struct Mem* m) { __sync_lock_release(&m->lock); }
+static int mem_grow(struct Mem* m, size_t size, size_t spare) {      /* with mem_lock(): the memory moves */
     if (size > m->room) {
-        size_t room = (size + 4095) & ~4095UL; char* raw = api->mem_alloc(room + 4096); if (!raw) return -ENOMEM;
+        size_t room = (size + spare + 4095) & ~4095UL; char* raw = api->mem_alloc(room + 4096); if (!raw && spare) { room = (size + 4095) & ~4095UL; raw = api->mem_alloc(room + 4096); } if (!raw) return -ENOMEM;
         for (int i = 0; i < 1024; i++) if (mapped[i].m == m) { api->mem_free(raw); return -ENOMEM; }     /* it cannot move any more */
         char* base = (char*)(((uintptr_t)raw + 4095) & ~4095UL); memset(base, 0, room); if (m->base) memcpy(base, m->base, m->size);
         if (m->raw_by == S) api->mem_free(m->raw); m->raw_by = S; m->raw = raw; m->base = base; m->room = room;
     } else if (size < m->size) memset(m->base + size, 0, m->size - size);
     m->size = size; return 0;
 }
-static long mem_io(struct Mem* m, char* s, size_t n, off_t* at, int write) {
-    if (write) { if ((size_t)*at + n > m->size) { int rc = mem_resize(m, (size_t)*at + n); if (rc) return rc; } memcpy(m->base + *at, s, n); }
+static int mem_resize(struct Mem* m, size_t size) { mem_lock(m); int rc = mem_grow(m, size, 0); mem_unlock(m); return rc; }
+static long mem_io_held(struct Mem* m, char* s, size_t n, off_t* at, int write) {
+    if (write) { if ((size_t)*at + n > m->size) { int rc = mem_grow(m, (size_t)*at + n, m->room / 2); if (rc) return rc; } memcpy(m->base + *at, s, n); }
     else { if ((size_t)*at >= m->size) return 0; if (n > m->size - (size_t)*at) n = m->size - (size_t)*at; memcpy(s, m->base + *at, n); }
     *at += (off_t)n; return (long)n;
 }
+static long mem_io(struct Mem* m, char* s, size_t n, off_t* at, int write) { mem_lock(m); long r = mem_io_held(m, s, n, at, write); mem_unlock(m); return r; }
 /* Programs may map the same memory more than once and tell the mappings apart by
    their addresses (Chromium does): only the first one is where the memory lies. */
-static long mem_map(struct Mem* m, size_t size, off_t at) {
+static long mem_map_held(struct Mem* m, size_t size, off_t at) {
     if ((size_t)at >= m->room) return -EINVAL;
     char* to = m->base + at; int slot = -1, twice = 0; lock();
     for (int i = 0; i < 1024; i++) if (!mapped[i].m) { if (slot < 0) slot = i; } else if (mapped[i].at == to) twice = 1;
@@ -150,6 +154,7 @@ static long mem_map(struct Mem* m, size_t size, off_t at) {
     }
     mapped[slot].at = to; mapped[slot].size = size; mapped[slot].m = m; (void)__sync_fetch_and_add(&m->refs, 1); unlock(); return (long)to;
 }
+static long mem_map(struct Mem* m, size_t size, off_t at) { mem_lock(m); long r = mem_map_held(m, size, at); mem_unlock(m); return r; }
 static int mem_unmap(char* at) {
     for (int i = 0; i < 1024; i++) if (mapped[i].m && mapped[i].at == at) { struct Mem* m = mapped[i].m; mapped[i].m = 0; if ((long)at >= 1L << 41) (void)api->mem_release(at, (mapped[i].size + 4095) & ~4095UL, MEM_RELEASE_ADDRESSES); mem_drop(m); return 1; }
     return 0;
