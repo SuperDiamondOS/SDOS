@@ -108,7 +108,8 @@ struct World {
     struct { char name[100]; struct Mem* m; struct Shared* by; } shm[64];       /* /dev/shm and XDG_RUNTIME_DIR */
     struct { char name[110]; struct Open* o; struct Shared* by; } names[64];    /* sockets that others connect to */
     struct { int used, key, count, waiting; struct Shared* by; volatile int value[16]; } sems[32];      /* semget() */
-    struct { int pid; unsigned real; } live[64];                                /* the programs of this start, and the process of each */
+    struct { int pid; unsigned real; int up; } live[64];                             /* the programs of this start, and the process of each */
+    struct { struct { struct Open* o; int pid, up, fd; struct sockaddr_in at; } end[2]; } links[128];     /* TCP inside the tree, see /proc/sdos/tcp; one end: listens */
     unsigned short port;                                                        /* the next one for bind() without a number */
     char fifos[8][120], fifo_read[8];                                                         /* mknod() */
 };
@@ -249,10 +250,23 @@ static void lx_file_moved(const char* from, const char* to) {
 }
 static struct Timer* timer_of(struct Open* o) { return (struct Timer*)(void*)o->path; }
 static int timer_due(struct Open* o) { struct Timer* t = timer_of(o); return t->next && now_ms() >= t->next; }
+/* PID PARENT FD LOCAL REMOTE of the TCP sockets between the programs of this tree; - as REMOTE: listens. For lsof. */
+static struct Open* list_links(void) {
+    struct Open* o = mem_open(); off_t at = 0; if (!o) return 0;
+    for (int i = 0; i < 128; i++) for (int k = 0; k < 2; k++) {
+        w_lock(); __typeof__(W->links[0]) l = W->links[i]; w_unlock(); if (!l.end[k].o) continue;
+        char text[160], host[20], *q = put_number(text, (unsigned long)l.end[k].pid); q = put_text(q, " "); q = put_number(q, (unsigned long)l.end[k].up); q = put_text(q, " "); q = put_number(q, (unsigned long)l.end[k].fd);
+        q = put_text(q, " "); q = put_text(q, dotted(&l.end[k].at, host)); q = put_text(q, ":"); q = put_number(q, ntohs(l.end[k].at.sin_port)); q = put_text(q, " ");
+        if (l.end[!k].at.sin_port) { q = put_text(q, dotted(&l.end[!k].at, host)); q = put_text(q, ":"); q = put_number(q, ntohs(l.end[!k].at.sin_port)); } else q = put_text(q, "-");
+        q = put_text(q, "\n"); (void)mem_io(mem_of(o), text, (size_t)(q - text), &at, 1);
+    }
+    return o;
+}
 /* Text files that Linux makes up (/proc). */
 static struct Open* made_up(const char* p) {
     char text[1024], *q = text; if (strncmp(p, "/proc/", 6)) return 0;
-    p += 6; struct SystemUsage u; memset(&u, 0, sizeof(u)); (void)api->system_usage(&u, sizeof(u));
+    p += 6; if (!strcmp(p, "sdos/tcp")) return list_links();
+    struct SystemUsage u; memset(&u, 0, sizeof(u)); (void)api->system_usage(&u, sizeof(u));
     if (!strcmp(p, "meminfo")) { q = put_text(q, "MemTotal: "); q = put_number(q, u.heap_total / 1024); q = put_text(q, " kB\nMemFree: "); q = put_number(q, u.heap_free / 1024); q = put_text(q, " kB\nMemAvailable: "); q = put_number(q, u.heap_free / 1024); q = put_text(q, " kB\nBuffers: 0 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"); }
     else if (!strcmp(p, "uptime")) { q = put_number(q, now_ms() / 1000); q = put_text(q, ".00 0.00\n"); }
     else if (!strcmp(p, "version")) q = put_text(q, "Linux version 6.1.0-sdos (SDOS)\n");
@@ -402,7 +416,20 @@ static int unix_bind(struct Open* o, const struct sockaddr_un* a, socklen_t size
     w_lock(); int free = -1, rc = 0; if (unix_find(name) >= 0) rc = -EADDRINUSE; else { for (int i = 0; i < 64; i++) if (!W->names[i].o) { free = i; break; } if (free < 0) rc = -ENOBUFS; else { strcpy(W->names[free].name, name); W->names[free].by = S; W->names[free].o = o; strcpy(o->path + 1, name); } }
     w_unlock(); return rc;
 }
-static void unix_gone(const struct Open* o) { for (int i = 0; i < 64; i++) if (W->names[i].o == o) W->names[i].o = 0; }
+static void unix_gone(const struct Open* o) {
+    for (int i = 0; i < 64; i++) if (W->names[i].o == o) W->names[i].o = 0;
+    for (int i = 0; i < 128; i++) for (int k = 0; k < 2; k++) if (W->links[i].end[k].o == o) W->links[i].end[k].o = 0;
+}
+/* o and the other end (0: o listens) belong to the list; the other one's program is the one that listens until it accepts. */
+static void link_add(struct Open* o, int fd, struct Open* c) {
+    w_lock(); int i = 0; while (i < 128 && (W->links[i].end[0].o || W->links[i].end[1].o)) i++;
+    if (i < 128) {
+        memset(&W->links[i], 0, sizeof(W->links[i])); W->links[i].end[0].o = o; W->links[i].end[0].pid = self_pid; W->links[i].end[0].up = parent_pid; W->links[i].end[0].fd = fd; W->links[i].end[0].at = o->net->here;
+        if (c) { W->links[i].end[1] = W->links[i].end[0]; W->links[i].end[1].o = c; W->links[i].end[1].at = o->net->there; for (int k = 0; k < 128; k++) if (W->links[k].end[0].o && !W->links[k].end[1].at.sin_port && W->links[k].end[0].at.sin_port == o->net->there.sin_port) { W->links[i].end[1].pid = W->links[k].end[0].pid; W->links[i].end[1].up = W->links[k].end[0].up; W->links[i].end[1].fd = W->links[k].end[0].fd; } }
+    }
+    w_unlock();
+}
+static void link_taken(struct Open* o, int fd) { w_lock(); for (int i = 0; i < 128; i++) if (W->links[i].end[1].o == o) { W->links[i].end[1].pid = self_pid; W->links[i].end[1].up = parent_pid; W->links[i].end[1].fd = fd; } w_unlock(); }
 static int unix_join(struct Open* o, const char* name) {        /* 1: nobody has this name */
     w_lock(); int i = unix_find(name); struct Open* to = i < 0 ? 0 : W->names[i].o; w_unlock(); if (!to) return 1;
     if (to->net->state != S_LISTEN || to->net->waiting >= 16) return -ECONNREFUSED;
@@ -421,15 +448,17 @@ static long port_bind(int fd, struct Open* o, const struct sockaddr_in* a) {
 static long port_listen(int fd, struct Open* o, int waiting) {
     int again = o->net->state == S_LISTEN; char name[120]; if (!again && o->net->here.sin_port) { port_name(&o->net->here, name); w_lock(); int taken = unix_find(name) >= 0; w_unlock(); if (taken) return -EADDRINUSE; }
     long rc = socket_call(SYS_listen, fd, waiting, 0, 0, 0, 0); if (rc || again) return rc;
-    port_name(&o->net->here, name); w_lock(); for (int i = 0; i < 64; i++) if (!W->names[i].o) { strcpy(W->names[i].name, name); W->names[i].by = S; W->names[i].o = o; break; } w_unlock(); return 0;
+    port_name(&o->net->here, name); w_lock(); for (int i = 0; i < 64; i++) if (!W->names[i].o) { strcpy(W->names[i].name, name); W->names[i].by = S; W->names[i].o = o; break; } w_unlock(); link_add(o, fd, 0); return 0;
 }
 static long port_connect(int fd, struct Open* o, const struct sockaddr_in* a, socklen_t size) {
-    long rc = socket_call(SYS_connect, fd, (long)a, size, 0, 0, 0); if (rc != -ECONNREFUSED || !local(a)) return rc;
+    long rc = socket_call(SYS_connect, fd, (long)a, size, 0, 0, 0);
+    if (!rc && o->net->state == S_PAIR) { struct Open* c = 0; lock(); for (int i = 0; i < 32 && !c; i++) if (listening[i] && listening[i]->net->here.sin_port == a->sin_port) for (int k = 0; k < listening[i]->net->waiting; k++) if (listening[i]->net->queue[k]->net->there.sin_port == o->net->here.sin_port) c = listening[i]->net->queue[k]; unlock(); if (c) link_add(o, fd, c); }
+    if (rc != -ECONNREFUSED || !local(a)) return rc;
     char name[120]; port_name(a, name); w_lock(); int i = unix_find(name); struct Open* to = i < 0 ? 0 : W->names[i].o; w_unlock(); if (!to || to->net->state != S_LISTEN || to->net->waiting >= 16) return rc;
     struct Open* c = socket_new(SOCK_STREAM, 0); if (!c) return -ENOMEM; int bad = socket_join(o, c); if (bad) { open_drop(c); return bad; }
     struct Socket *n = o->net, *m = c->net; w_lock(); n->here.sin_port = htons((unsigned short)(40000 + W->port++ % 8000)); w_unlock();
     n->here.sin_addr.s_addr = m->here.sin_addr.s_addr = n->there.sin_addr.s_addr = htonl(INADDR_LOOPBACK); n->there.sin_port = m->here.sin_port = a->sin_port; m->there = n->here;
-    w_lock(); to->net->queue[to->net->waiting++] = c; w_unlock(); stir(); return 0;
+    link_add(o, fd, c); w_lock(); to->net->queue[to->net->waiting++] = c; w_unlock(); stir(); return 0;
 }
 
 /* ---- calls ------------------------------------------------------------------ */
@@ -488,11 +517,11 @@ static long sem_control(int id, int at, int command, long arg) {
     w_unlock(); stir(); return rc;
 }
 /* A named pipe: programs make one so that another copy of them can send commands. Nothing ever comes. */
-static void live_add(void) { w_lock(); for (int i = 0; i < 64; i++) if (!W->live[i].pid || W->live[i].pid == self_pid) { W->live[i].pid = self_pid; W->live[i].real = (unsigned)api->proc_getpid(); break; } w_unlock(); }
+static void live_add(void) { w_lock(); for (int i = 0; i < 64; i++) if (!W->live[i].pid || W->live[i].pid == self_pid) { W->live[i].pid = self_pid; W->live[i].real = (unsigned)api->proc_getpid(); if (parent_pid > 1) W->live[i].up = parent_pid; else if (W->live[i].up) parent_pid = W->live[i].up; break; } w_unlock(); }
 static int live_known(int pid) {
     unsigned real = 0; int found = 0; for (int i = 0; i < 64 && !found; i++) if (W->live[i].pid == pid) { real = W->live[i].real; found = 1; } if (!found) return 0;
-    struct ProcessInfo* pi = api->mem_alloc(sizeof(*pi)); if (!pi) return 1; int yes = 0; for (usize i = 0; !yes && api->proc_list(i, pi) > 0; i++) yes = (unsigned)pi->pid == real;
-    api->mem_free(pi); if (!yes) { w_lock(); for (int i = 0; i < 64; i++) if (W->live[i].pid == pid && W->live[i].real == real) W->live[i].pid = 0; w_unlock(); } return yes;
+    if (!real) return 0; struct ProcessInfo* pi = api->mem_alloc(sizeof(*pi)); if (!pi) return 1; int yes = 0; for (usize i = 0; !yes && api->proc_list(i, pi) > 0; i++) yes = (unsigned)pi->pid == real;
+    api->mem_free(pi); if (!yes) { w_lock(); for (int i = 0; i < 64; i++) if (W->live[i].pid == pid && W->live[i].real == real) { W->live[i].pid = 0; W->live[i].up = 0; } w_unlock(); } return yes;
 }
 static const char fifo_mark[] = "SDOS named pipe\n";
 static int fifo_known(const char* p) { for (int i = 0; i < 8; i++) if (W->fifos[i][0] && !strcmp(W->fifos[i], p)) return i + 1; return 0; }
@@ -637,13 +666,15 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         *r = n == SYS_fchmod ? sys(SYS_fstat, a, (long)&k, 0, 0, 0, 0) : sys(SYS_newfstatat, at ? a : AT_FDCWD, (long)p, (long)&k, 0, 0, 0);
         if (!*r) set_mode(k.st_ino, made ? mode & ~umask_value : mode);
         return 1; }
-    case SYS_accept: case SYS_accept4: if ((o = at_fd((int)a)) && !o->net) { (void)api->thread_wait(0, 0, 20); *r = -ENOTSOCK; return 1; } return 0;     /* Steam asks on and on */
+    case SYS_accept: case SYS_accept4: if ((o = at_fd((int)a)) && !o->net) { (void)api->thread_wait(0, 0, 20); *r = -ENOTSOCK; return 1; }     /* Steam asks on and on */
+        if (!o || is_unix(o)) return 0; *r = socket_call(n, a, b, c, d, 0, 0); if (*r >= 0) link_taken(at_fd((int)*r), (int)*r); return 1;
     case SYS_statx: *r = lx_statx((int)a, (char*)b, (int)c, (void*)e); return 1;
     case SYS_readlinkat: if (a != AT_FDCWD && ((char*)b)[0] != '/') { char p[512]; int bad = absolute((int)a, (char*)b, p); *r = bad ? bad : sys(SYS_readlink, (long)p, c, d, 0, 0, 0); return 1; } *r = sys(SYS_readlink, b, c, d, 0, 0, 0); return 1;
     case SYS_lstat: if (!link_stat(AT_FDCWD, (char*)a, (void*)b)) return 0; *r = 0; return 1;
     case SYS_newfstatat: if (!(d & AT_SYMLINK_NOFOLLOW) || !link_stat((int)a, (char*)b, (void*)c)) return 0; *r = 0; return 1;
     case SYS_utime: case SYS_utimes: case SYS_futimesat: *r = 0; return 1;     /* times stay as they are */
     case SYS_link: case SYS_linkat: *r = -EPERM; return 1;     /* FAT32 has no second names; programs then use another way */
+    case SYS_execve: live_add(); return 0;           /* the new program asks for its parent */
     case SYS_kill: if ((int)b || (int)a <= 0 || (int)a == self_pid || !live_known((int)a)) return 0; *r = 0; return 1;
     case SYS_waitid: *r = lx_waitid((int)a, (int)b, (void*)c, (int)d); return 1;
     case SYS_readlink: { char s[512]; if (!strcmp((char*)a, "/proc/self/exe")) strcpy(s, lx_outside(self_path)); else if (!link_of(AT_FDCWD, (char*)a, s)) { struct kstat k; *r = sys(SYS_stat, a, (long)&k, 0, 0, 0, 0); if (!*r) *r = -EINVAL; return 1; }
