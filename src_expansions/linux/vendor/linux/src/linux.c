@@ -888,6 +888,7 @@ static struct { unsigned long at, size; char name[40]; } lx_libs[320]; static in
 static struct Wait { void* who; long n, a, b, c; unsigned long since, ip, sp; } waits[256];
 static void lib_add(const char* path, unsigned long at, unsigned long size) {
     int i = __sync_fetch_and_add(&lx_lib_count, 1); if (i >= 320) return; const char* base = strrchr(path, '/'); strncpy(lx_libs[i].name, base ? base + 1 : path, 39); lx_libs[i].size = size; lx_libs[i].at = at;
+    if (size > 1UL << 20) { char s[160], *q = s; q = put_text(q, "LINUX: library "); q = put_text(q, lx_libs[i].name); q = put_text(q, " at "); q = put_hex(q, at); q = put_text(q, " size "); q = put_hex(q, size); q = put_text(q, "\n"); *q = 0; api->print(s); }
 }
 static int lib_place(char** q, unsigned long v) {
     for (int i = 0; i < 320 && i < lx_lib_count; i++) if (v >= lx_libs[i].at && v < lx_libs[i].at + lx_libs[i].size) { *q = put_text(*q, " "); *q = put_text(*q, lx_libs[i].name); *q = put_text(*q, "+"); *q = put_hex(*q, v - lx_libs[i].at); return 1; }
@@ -917,7 +918,7 @@ __attribute__((used)) void lx_syscall(struct Regs* r) {
     if (w) {
         w->n = -1; w->since = now_ms(); if (n == SYS_exit) w->who = 0;
     }
-    if (lx_trace == 3) {
+    if (lx_trace) {
         if (n == SYS_mmap && !r->rdi && (int)r->r8 >= 0 && !(r->r10 & MAP_ANONYMOUS) && r->rsi > 0x1000 && (long)r->rax > 0) { struct Open* f = at_fd((int)r->r8); if (f && f->type == F_FILE) lib_add(f->path, r->rax, r->rsi); }
     }
     if ((lx_trace == 2 && !often) || (lx_trace && rc == -ENOSYS) || (lx_trace == 3 && !often && ((failed && rc != -EAGAIN && rc != -ENOENT && rc != -ETIMEDOUT) || n == SYS_openat || n == SYS_open || (n == SYS_mmap && !r->rdi && (int)r->r8 >= 0 && !(r->r10 & MAP_ANONYMOUS)) || n == SYS_connect || n == SYS_clone || n == SYS_execve))) {
@@ -961,7 +962,7 @@ static int load(const char* path, struct Image* m) {
         if (read_part(path, p[i].p_offset, m->bias + p[i].p_vaddr, p[i].p_filesz)) { say("cannot read ", path, ""); return -1; }
         if (h->e_phoff >= p[i].p_offset && h->e_phoff < p[i].p_offset + p[i].p_filesz) m->headers = (unsigned long)m->bias + p[i].p_vaddr + h->e_phoff - p[i].p_offset;
     }
-    if (lx_trace == 3) lib_add(path, (unsigned long)m->bias + low, high - low);
+    if (lx_trace) lib_add(path, (unsigned long)m->bias + low, high - low);
     m->entry = (unsigned long)m->bias + h->e_entry; return 0;
 }
 static int split(char* text, char** v, int room) {

@@ -102,14 +102,42 @@ static int cmd_shot(void){
     for(u32 y=0;y<f.height;y++)if(send_raw((const void*)(f.framebuffer+(usize)y*f.pitch),f.width*4))return -1;
     return 0;
 }
+/* Copies memory whose page has RAM (or a device) behind it; what a program frees meanwhile
+   must not end the debugger with a page fault. n stays inside one page. */
+static int peek_page(u8* out,usize address,usize n){
+#if defined(SDOS_X86_64)
+    usize flags,entry;int there=!(address>>47);
+    __asm__ volatile("pushfq; pop %0; cli; mov %%cr3,%1":"=r"(flags),"=r"(entry)::"memory");
+    for(int shift=39;there&&shift>=12;shift-=9){
+        entry=((const volatile usize*)(entry&0x000ffffffffff000UL))[(address>>shift)&511U];
+        there=(int)(entry&1U);
+        if(shift>12&&shift<39&&(entry&128U))break;
+    }
+    if(there)for(usize i=0;i<n;i++)out[i]=((const volatile u8*)address)[i];
+    __asm__ volatile("push %0; popfq"::"r"(flags):"memory","cc");
+    return there?0:-1;
+#else
+    for(usize i=0;i<n;i++)out[i]=((const volatile u8*)address)[i];
+    return 0;
+#endif
+}
 static int cmd_peek(const char* args){
+    static u8 page[4096];
     usize address=parse_hex(&args),n=parse_dec(&args);
     if(!n||n>65536)return send_line("ERR PEEK <hex address> <1..65536>\n");
+    for(usize at=address&~(usize)4095;at<address+n;at+=4096)if(peek_page(page,at<address?address:at,1))return send_line("ERR no memory at this address\n");
     char line[96];line[0]=0;append(line,sizeof(line),"MEM ");
     char hex[20];hex[0]=0;
     for(int shift=(int)sizeof(usize)*8-4;shift>=0;shift-=4){char d[2]={"0123456789abcdef"[(address>>shift)&15],0};append(hex,sizeof(hex),d);}
     append(line,sizeof(line),hex);append(line,sizeof(line)," ");append_u(line,sizeof(line),(u32)n,10);append(line,sizeof(line),"\n");
-    return send_line(line)||send_raw((const void*)address,n);
+    if(send_line(line))return -1;
+    while(n){
+        usize part=4096-(address&4095);if(part>n)part=n;
+        if(peek_page(page,address,part))for(usize i=0;i<part;i++)page[i]=0;   /* gone since the check */
+        if(send_raw(page,part))return -1;
+        address+=part;n-=part;
+    }
+    return 0;
 }
 static void cmd_keys(const char* s){
     while(*s){char c=*s++;

@@ -576,20 +576,37 @@ extern void arm_timer_start(void);
 void task_preemption_start(void) {init();preemption_enabled=1;arm_timer_start();}
 #elif !defined(SDOS_TASK_HOST_TEST)
 static inline void pic_out(u16 port,u8 value) {__asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port));}
+#ifdef SDOS_X86_64
+/* What ran at every SAMPLE_MSth millisecond, to find out over the remote debugger (PEEK)
+   where the time goes: the instruction, the kernel call the task is in (0: none). */
+enum { SAMPLES = 4096, SAMPLE_MS = 8 };
+struct Sample { usize ip; const char* call; u32 task, idle; };
+struct Sample* task_samples; volatile u32 task_sample_count;
+extern void* kernel_api_mem_alloc(usize size) __attribute__((weak));
+#endif
 /* EOI precedes switching: another task must receive IRQ0 while this task's
    complete interrupt frame remains on its private stack. */
-void task_irq_tick(void) {pic_out(0x20,0x20);advance(1);}
+void task_irq_tick(const usize* frame) {
+    pic_out(0x20,0x20);
+#ifdef SDOS_X86_64
+    if(task_samples&&!(millis%SAMPLE_MS))task_samples[task_sample_count++%SAMPLES]=(struct Sample){idling?0:frame[15],
+        idling||!TASK(current).kernel_depth?0:TASK(current).kernel_call_name,(u32)current,(u32)idling};
+#else
+    (void)frame;
+#endif
+    advance(1);
+}
 __attribute__((naked,used)) static void timer_entry(void) {
 #ifdef SDOS_X86_64
     __asm__ volatile("cld; push %rax; push %rbx; push %rcx; push %rdx; push %rsi; push %rdi; push %rbp;"
         "push %r8; push %r9; push %r10; push %r11; push %r12; push %r13; push %r14; push %r15;"
-        "mov %rsp,%rbx; and $-16,%rsp; call task_irq_tick; mov %rbx,%rsp;"
+        "mov %rsp,%rbx; mov %rsp,%rdi; and $-16,%rsp; call task_irq_tick; mov %rbx,%rsp;"
         "pop %r15; pop %r14; pop %r13; pop %r12; pop %r11; pop %r10; pop %r9; pop %r8;"
         "pop %rbp; pop %rdi; pop %rsi; pop %rdx; pop %rcx; pop %rbx; pop %rax; iretq");
 #else
     __asm__ volatile("cld; pushal; push %ds; push %es; push %fs; push %gs;"
         "mov %ss,%ax; mov %ax,%ds; mov %ax,%es;"
-        "mov %esp,%ebx; and $-16,%esp; call task_irq_tick; mov %ebx,%esp;"
+        "mov %esp,%ebx; and $-16,%esp; sub $12,%esp; push %ebx; call task_irq_tick; mov %ebx,%esp;"
         "pop %gs; pop %fs; pop %es; pop %ds; popal; iret");
 #endif
 }
@@ -632,6 +649,9 @@ void task_preemption_start(void) {
     pic_out(0x21,1);pic_out(0x80,0);pic_out(0xa1,1);pic_out(0x80,0);
     pic_out(0x21,0xfe);pic_out(0xa1,0xff);
     pic_out(0x43,0x36);pic_out(0x40,1193&255);pic_out(0x40,1193>>8);   /* 1 ms */
+#ifdef SDOS_X86_64
+    if(!task_samples&&kernel_api_mem_alloc)task_samples=kernel_api_mem_alloc(SAMPLES*sizeof(*task_samples));
+#endif
     preemption_enabled=1;
     __asm__ volatile("sti":::"memory");
 }
