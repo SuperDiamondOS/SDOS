@@ -37,7 +37,10 @@ static u32* canvas;
 static int deep_windows;
 static void canvas_free(void){if(canvas)kernel_api_mem_free(canvas);canvas=0;}
 static u8 cube_level(u32 v){return (u8)(v<48?0:v<115?1:(v-35)/40);}
-static u8 nearest(u32 rgb){return (u8)(16+36*cube_level(rgb>>16&255)+6*cube_level(rgb>>8&255)+cube_level(rgb&255));}
+/* Per channel, for whole pictures: a comparison and a division per channel are felt there. */
+static u8 cube_part[3][256];
+static void prepare_nearest(void){if(!cube_part[2][255])for(u32 v=0;v<256;v++){u8 c=cube_level(v);cube_part[0][v]=(u8)(16+36*c);cube_part[1][v]=(u8)(6*c);cube_part[2][v]=c;}}
+static u8 nearest(u32 rgb){return (u8)(cube_part[0][rgb>>16&255]+cube_part[1][rgb>>8&255]+cube_part[2][rgb&255]);}
 static void plot(usize at,u8 color){frame[at]=color;if(canvas)canvas[at]=0;}
 static u8* media_overlay;
 static u32 media_overlay_mask;
@@ -139,6 +142,7 @@ static void cursor_pixel(int x,int y,u8 color) {
 }
 static void compose(void) {
     if(!dirty || !frame)return;
+    prepare_nearest();
     if(!deep_windows)canvas_free();
     else if(!canvas) {
         usize count=(usize)width*height;canvas=kernel_api_mem_alloc(count*sizeof(u32));
@@ -169,7 +173,7 @@ static void compose(void) {
             }
             break;
         }
-    if(canvas)for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++)canvas[(usize)y*width+x]=0;
+    if(canvas)for(int y=y0;y<y1;y++){u32* row=canvas+(usize)y*width;for(int x=x0;x<x1;x++)row[x]=0;}
     for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++){
         frame[y*width+x]=background&&background->front&&x<background->width&&y<background->height?
             background->front[y*background->width+x]:17;
@@ -185,7 +189,14 @@ static void compose(void) {
         for(int y=top;y<bottom;y++) {
             int src_y=w->sy+(y-w->y)*w->sh/w->h;
             int src_x=w->sx+start/w->w,fraction=start%w->w;
+            const u32* deep_row=w->deep&&canvas&&step==1&&!remainder?w->deep+(usize)src_y*w->width:0;
+            u8* frame_row=frame+(usize)y*width;u32* canvas_row=canvas?canvas+(usize)y*width:0;
             for(int x=left;x<right;x++) {
+                /* A picture of its own size: straight over, up to a pixel without full colour. */
+                if(deep_row) {
+                    while(x<right&&deep_row[src_x]>>24==255U){u32 p=deep_row[src_x++];frame_row[x]=nearest(p);canvas_row[x++]=p;}
+                    if(x>=right)break;
+                }
                 u8 pixel=w->front[src_y*w->width+src_x];
                 u32 exact=w->deep?w->deep[src_y*w->width+src_x]:0;
                 if(exact>>24==255U)pixel=nearest(exact);

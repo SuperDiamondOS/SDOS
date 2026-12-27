@@ -594,6 +594,12 @@ static long write_it(struct Open* o, const char* s, size_t n, off_t* pos) {
 static long do_write(struct Open* o, const char* s, size_t n, off_t* pos) { long r = write_it(o, s, n, pos); if (r > 0 && o->type == F_FILE) LX_WROTE(o, s, r, *pos - r); return r; }
 static long truncate_held(const char* path, long size) {
     usize old = 0, got = 0; c_drop(path, 1); if (api->fs_get_file_size(path, &old)) return -ENOENT;
+    if ((usize)size == old) return 0;
+    if ((usize)size > old) {      /* only the new part: a download makes room for its files in many steps */
+        usize part = (usize)size - old < 8UL << 20 ? (usize)size - old : 8UL << 20; char* zero = api->mem_alloc(part); if (!zero) return -ENOMEM; memset(zero, 0, part); int bad = 0;
+        while (!bad && old < (usize)size) { usize n = (usize)size - old < part ? (usize)size - old : part; bad = api->fs_append_file(path, zero, n); old += n; }
+        api->mem_free(zero); return bad ? -ENOSPC : 0;
+    }
     char* b = api->mem_alloc((usize)size + 1); if (!b) return -ENOMEM; memset(b, 0, (size_t)size + 1);
     int bad = size && old && api->fs_read_area(path, 0, b, old < (usize)size ? old : (usize)size, &got);
     if (!bad) bad = api->fs_write_file(path, b, (usize)size);
