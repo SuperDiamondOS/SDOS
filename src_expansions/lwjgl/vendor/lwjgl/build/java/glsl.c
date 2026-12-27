@@ -161,7 +161,7 @@ static void preprocess(const char* source, Toks* out) {
         } else if (!strcmp(w, "undef")) { if (n > 1) for (Macro** m = &C.macro; *m; m = &(*m)->next) if (a[1].k == K_ID && !strcmp((*m)->name, a[1].s)) { *m = (*m)->next; if (!macro(a[1].s)) break; m = &C.macro; if (!*m) break; } }
         else if (!strcmp(w, "error")) { char s[512] = ""; for (int k = 1; k < n; k++) { strncat(s, a[k].s, sizeof(s) - strlen(s) - 2); strcat(s, " "); } err("#error %s", s); }
         else if (!strcmp(w, "version")) { C.version = n > 1 ? (int)a[1].v : 0; if (C.version != 110 && C.version != 120 && C.version != 130 && C.version != 140 && C.version != 150 && C.version != 330) err("version %d of the language is not supported (110 to 150 and 330 are)", C.version); for (Macro* m = C.macro; m; m = m->next) if (!strcmp(m->name, "__VERSION__")) m->body.t[0].v = (float)C.version; }
-        else if (!strcmp(w, "extension")) { if (n > 3 && a[3].k == K_ID && !strcmp(a[3].s, "require") && strcmp(a[1].s, "GL_ARB_shader_texture_lod") && strcmp(a[1].s, "GL_ARB_separate_shader_objects")) err("the extension %s is not supported", a[1].s); }
+        else if (!strcmp(w, "extension")) { if (n > 3 && a[3].k == K_ID && !strcmp(a[3].s, "require") && strcmp(a[1].s, "GL_ARB_shader_texture_lod") && strcmp(a[1].s, "GL_ARB_separate_shader_objects") && strcmp(a[1].s, "GL_ARB_explicit_attrib_location") && strcmp(a[1].s, "GL_ARB_uniform_buffer_object")) err("the extension %s is not supported", a[1].s); }
         else if (strcmp(w, "pragma") && strcmp(w, "line")) err("unknown directive #%s", a->s);
     }
     if (d) err("#endif is missing");

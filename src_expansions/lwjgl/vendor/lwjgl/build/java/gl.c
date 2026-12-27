@@ -25,8 +25,12 @@
 
 #define UNITS 2     /* textures of the quick way; easy.from says which units they are */
 #define VU 3        /* texture coordinates in Vert */
+#ifndef XU
 #define XU 4        /* of all */
+#endif
+#ifndef MAX_TEXTURE
 #define MAX_TEXTURE 2048
+#endif
 #define LEVELS 12
 #define API __attribute__((visibility("default")))
 
@@ -37,7 +41,7 @@ typedef struct { float x, y, z, w, a[ATTRS]; } Out;                             
 typedef struct { float tc[XU][4], sec[4], fog, at[16][4]; int id; } Extra;                       /* of a vertex, when it has more than Vert holds */
 typedef struct { int w, h, d; GLenum base; int srgb; uint32_t* px; uint32_t off, used; int from, to, stale; uint16_t slot; } Level; /* from off on: glgpu.h */
 /* more: the other five sides of a cube. A depth texture has floats in px. */
-typedef struct Tex { GLuint id; struct Tex* next; Level level[LEVELS]; GLenum min, mag, ws, wt, wr, base, cmpfunc, dmode; int cmp, make_mips; float border[4], lodmin, lodmax, ownbias, bias; Level* more; struct Buf* buf; GLenum bufform; int low, most; } Tex;     /* buf: a buffer texture; low, most: GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_MAX_LEVEL */
+typedef struct Tex { GLuint id; struct Tex* next; Level level[LEVELS]; GLenum min, mag, ws, wt, wr, base, cmpfunc, dmode; int cmp, make_mips; float border[4], lodmin, lodmax, ownbias, bias; Level* more; struct Buf* buf; GLenum bufform; int low, most; unsigned char swizzle[4]; int swizzled; } Tex;     /* buf: a buffer texture; low, most: GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_MAX_LEVEL */
 #define ALL_LEVELS(t) ((t)->more ? 6 * LEVELS : LEVELS)          /* with the other sides of a cube */
 #define ANY_LEVEL(t, k) ((k) < LEVELS ? &(t)->level[k] : &(t)->more[(k) - LEVELS])
 #define LOW(t) (&(t)->level[(t)->low])     /* what a shader sees as level 0 */
@@ -507,7 +511,7 @@ static void coord(GLenum unit, float a, float b, float c, float d) {
 COORDS(f, GLfloat) COORDS(d, GLdouble) UNIT_COORDS(f, GLfloat) UNIT_COORDS(d, GLdouble) UNIT_COORDS(i, GLint) UNIT_COORDS(s, GLshort)
 
 /* ---- vertex arrays ----------------------------------------------------- */
-static int type_size(GLenum t) { switch (t) { case GL_BYTE: case GL_UNSIGNED_BYTE: return 1; case GL_SHORT: case GL_UNSIGNED_SHORT: return 2; case GL_DOUBLE: return 8; } return 4; }
+static int type_size(GLenum t) { switch (t) { case GL_BYTE: case GL_UNSIGNED_BYTE: return 1; case GL_SHORT: case GL_UNSIGNED_SHORT: case GL_HALF_FLOAT: return 2; case GL_DOUBLE: return 8; } return 4; }
 static void fetch(const Array* a, int i, float* o, int unit_range) {
     int bytes = a->size * type_size(a->type); const unsigned char* p = a->p + (ptrdiff_t)i * (a->stride ? a->stride : bytes);
     if (a->buf) { size_t at_ = (size_t)p; if (!a->buf->data || at_ > a->buf->size || a->buf->size - at_ < (size_t)bytes) return; p = a->buf->data + at_; } else if (!a->p) return;
@@ -745,7 +749,9 @@ API void glDeleteTextures(GLsizei n, const GLuint* id) {
 }
 API GLboolean glIsTexture(GLuint id) { return id && texture(id, 0) != 0; }
 API void glActiveTextureARB(GLenum u) { REC_I(O_UNIT, 0, (int)u); if (u - GL_TEXTURE0 < XU) s.unit = (int)(u - GL_TEXTURE0); else fail(GL_INVALID_ENUM); }
+static void swizzle(GLenum target, int from, int n, const GLint* v);
 API void glTexParameteri(GLenum target, GLenum p, GLint v) {
+    if (p - GL_TEXTURE_SWIZZLE_R < 4) { swizzle(target, (int)(p - GL_TEXTURE_SWIZZLE_R), 1, &v); return; }
     REC_I(O_TEXPAR, 0, (int)target, (int)p, v); int face; Tex* t = target_tex(target, &face); if (!t) return;
     switch (p) { case GL_TEXTURE_MIN_FILTER: t->min = (GLenum)v; break; case GL_TEXTURE_MAG_FILTER: t->mag = (GLenum)v; break; case GL_TEXTURE_WRAP_S: t->ws = (GLenum)v; break; case GL_TEXTURE_WRAP_T: t->wt = (GLenum)v; break; case GL_TEXTURE_WRAP_R: t->wr = (GLenum)v; break;
     case GL_TEXTURE_COMPARE_MODE: t->cmp = v == GL_COMPARE_R_TO_TEXTURE; break; case GL_TEXTURE_COMPARE_FUNC: t->cmpfunc = (GLenum)v; break; case GL_DEPTH_TEXTURE_MODE: t->dmode = (GLenum)v; break; case GL_GENERATE_MIPMAP: t->make_mips = v != 0; break;
@@ -755,7 +761,7 @@ static void r_tex_number(const int* i);
 static void tex_number(GLenum target, GLenum p, const float* v) { int a[] = {(int)target, (int)p, bits(v[0]), bits(v[1]), bits(v[2]), bits(v[3])}, face; if (put_call(r_tex_number, 6, a)) return; Tex* t = target_tex(target, &face); if (!t) return; if (p == GL_TEXTURE_BORDER_COLOR) memcpy(t->border, v, 16); else if (p == GL_TEXTURE_MIN_LOD) t->lodmin = v[0]; else if (p == GL_TEXTURE_MAX_LOD) t->lodmax = v[0]; else if (p == GL_TEXTURE_LOD_BIAS) t->ownbias = v[0]; }
 static void r_tex_number(const int* i) { tex_number((GLenum)i[0], (GLenum)i[1], (const float*)i + 2); }
 API void glTexParameterf(GLenum t, GLenum p, GLfloat v) { float f[4] = {v, 0, 0, 0}; if (p == GL_TEXTURE_MIN_LOD || p == GL_TEXTURE_MAX_LOD || p == GL_TEXTURE_LOD_BIAS) tex_number(t, p, f); else glTexParameteri(t, p, (GLint)v); }
-API void glTexParameteriv(GLenum t, GLenum p, const GLint* v) { if (p != GL_TEXTURE_BORDER_COLOR) glTexParameteri(t, p, *v); else { float f[4]; for (int i = 0; i < 4; i++) f[i] = clamp01((float)v[i] / 2147483647.f); tex_number(t, p, f); } }
+API void glTexParameteriv(GLenum t, GLenum p, const GLint* v) { if (p == GL_TEXTURE_SWIZZLE_RGBA) { swizzle(t, 0, 4, v); return; } if (p != GL_TEXTURE_BORDER_COLOR) glTexParameteri(t, p, *v); else { float f[4]; for (int i = 0; i < 4; i++) f[i] = clamp01((float)v[i] / 2147483647.f); tex_number(t, p, f); } }
 API void glTexParameterfv(GLenum t, GLenum p, const GLfloat* v) { if (p != GL_TEXTURE_BORDER_COLOR) glTexParameterf(t, p, *v); else { float f[4]; for (int i = 0; i < 4; i++) f[i] = clamp01(v[i]); tex_number(t, p, f); } }
 static int combiner(GLenum p, float v);
 API void glTexEnvfv(GLenum target, GLenum p, const GLfloat* v) {
@@ -780,7 +786,7 @@ static uint32_t read_pixel(const unsigned char* p, GLenum f, GLenum t) {
     unsigned c[4] = {0, 0, 0, 255}; int n = parts(f), q = pack_of(t);
     if (f == GL_DEPTH_COMPONENT) { float d = 0; switch (t) { case GL_FLOAT: memcpy(&d, p, 4); break; case GL_UNSIGNED_BYTE: d = *p / 255.f; break; case GL_UNSIGNED_SHORT: { unsigned short x; memcpy(&x, p, 2); d = x / 65535.f; break; } case GL_UNSIGNED_INT: { uint32_t x; memcpy(&x, p, 4); d = (float)(x / 4294967295.); break; } } d = clamp01(d); uint32_t v; memcpy(&v, &d, 4); return v; }
     if (q >= 0) { uint32_t v = 0; memcpy(&v, p, (size_t)packs[q].bytes); int at_ = packs[q].turned ? 0 : 8 * packs[q].bytes; for (int k = 0; k < 4 && packs[q].n[k]; k++) { int b = packs[q].n[k]; if (!packs[q].turned) at_ -= b; uint32_t m = (1u << b) - 1, x = v >> at_ & m; c[k] = b == 8 ? x : (x * 255 + m / 2) / m; if (packs[q].turned) at_ += b; } }
-    else for (int k = 0; k < n; k++) { if (t == GL_UNSIGNED_BYTE || t == GL_BYTE) c[k] = p[k]; else if (t == GL_FLOAT) { float x; memcpy(&x, p + 4*k, 4); c[k] = (unsigned)(clamp01(x) * 255 + .5f); } else if (type_size(t) == 2) c[k] = p[2*k+1]; else c[k] = p[4*k+3]; }
+    else for (int k = 0; k < n; k++) { if (t == GL_UNSIGNED_BYTE || t == GL_BYTE) c[k] = p[k]; else if (t == GL_FLOAT) { float x; memcpy(&x, p + 4*k, 4); c[k] = (unsigned)(clamp01(x) * 255 + .5f); } else if (t == GL_HALF_FLOAT) { unsigned short x; memcpy(&x, p + 2*k, 2); uint32_t m = (uint32_t)(x & 0x7fff) << 13; float y; memcpy(&y, &m, 4); c[k] = x & 0x8000 ? 0 : (unsigned)(clamp01(y * 0x1p112f) * 255 + .5f); } else if (type_size(t) == 2) c[k] = p[2*k+1]; else c[k] = p[4*k+3]; }
     switch (f) { case GL_BGRA: case GL_BGR: { unsigned x = c[0]; c[0] = c[2]; c[2] = x; break; } case GL_LUMINANCE: c[1] = c[2] = c[0]; break; case GL_LUMINANCE_ALPHA: c[3] = c[1]; c[1] = c[2] = c[0]; break;
         case GL_ALPHA: c[3] = c[0]; c[0] = c[1] = c[2] = 0; break; case GL_RED: c[1] = c[2] = 0; break; case GL_RG: c[2] = 0; c[3] = 255; break; case GL_GREEN: c[1] = c[0]; c[0] = c[2] = 0; break; case GL_BLUE: c[2] = c[0]; c[0] = c[1] = 0; break; }
     return c[0] | c[1] << 8 | c[2] << 16 | c[3] << 24;
@@ -806,13 +812,24 @@ static void write_pixel(unsigned char* p, uint32_t v, GLenum f, GLenum t) {
 static const void* unpacked(const void* p) { if (!unpack_buf) return p; (void)hold(unpack_buf, unpack_buf->full); return unpack_buf->data && (size_t)p < unpack_buf->size ? unpack_buf->data + (size_t)p : 0; }     /* data may come from a buffer */
 static void* packed_to(void* p) { if (!pack_buf) return p; buf_changed(pack_buf); (void)hold(pack_buf, pack_buf->full); return pack_buf->data && (size_t)p < pack_buf->size ? pack_buf->data + (size_t)p : 0; }
 static int up_rows, up_images;
+/* GL_TEXTURE_SWIZZLE: the pixels themselves change places when they arrive (up_tex), so nothing that reads
+   them has to know. 0: as it is, 1 to 4: red to alpha, 5: 0, 6: 1. */
+static const Tex* up_tex;
+static uint32_t swizzled(uint32_t v, const unsigned char* q) { uint32_t o = 0; for (int k = 0; k < 4; k++) { int c = q[k] ? q[k] - 1 : k; o |= (c < 4 ? v >> 8 * c & 255 : c == 5 ? 255u : 0u) << 8 * k; } return o; }
+static void swizzle(GLenum target, int from, int n, const GLint* v) {
+    int face; Tex* t = target_tex(target, &face); if (!t) { fail(GL_INVALID_ENUM); return; } unsigned char was[4], step[4] = {0}; memcpy(was, t->swizzle, 4);
+    for (int i = 0; i < n; i++) { int k = from + i, c = v[i] == GL_ZERO ? 5 : v[i] == GL_ONE ? 6 : v[i] >= GL_RED && v[i] <= GL_ALPHA ? v[i] - GL_RED + 1 : 0; if (!c) { fail(GL_INVALID_ENUM); return; } t->swizzle[k] = (unsigned char)(c == k + 1 ? 0 : c); }
+    t->swizzled = t->swizzle[0] | t->swizzle[1] | t->swizzle[2] | t->swizzle[3]; if (!memcmp(was, t->swizzle, 4)) return;
+    for (int k = 0; k < 4; k++) if (t->swizzle[k] != was[k]) step[k] = t->swizzle[k];      /* what is there already */
+    for (int f = 0; f < (target == GL_TEXTURE_CUBE_MAP ? 6 : 1); f++) for (int i = 0; i < LEVELS; i++) { Level* l = level_of(t, f, i, 0); if (!l || !l->px || l->base == GL_DEPTH_COMPONENT) continue; gpu_fetch(l); gpu_changed(l, 0, l->h); size_t all = (size_t)l->w * (size_t)l->h * (size_t)(l->d ? l->d : 1); for (size_t x = 0; x < all; x++) l->px[x] = swizzled(l->px[x], step); }
+}
 static void upload_any(Level* l, int x, int y, int z, int w, int h, int d, GLenum f, GLenum t, const void* data) {
     if (!data || w <= 0 || h <= 0 || d <= 0) return;
     if ((f == GL_DEPTH_COMPONENT) != (l->base == GL_DEPTH_COMPONENT)) { fail(GL_INVALID_OPERATION); return; }
     size_t row = row_bytes(w, f, t, up_row, up_align), px = pixel_bytes(f, t), image = row * (size_t)(up_rows ? up_rows : h); const unsigned char* start = (const unsigned char*)data + (size_t)up_images * (d > 1 ? image : 0) + (size_t)up_skipr * row + (size_t)up_skipp * px;
     if (unpack_buf && start + image * (size_t)(d - 1) + row * (size_t)(h - 1) + (size_t)w * px > unpack_buf->data + unpack_buf->size) { fail(GL_INVALID_OPERATION); return; }
     gpu_fetch(l); gpu_changed(l, y, h);
-    for (int k = 0; k < d; k++) for (int j = 0; j < h; j++) { const unsigned char* p = start + (size_t)k * image + (size_t)j * row; uint32_t* o = l->px + ((size_t)(z + k) * (size_t)l->h + (size_t)(y + j)) * (size_t)l->w + x; for (int i = 0; i < w; i++) { uint32_t v = to_base(read_pixel(p + (size_t)i * px, f, t), l->base); o[i] = l->srgb ? linear_light(v) : v; } }
+    for (int k = 0; k < d; k++) for (int j = 0; j < h; j++) { const unsigned char* p = start + (size_t)k * image + (size_t)j * row; uint32_t* o = l->px + ((size_t)(z + k) * (size_t)l->h + (size_t)(y + j)) * (size_t)l->w + x; for (int i = 0; i < w; i++) { uint32_t v = to_base(read_pixel(p + (size_t)i * px, f, t), l->base); if (l->srgb) v = linear_light(v); o[i] = up_tex && up_tex->swizzled && l->base != GL_DEPTH_COMPONENT ? swizzled(v, up_tex->swizzle) : v; } }
 }
 /* GL_GENERATE_MIPMAP */
 static void mipmaps(Tex* t, int face, int level) {
@@ -921,8 +938,8 @@ static int program_on(void) { return program != 0; }
 /* ---- questions --------------------------------------------------------- */
 API GLenum glGetError(void) { GLenum e = error; error = 0; return e; }
 #define EXTENSIONS "GL_ARB_multitexture GL_EXT_blend_func_separate GL_EXT_bgra GL_EXT_texture_edge_clamp GL_EXT_rescale_normal GL_ARB_texture_env_add GL_ARB_texture_env_combine GL_ARB_texture_env_crossbar GL_ARB_texture_env_dot3 GL_EXT_texture_env_add GL_EXT_texture_env_combine " \
-            "GL_ARB_texture_cube_map GL_EXT_texture_cube_map GL_ARB_texture_border_clamp GL_ARB_texture_mirrored_repeat GL_ARB_texture_non_power_of_two GL_ARB_depth_texture GL_ARB_shadow GL_ARB_point_sprite GL_EXT_stencil_wrap GL_EXT_texture_lod_bias GL_EXT_packed_pixels GL_EXT_texture_sRGB GL_SGIS_generate_mipmap GL_ARB_shading_language_100 GL_ARB_framebuffer_object GL_EXT_framebuffer_object GL_EXT_framebuffer_blit"
-#define GL4_PARTS " GL_ARB_base_instance GL_ARB_draw_indirect GL_ARB_multi_draw_indirect GL_ARB_texture_storage GL_ARB_vertex_attrib_binding"      /* gl4.h */
+            "GL_ARB_texture_cube_map GL_EXT_texture_cube_map GL_ARB_texture_border_clamp GL_ARB_texture_mirrored_repeat GL_ARB_texture_non_power_of_two GL_ARB_depth_texture GL_ARB_shadow GL_ARB_point_sprite GL_EXT_stencil_wrap GL_EXT_texture_lod_bias GL_EXT_packed_pixels GL_EXT_texture_sRGB GL_SGIS_generate_mipmap GL_ARB_shading_language_100 GL_ARB_framebuffer_object GL_EXT_framebuffer_object GL_EXT_framebuffer_blit GL_EXT_texture_compression_s3tc GL_EXT_texture_compression_dxt1"
+#define GL4_PARTS " GL_ARB_base_instance GL_ARB_draw_indirect GL_ARB_multi_draw_indirect GL_ARB_texture_storage GL_ARB_vertex_attrib_binding GL_ARB_texture_swizzle GL_EXT_texture_swizzle GL_ARB_explicit_attrib_location GL_ARB_texture_compression_rgtc GL_ARB_half_float_pixel"      /* gl4.h */
 API const GLubyte* glGetString(GLenum n) {
     switch (n) { case GL_VENDOR: return (const GLubyte*)"SDOS"; case GL_RENDERER: return (const GLubyte*)(gpu ? "SDOS on AMD Radeon" : "SDOS software renderer"); case GL_VERSION: return (const GLubyte*)(gl_major > 2 ? gl_minor > 2 ? "3.3 SDOS" : "3.2 SDOS" : "2.1 SDOS"); case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte*)(gl_major > 2 ? gl_minor > 2 ? "3.30 SDOS" : "1.50 SDOS" : "1.20 SDOS");
         case GL_EXTENSIONS: return (const GLubyte*)(gl_major > 2 ? EXTENSIONS GL4_PARTS : EXTENSIONS); }
