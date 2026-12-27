@@ -903,7 +903,7 @@ static long lx_clone(struct Regs* r) {
     if (id < 0) api->mem_free(copy); else if ((flags & 0x1000000) && own) *own = id;
     return id;
 }
-/* For -f: the libraries that were loaded, and where each thread is. */
+/* For -f and -w: the libraries that were loaded, and where each thread is. */
 static struct { unsigned long at, size; char name[40]; } lx_libs[320]; static int lx_lib_count;
 static struct Wait { void* who; long n, a, b, c; unsigned long since, ip, sp; } waits[256];
 static void lib_add(const char* path, unsigned long at, unsigned long size) {
@@ -918,7 +918,7 @@ static struct Wait* wait_slot(void) {
     void* me = self(); unsigned h = (unsigned)((unsigned long)me >> 6) % 256; for (int i = 0; i < 256; i++) { struct Wait* w = &waits[(h + (unsigned)i) % 256]; if (w->who == me) return w; if (!w->who && __sync_bool_compare_and_swap(&w->who, 0, me)) return w; } return 0;
 }
 static void wait_report(void) {
-    static unsigned long last; unsigned long now = now_ms(), was = last; if (!was) { (void)__sync_bool_compare_and_swap(&last, 0, now); return; } if (now - was < 90000 || !__sync_bool_compare_and_swap(&last, was, now)) return;
+    static unsigned long last; unsigned long now = now_ms(), was = last; if (!was) { (void)__sync_bool_compare_and_swap(&last, 0, now); return; } if (now - was < (lx_trace == 4 ? 15000 : 90000) || !__sync_bool_compare_and_swap(&last, was, now)) return;
     for (int i = 0; i < 256; i++) {
         struct Wait w = waits[i]; if (!w.who || w.since + 4000 > now) continue; char t[900], *q = put_text(t, "WAIT "); q = put_number(q, (unsigned long)self_pid); q = put_text(q, " "); q = put_hex(q, (unsigned long)w.who); q = put_text(q, " "); q = put_number(q, (now - w.since) / 1000);
         if (w.n < 0) q = put_text(q, " s without a call, last at"); else { q = put_text(q, " s in "); q = put_number(q, (unsigned long)w.n); q = put_text(q, "("); q = put_hex(q, (unsigned long)w.a); q = put_text(q, ","); q = put_hex(q, (unsigned long)w.b); q = put_text(q, ","); q = put_hex(q, (unsigned long)w.c); q = put_text(q, ")"); }
@@ -936,7 +936,7 @@ static void exit_report(const struct Regs* r) {
     put_text(q, "\n"); api->print(t);
 }
 __attribute__((used)) void lx_syscall(struct Regs* r) {
-    long n = (long)r->rax; if (n == SYS_exit_group && lx_trace && (r->rdi & 255) && !S->fork) exit_report(r); struct Wait* w = lx_trace == 3 && lx_tls ? wait_slot() : 0;
+    long n = (long)r->rax; if (n == SYS_exit_group && lx_trace && (r->rdi & 255) && !S->fork) exit_report(r); struct Wait* w = lx_trace >= 3 && lx_tls ? wait_slot() : 0;
     if (w) { w->n = n; w->a = (long)r->rdi; w->b = (long)r->rsi; w->c = (long)r->rdx; w->ip = r->rip; w->sp = r->rsp; w->since = now_ms(); wait_report(); }
     if (n == SYS_vfork) { struct Regs v = *r; v.rdi = 0x4100 | SIGCHLD; v.rsi = 0; if (S->stop) park(); r->rax = (unsigned long)lx_clone(&v); }
     else if (n == SYS_clone) { if (S->stop) park(); r->rax = (unsigned long)lx_clone(r); }
@@ -949,7 +949,7 @@ __attribute__((used)) void lx_syscall(struct Regs* r) {
     if (lx_trace) {
         if (n == SYS_mmap && !r->rdi && (int)r->r8 >= 0 && !(r->r10 & MAP_ANONYMOUS) && r->rsi > 0x1000 && (long)r->rax > 0) { struct Open* f = at_fd((int)r->r8); if (f && f->type == F_FILE) lib_add(f->path, r->rax, r->rsi); }
     }
-    if ((lx_trace == 2 && !often) || (lx_trace && rc == -ENOSYS) || (lx_trace == 3 && !often && ((failed && rc != -EAGAIN && rc != -ENOENT && rc != -ETIMEDOUT) || n == SYS_openat || n == SYS_open || (n == SYS_mmap && !r->rdi && (int)r->r8 >= 0 && !(r->r10 & MAP_ANONYMOUS)) || n == SYS_connect || n == SYS_clone || n == SYS_execve))) {
+    if ((lx_trace == 2 && !often) || (lx_trace && rc == -ENOSYS) || (lx_trace == 4 && failed && (n == SYS_mmap || n == SYS_mremap || n == SYS_clone)) || (lx_trace == 3 && !often && ((failed && rc != -EAGAIN && rc != -ENOENT && rc != -ETIMEDOUT) || n == SYS_openat || n == SYS_open || (n == SYS_mmap && !r->rdi && (int)r->r8 >= 0 && !(r->r10 & MAP_ANONYMOUS)) || n == SYS_connect || n == SYS_clone || n == SYS_execve))) {
         char t[200], *q = put_text(t, "LX "); q = put_number(q, (unsigned long)n); q = put_text(q, "("); q = put_hex(q, r->rdi); q = put_text(q, ","); q = put_hex(q, r->rsi); q = put_text(q, ","); q = put_hex(q, r->rdx);
         q = put_text(q, ") = "); if ((long)r->rax < 0 && (long)r->rax > -4096) { q = put_text(q, "-"); q = put_number(q, -r->rax); } else q = put_hex(q, r->rax);
         if (n == SYS_openat && r->rsi) { q = put_text(q, " "); strncpy(q, (char*)r->rsi, 80); q[80] = 0; q += strlen(q); }
@@ -957,7 +957,7 @@ __attribute__((used)) void lx_syscall(struct Regs* r) {
         put_text(q, "\n"); api->print(t);
     }
 }
-static void lx_service(void) { if (display_on && !S->fork && !current()) display_pump(); }
+static void lx_service(void) { if (lx_trace == 4 && !S->fork) wait_report(); if (display_on && !S->fork && !current()) display_pump(); }
 
 /* ---- loading ------------------------------------------------------------------- */
 struct Image { char* bias; unsigned long entry, headers; int count; char loader[256]; };
@@ -1052,11 +1052,11 @@ void app_main(const struct KernelApi* given) {
     } else {
         argc = split(line, words, 126); words[argc] = 0; char** first = words; const char* mem[4]; int mems = 0;
         while (argc && first[0][0] == '-') {
-            if (!strcmp(first[0], "-r") && argc > 1) { if (set_root(first[1])) { say("not a folder: ", first[1], ""); return; } first++; argc--; } else if (!strcmp(first[0], "-m") && argc > 1 && first[1][0] == '/' && first[1][1] && strlen(first[1]) < 200 && mems < 4) { mem[mems++] = first[1]; first++; argc--; } else if (!strcmp(first[0], "-t")) lx_trace = 1; else if (!strcmp(first[0], "-T")) lx_trace = 2; else if (!strcmp(first[0], "-f")) lx_trace = 3; else { argc = 0; break; }
+            if (!strcmp(first[0], "-r") && argc > 1) { if (set_root(first[1])) { say("not a folder: ", first[1], ""); return; } first++; argc--; } else if (!strcmp(first[0], "-m") && argc > 1 && first[1][0] == '/' && first[1][1] && strlen(first[1]) < 200 && mems < 4) { mem[mems++] = first[1]; first++; argc--; } else if (!strcmp(first[0], "-t")) lx_trace = 1; else if (!strcmp(first[0], "-T")) lx_trace = 2; else if (!strcmp(first[0], "-f")) lx_trace = 3; else if (!strcmp(first[0], "-w")) lx_trace = 4; else { argc = 0; break; }
             first++; argc--;
         }
         if (!argc) {
-            api->print("Runs programs made for Linux (x86_64).\n  LINUX PROGRAM [ARGUMENTS]     -t: show system calls that are missing, -T: all\n                                -r FOLDER: use it in place of LINUX\n                                -m /FOLDER: keep its files in memory only, for caches\nPROGRAM is a path or a name in ");
+            api->print("Runs programs made for Linux (x86_64).\n  LINUX PROGRAM [ARGUMENTS]     -t: show system calls that are missing, -T: all\n                                -w: threads that wait for more than 4 s\n                                -r FOLDER: use it in place of LINUX\n                                -m /FOLDER: keep its files in memory only, for caches\nPROGRAM is a path or a name in ");
             api->print(lx_root); api->print("/usr/bin. Libraries belong into the same tree\n("); api->print(lx_root); api->print("/lib64/ld-linux-x86-64.so.2 and so on). Windows: X11 and Wayland.\n"); return;
         }
         if (!(W = api->mem_alloc(sizeof(*W)))) { api->print("Not enough memory.\n"); return; }

@@ -1,4 +1,4 @@
-/* An X11 server: the core protocol (version 11), without extensions. One screen in
+/* An X11 server: the core protocol (version 11), of the extensions only X-Resource. One screen in
    true colour, as large as the desktop. The SDOS window shows the part of it that the
    program's own windows cover; this server also does a window manager's work (title,
    focus, close button). Everything is drawn straight into the picture of the screen,
@@ -447,6 +447,28 @@ static u32* unpack(const u8* s, size_t have, int format, int depth, int w, int h
     for (int k = 0; k < planes; k++) for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { u32 on = s[row * (size_t)(h * k + y) + (size_t)((x + pad) >> 3)] >> ((x + pad) & 7) & 1; if (format == 0) t[(size_t)y * (size_t)w + x] = on ? fg : bg; else t[(size_t)y * (size_t)w + x] |= on << (planes - 1 - k); }
     return t;
 }
+/* X-Resource 1.2: whose window is it? Steam asks without looking whether the extension is there, and
+   then libxcb closes the connection by itself: the program ends without a word. */
+#define X_RES 128
+static void res_request(struct Client* c, const u8* q, size_t n) {
+    u8 b[32] = {0};
+    switch (q[1]) {
+    case 0: w16(b, 8, 1); w16(b, 10, 2); answer(c, b, 0, 0, 0); return;            /* QueryVersion */
+    case 1: {                                                                       /* QueryClients */
+        u32 list[32], k = 0; for (u32 i = 0; i < 16; i++) if (clients[i] && X.client[i].ready) { list[2 * k] = X.client[i].base; list[2 * k++ + 1] = 0x1fffff; } w32(b, 8, k); answer(c, b, 0, list, k * 8); return; }
+    case 2: case 3: answer(c, b, 0, 0, 0); return;                                  /* resources, bytes of pixmaps: not counted */
+    case 4: {                                                                       /* QueryClientIds: all have the process of this server */
+        u32 list[16 * 7], k = 0, ids = 0, count = n >= 8 ? r32(q, 4) : 0; if (count > (n - 8) / 8) { error(c, 16, 0, X_RES); return; }
+        for (u32 i = 0; i < 16; i++) {
+            u32 mask = 0; if (!clients[i] || !X.client[i].ready) continue;
+            for (u32 s = 0; s < count; s++) { u32 who = r32(q, 8 + 8 * s), m = r32(q, 12 + 8 * s); if (!who || who >> 21 == i + 1) mask |= m ? m : 3; }
+            if (mask & 1) { list[k++] = X.client[i].base; list[k++] = 1; list[k++] = 0; ids++; }
+            if (mask & 2) { list[k++] = X.client[i].base; list[k++] = 2; list[k++] = 4; list[k++] = (u32)self_pid; ids++; }
+        }
+        w32(b, 8, ids); answer(c, b, 0, list, k * 4); return; }
+    }
+    error(c, 1, 0, X_RES);
+}
 static void request(struct Client* c, const u8* q, size_t n) {
     static struct Canvas v; u8 b[32]; int op = q[0]; u32 id = n >= 8 ? r32(q, 4) : 0; memset(b, 0, sizeof(b)); struct XWin* w = n >= 8 ? find(id, X_WINDOW) : 0;
 #define WIN if (!w) { error(c, 3, id, op); return; }
@@ -565,8 +587,9 @@ static void request(struct Client* c, const u8* q, size_t n) {
     case 91: { size_t k = (n - 8) / 4; u8* out = api->mem_alloc(k * 8 + 1); if (!out) return; memset(out, 0, k * 8); for (size_t i = 0; i < k; i++) rgb48(out + 8 * i, r32(q, 8 + 4 * i)); w16(b, 8, (u32)k); answer(c, b, 0, out, k * 8); api->mem_free(out); return; }
     case 93: case 94: case 95: case 96: return;
     case 97: w16(b, 8, r16(q, 8)); w16(b, 10, r16(q, 10)); if (!q[1]) { w16(b, 8, 16); w16(b, 10, 16); } answer(c, b, 0, 0, 0); return;
-    case 98: answer(c, b, 0, 0, 0); return;
-    case 99: answer(c, b, 0, 0, 0); return;
+    case 98: if (n >= 18 && r16(q, 4) == 10 && !memcmp(q + 8, "X-Resource", 10)) { b[8] = 1; b[9] = X_RES; } answer(c, b, 0, 0, 0); return;
+    case 99: answer(c, b, 1, "\012X-Resource", 11); return;
+    case X_RES: res_request(c, q, n); return;
     case 100: case 102: case 104: case 105: case 107: case 109: case 111: case 112: case 113: case 114: case 115: case 127: return;
     case 101: { static u32 list[256 * 2]; u32 k = q[5]; for (u32 i = 0; i < k; i++) key_symbols((int)(q[4] + i) - 8, list + 2 * i); answer(c, b, 2, list, k * 8); return; }
     case 103: { u8 a[20] = {0}; w32(b, 8, 0); b[12] = 50; b[13] = 50; w16(b, 14, 400); w16(b, 16, 100); memset(b + 20, 255, 12); memset(a, 255, 20); answer(c, b, 1, a, 20); return; }

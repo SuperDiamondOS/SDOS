@@ -9,8 +9,14 @@ LINUX bash /root/script.sh
 LINUX xmessage -buttons Yes,No Hello
 LINUX weston-simple-shm
 LINUX -t PROGRAM      shows system calls that are missing     -T: all of them     -f: those that failed
+LINUX -w PROGRAM      shows what threads wait for when that takes more than 4 s, every 15 s
 LINUX -r FOLDER PROGRAM      uses another folder in place of LINUX
+LINUX -m /FOLDER PROGRAM     keeps the files of that folder in memory until the program ends
 ```
+
+`-m` is for caches (up to four folders, 256 MB together). Browsers create, rename and delete cache files all the
+time, and a USB stick can take a second for each step. The folder starts empty; files on the drive in the
+same folder are hidden, not changed. A program cannot make it its current folder.
 
 ## The folder LINUX
 
@@ -57,7 +63,7 @@ It is a translation layer, not a virtual machine, so programs run at full speed.
 - x86_64 only. 32-bit x86 and ARM programs do not run, on any version of SDOS.
 - Programs that cannot be moved (not PIE) must fit between 4 MiB and 8 MiB, one at a time.
 - No AVX (the kernel does not save its registers), no OpenGL on the graphics card (see `libGL.so.1` above), no Vulkan driver, no sound, no pseudo
-  terminals, no X11 extensions (so no RENDER: Xft text needs it), no clipboard between
+  terminals, no X11 extensions but X-Resource (so no RENDER: Xft text needs it), no clipboard between
   programs. Each program has its own X11 and Wayland server.
 - A program started while no desktop runs gets a screen of the size in the GUI settings; start the
   desktop first (`GUI`) for all of it. Programs may need data files too (Weston's crash without
@@ -74,7 +80,8 @@ It is a translation layer, not a virtual machine, so programs run at full speed.
 
 Steam's 64-bit client starts, updates itself, shows the login page and signs in (tested on a
 Lenovo G510 with 4 GB of memory). It is slow: SDOS runs it on one processor core and the
-pages are drawn by the CPU. Games have not been tried.
+pages are drawn by the CPU. Start it with `-m /steam/config/htmlcache`: the cache of its browser is not
+needed after the end. Games have not been tried.
 
 ## Tests
 

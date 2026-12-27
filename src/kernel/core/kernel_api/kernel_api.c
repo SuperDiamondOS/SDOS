@@ -2949,6 +2949,7 @@ static int launch_binary_internal(const char* path, const char* args, int reload
         void* local_stack=0;
         struct Ring3Fault fault;
         int rc=ring3_run(entry,target_slot>=0?&process_at(target_slot)->user_stack:&local_stack,&fault);
+        task_app_leave();
         if(rc==-1||rc==-2){terminal_print("Cannot start ring 3 app: ");terminal_print(path);terminal_print("\n");}
         if(rc<=-100&&fault.vector!=0xffffffffU)crash_report(path,pid_for_run>0?pid_for_run:g_current_pid,0,&fault,image_base,image_size,relocatable,3);
     } else {
@@ -2956,9 +2957,9 @@ static int launch_binary_internal(const char* path, const char* args, int reload
            (SDOS_I_LOVE_BSODS=1 keeps the old halt-the-machine behaviour). */
         struct Ring3Fault fault;
         int rc=ring0_run((const void*)entry,(usize)&g_user_api,image_base,image_base+image_size,bsod,&fault);
+        task_app_leave();
         if(rc<=-100&&fault.vector!=0xffffffffU)crash_report(path,pid_for_run>0?pid_for_run:g_current_pid,0,&fault,image_base,image_size,relocatable,0);
     }
-    task_app_leave();
     /* Threads this run created must not outlive its image and memory. */
     threads_stop(task_current(),first_thread);
 #ifdef SDOS_X86_64
@@ -3048,15 +3049,16 @@ static void thread_task(void) {
     if(p->thread_ring3) {
         struct Ring3Fault fault;
         int rc=ring3_run_arg((const void*)p->thread_entry,(usize)p->thread_arg,p->thread_stack,&p->user_stack,&fault);
+        task_app_leave();   /* a crash report uses files and the heap */
         if(rc<=-100&&fault.vector!=0xffffffffU)
             crash_report(p->path,p->pid,1,&fault,p->image_base,p->image_size,p->image_relocatable,3);
     } else {
         struct Ring3Fault fault;
         int rc=ring0_run((const void*)p->thread_entry,(usize)p->thread_arg,p->image_base,p->image_base+p->image_size,p->image_bsod,&fault);
+        task_app_leave();
         if(rc<=-100&&fault.vector!=0xffffffffU)
             crash_report(p->path,p->pid,1,&fault,p->image_base,p->image_size,p->image_relocatable,0);
     }
-    task_app_leave();
     task_set_data(id,TASK_DATA_CAPTURE,0);
     pty_release_owner(id);
     net_transport_release_owner(id);

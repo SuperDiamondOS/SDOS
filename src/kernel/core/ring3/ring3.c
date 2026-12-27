@@ -245,15 +245,20 @@ void guarded_stack_free(void* allocation) {
 int ring3_run(user_entry_t entry, void** stack_slot, struct Ring3Fault* fault) {
     return ring3_run_arg((const void*)entry, 0, 0, stack_slot, fault);
 }
+/* The caller has called task_app_enter(): the timer may switch tasks here. Not while the
+   stack comes from the heap or goes back to it, others use that heap too. */
 int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_slot, struct Ring3Fault* fault) {
-    if (!entry || !ring3_init()) return -1;
+    task_kernel_enter();
+    int ready = entry && ring3_init();
+    if (!ready) { task_kernel_leave(); return -1; }
     if (!stack_size) stack_size = R3_STACK_SIZE;
     if (!arg) arg = (usize)g_syscall_api;
     void* usable = 0;
     void* allocation = guarded_alloc(stack_size + R3_ARGS_BYTES, &usable, 1);
+    if (allocation && stack_slot) *stack_slot = allocation;
+    task_kernel_leave();
     if (!allocation) return -2;
     u8* stack = usable;
-    if (stack_slot) *stack_slot = allocation;
     usize args_area = (usize)stack + stack_size;
     usize top = args_area & ~(usize)15;
     usize* sp;
@@ -273,8 +278,10 @@ int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_s
     task_set_data(task_current(), TASK_DATA_RING3, frame.prev);
     if (frame.prev) ring3_arch_set_stack(frame.prev->kstack_top);
     irq_restore(flags);
+    task_kernel_enter();
     if (stack_slot) *stack_slot = 0;
     guarded_stack_free(allocation);
+    task_kernel_leave();
     return (int)rc;
 }
 
@@ -284,7 +291,9 @@ int ring0_run(const void* entry, usize arg, usize code_low, usize code_high, int
     if (fault) fault->vector = 0xffffffffU;
     /* Same CPU setup as ring 3 runs (CR0.NE, test descriptors, the i686
        fault vectors that check CPL). */
+    task_kernel_enter();
     (void)ring3_init();
+    task_kernel_leave();
     if (bsod) { ((void (*)(usize))entry)(arg); return 0; }
     struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING0), 0, 0, fault, code_low, code_high, 0, 0, 0};
     task_set_data(task_current(), TASK_DATA_RING0, &frame);
