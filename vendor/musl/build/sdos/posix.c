@@ -202,7 +202,7 @@ static void unmap(void* p, size_t size) {
 static void lock(void); static void unlock(void); static void rest(void); static int deliver(void); static struct Thread* current(void);
 static void pipe_lock(struct Pipe* p) { while (__sync_lock_test_and_set(&p->lock, 1)) api->yield(); }
 static void pipe_unlock(struct Pipe* p) { __sync_lock_release(&p->lock); }
-static void stir(void);
+static void stir(void); static void linger(unsigned* tries, unsigned long ms);
 static int live(const struct Open* o) { return o && o->refs > o->frozen; }
 static void chunks_free(struct Chunk* c) { while (c) { struct Chunk* n = c->next; api->mem_free(c); c = n; } }
 static void pipe_drop(struct Pipe* p) {          /* with lock() */
@@ -326,12 +326,12 @@ static int key_poll(void) {
 }
 static int deliver(void);
 static long tty_read(char* s, size_t n, int nonblock) {
-    if (!n) return 0;
+    unsigned tries = 0; if (!n) return 0;
     if (S->tty.c_lflag & ICANON) {
         while (!S->line_length) {
             unsigned k = 0;
             for (;;) {
-                while (!key_poll()) { if (nonblock && !k) return -EAGAIN; if (deliver()) return -EINTR; rest(); }
+                while (!key_poll()) { if (nonblock && !k) return -EAGAIN; if (deliver()) return -EINTR; linger(&tries, 10); }
                 int c = S->keys[S->key_out++ & 255];
                 if (c == '\r') c = '\n';
                 if (c == 4) { if (!k) return 0; break; }
@@ -352,7 +352,7 @@ static long tty_read(char* s, size_t n, int nonblock) {
         if (nonblock) return -EAGAIN;
         if (!least && now_ms() - start >= wait) return 0;
         if (deliver()) return -EINTR;
-        rest();
+        linger(&tries, 10);
     }
     size_t k = 0;
     while (k < n && key_poll()) { int c = S->keys[S->key_out++ & 255]; s[k++] = (char)(c == '\r' && (S->tty.c_iflag & ICRNL) ? '\n' : c); }
@@ -772,7 +772,7 @@ static int run_native(const char* path, char* const* argv) {
     args[k] = 0; struct Open *in = at_fd(0), *out = at_fd(1);
     if ((!in || in->type == F_TTY || in->type == F_NULL) && out && out->type == F_TTY) {
         int pid = api->proc_spawn(path, args, 0); if (pid <= 0) return 126 << 8;
-        while (running(pid)) rest();
+        unsigned tries = 0; while (running(pid)) linger(&tries, 5);
         return 0;
     }
     struct PtyRequest r = {.size = sizeof(r), .columns = 80, .rows = 25}; char b[2048]; size_t have = 0, at = 0; int ended = !in || in->type == F_TTY;
@@ -807,11 +807,11 @@ static long do_exec(const char* given, char* const* argv, char* const* envp) {
     if (memcmp(head, "\177ELF", 4)) return -ENOEXEC;
     if (memcmp(head + 9, "SDPOSIX", 7) && LX_NATIVE(path)) leave(run_native(path, argv));
     rc = start(path, argv, envp); if (rc) return rc;
-    if (!S->fork) { struct Child* c = S->started; while (c->run || c->busy) rest(); leave(c->status); }
+    if (!S->fork) { struct Child* c = S->started; unsigned tries = 0; while (c->run || c->busy) linger(&tries, 2); leave(c->status); }
     leave(0);
 }
 static long do_wait(int pid, int* status, int options) {
-    for (;;) {
+    for (unsigned tries = 0;;) {
         int any = 0; service(); lock();
         for (struct Child **q = &S->children, *c; (c = *q); q = &c->next) if (c->depth == S->depth && (pid <= 0 || c->pid == pid)) {
             any = 1; if (c->run || c->busy) continue;
@@ -821,7 +821,7 @@ static long do_wait(int pid, int* status, int options) {
         unlock(); if (!any) return -ECHILD;
         if (options & WNOHANG) return 0;
         if (deliver()) return -EINTR;
-        rest();
+        linger(&tries, 1);
     }
 }
 /* Not while it holds the lock of a pipe we share. */
@@ -876,6 +876,8 @@ static void rest(void) { api->yield(); park(); service(); hot_tick(); }
 static int doze(const volatile void* at, unsigned value, unsigned long ms) {
     int rc = api->thread_wait(at, value, ms > 50 ? 50 : (u32)ms); park(); service(); hot_tick(); return rc;
 }
+/* For what nobody tells us about (a key, a child that ends): look a few times, then every ms. */
+static void linger(unsigned* tries, unsigned long ms) { if (++*tries < 8) rest(); else (void)doze(0, 0, ms); }
 /* For threads that wait for a pipe, event or socket: look a few times, then sleep.
    stir() wakes them; what comes from outside this process is seen after 1 ms. */
 static void listen_for(unsigned seen, unsigned* tries, unsigned long left) {
@@ -1387,8 +1389,8 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_rt_sigaction: if (a < 1 || a > 64) return -EINVAL; if (c) memcpy((void*)c, &actions[a], 32); if (b) memcpy(&actions[a], (void*)b, 32); return 0;
     case SYS_rt_sigprocmask: if (c) *(unsigned long*)c = blocked; if (b) { unsigned long m = *(unsigned long*)b; blocked = a == SIG_BLOCK ? blocked | m : a == SIG_UNBLOCK ? blocked & ~m : m; (void)deliver(); } return 0;
     case SYS_rt_sigpending: *(unsigned long*)a = pending & blocked; return 0;
-    case SYS_rt_sigsuspend: { unsigned long old = blocked; blocked = *(unsigned long*)a; while (!deliver()) rest(); blocked = old; return -EINTR; }
-    case SYS_pause: while (!deliver()) rest(); return -EINTR;
+    case SYS_rt_sigsuspend: { unsigned long old = blocked; blocked = *(unsigned long*)a; unsigned tries = 0; while (!deliver()) linger(&tries, 1); blocked = old; return -EINTR; }
+    case SYS_pause: { unsigned tries = 0; while (!deliver()) linger(&tries, 1); return -EINTR; }
     case SYS_sigaltstack: case SYS_alarm: case SYS_setitimer: case SYS_getitimer: return 0;
     case SYS_getpid: return self_pid;
     case SYS_getppid: return parent_pid;
