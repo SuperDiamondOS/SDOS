@@ -17,11 +17,13 @@
 unsigned sdgl_quick;          /* draws that went this way */
 int sdgl_slow;                /* for tests: none does */
 static struct { __m128 texel[4], at[3]; int unit, mode, asked; } probe;
+typedef struct { float a[4][4], b[4][4], s[4], t[4]; } Shade;                         /* four corners */
+static struct { int on; Shade h; Out q[4]; } last_;          /* on 1: quick_polygon() leaves here what the shaders made of a face, and 2 in on */
 enum { FACING = -3 };      /* the slot of gl_FrontFacing (glwide.h) */
 static void probe_texture(void* user, int unit, int mode, const __m128* at, __m128* out) { (void)user; probe.unit = unit; probe.mode = mode; probe.at[0] = at[0]; probe.at[1] = at[1]; probe.at[2] = at[2]; probe.asked++; memcpy(out, probe.texel, 64); }
 static void more_regs(Program* p, int k, int n) { int had = p->code[k]->regs + 1; __m128* r = _mm_malloc((size_t)(n + 1) * 16, 16); if (!r) { p->quick = 0; return; } memset(r, 0, (size_t)(n + 1) * 16); memcpy(r, p->regs[k], (size_t)had * 16); _mm_free(p->regs[k]); p->regs[k] = r; }
 static void forget_fetched(void);
-static void drop_parts(Program* p) { if (p->inner) forget_fetched(); GlslShader** all[] = {&p->place, &p->place1, &p->rest, &p->rest1, &p->paint, &p->paint1, &p->test, &p->inner, &p->outer, &p->inner2, &p->outer2}; for (int i = 0; i < 11; i++) { glsl_free(*all[i]); *all[i] = 0; } p->quick = 0; }
+static void drop_parts(Program* p) { p->scened = 0; if (p->inner) forget_fetched(); GlslShader** all[] = {&p->place, &p->place1, &p->rest, &p->rest1, &p->paint, &p->paint1, &p->test, &p->inner, &p->outer, &p->inner2, &p->outer2}; for (int i = 0; i < 11; i++) { glsl_free(*all[i]); *all[i] = 0; } p->quick = 0; }
 /* After linking: can this program go the quick way at all? */
 static void prepare_quick(Program* p) {
     const GlslShader *v = p->code[0], *f = p->code[1]; p->quick = 0; p->dirty = 1; p->id_ = p->turn = p->place_at = -1; if (!v || !f || p->color < 0 || p->position < 0 || p->fragdepth >= 0 || p->clipvertex >= 0) return;
@@ -46,7 +48,6 @@ static void prepare_quick(Program* p) {
     p->builtins = 0; for (int k = 0; k < 2; k++) for (int i = 0; i < p->code[k]->uniforms; i++) if (p->code[k]->uniform[i].builtin) p->builtins = 1;
 }
 
-typedef struct { float a[4][4], b[4][4], s[4], t[4]; } Shade;                         /* four corners */
 typedef struct { Out o; float v[V_ALL - V_USER]; } Corner;
 static struct { int textured, begun, keep, limit, side; float fog[3], seen; } quick;      /* side: 1 to 6, of a cube */
 static void aos(const __m128* r, float o[4][4]) { __m128 a = r[0], b = r[1], c = r[2], d = r[3]; _MM_TRANSPOSE4_PS(a, b, c, d); _mm_storeu_ps(o[0], a); _mm_storeu_ps(o[1], b); _mm_storeu_ps(o[2], c); _mm_storeu_ps(o[3], d); }
@@ -174,7 +175,7 @@ static const Level* side_level(const Tex* t, int side) { return side == 1 ? LOW(
 /* 1: drawn; 0: not for this way, nothing has been drawn. */
 static int quick_polygon(const int* id, int n) {
     Program* p = program; __m128* f = p->regs[1]; Out q[4]; if (!run_corners(id, n, q)) return 1;
-    if (quick.side) { float o[4][4]; run_paint(0, o); quick.side = side_of(); ras.l[0] = given.l = side_level(ras.t[0], quick.side); } Shade h; shade_corners(&h); if (!quick.begun) { if (!begin_quick(&h, n)) return 0; } else if (p->test && quick.textured && fabsf(h.a[0][3] - quick.seen) > .01f && alpha_limit(h.a[0][3])) quick_state();
+    if (quick.side) { float o[4][4]; run_paint(0, o); quick.side = side_of(); ras.l[0] = given.l = side_level(ras.t[0], quick.side); } Shade h; shade_corners(&h); if (last_.on) { last_.on = 2; last_.h = h; memcpy(last_.q, q, sizeof(q)); } if (!quick.begun) { if (!begin_quick(&h, n)) return 0; } else if (p->test && quick.textured && fabsf(h.a[0][3] - quick.seen) > .01f && alpha_limit(h.a[0][3])) quick_state();
     if (extent(q, n) < 48) { give(q, &h, n); return 1; }
     Corner c[4]; int vars = 0; for (int i = 0; i < p->ins; i++) for (int k = 0; k < p->in[i].n; k++, vars++) { float v[4]; _mm_storeu_ps(v, f[p->in[i].reg + k]); for (int l = 0; l < n; l++) c[l].v[vars] = v[l]; } for (int l = 0; l < n; l++) c[l].o = q[l];
     piece(c, &h, vars, 0); if (n == 4) { Corner d[3] = {c[0], c[2], c[3]}; Shade t = h; memcpy(t.a[1], h.a[2], 32); memcpy(t.b[1], h.b[2], 32); t.s[1] = h.s[2]; t.s[2] = h.s[3]; t.t[1] = h.t[2]; t.t[2] = h.t[3]; piece(d, &t, vars, 0); } return 1;
@@ -273,8 +274,10 @@ static Faces* quick_faces(GLenum mode, int n, GLenum type, const void* index, in
     const Program* p = program; if (p->place_at < 0 || p->flat || n < 192) return 0; const Att* t = &p->att[p->place_at]; const Array* a = &attr[t->loc].a; int k;
     if (!(attr_on >> t->loc & 1) || attr[t->loc].div || a->type != GL_FLOAT || a->size != 3 || !a->buf || !a->buf->data || a->buf->mapped) return 0;
     if (!(k = squares(mode, n, type, index, base, first)) || !covers(a, *first, k * 4)) return 0; int step; const unsigned char* q = array_at(a, *first, &step); Faces* e = faces_of(a->buf, q, step, 4, k); if (!e) return 0;
+    if (e->scene && scene_old(e->scene)) { _mm_free(e->scene); e->scene = 0; } if (!e->scene && e->baked < 8) { e->baked++; e->scene = bake_scene(program, *first, k, 0); }
     return view_of(p->place, t->reg, o) ? e : 0;
 }
+#include "glscene.h"
 /* index 0: vertices base, base + 1 ... Otherwise base is added to each number. */
 static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int base) {
     Program* p = program;
@@ -297,7 +300,8 @@ static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int ba
     struct { int alpha, fog; GLenum afunc, env, shade; float aref, fogc[4]; } old_ = {s.alpha, s.fog, s.afunc, s.env[0], s.shade, s.aref, {0}}; memcpy(old_.fogc, s.fogc, 16); __typeof__(easy) easy_ = easy; (void)own;
     memset(&easy, 0, sizeof(easy)); easy.from[1] = 1; ras.t[0] = t; ras.l[0] = t ? LOW(t) : 0; ras.t[1] = 0; ras.l[1] = 0; s.fog = 0; s.env[0] = GL_MODULATE; s.shade = GL_SMOOTH; quick.textured = t != 0; quick.begun = 0; quick.fog[0] = quick.fog[1] = quick.fog[2] = 0; View view; int first; Mat both_ = both; all_kept = 0; Faces* faces = quick.side ? 0 : p->inner ? fetched_faces(mode, n, type, index, base, &view, &first) : quick_faces(mode, n, type, index, base, &view, &first); both = both_; PARTS_BEGIN(); if (faces) PARTS_COUNT(N_KEPT, n / 6); else PARTS_COUNT(N_LOOSE, n / 6);
 #define ID(k) (base + number_at(index, type, k))
-    if (faces) { int k = n / (mode == GL_QUADS ? 4 : 6); for (int f = 0; f < k && done; f += 8) { PART(P_SIGHT); int seen = in_sight(faces, f >> 3, &view); PART(P_OTHER); for (int j = f; seen && j < k && done; j++, seen >>= 1) if (seen & 1) { int id[4] = {first + j * 4, first + j * 4 + 1, first + j * 4 + 2, first + j * 4 + 3}; if (all_kept) kept = all_kept + (size_t)j * (size_t)(3 + (kept2 ? p->cuts2 : 0)); done = quick_polygon(id, 4); } } kept = 0; }
+    if (faces && faces->scene && gpu && program->scened > 0 && !s.offset_fill && !sdgl_unscened) done = scene_draw(faces, faces->scene, first, &view);
+    else if (faces) { int k = n / (mode == GL_QUADS ? 4 : 6); for (int f = 0; f < k && done; f += 8) { PART(P_SIGHT); int seen = in_sight(faces, f >> 3, &view); PART(P_OTHER); for (int j = f; seen && j < k && done; j++, seen >>= 1) if (seen & 1) { int id[4] = {first + j * 4, first + j * 4 + 1, first + j * 4 + 2, first + j * 4 + 3}; if (all_kept) kept = all_kept + (size_t)j * (size_t)(3 + (kept2 ? p->cuts2 : 0)); done = quick_polygon(id, 4); } } kept = 0; }
     else if (mode == GL_QUADS) { for (int i = 0; i + 3 < n && done; i += 4) { int id[4] = {ID(i), ID(i + 1), ID(i + 2), ID(i + 3)}; done = quick_polygon(id, 4); } }
     else if (mode == GL_TRIANGLES) for (int i = 0; i + 2 < n && done;) {
         int id[4] = {ID(i), ID(i + 1), ID(i + 2), 0}; if (index && !p->flat && !quick.side && i + 5 < n && ID(i + 3) == id[2] && ID(i + 5) == id[0]) { id[3] = ID(i + 4); done = quick_polygon(id, 4); i += 6; continue; } /* two triangles that are a rectangle */

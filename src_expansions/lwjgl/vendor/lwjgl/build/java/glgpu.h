@@ -259,13 +259,18 @@ static void gpu_put(void) {
 #ifdef SDGL_TIMES
 #define gpu_put() NOTED("put", gpu_put())
 #endif
+/* Before a record that goes to n tiles: there is room for it, and the card has now_state. 1: no card any more. */
+static int gpu_room(uint32_t n) {
+    if (soft_ahead) { gpu_put(); if (!gpu) return 1; }
+    if (used.tris + tris == GPU_TRIANGLES || used.bins + bins + n > GPU_BINS || used.states + states == GPU_STATES) { if (gpu_flush()) return 1; }
+    if (unready && gpu_ready()) { gpu_leave(); return 1; }
+    if (!state_known || memcmp(now_state, last_state, sizeof(now_state))) { to_card(pools[pool].states + (used.states + states) * RGL_STATE_BYTES, now_state, sizeof(now_state)); memcpy(last_state, now_state, sizeof(now_state)); states++; state_known = 1; }
+    return 0;
+}
 /* Puts a record in the tiles of a rectangle; e: edge functions a*x + b*y + c >= 0 in pixels, to leave out tiles of large ones. */
 static void gpu_add(uint32_t* r, int x0, int y0, int x1, int y1, double (*e)[3]) {
     x0 >>= 3; y0 >>= 3; x1 = (x1 - 1) >> 3; y1 = (y1 - 1) >> 3; uint32_t n = (uint32_t)((x1 - x0 + 1) * (y1 - y0 + 1));
-    if (soft_ahead) { gpu_put(); if (!gpu) return; }
-    if (used.tris + tris == GPU_TRIANGLES || used.bins + bins + n > GPU_BINS || used.states + states == GPU_STATES) { if (gpu_flush()) return; }
-    if (unready && gpu_ready()) { gpu_leave(); return; }
-    if (!state_known || memcmp(now_state, last_state, sizeof(now_state))) { to_card(pools[pool].states + (used.states + states) * RGL_STATE_BYTES, now_state, sizeof(now_state)); memcpy(last_state, now_state, sizeof(now_state)); states++; state_known = 1; }
+    if (gpu_room(n)) return;
     r[0] |= states - 1; to_card(pools[pool].tris + (used.tris + tris) * RGL_TRIANGLE_BYTES, r, RGL_TRIANGLE_BYTES);
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
         if (e && n > 4) { int out = 0; for (int i = 0; i < 3; i++) out |= e[i][0] * (x * 8 + (e[i][0] > 0 ? 8 : 0)) + e[i][1] * (y * 8 + (e[i][1] > 0 ? 8 : 0)) + e[i][2] < 0; if (out) continue; }

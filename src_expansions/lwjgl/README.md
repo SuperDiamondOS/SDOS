@@ -41,6 +41,10 @@ What there is:
   steps of 1/255, so Minecraft's "improved transparency" is not drawn as it should be.
 - Triangles that a vertex shader makes from buffers are kept as long as those buffers stay the same
   (`glfetch.h`), so a world that stands still costs less.
+- The blocks of Minecraft's world (1.21.6 and later, on the Radeon) do not run their shaders for each
+  face: `glscene.h` works out once for a section what stays the same and does the rest four corners
+  at a time. It compares itself with the shaders in every draw and steps aside if they say
+  something else. Colours may differ by one step of 255.
 - Buffers get memory as they are filled, not when they are made: Minecraft 26 makes some of 64 MiB
   and uses a small part.
 - Not there: more than one draw buffer, multisampling, compressed textures; accumulation, evaluators, selection, feedback and stipples

@@ -6,9 +6,11 @@
    used (its keys) are the same and nobody has written to the 64 KiB pieces of the buffer it has read. */
 enum { FETCH_PIECES = 64, FETCH_MOST = 48 << 20, FETCH_LATELY = 8192 };
 static const __m128* all_kept;
+typedef struct Scene_ Scene_; static void* bake_scene(Program* p, int first, int k, float* c);       /* glscene.h */
+static int scene_old(const void* scene);
 typedef struct Fetched { struct Fetched* next; const GlslShader* by; const Buf* buf; uint32_t age, time, used; GLenum form; int first, uses, pieces, piece[FETCH_PIECES], more; float key[64]; Faces f; __m128* c; size_t bytes; } Fetched;
 static Fetched* fetched[256]; static size_t fetched_bytes; int sdgl_unkept;           /* for tests: nothing is kept */
-static void forget_faces(Fetched* e) { free(e->f.f); _mm_free(e->c); e->f.f = 0; e->c = 0; fetched_bytes -= e->bytes; e->bytes = 0; }
+static void forget_faces(Fetched* e) { _mm_free(e->f.scene); e->f.scene = 0; free(e->f.f); _mm_free(e->c); e->f.f = 0; e->c = 0; fetched_bytes -= e->bytes; e->bytes = 0; }
 static void forget_fetched(void) { for (int i = 0; i < 256; i++) while (fetched[i]) { Fetched* e = fetched[i]; fetched[i] = e->next; forget_faces(e); free(e); } fetched_bytes = 0; }
 static uint32_t fetch_tick;                                                            /* one for each draw; a picture has some hundreds */
 static int fetch_room(size_t more) {                                                  /* sections that were not drawn lately make room */
@@ -32,11 +34,12 @@ static Faces* fetched_faces(GLenum mode, int n, GLenum type, const void* index, 
     Fetched* e = fetched[h]; while (e && (e->by != p->inner || e->buf != b || e->form != t->bufform || e->first != *first || e->f.n != k || e->more != more || memcmp(e->key, key, sizeof(key)))) e = e->next;
     if (!e) { if (!(e = calloc(1, sizeof(*e)))) return 0; e->by = p->inner; e->buf = b; e->form = t->bufform; e->first = *first; e->f.n = k; e->f.k = 4; e->more = more; memcpy(e->key, key, sizeof(key)); e->next = fetched[h]; fetched[h] = e; }
     e->used = fetch_tick; int good = e->age == b->age; for (int i = 0; good && i < e->pieces; i++) good = b->when[e->piece[i]] <= e->time;
+    if (good && e->f.scene && scene_old(e->f.scene)) { forget_faces(e); e->uses = 1; }
     if (!good) { forget_faces(e); e->uses = e->pieces = 0; e->age = b->age; e->time = buf_clock; }
     if (!e->f.f) {
-        if (e->uses < 0 || ++e->uses < 2) return 0; int each = 3 + (more ? p->cuts2 : 0); if (!fetch_room((size_t)(k + 7) / 8 * FACE_GROUP * 4 + (size_t)(k * each) * 16)) return 0; float* c = malloc((size_t)k * 48); __m128* all = _mm_malloc((size_t)(k * each) * 16, 16); if (!c || !all) { free(c); _mm_free(all); return 0; } note.t = t; note.n = 0; note.last = -1;      /* it may be drawn only once */
-        for (int i = 0; i < k; i++) { float at_ = (float)(*first + i * 4), v[3][4]; r[p->id_] = _mm_setr_ps(at_, at_ + 1, at_ + 2, at_ + 3); (void)glsl_run(p->inner, r, 15, noting, 0); memcpy(all + i * each, r + p->points, 48); if (more) { (void)glsl_run(p->inner2, r, 15, noting, 0); memcpy(all + i * each + 3, r + p->points2, (size_t)p->cuts2 * 16); } for (int m = 0; m < 3; m++) _mm_storeu_ps(v[m], r[p->points + m]); for (int j = 0; j < 4; j++) for (int m = 0; m < 3; m++) c[i * 12 + j * 3 + m] = v[m][j]; }
-        e->time = buf_clock; if (note.n > FETCH_PIECES) { e->uses = -1; free(c); _mm_free(all); return 0; } e->pieces = note.n; memcpy(e->piece, note.piece, sizeof(note.piece)); e->f.f = planes_of((const unsigned char*)c, 12, 4, k); free(c); if (!e->f.f) { _mm_free(all); return 0; } e->c = all; e->bytes = (size_t)(k + 7) / 8 * FACE_GROUP * 4 + (size_t)(k * each) * 16; fetched_bytes += e->bytes;
+        if (e->uses < 0 || ++e->uses < 2) return 0; int each = 3 + (more ? p->cuts2 : 0); if (!fetch_room((size_t)(k + 7) / 8 * FACE_GROUP * 4 + (size_t)(k * each) * 16)) return 0; float* c = malloc((size_t)k * 48); note.t = t; note.n = 0; note.last = -1; if (c && more) e->f.scene = bake_scene(program, *first, k, c); __m128* all = e->f.scene ? 0 : _mm_malloc((size_t)(k * each) * 16, 16); if (!c || (!all && !e->f.scene)) { free(c); _mm_free(all); return 0; } if (!e->f.scene) { note.n = 0; note.last = -1; }      /* it may be drawn only once */
+        if (!e->f.scene) for (int i = 0; i < k; i++) { float at_ = (float)(*first + i * 4), v[3][4]; r[p->id_] = _mm_setr_ps(at_, at_ + 1, at_ + 2, at_ + 3); (void)glsl_run(p->inner, r, 15, noting, 0); memcpy(all + i * each, r + p->points, 48); if (more) { (void)glsl_run(p->inner2, r, 15, noting, 0); memcpy(all + i * each + 3, r + p->points2, (size_t)p->cuts2 * 16); } for (int m = 0; m < 3; m++) _mm_storeu_ps(v[m], r[p->points + m]); for (int j = 0; j < 4; j++) for (int m = 0; m < 3; m++) c[i * 12 + j * 3 + m] = v[m][j]; }
+        e->time = buf_clock; if (note.n > FETCH_PIECES) { e->uses = -1; _mm_free(e->f.scene); e->f.scene = 0; free(c); _mm_free(all); return 0; } e->pieces = note.n; memcpy(e->piece, note.piece, sizeof(note.piece)); e->f.f = planes_of((const unsigned char*)c, 12, 4, k); free(c); if (!e->f.f) { _mm_free(all); _mm_free(e->f.scene); e->f.scene = 0; return 0; } e->c = all; e->bytes = (size_t)(k + 7) / 8 * FACE_GROUP * 4 + (size_t)(k * (all ? each : 10)) * 16; fetched_bytes += e->bytes;
     }
     if (!view_of(p->outer, p->points, o)) return 0; all_kept = e->c; kept2 = more; return &e->f;
 }

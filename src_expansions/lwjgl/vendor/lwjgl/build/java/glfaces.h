@@ -3,10 +3,10 @@
    those that face away or lie outside are left out four at a time, without reading them.
    in_sight() is careful: what is close to the limit goes on to hidden(), so the picture is the
    same as without it. load_corner() is read_element() and attributes() for the usual arrays. */
-typedef struct Faces { const unsigned char* at; int step, k, n, uses; float* f; } Faces;     /* for eight faces: x, y, z, d of the planes, 2 x 4 each; middle and half size of the box */
+typedef struct Faces { const unsigned char* at; int step, k, n, uses; float* f; void* scene; int baked; } Faces;     /* for eight faces: x, y, z, d of the planes, 2 x 4 each; middle and half size of the box */
 enum { FACE_GROUP = 40 };
 static uint32_t buf_clock;
-static void drop_faces(Buf* b) { b->row = 0; if (b->faces) { free(b->faces->f); free(b->faces); b->faces = 0; } }
+static void drop_faces(Buf* b) { b->row = 0; if (b->faces) { _mm_free(b->faces->scene); free(b->faces->f); free(b->faces); b->faces = 0; } }
 static void buf_wrote(Buf* b, size_t at_, size_t n) { drop_faces(b); if (b->when && n) { buf_clock++; for (size_t i = at_ >> 16; i <= (at_ + n - 1) >> 16 && i <= b->full >> 16; i++) b->when[i] = buf_clock; } }
 static void buf_changed(Buf* b) { buf_wrote(b, 0, b->full); }
 static void buf_new(Buf* b) { drop_faces(b); free(b->when); b->when = 0; }          /* it goes, or gets another size */

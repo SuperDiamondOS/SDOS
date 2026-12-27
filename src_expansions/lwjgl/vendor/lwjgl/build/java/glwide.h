@@ -24,7 +24,7 @@ typedef struct Program {
     struct Program* simple; struct { int block, off; } zero[8]; int zeros;      /* a plainer one for glquick.h, while these numbers are 0 */
     struct { int reg, slot, n, flat; } out[64], in[64]; int outs, ins, position, clipvertex, color, fragdepth;
     /* glquick.h: gl_Position alone, the other outputs, the colour without discard, all of the fragment shader; ...1: what runs once; inner, outer: glfetch.h */
-    GlslShader *place, *place1, *rest, *rest1, *paint, *paint1, *test, *inner, *outer, *inner2, *outer2; int unit_, points, keys, key[32], unit2, points2, keys2, key2[32], cuts2; int quick, dirty, flat, textures, looks, builtins, id_, turn, place_at; unsigned place_atts, rest_atts;
+    GlslShader *place, *place1, *rest, *rest1, *paint, *paint1, *test, *inner, *outer, *inner2, *outer2; int unit_, points, keys, key[32], unit2, points2, keys2, key2[32], cuts2; int scene[16], scened; int quick, dirty, flat, textures, looks, builtins, id_, turn, place_at; unsigned place_atts, rest_atts;
 } Program;
 static Shader* shaders; static Program *programs, *program; static GLuint next_object = 1;
 #define L1(f) static void r_##f(const int* i);
