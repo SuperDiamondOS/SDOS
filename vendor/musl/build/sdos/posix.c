@@ -452,7 +452,7 @@ static long do_open(int dir, const char* given, int flags) {
                 /* Another thread may have made it since. */
                 if (cached && !there && c_stat_by(path, &known, 1) == F_FILE) { there = 1; if (flags & O_EXCL) { c_release(path, 0); return -EEXIST; } }
                 if (!there || ((flags & O_TRUNC) && write)) { c_drop(path, 0); bad = api->fs_write_file(path, "", 0); }
-                c_release(path, 0); if (bad) return -EACCES;
+                c_release(path, 0); if (bad) { char* slash = strrchr(path, '/'); if (slash && slash != path) { *slash = 0; if (!api->fs_is_dir(path)) return -ENOENT; } return -EACCES; }
             } else if (cached) c_look(path, &known);
             type = F_FILE;
         }

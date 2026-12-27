@@ -119,6 +119,7 @@ struct World {
     struct { struct { struct Open* o; struct Shared* by; int pid, up, fd; struct sockaddr_in at; } end[2]; } links[128];     /* TCP inside the tree, see /proc/sdos/tcp; one end: listens */
     struct { struct Shared* s; unsigned real; } owners[64];                      /* who runs: a program that crashes does not clean up */
     unsigned short port;                                                        /* the next one for bind() without a number */
+    volatile int mem_lock; char mem_at[4][300]; struct MNode* mem_files; size_t mem_used;       /* memfolder.h */
     char fifos[8][120], fifo_read[8];                                                         /* mknod() */
 };
 static void w_lock(void) { while (__sync_lock_test_and_set(&W->lock, 1)) api->yield(); }
@@ -927,8 +928,15 @@ static void wait_report(void) {
         put_text(q, "\n"); api->print(t);
     }
 }
+/* With -t: which functions ended a program that reports an error. */
+static void exit_report(const struct Regs* r) {
+    char t[900], *q = put_text(t, "LINUX: exit("); q = put_number(q, r->rdi & 255); q = put_text(q, ") called from"); const unsigned long* s = (const unsigned long*)r->rsp;
+    int n = 700; if ((char*)s < stack_top && (char*)s > stack_top - STACK_SIZE && stack_top - (char*)s < 5600) n = (int)((stack_top - (char*)s) / 8);
+    (void)lib_place(&q, r->rip); for (int i = 0; i < n; i++) if (lib_place(&q, s[i]) && q > t + 800) { put_text(q, "\n"); api->print(t); q = put_text(t, "LINUX: exit"); }
+    put_text(q, "\n"); api->print(t);
+}
 __attribute__((used)) void lx_syscall(struct Regs* r) {
-    long n = (long)r->rax; struct Wait* w = lx_trace == 3 && lx_tls ? wait_slot() : 0;
+    long n = (long)r->rax; if (n == SYS_exit_group && lx_trace && (r->rdi & 255) && !S->fork) exit_report(r); struct Wait* w = lx_trace == 3 && lx_tls ? wait_slot() : 0;
     if (w) { w->n = n; w->a = (long)r->rdi; w->b = (long)r->rsi; w->c = (long)r->rdx; w->ip = r->rip; w->sp = r->rsp; w->since = now_ms(); wait_report(); }
     if (n == SYS_vfork) { struct Regs v = *r; v.rdi = 0x4100 | SIGCHLD; v.rsi = 0; if (S->stop) park(); r->rax = (unsigned long)lx_clone(&v); }
     else if (n == SYS_clone) { if (S->stop) park(); r->rax = (unsigned long)lx_clone(r); }
@@ -1019,6 +1027,7 @@ static int find_program(const char* name, char* out) {
     }
     return absolute(AT_FDCWD, name, out) || !api->fs_is_file(out) ? -1 : 0;
 }
+#include "memfolder.h"
 static void lx_begin(void* p) { struct Regs r; memset(&r, 0, sizeof(r)); r.rip = *(unsigned long*)p; r.rsp = ((unsigned long*)p)[1]; r.flags = 0x202; lx_go(&r); }
 void app_main(const struct KernelApi* given) {
     static char line[PROC_ARGS_MAX]; static char* words[128];
@@ -1038,20 +1047,20 @@ void app_main(const struct KernelApi* given) {
     if (!strncmp(line, "@sdx:", 5)) {
         uintptr_t x = 0; for (char* q = line + 5; *q; q++) x = x << 4 | (uintptr_t)(*q <= '9' ? *q - '0' : *q - 'a' + 10);
         struct Exec* given_exec = (void*)x; if (given_exec->magic != EXEC_MAGIC) return;
-        s->exec = given_exec; W = given_exec->world; lx_trace = W->trace; (void)set_root(W->root); self_pid = given_exec->pid; strcpy(path, given_exec->path); argv = given_exec->argv; envp = given_exec->envp; for (argc = 0; argv[argc]; argc++);
+        s->exec = given_exec; W = given_exec->world; lx_trace = W->trace; (void)set_root(W->root); mf_start(); self_pid = given_exec->pid; strcpy(path, given_exec->path); argv = given_exec->argv; envp = given_exec->envp; for (argc = 0; argv[argc]; argc++);
         for (int i = 0; i < EXEC_FDS; i++) if (given_exec->fd[i].from) fds[i].open = &given_exec->fd[i].open;
     } else {
-        argc = split(line, words, 126); words[argc] = 0; char** first = words;
+        argc = split(line, words, 126); words[argc] = 0; char** first = words; const char* mem[4]; int mems = 0;
         while (argc && first[0][0] == '-') {
-            if (!strcmp(first[0], "-r") && argc > 1) { if (set_root(first[1])) { say("not a folder: ", first[1], ""); return; } first++; argc--; } else if (!strcmp(first[0], "-t")) lx_trace = 1; else if (!strcmp(first[0], "-T")) lx_trace = 2; else if (!strcmp(first[0], "-f")) lx_trace = 3; else { argc = 0; break; }
+            if (!strcmp(first[0], "-r") && argc > 1) { if (set_root(first[1])) { say("not a folder: ", first[1], ""); return; } first++; argc--; } else if (!strcmp(first[0], "-m") && argc > 1 && first[1][0] == '/' && first[1][1] && strlen(first[1]) < 200 && mems < 4) { mem[mems++] = first[1]; first++; argc--; } else if (!strcmp(first[0], "-t")) lx_trace = 1; else if (!strcmp(first[0], "-T")) lx_trace = 2; else if (!strcmp(first[0], "-f")) lx_trace = 3; else { argc = 0; break; }
             first++; argc--;
         }
         if (!argc) {
-            api->print("Runs programs made for Linux (x86_64).\n  LINUX PROGRAM [ARGUMENTS]     -t: show system calls that are missing, -T: all\n                                -r FOLDER: use it in place of LINUX\nPROGRAM is a path or a name in ");
+            api->print("Runs programs made for Linux (x86_64).\n  LINUX PROGRAM [ARGUMENTS]     -t: show system calls that are missing, -T: all\n                                -r FOLDER: use it in place of LINUX\n                                -m /FOLDER: keep its files in memory only, for caches\nPROGRAM is a path or a name in ");
             api->print(lx_root); api->print("/usr/bin. Libraries belong into the same tree\n("); api->print(lx_root); api->print("/lib64/ld-linux-x86-64.so.2 and so on). Windows: X11 and Wayland.\n"); return;
         }
         if (!(W = api->mem_alloc(sizeof(*W)))) { api->print("Not enough memory.\n"); return; }
-        memset(W, 0, sizeof(*W)); W->first = api->proc_getpid(); W->trace = lx_trace; strcpy(W->root, lx_root); argv = first; if (find_program(argv[0], path)) { say("not found: ", argv[0], ""); return; }
+        memset(W, 0, sizeof(*W)); W->first = api->proc_getpid(); W->trace = lx_trace; strcpy(W->root, lx_root); for (int i = 0; i < mems; i++) { char* to = W->mem_at[i]; strcpy(to, lx_root); strcat(to, mem[i]); for (size_t n = strlen(to); n && to[n - 1] == '/';) to[--n] = 0; } mf_start(); argv = first; if (find_program(argv[0], path)) { say("not found: ", argv[0], ""); return; }
         struct Open* t = open_new(F_TTY, O_RDWR); if (!t) return;
         t->refs = 3; for (int i = 0; i < 3; i++) fds[i].open = t;
     }

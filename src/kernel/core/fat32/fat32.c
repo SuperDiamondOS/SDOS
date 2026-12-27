@@ -2517,6 +2517,27 @@ int fat32_rmdir(const char* path) {
     return 0;
 }
 
+/* 1: directory is not folder and not below it; 0 also if that cannot be read. */
+static int outside_of(const struct Fat32Mount* mount,u32 directory,u32 folder) {
+    for(int depth=0;depth<256;depth++) {
+        struct DirEntryInfo up;
+        if(directory==folder)return 0;
+        if(directory==mount->root_cluster)return 1;
+        if(!find_in_directory(mount,directory,"..",&up))return 0;
+        resolve_dotdot(mount,&up);directory=up.cluster;
+    }
+    return 0;
+}
+/* The `..` of a folder that moved. */
+static int set_dotdot(const struct Fat32Mount* mount,u32 folder,u32 parent) {
+    u32 lba=cluster_to_lba(mount,folder);
+    if(parent==mount->root_cluster)parent=0;
+    if(!disk_read_sector(mount->disk_id,lba,sector_buffer))return 0;
+    u8* up=sector_buffer+32;
+    if(up[0]!='.'||up[1]!='.'||up[2]!=' '||!(up[11]&FAT_ATTR_DIRECTORY))return 0;
+    write_u16(up+20,(u16)(parent>>16));write_u16(up+26,(u16)parent);
+    return disk_write_sector(mount->disk_id,lba,sector_buffer);
+}
 int fat32_rename(const char* old_path, const char* new_path) {
     FAT_IO_SCOPE;
     char old_home[1024],new_home[1024];
@@ -2552,7 +2573,7 @@ int fat32_rename(const char* old_path, const char* new_path) {
         !resolve_parent_and_name(new_path, &new_mount, &new_parent, new_name)) {
         return -1;
     }
-    if (old_mount != new_mount || old_parent != new_parent) {
+    if (old_mount != new_mount) {
         return -1;
     }
     access=mount_write_status(old_mount);if(access)return access;
@@ -2560,14 +2581,21 @@ int fat32_rename(const char* old_path, const char* new_path) {
         is_dot_entry(&old_entry)) {
         return -1;
     }
-    if (find_in_directory(old_mount, old_parent, new_name, &collision)) {
+    if (find_in_directory(old_mount, new_parent, new_name, &collision)) {
         return -1;
     }
+    int folder_moves=old_parent!=new_parent&&(old_entry.attributes&FAT_ATTR_DIRECTORY);
+    if(folder_moves&&!outside_of(old_mount,new_parent,old_entry.cluster))return -1;
     if(!disk_read_sector(old_mount->disk_id,old_entry.dir_entry_lba,sector_buffer))return -1;
     memory_copy(original,sector_buffer+old_entry.dir_entry_offset,sizeof(original));
-    int created=create_directory_record(old_mount,old_parent,new_name,old_entry.attributes,
-                                       old_entry.cluster,old_entry.size,0,original);
+    struct DirEntryInfo made;
+    int created=create_directory_record(old_mount,new_parent,new_name,old_entry.attributes,
+                                       old_entry.cluster,old_entry.size,&made,original);
     if(created<=0)return created<0?created:-1;
+    if(folder_moves&&!set_dotdot(old_mount,old_entry.cluster,new_parent)) {
+        (void)mark_directory_record_deleted(old_mount,&made);
+        return -1;
+    }
     if (!mark_directory_record_deleted(old_mount, &old_entry)) {
         return -1;
     }
