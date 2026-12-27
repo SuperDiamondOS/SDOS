@@ -27,11 +27,13 @@ program and its libraries there from any x86_64 Linux distribution, in the same 
 The matching files of a whole small distribution work too. A path that does not exist
 there is looked up on SDOS itself, so programs can open `/home` and other drives.
 
-Two files for that folder can be built here, with any Linux gcc:
+Three files for that folder can be built here, with any Linux gcc:
 
 - `vendor/linux/libgl/build.sh` makes `libGL.so.1`: OpenGL 1.x drawn by the CPU, enough for 2D interfaces.
 - `vendor/linux/lsof/build.sh` makes `lsof` (put it into `usr/bin`). Steam asks it which program
   opened a connection.
+- `vendor/linux/mallinfo/build.sh` makes `libmallinfo.so`, for `LD_PRELOAD` with Steam's browser: its
+  memory statistics stop it above 2 GB because glibc's `mallinfo()` overflows.
 
 ## How it works
 
