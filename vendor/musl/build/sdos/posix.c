@@ -61,6 +61,9 @@
 #define LX_SERVICE()
 #define LX_CALL
 #define LX_STATIC _Thread_local
+#define LX_MODE(k) (void)0
+#define LX_FAULT(f) (void)0
+#define LX_GIVE(x) (void)0
 #endif
 static const struct KernelApi* api;
 /* Keeps .tdata in every program: posix64.ld takes the start and the alignment of
@@ -99,6 +102,7 @@ struct Fork { struct Fork* up; struct Context back; struct Saved* memory; int pi
 struct Exec {
     unsigned long magic; volatile int done; int status, pid; char **argv, **envp, path[512];
     struct { struct Open open, *from; } fd[FDS];
+    void* world;                                 /* of LINUX.BIN; last, so that older programs do not mind */
 };
 /* The file written last, kept in memory for a moment: SDOS can append to a file or
    write all of it, each time as one transaction on the disk. data holds the bytes
@@ -228,8 +232,8 @@ static long pipe_write(struct Pipe* p, const char* s, size_t n, int none) {
         rest();
     }
 }
-static long pipe_read(struct Pipe* p, char* s, size_t n) {
-    size_t done = 0; pipe_lock(p);
+static size_t pipe_take(struct Pipe* p, char* s, size_t n) {       /* with pipe_lock() */
+    size_t done = 0;
     while (done < n && p->first) {
         struct Chunk* c = p->first; size_t part = c->used - c->read; if (part > n - done) part = n - done;
         memcpy(s + done, c->data + c->read, part); c->read += part; done += part; p->bytes -= part;
@@ -238,8 +242,9 @@ static long pipe_read(struct Pipe* p, char* s, size_t n) {
         p->first = c->next;
         if (p->home == S && p->spares > 8) api->mem_free(c); else { c->used = c->read = 0; c->next = p->spare; p->spare = c; p->spares++; }
     }
-    pipe_unlock(p); if (done) stir(); return (long)done;
+    return done;
 }
+static long pipe_read(struct Pipe* p, char* s, size_t n) { pipe_lock(p); size_t done = pipe_take(p, s, n); pipe_unlock(p); if (done) stir(); return (long)done; }
 static struct Pipe* pipe_new(void) {
     struct Pipe* p = api->mem_alloc(sizeof(*p)); if (!p) return 0;
     memset(p, 0, sizeof(*p)); p->refs = 2; p->writers = 1; p->home = S; lock(); p->next = S->pipes; S->pipes = p; unlock(); return p;
@@ -383,7 +388,7 @@ static void stat_fill(struct kstat* k, int type, const char* path, off_t size) {
     k->st_ino = h | 1; k->st_dev = 1; k->st_nlink = 1; k->st_blksize = 4096; k->st_size = size; k->st_blocks = (size + 511) / 512;
     k->st_mode = type == F_DIR ? S_IFDIR | 0755 : type == F_FILE ? S_IFREG | 0755 : type == F_PIPE ? S_IFIFO | 0600 : type == F_SOCKET ? S_IFSOCK | 0600 : S_IFCHR | 0666;
     if (type == F_TTY || type == F_NULL) { k->st_rdev = (unsigned)type + 1024; k->st_ino = (unsigned)type; }
-    k->st_uid = k->st_gid = 0;
+    k->st_uid = k->st_gid = 0; LX_MODE(k);
 }
 #include "filecache.h"
 static int stat_path(char* path, struct kstat* k) {
@@ -423,7 +428,13 @@ static long do_open(int dir, const char* given, int flags) {
             int there = cached ? is == F_FILE : api->fs_is_file(path); if (flags & O_DIRECTORY) return there ? -ENOTDIR : -ENOENT;
             if (there && (flags & O_CREAT) && (flags & O_EXCL)) return -EEXIST;
             if (!there && !(flags & O_CREAT)) return -ENOENT;
-            if (!there || ((flags & O_TRUNC) && write)) { c_drop(path, 0); int bad = api->fs_write_file(path, "", 0); c_changed(path); if (bad) return -EACCES; } else if (cached) c_look(path, &known);
+            if (!there || ((flags & O_TRUNC) && write)) {
+                int bad = 0; c_hold(path, 0);
+                /* Another thread may have made it since. */
+                if (cached && !there && c_stat_by(path, &known, 1) == F_FILE) { there = 1; if (flags & O_EXCL) { c_release(path, 0); return -EEXIST; } }
+                if (!there || ((flags & O_TRUNC) && write)) { c_drop(path, 0); bad = api->fs_write_file(path, "", 0); }
+                c_release(path, 0); if (bad) return -EACCES;
+            } else if (cached) c_look(path, &known);
             type = F_FILE;
         }
     }
@@ -557,13 +568,14 @@ static long do_write(struct Open* o, const char* s, size_t n, off_t* pos) {
     }
     *pos += (off_t)n; return (long)n;
 }
-static long truncate_path(const char* path, long size) {
-    usize old = 0, got = 0; if (size < 0) return -EINVAL; c_drop(path, 1); if (api->fs_get_file_size(path, &old)) return -ENOENT;
+static long truncate_held(const char* path, long size) {
+    usize old = 0, got = 0; c_drop(path, 1); if (api->fs_get_file_size(path, &old)) return -ENOENT;
     char* b = api->mem_alloc((usize)size + 1); if (!b) return -ENOMEM; memset(b, 0, (size_t)size + 1);
     int bad = size && old && api->fs_read_area(path, 0, b, old < (usize)size ? old : (usize)size, &got);
     if (!bad) bad = api->fs_write_file(path, b, (usize)size);
-    c_changed(path); api->mem_free(b); return bad ? -EIO : 0;
+    api->mem_free(b); return bad ? -EIO : 0;
 }
+static long truncate_path(const char* path, long size) { if (size < 0) return -EINVAL; c_hold(path, 0); long rc = truncate_held(path, size); c_release(path, 0); return rc; }
 static long list(struct Open* o, char* out, size_t room) {
     size_t used = 0;
     for (;;) {
@@ -608,10 +620,11 @@ __asm__(".text\n__sdos_fault: mov %rdi,%rbx; sub $512,%rsp; fxsave (%rsp); mov %
 " add $16,%rsp; iretq\n");
 __attribute__((used)) void __sdos_faulted(struct CpuFault* f, void* fpu) {
     static const signed char at[15] = {REG_R15, REG_R14, REG_R13, REG_R12, REG_R11, REG_R10, REG_R9, REG_R8, REG_RBP, REG_RDI, REG_RSI, REG_RDX, REG_RCX, REG_RBX, REG_RAX};
+    LX_FAULT(f);
     /* A fault inside a handler lies further down the stack; one after a longjmp() out of it does not. */
-    static LX_STATIC int depth; static LX_STATIC struct CpuFault* inner; struct CpuFault* outer = inner; int s = f->vector == 0 ? SIGFPE : f->vector == 6 ? SIGILL : SIGSEGV; void (*h)(int) = actions[s].handler;
+    static LX_STATIC int depth; static LX_STATIC struct CpuFault* inner; struct CpuFault* outer = inner; int s = f->vector == 0 ? SIGFPE : f->vector == 3 ? SIGTRAP : f->vector == 6 ? SIGILL : SIGSEGV; void (*h)(int) = actions[s].handler;
     if (!outer || f >= outer) { depth = 0; outer = 0; }
-    if (h == SIG_DFL || h == SIG_IGN || depth > 8) { (void)api->thread_set_fault_handler(0); return; }
+    if (h == SIG_DFL || h == SIG_IGN || depth > 8) { if (f->vector == 3) f->ip--; (void)api->thread_set_fault_handler(0); return; }
     ucontext_t c; siginfo_t i; memset(&c, 0, sizeof(c)); memset(&i, 0, sizeof(i)); greg_t* g = c.uc_mcontext.gregs;
     for (int k = 0; k < 15; k++) g[at[k]] = (greg_t)f->regs[k];
     g[REG_RSP] = (greg_t)f->sp; g[REG_RIP] = (greg_t)f->ip; g[REG_EFL] = (greg_t)f->flags; g[REG_ERR] = (greg_t)f->error; g[REG_TRAPNO] = (greg_t)f->vector; g[REG_CR2] = (greg_t)f->address;
@@ -719,7 +732,7 @@ static int start(const char* path, char* const* argv, char* const* envp) {
     struct Exec* x = api->mem_alloc(sizeof(*x) + n * sizeof(char*) + size); struct Child* c = S->fork ? S->fork->child : api->mem_alloc(sizeof(*c)); if (!x || !c) { api->mem_free(x); return -ENOMEM; }
     if (!S->fork) memset(c, 0, sizeof(*c));
     static char* none[1]; char **list = (char**)(x + 1), *text = (char*)(list + n);
-    memset(x, 0, sizeof(*x)); x->magic = EXEC_MAGIC; x->pid = self_pid; strcpy(x->path, path); x->argv = strings(argv, &list, &text); x->envp = strings(envp ? envp : none, &list, &text);
+    memset(x, 0, sizeof(*x)); x->magic = EXEC_MAGIC; LX_GIVE(x); x->pid = self_pid; strcpy(x->path, path); x->argv = strings(argv, &list, &text); x->envp = strings(envp ? envp : none, &list, &text);
     for (int i = 0; i < FDS; i++) if (fds[i].open && !fds[i].cloexec) {
         struct Open* o = fds[i].open; x->fd[i].from = o; (void)__sync_fetch_and_add(&o->refs, 1);
         x->fd[i].open = *o; x->fd[i].open.refs = 1000; x->fd[i].open.frozen = 0;       /* we own what it refers to */
@@ -1229,11 +1242,14 @@ static long do_ioctl(int fd, unsigned long op, void* p) {
     if (op == FIONREAD) { *(int*)p = key_poll() ? (int)(S->key_in - S->key_out) : 0; return 0; }
     return op == TIOCSPGRP || op == TIOCSWINSZ || op == TCFLSH || op == TCXONC || op == TCSBRK ? 0 : -EINVAL;
 }
-static long two_paths(int d1, const char* a, int d2, const char* b) {
-    char from[512], to[512]; int rc = absolute(d1, a, from); if (!rc) rc = absolute(d2, b, to); if (rc) return rc;
+static long rename_held(const char* from, const char* to) {
     c_drop(from, 1); c_drop(to, 0); if (!api->fs_is_file(from) && !api->fs_is_dir(from)) return -ENOENT;
     if (api->fs_is_file(to) && strcasecmp(from, to) && api->fs_delete_file(to)) return -EACCES;
-    rc = api->fs_rename(from, to); c_changed(from); c_changed(to); return rc ? -EACCES : 0;
+    return api->fs_rename(from, to) ? -EACCES : 0;
+}
+static long two_paths(int d1, const char* a, int d2, const char* b) {
+    char from[512], to[512]; int rc = absolute(d1, a, from); if (!rc) rc = absolute(d2, b, to); if (rc) return rc;
+    c_hold(from, to); long done = rename_held(from, to); c_release(from, to); return done;
 }
 static long sys(long n, long a, long b, long c, long d, long e, long f) {
     char path[512]; struct Open* o; int rc; (void)f;
@@ -1325,7 +1341,7 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_pselect6: return do_select((int)a, (void*)b, (void*)c, (void*)d, e ? ((struct timespec*)e)->tv_sec * 1000 + ((struct timespec*)e)->tv_nsec / 1000000 : -1);
     case SYS_mkdir: case SYS_mkdirat: rc = n == SYS_mkdir ? absolute(AT_FDCWD, (char*)a, path) : absolute((int)a, (char*)b, path); if (rc) return rc; if (api->fs_is_dir(path) || api->fs_is_file(path)) return -EEXIST; rc = api->fs_mkdir(path); c_changed(path); return rc ? -EACCES : 0;
     case SYS_rmdir: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; if (!api->fs_is_dir(path)) return api->fs_is_file(path) ? -ENOTDIR : -ENOENT; rc = api->fs_rmdir(path); c_changed(path); return rc ? -ENOTEMPTY : 0;
-    case SYS_unlink: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; if (api->fs_is_dir(path)) return -EISDIR; if (!api->fs_is_file(path)) return -ENOENT; c_drop(path, 0); rc = api->fs_delete_file(path); c_changed(path); return rc ? -EACCES : 0;
+    case SYS_unlink: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; if (api->fs_is_dir(path)) return -EISDIR; if (!api->fs_is_file(path)) return -ENOENT; c_hold(path, 0); c_drop(path, 0); rc = api->fs_delete_file(path); c_release(path, 0); return rc ? -EACCES : 0;
     case SYS_unlinkat: rc = absolute((int)a, (char*)b, path); return rc ? rc : sys((c & AT_REMOVEDIR) ? SYS_rmdir : SYS_unlink, (long)path, 0, 0, 0, 0, 0);
     case SYS_rename: return two_paths(AT_FDCWD, (char*)a, AT_FDCWD, (char*)b);
     case SYS_renameat: case SYS_renameat2: return two_paths((int)a, (char*)b, (int)c, (char*)d);

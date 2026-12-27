@@ -328,7 +328,8 @@ int ring3_set_syscall_handler(usize handler) {
 int ring3_fault_deliver(usize* f) {
     struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
     usize vector = f[15];
-    if (!frame || !frame->fault_handler || !(vector == 0 || vector == 6 || (vector >= 12 && vector <= 14))) return 0;
+    /* Breakpoints only for programs of another system (they expect a signal). */
+    if (!frame || !frame->fault_handler || !(vector == 0 || vector == 6 || (vector >= 12 && vector <= 14) || (vector == 3 && frame->syscall_handler))) return 0;
     struct CpuFault* out = (struct CpuFault*)((f[20] - 128U - sizeof(*out)) & ~(usize)15);
     if (!paging_user_writable((unsigned long)out, sizeof(*out))) return 0;
     for (unsigned i = 0; i < 22U; i++) ((usize*)out)[i] = f[i];

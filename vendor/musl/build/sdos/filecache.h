@@ -9,12 +9,13 @@
 #define CB 65536UL                      /* a block; its pages have one bit each in valid and dirty */
 #define CP 4096UL
 #define C_RUN (256UL << 10)             /* most that is written at once */
+#define C_HELD 16                       /* so many files can be replaced at the same time */
 #define C_LATER 2000UL                  /* ms until changes are written, and that names are believed */
 struct CBlock { unsigned short valid, dirty; int loading; unsigned used; char data[]; };
 /* disk: how long the file is on the drive; low: first changed byte that is there already */
 struct CFile { struct CFile* next; int users, writing, dead, dirty, mine; off_t disk, size, low; unsigned long since; long mtime; size_t room; struct CBlock** b; char path[512]; };
 struct CInfo { unsigned long at; long mtime; off_t size; int type, plain; char path[232]; };     /* type 0: there is no such file; plain: not a link */
-struct Cache { volatile int lock; int blocks, limit, dirty, files; unsigned clock, changes; struct CFile* file[128]; struct CInfo info[512]; };
+struct Cache { volatile int lock; int blocks, limit, dirty, files; unsigned clock, changes, holds; struct CFile* file[128]; struct CInfo info[512]; struct { int on; char path[512]; } held[C_HELD]; };
 static struct Cache* K;
 static int c_on(void) { return K && !S->fork; }
 static void c_lock(void) { while (__sync_lock_test_and_set(&K->lock, 1)) api->yield(); }
@@ -25,7 +26,49 @@ static long c_time(void) { struct timespec t; return clock_now(CLOCK_REALTIME, &
 /* path itself or something in that folder */
 static int c_in(const char* p, const char* path) { size_t n = strlen(path); return !strncasecmp(p, path, n) && (!p[n] || p[n] == '/'); }
 static struct CFile* c_find(const char* path) { struct CFile* f = K->file[c_hash(path) & 127]; while (f && strcasecmp(f->path, path)) f = f->next; return f; }
+static void c_forget(const char* path);
 static struct CBlock* c_block(struct CFile* f, size_t i) { return i < f->room ? f->b[i] : 0; }
+
+/* Says on the console why something could not be read or written: the program itself may hear of it
+   much later, while it works on another file. Without c_lock(). */
+static char* c_text(char* q, const char* s) { while (*s) *q++ = *s++; *q = 0; return q; }
+static char* c_number(char* q, const char* name, long v) {
+    char d[24]; int n = 0; unsigned long u = v < 0 ? 0UL - (unsigned long)v : (unsigned long)v; q = c_text(q, name); if (v < 0) *q++ = '-';
+    do d[n++] = (char)('0' + u % 10); while (u /= 10); while (n) *q++ = d[--n]; *q = 0; return q;
+}
+static void c_report(const char* what, const char* path, off_t at, size_t n, off_t disk, off_t size, int rc) {
+    char line[800], *q = line; usize real = 0; int there = !api->fs_get_file_size(path, &real); if (!api->print) return;
+    q = c_text(c_text(c_text(c_text(q, "\nFILE CACHE: "), what), " failed: "), path);
+    q = c_number(c_number(c_number(q, " code ", rc), " bytes ", (long)n), " at ", (long)at);
+    q = c_number(c_number(c_number(q, " size here ", (long)size), " written ", (long)disk), " on the drive ", there ? (long)real : -1L); c_text(q, "\n");
+    api->print(line);
+}
+
+/* ---- files that are being replaced -------------------------------------------------------------
+   Emptying, renaming and deleting are several steps on the drive, seconds on a slow stick. Who
+   opened such a file in between would go on with a size that is no longer true, and its next
+   write would fail. So one thread holds the names, and the others wait. */
+static int c_held(const char* path) { for (int i = 0; i < C_HELD; i++) if (K->held[i].on && c_in(path, K->held[i].path)) return 1; return 0; }
+/* b may be 0. Both at once: two threads cannot wait for each other. */
+static void c_hold(const char* a, const char* b) {
+    if (!c_on()) return; c_lock();
+    for (;;) {
+        int free[2], n = 0, busy = 0;
+        for (int i = 0; i < C_HELD; i++) {
+            const char* h = K->held[i].path; if (!K->held[i].on) { if (n < 2) free[n++] = i; continue; }
+            if (c_in(a, h) || c_in(h, a) || (b && (c_in(b, h) || c_in(h, b)))) busy = 1;
+        }
+        if (!busy && n == 2) { K->holds++; K->held[free[0]].on = 1; strcpy(K->held[free[0]].path, a); if (b) { K->held[free[1]].on = 1; strcpy(K->held[free[1]].path, b); } break; }
+        c_wait();
+    }
+    c_unlock();
+}
+/* What was known about the names is forgotten in the same moment. */
+static void c_release(const char* a, const char* b) {
+    if (!c_on()) return; c_lock(); c_forget(a); if (b) c_forget(b);
+    for (int i = 0; i < C_HELD; i++) if (K->held[i].on && (!strcmp(K->held[i].path, a) || (b && !strcmp(K->held[i].path, b)))) K->held[i].on = 0;
+    c_unlock();
+}
 
 /* ---- names ----------------------------------------------------------------------------------- */
 static struct CInfo* c_info(const char* path) { return &K->info[c_hash(path) & 511]; }
@@ -41,14 +84,16 @@ static void c_ask(const char* path, struct CInfo* i) {
     else if (api->fs_is_dir(path)) i->type = F_DIR;
     else if (api->fs_is_file(path)) { usize n = 0; (void)api->fs_get_file_size(path, &n); i->type = F_FILE; i->size = (off_t)n; }
 }
-/* What is there: F_FILE, F_DIR or 0. */
-static int c_stat(const char* path, struct CInfo* out) {
-    c_lock(); struct CFile* f = c_find(path); struct CInfo* e = c_info(path);
+/* What is there: F_FILE, F_DIR or 0. mine: by the thread that holds the name. */
+static int c_stat_by(const char* path, struct CInfo* out, int mine) {
+    c_lock(); while (!mine && c_held(path)) c_wait(); struct CFile* f = c_find(path); struct CInfo* e = c_info(path);
     if (f && (f->dirty || f->writing)) { out->type = F_FILE; out->size = f->size; out->mtime = f->mtime; c_unlock(); return F_FILE; }
     if (e->path[0] && !strcmp(e->path, path) && e->type >= 0 && now_ms() - e->at < C_LATER) { *out = *e; c_unlock(); return out->type; }
-    unsigned was = K->changes; c_unlock(); c_ask(path, out); c_lock();
+    unsigned was = K->changes, holds = K->holds; c_unlock(); c_ask(path, out); c_lock();
+    if (!mine && holds != K->holds) { c_unlock(); return c_stat_by(path, out, 0); }        /* it may have been away just then */
     if (was == K->changes) c_know(path, out->type, out->size, out->mtime); c_unlock(); return out->type;
 }
+static int c_stat(const char* path, struct CInfo* out) { return c_stat_by(path, out, 0); }
 /* 1: known not to be a link. A path is looked at again and again by File.getCanonicalPath(). */
 static int c_plain(const char* path) { c_lock(); struct CInfo* e = c_info(path); int yes = e->plain && !strcmp(e->path, path) && now_ms() - e->at < C_LATER; c_unlock(); return yes; }
 static void c_no_link(const char* path) {
@@ -81,10 +126,10 @@ static struct CBlock* c_new(struct CFile* f, size_t i) {
 static int c_load(struct CFile* f, size_t i) {
     struct CBlock* b = c_block(f, i); if (b && b->loading) { c_wait(); return 0; }
     if (!b && !(b = c_new(f, i))) return -ENOMEM; if (b->valid == 0xffff) return 0;
-    char* to = b->data; off_t at = (off_t)(i * CB); usize got = 0, n = at >= f->disk ? 0 : f->disk - at < (off_t)CB ? (usize)(f->disk - at) : CB; int bad = 0;
+    char* to = b->data; off_t at = (off_t)(i * CB); off_t disk = f->disk, size = f->size; usize got = 0, n = at >= disk ? 0 : disk - at < (off_t)CB ? (usize)(disk - at) : CB; int bad = 0, rc;
     b->loading = 1; c_unlock();
     if (b->valid && !(to = api->mem_alloc(CB))) bad = -ENOMEM;
-    for (usize done = 0; !bad && done < n; done += got) if (api->fs_read_area(f->path, (usize)at + done, to + done, n - done, &got) || !got) bad = -EIO;
+    for (usize done = 0; !bad && done < n; done += got) if ((rc = api->fs_read_area(f->path, (usize)at + done, to + done, n - done, &got)) || !got) { bad = -EIO; c_report("reading", f->path, at + (off_t)done, n - done, disk, size, rc); }
     if (!bad) memset(to + n, 0, CB - n);
     c_lock(); if (!bad && to != b->data) for (size_t p = 0; p < 16; p++) if (!(b->valid >> p & 1)) memcpy(b->data + p * CP, to + p * CP, CP);
     if (to && to != b->data) { c_unlock(); api->mem_free(to); c_lock(); }
@@ -109,6 +154,19 @@ static int c_put(struct CFile* f, off_t at, const char* s, size_t n) {
     }
     return 0;
 }
+/* One piece to the drive. A drive may refuse a write once and take it a moment later, and what is lost
+   here is part of somebody's file: so a few times. Writing the same again does no harm; adding to the end
+   is only repeated if the size says that nothing was added. Without c_lock(). */
+static int c_out(const char* path, off_t at, const char* s, size_t n, int append, off_t disk, off_t size) {
+    int rc = 0;
+    for (int tries = 0; tries < 6; tries++) {
+        if (tries) { unsigned long t = now_ms() + (50UL << tries); while (now_ms() < t) api->yield(); }
+        if (append && tries) { usize real = 0; if (api->fs_get_file_size(path, &real)) return rc; if ((off_t)real == at + (off_t)n) return 0; if ((off_t)real != at) return rc; }
+        rc = append ? api->fs_append_file(path, s, (usize)n) : api->fs_write_area(path, (usize)at, s, (usize)n); if (!rc) return 0;
+        c_report(append ? "appending" : "writing", path, at, n, disk, size, rc);
+    }
+    return rc;
+}
 /* Writes the changes of a file; what changes meanwhile may stay for the next time. */
 static void c_flush(struct CFile* f) {
     f->users++; while (f->writing) c_wait();
@@ -120,16 +178,16 @@ static void c_flush(struct CFile* f) {
             if ((off_t)(page * CP) > f->disk) page = (size_t)f->disk / CP;                    /* the end grew behind us */
             off_t at = (off_t)(page * CP), end = at; size_t n = 0; if (f->low < low) low = f->low;
             for (; n < C_RUN; n += CP, page++) { b = c_block(f, page / 16); unsigned bit = 1U << page % 16; if (!b || !(b->dirty & bit)) break; memcpy(run + n, b->data + page % 16 * CP, CP); b->dirty &= (unsigned short)~bit; if (!b->dirty) { f->dirty--; K->dirty--; } }
-            if (!n) { bad = -EIO; break; }
-            end = at + (off_t)n; if (end > f->size) end = f->size; off_t disk = f->disk, from = at < disk && disk < end && disk - at < (off_t)CP && low >= disk ? disk : at; c_unlock();
-            if (from < disk) { off_t to = end < disk ? end : disk; if (to > from && api->fs_write_area(f->path, (usize)from, run + (from - at), (usize)(to - from))) bad = -EIO; from = to; }
-            if (!bad && end > disk && api->fs_append_file(f->path, run + (from - at), (usize)(end - from))) bad = -ENOSPC;
+            if (!n) { bad = -EIO; off_t disk = f->disk, size = f->size; c_unlock(); c_report("finding what to write", f->path, at, 0, disk, size, 0); c_lock(); break; }
+            end = at + (off_t)n; if (end > f->size) end = f->size; int rc = 0; off_t disk = f->disk, size = f->size, from = at < disk && disk < end && disk - at < (off_t)CP && low >= disk ? disk : at; c_unlock();
+            if (from < disk) { off_t to = end < disk ? end : disk; if (to > from && (rc = c_out(f->path, from, run + (from - at), (size_t)(to - from), 0, disk, size))) bad = -EIO; from = to; }
+            if (!bad && end > disk && (rc = c_out(f->path, from, run + (from - at), (size_t)(end - from), 1, disk, size))) bad = -ENOSPC;
             c_lock(); if (!bad && end > f->disk) f->disk = end;
         }
         if (run) { c_unlock(); api->mem_free(run); c_lock(); }
         f->writing = 0;
         if (bad) {                       /* lost, as with a full drive; the program hears of it at its next write or close */
-            S->hot.late = bad; f->size = f->disk; for (size_t i = 0; i < f->room; i++) { while (f->b[i] && f->b[i]->loading) c_wait(); c_free(f, i); }
+            if (!f->dead) S->hot.late = bad; f->size = f->disk; for (size_t i = 0; i < f->room; i++) { while (f->b[i] && f->b[i]->loading) c_wait(); c_free(f, i); }
         }
         if (f->dirty && !f->since) f->since = now_ms() | 1; if (!f->dirty) f->since = 0;
         K->changes++; if (!f->dead) c_know(f->path, F_FILE, f->disk, f->mtime);
@@ -139,10 +197,10 @@ static void c_flush(struct CFile* f) {
 /* A file by its name, with users counted; 0: no such file. */
 static struct CFile* c_open(const char* path) {
     for (;;) {
-        c_lock(); struct CFile* f = c_find(path); if (f) { f->users++; return f; } unsigned was = K->changes; c_unlock();
+        c_lock(); while (c_held(path)) c_wait(); struct CFile* f = c_find(path); if (f) { f->users++; return f; } unsigned was = K->changes; c_unlock();
         struct CInfo i; if (c_stat(path, &i) != F_FILE) return 0; struct CFile* n = api->mem_alloc(sizeof(*n)); if (!n) return 0;
         memset(n, 0, sizeof(*n)); n->disk = n->size = i.size; n->low = 1L << 62; n->mtime = i.mtime; n->users = 1; strcpy(n->path, path); c_lock();
-        if (was != K->changes || c_find(path)) { c_unlock(); api->mem_free(n); continue; }
+        if (was != K->changes || c_held(path) || c_find(path)) { c_unlock(); api->mem_free(n); continue; }
         if (++K->files > 512) c_reap(); struct CFile** q = &K->file[c_hash(path) & 127]; n->next = *q; *q = n; return n;
     }
 }
@@ -162,7 +220,7 @@ static long c_read(const char* path, char* s, size_t n, off_t* pos) {
     c_close(f); return done || !rc ? done : rc;
 }
 static long c_write(const char* path, const char* s, size_t n, off_t* pos, int append) {
-    struct CFile* f = c_open(path); if (!f) return -EIO; if (append) *pos = f->size; int rc = 0;
+    struct CFile* f = c_open(path); if (!f) { c_report("opening", path, *pos, n, -1, -1, 0); return -EIO; } if (append) *pos = f->size; int rc = 0;
     if (*pos > f->size) rc = c_put(f, f->size, 0, (size_t)(*pos - f->size));
     if (!rc) rc = c_put(f, *pos, s, n); f->mtime = c_time(); f->mine = 1; if (!rc) *pos += (off_t)n;
     if (K->dirty > K->limit / 4) c_flush(f);

@@ -13,6 +13,9 @@ __attribute__((weak)) int fs_dispatch_read(const char* p,usize o,void* d,usize n
 /* Directory APIs use zero for both EOF and failure. Security metadata readers
    use this counter to reject a partial scan after an underlying I/O failure. */
 static u32 read_errors;
+/* Where a write was refused last: count, line, cluster or sector. For a debugger. */
+volatile u32 fat32_write_refused[3];
+static int refused(u32 line,u32 what){fat32_write_refused[0]++;fat32_write_refused[1]=line;fat32_write_refused[2]=what;return 0;}
 u32 fat32_read_errors(void){return read_errors;}
 static int tracked_read_sector(u32 disk,u32 lba,void* out){
     int ok=disk_read_sector(disk,lba,out);if(!ok)read_errors++;return ok;
@@ -2021,10 +2024,10 @@ static int file_io(const struct Fat32Mount* mount,u32 first,usize offset,
     }
     while(offset>=cb) {
         cluster=read_next_cluster(mount,cluster); index++; offset-=cb;
-        if(cluster<2U || cluster>=max_data_clusters(mount)) return 0;
+        if(cluster<2U || cluster>=max_data_clusters(mount)) return refused(__LINE__,cluster);
     }
     while(size) {
-        if(cluster<2U || cluster>=max_data_clusters(mount)) return 0;
+        if(cluster<2U || cluster>=max_data_clusters(mount)) return refused(__LINE__,cluster);
         u32 sector=(u32)(offset/512U), lba=cluster_to_lba(mount,cluster)+sector;
         usize part=offset%512U, bytes;
         if(!part && size>=512U) {
@@ -2039,23 +2042,23 @@ static int file_io(const struct Fat32Mount* mount,u32 first,usize offset,
             if(n>span) n=span;
             bytes=n*512U;
             if(writing ? !disk_write_sectors(mount->disk_id,lba,n,p) :
-                         !disk_read_sectors(mount->disk_id,lba,n,p)) return 0;
+                         !disk_read_sectors(mount->disk_id,lba,n,p)) return refused(__LINE__,lba);
         } else {
             bytes=512U-part; if(bytes>size) bytes=size;
-            if(!disk_read_sector(mount->disk_id,lba,sector_buffer)) return 0;
+            if(!disk_read_sector(mount->disk_id,lba,sector_buffer)) return refused(__LINE__,lba);
             if(writing) {
                 /* This sector was already read for RMW; full-sector writes
                    stay streaming and never read payload just to compare it. */
                 if(!memory_equal(sector_buffer+part,p,bytes)) {
                     memory_copy(sector_buffer+part,p,bytes);
-                    if(!disk_write_sector(mount->disk_id,lba,sector_buffer)) return 0;
+                    if(!disk_write_sector(mount->disk_id,lba,sector_buffer)) return refused(__LINE__,lba);
                 }
             } else memory_copy(p,sector_buffer+part,bytes);
         }
         size-=bytes; p+=bytes; offset+=bytes;
         while(offset>=cb && (size || offset>cb)) {
             cluster=read_next_cluster(mount,cluster); index++; offset-=cb;
-            if(cluster<2U || cluster>=max_data_clusters(mount)) return 0;
+            if(cluster<2U || cluster>=max_data_clusters(mount)) return refused(__LINE__,cluster);
         }
     }
     read_cursors[slot].mount=mount; read_cursors[slot].first=first;
@@ -2326,11 +2329,11 @@ int fat32_write_area(const char* path, usize offset, const void* data, usize siz
     if (!resolve_mount_from_path(path, &mount, &inner_path)) return -1;
     access=mount_write_status(mount);if(access)return access;
     if (mount->backend || !find_path_in_mount(mount, inner_path, &file) ||
-        (file.attributes & (FAT_ATTR_DIRECTORY | 0x01U)) != 0) return -1;
-    if (offset > file.size || size > (usize)file.size - offset) return -1;
+        (file.attributes & (FAT_ATTR_DIRECTORY | 0x01U)) != 0) return refused(__LINE__,0)-1;
+    if (offset > file.size || size > (usize)file.size - offset) return refused(__LINE__,file.size)-1;
     if (!size) return 0;
     if (!file_io(mount,file.cluster,offset,(void*)data,size,1)) return -1;
-    return publish_file_size(mount,&file,file.size)?0:-1;      /* the time of the change */
+    return publish_file_size(mount,&file,file.size)?0:refused(__LINE__,file.dir_entry_lba)-1;      /* the time of the change */
 }
 
 int fat32_delete_file(const char* path) {
