@@ -260,7 +260,7 @@ static struct Open* made_up(const char* p) {
         lock(); for (struct Region* r = S->regions.next; r; r = r->next) used += r->size; for (struct Thread* h = threads; h; h = h->next) n++; unlock();
         if (p[9] == 'u') {
             q = put_text(q, "Name:\t"); q = put_text(q, own); q = put_text(q, "\nUmask:\t0022\nState:\tR (running)\nTgid:\t"); q = put_number(q, (unsigned long)self_pid); q = put_text(q, "\nNgid:\t0\nPid:\t"); q = put_number(q, (unsigned long)self_pid);
-            q = put_text(q, "\nPPid:\t1\nTracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t256\nVmPeak:\t"); q = put_number(q, used / 1024); q = put_text(q, " kB\nVmSize:\t"); q = put_number(q, used / 1024); q = put_text(q, " kB\nVmHWM:\t"); q = put_number(q, used / 1024);
+            q = put_text(q, "\nPPid:\t1\nTracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t1024\nVmPeak:\t"); q = put_number(q, used / 1024); q = put_text(q, " kB\nVmSize:\t"); q = put_number(q, used / 1024); q = put_text(q, " kB\nVmHWM:\t"); q = put_number(q, used / 1024);
             q = put_text(q, " kB\nVmRSS:\t"); q = put_number(q, used / 1024); q = put_text(q, " kB\nVmSwap:\t0 kB\nThreads:\t"); q = put_number(q, n); q = put_text(q, "\nNoNewPrivs:\t0\nSeccomp:\t0\nCpus_allowed:\t1\nCpus_allowed_list:\t0\n");
         } else if (p[9]) { q = put_number(q, used / 4096); q = put_text(q, " "); q = put_number(q, used / 4096); q = put_text(q, " 0 0 0 0 0\n"); }
         else {
@@ -841,7 +841,7 @@ void app_main(const struct KernelApi* given) {
         uintptr_t x = 0; for (char* q = line + 5; *q; q++) x = x << 4 | (uintptr_t)(*q <= '9' ? *q - '0' : *q - 'a' + 10);
         struct Exec* given_exec = (void*)x; if (given_exec->magic != EXEC_MAGIC) return;
         s->exec = given_exec; W = given_exec->world; lx_trace = W->trace; (void)set_root(W->root); self_pid = given_exec->pid; strcpy(path, given_exec->path); argv = given_exec->argv; envp = given_exec->envp; for (argc = 0; argv[argc]; argc++);
-        for (int i = 0; i < FDS; i++) if (given_exec->fd[i].from) fds[i].open = &given_exec->fd[i].open;
+        for (int i = 0; i < EXEC_FDS; i++) if (given_exec->fd[i].from) fds[i].open = &given_exec->fd[i].open;
     } else {
         argc = split(line, words, 126); words[argc] = 0; char** first = words;
         while (argc && first[0][0] == '-') {

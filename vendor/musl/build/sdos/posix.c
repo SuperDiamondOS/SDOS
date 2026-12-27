@@ -40,7 +40,12 @@
 #include "kstat.h"
 #include "transport.h"
 
+#ifdef SDOS_LINUX
+#define FDS 1024
+#else
 #define FDS 256
+#endif
+#define EXEC_FDS 256                 /* a program that is started gets the first of them: struct Exec never changes */
 #define PIPE_LIMIT (64UL << 20)
 #define STACK_SIZE (8UL << 20)
 #define THREAD_STACK (2UL << 20)
@@ -106,7 +111,7 @@ struct Fork { struct Fork* up; struct Context back; struct Saved* memory; int pi
    address space, and the parent stays until its children are gone. */
 struct Exec {
     unsigned long magic; volatile int done; int status, pid; char **argv, **envp, path[512];
-    struct { struct Open open, *from; } fd[FDS];
+    struct { struct Open open, *from; } fd[EXEC_FDS];
     void* world;                                 /* of LINUX.BIN; last, so that older programs do not mind */
 };
 /* The file written last, kept in memory for a moment: SDOS can append to a file or
@@ -708,7 +713,7 @@ static void leave(int status) {                  /* status as wait() reports it 
     __sdos_resume(&S->leave, 1);
 }
 static int running(int pid) { struct ProcessInfo* p = api->mem_alloc(sizeof(*p)); int yes = 0; for (usize i = 0; p && api->proc_list(i, p); i++) if (p->pid == pid) { yes = 1; break; } api->mem_free(p); return yes; }
-static void run_free(struct Exec* x) { for (int i = 0; i < FDS; i++) if (x->fd[i].from) open_drop(x->fd[i].from); api->mem_free(x); }
+static void run_free(struct Exec* x) { for (int i = 0; i < EXEC_FDS; i++) if (x->fd[i].from) open_drop(x->fd[i].from); api->mem_free(x); }
 /* Called while waiting and after system calls: children that ended, pipes that need room. */
 static void service(void) {
     LX_SERVICE();
@@ -740,7 +745,7 @@ static int start(const char* path, char* const* argv, char* const* envp) {
     if (!S->fork) memset(c, 0, sizeof(*c));
     static char* none[1]; char **list = (char**)(x + 1), *text = (char*)(list + n);
     memset(x, 0, sizeof(*x)); x->magic = EXEC_MAGIC; LX_GIVE(x); x->pid = self_pid; strcpy(x->path, path); x->argv = strings(argv, &list, &text); x->envp = strings(envp ? envp : none, &list, &text);
-    for (int i = 0; i < FDS; i++) if (fds[i].open && !fds[i].cloexec) {
+    for (int i = 0; i < EXEC_FDS; i++) if (fds[i].open && !fds[i].cloexec) {
         struct Open* o = fds[i].open; x->fd[i].from = o; (void)__sync_fetch_and_add(&o->refs, 1);
         x->fd[i].open = *o; x->fd[i].open.refs = 1000; x->fd[i].open.frozen = 0;       /* we own what it refers to */
     }
@@ -818,8 +823,8 @@ static int end_child(int pid, int signal) {
     int rc = -ESRCH; lock();
     for (struct Child* c = S->children; c; c = c->next) if (c->pid == pid) {
         rc = 0; struct Exec* x = c->run; if (!x || c->busy || !signal) break;
-        struct Pipe* held[FDS]; int n = 0;
-        for (int i = 0; i < FDS; i++) { struct Pipe* p = x->fd[i].from ? x->fd[i].from->pipe : 0; int k = 0; while (k < n && held[k] != p) k++; if (p && k == n) { pipe_lock(p); held[n++] = p; } }
+        struct Pipe* held[EXEC_FDS]; int n = 0;
+        for (int i = 0; i < EXEC_FDS; i++) { struct Pipe* p = x->fd[i].from ? x->fd[i].from->pipe : 0; int k = 0; while (k < n && held[k] != p) k++; if (p && k == n) { pipe_lock(p); held[n++] = p; } }
         c->signal = signal; if (!x->done) (void)api->proc_kill(c->real);
         while (n) pipe_unlock(held[--n]);
         break;
@@ -1456,7 +1461,7 @@ void app_main(const struct KernelApi* given) {
         uintptr_t x = 0; for (char* q = line + 5; *q; q++) x = x << 4 | (uintptr_t)(*q <= '9' ? *q - '0' : *q - 'a' + 10);
         struct Exec* given_exec = (void*)x; if (given_exec->magic != EXEC_MAGIC) return;
         s->exec = given_exec; self_pid = given_exec->pid; strcpy(self_path, given_exec->path); argv = given_exec->argv; envp = given_exec->envp; for (argc = 0; argv[argc]; argc++);
-        for (int i = 0; i < FDS; i++) if (given_exec->fd[i].from) {
+        for (int i = 0; i < EXEC_FDS; i++) if (given_exec->fd[i].from) {
             fds[i].open = &given_exec->fd[i].open;
         }
     } else {
