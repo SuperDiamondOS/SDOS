@@ -16,7 +16,7 @@ static struct World* W;                          /* what a program shares with t
 static char lx_own[512];                         /* this program: starts others */
 static void lx_path(char* path);
 static int lx_native(const char* path), lx_ready(struct Open* o, int write);
-static struct Saved* lx_keep(struct Saved* m); static void area_back(void);
+static struct Saved* lx_keep(struct Saved* m); static unsigned long area_back(int shared); static void area_done(int shared, unsigned long top), lx_leave(int status);
 static void lx_drop(struct Open* o), lx_stat(struct Open* o, struct kstat* k), lx_service(void);
 static void lx_mode(struct kstat* k);
 struct CpuFault; static void lx_fault(const struct CpuFault* f);
@@ -32,7 +32,9 @@ static void lx_file_read(const struct Open* o, char* s, long n, long at), lx_fil
 #define LX_LOADER(p) (lx_native(p) ? (p) : lx_own)
 #define LX_SHELL 0
 #define LX_KEEP(m) lx_keep(m)
-#define LX_BACK() area_back()
+#define LX_BACK(shared) area_back(shared)
+#define LX_DONE(shared, note) area_done(shared, note)
+#define LX_LEAVE(status) lx_leave(status)
 #define LX_READY(o, w) do { int lx = lx_ready(o, w); if (lx >= 0) return lx; } while (0)
 #define LX_DROP(o) lx_drop(o)
 #define LX_SHARE(p) lx_share(p)
@@ -423,7 +425,19 @@ static struct Saved* area_keep(struct Saved* m) {
     return m;
 }
 /* The child may have touched pages that had no memory, and mapped more: all goes, then our pages come back. */
-static void area_back(void) { if (area) (void)api->mem_release((void*)area, AREA_SIZE, MEM_RELEASE_MEMORY); }
+static unsigned long area_back(int shared) { if (area && !shared) (void)api->mem_release((void*)area, AREA_SIZE, MEM_RELEASE_MEMORY); return area_top; }
+/* A child in our memory: only what it mapped itself goes, that is what is free for us. */
+static void area_done(int shared, unsigned long top) {
+    if (!area || !shared) return;
+    for (int i = 0; i < hole_count; i++) (void)api->mem_release((void*)holes[i].low, holes[i].high - holes[i].low, MEM_RELEASE_MEMORY);
+    if (top > area_top) (void)api->mem_release((void*)area_top, top - area_top, MEM_RELEASE_MEMORY);
+}
+static void lx_leave(int status) {
+    if (!lx_trace) return;
+    const char* name = strrchr(self_path, '/'); char t[200], *q = put_text(t, "LINUX: "); size_t n = strlen(name ? name + 1 : self_path); if (n > 60) n = 60;
+    memcpy(q, name ? name + 1 : self_path, n); q += n; q = put_text(q, " ends, pid "); q = put_number(q, (unsigned long)self_pid);
+    q = put_text(q, status & 127 ? ", signal " : ", exit code "); q = put_number(q, (unsigned long)(status & 127 ? status & 127 : status >> 8 & 255)); q = put_text(q, "\n"); *q = 0; api->print(t);
+}
 static struct Saved* lx_keep(struct Saved* m) { if (lx_fixed && m != (void*)-1) m = keep(m, (char*)FIXED_LOW, lx_fixed); return m != (void*)-1 && area ? area_keep(m) : m; }
 
 /* ---- unix sockets ---------------------------------------------------------- */
@@ -876,7 +890,12 @@ static int lx_child(void* p) {
 static long lx_clone(struct Regs* r) {
     unsigned long flags = r->rdi;
     if (!(flags & 0x10000) && (flags & 0x800000) && r->rsi) return -EPERM;         /* a crash reporter that wants to look at us */
-    if (!(flags & 0x10000)) { long pid = do_fork(); if (!pid && r->rsi) r->rsp = r->rsi; return pid; }
+    if (!(flags & 0x10000)) {
+        int shared = (flags & 0x4100) == 0x4100;    /* CLONE_VM | CLONE_VFORK */
+        unsigned long start = now_ms(); long pid = do_fork(shared ? r->rsp : 0); if (!pid && r->rsi) r->rsp = r->rsi;
+        if (pid > 0 && lx_trace) { char t[120], *q = put_text(t, shared ? "LINUX: vfork " : "LINUX: fork "); q = put_number(q, now_ms() - start); q = put_text(q, " ms\n"); *q = 0; api->print(t); }
+        return pid;
+    }
     struct Regs* copy = api->mem_alloc(sizeof(*copy)); if (!copy) return -EAGAIN;
     *copy = *r; copy->rsp = r->rsi; int* own = (void*)r->r10;
     int id = __clone(lx_child, (void*)r->rsi, (int)flags, copy, (flags & 0x100000) ? (int*)r->rdx : 0, (void*)r->r8, (flags & 0x200000) ? own : 0);
@@ -911,7 +930,8 @@ static void wait_report(void) {
 __attribute__((used)) void lx_syscall(struct Regs* r) {
     long n = (long)r->rax; struct Wait* w = lx_trace == 3 && lx_tls ? wait_slot() : 0;
     if (w) { w->n = n; w->a = (long)r->rdi; w->b = (long)r->rsi; w->c = (long)r->rdx; w->ip = r->rip; w->sp = r->rsp; w->since = now_ms(); wait_report(); }
-    if (n == SYS_clone) { if (S->stop) park(); r->rax = (unsigned long)lx_clone(r); }
+    if (n == SYS_vfork) { struct Regs v = *r; v.rdi = 0x4100 | SIGCHLD; v.rsi = 0; if (S->stop) park(); r->rax = (unsigned long)lx_clone(&v); }
+    else if (n == SYS_clone) { if (S->stop) park(); r->rax = (unsigned long)lx_clone(r); }
     else r->rax = (unsigned long)__sdos_syscall(n, (long)r->rdi, (long)r->rsi, (long)r->rdx, (long)r->r10, (long)r->r8, (long)r->r9);
     long rc = (long)r->rax; int failed = rc < 0 && rc > -4096, often = n == SYS_clock_gettime || (n == SYS_accept && rc == -ENOTSOCK);
     if (n == SYS_execve && failed && S->fork) live_drop();

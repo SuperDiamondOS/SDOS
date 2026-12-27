@@ -62,8 +62,9 @@ It is a translation layer, not a virtual machine, so programs run at full speed.
 - A program started while no desktop runs gets a screen of the size in the GUI settings; start the
   desktop first (`GUI`) for all of it. Programs may need data files too (Weston's crash without
   `/usr/share/weston`), and fonts in `/usr/share/fonts` for text drawn by themselves.
-- Signals run on the first thread. `fork()` copies memory; the parent stands still until the
-  child ends or starts another program.
+- Signals run on the first thread. `fork()` copies memory, but not mappings of 64 MB and more: what
+  the child writes there stays. `vfork()` and `posix_spawn()` copy nothing. The parent stands still
+  until the child ends or starts another program.
 - All memory can be read, written and run; there is no protection between a program and its
   translation layer, and SDOS' own files are visible to it.
 

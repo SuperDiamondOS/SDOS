@@ -60,7 +60,9 @@
 #define LX_LOADER(p) (p)
 #define LX_SHELL 1
 #define LX_KEEP(m) (m)
-#define LX_BACK() (void)0             /* before what LX_KEEP kept is put back */
+#define LX_BACK(shared) 0UL            /* before what LX_KEEP kept is put back */
+#define LX_DONE(shared, note) (void)(note)   /* and after it */
+#define LX_LEAVE(status) (void)0
 #define LX_READY(o, w)
 #define LX_DROP(o)
 #define LX_SHARE(p) (p)                /* memory that other programs may still use when this one is gone */
@@ -109,7 +111,7 @@ struct Socket {
 struct Region { struct Region *next, *prev; char* base; size_t size; int depth, dead; };
 struct Saved { struct Saved* next; char* at; size_t size; char data[]; };
 struct Context { unsigned long rbx, rbp, r12, r13, r14, r15, rsp, rip; };
-struct Fork { struct Fork* up; struct Context back; struct Saved* memory; int pid; struct Child* child; char cwd[SDOS_CWD_MAX]; };
+struct Fork { struct Fork* up; struct Context back; struct Saved* memory; int pid, shared; struct Child* child; char cwd[SDOS_CWD_MAX]; };
 /* Handed to a program of this C library by address: both live in the same
    address space, and the parent stays until its children are gone. */
 struct Exec {
@@ -665,12 +667,14 @@ static void child_add(struct Child* c, int pid, int depth) { c->pid = pid; c->de
 /* Pages that mprotect() blocked would stop the copying of memory. */
 static void guards(int on) { if (S->guards) (void)api->mem_protect(0, 0, on ? MEM_PROTECT_RESUME : MEM_PROTECT_SUSPEND); }
 static void unfreeze(int undo) { for (int i = 0; i < FDS; i++) if (fds[i].open) { fds[i].open->frozen--; if (undo) fds[i].open->refs--; } }
-static int do_fork(void) {
+/* top: 0, or the stack pointer of a caller whose child runs in our memory until it starts
+   a program or ends (vfork(), posix_spawn()): only the stack below it is kept. */
+static int do_fork(uintptr_t top) {
     if (halt(10000)) { resume(); return -EAGAIN; }
     c_drop("", 1);
     struct Fork* f = api->mem_alloc(sizeof(*f)); struct Child* c = api->mem_alloc(sizeof(*c));
     if (!f || !c) { api->mem_free(f); api->mem_free(c); resume(); return -EAGAIN; }
-    memset(c, 0, sizeof(*c)); f->child = c; f->up = S->fork; f->pid = S->next_pid++; (void)api->cwd_get(f->cwd, sizeof(f->cwd));
+    memset(c, 0, sizeof(*c)); f->shared = top != 0; f->child = c; f->up = S->fork; f->pid = S->next_pid++; (void)api->cwd_get(f->cwd, sizeof(f->cwd));
     for (int i = 0; i < FDS; i++) if (fds[i].open) { (void)__sync_fetch_and_add(&fds[i].open->refs, 1); fds[i].open->frozen++; }
     if (__sdos_save(&f->back)) {                 /* the child is gone or runs its own program: memory is ours again */
         f = S->fork; int pid = f->pid; S->fork = f->up; (void)api->cwd_set(f->cwd); unfreeze(0);
@@ -682,9 +686,8 @@ static int do_fork(void) {
     guards(0);
     struct Saved* m = keep(0, __data_start, (size_t)(__bss_end - __data_start));
     /* A thread's stack is a region; only the first thread has this one. */
-    char* low = (char*)f->back.rsp - 256; if (low < stack_top && low > stack_top - STACK_SIZE) m = keep(m, low, (size_t)(stack_top - low));
-    for (struct Region* r = S->regions.next; r; r = r->next) if (!r->dead) m = keep(m, r->base, r->size);
-    m = LX_KEEP(m);
+    char* low = (char*)f->back.rsp - 256; if (top) m = keep(m, low, top - (uintptr_t)low); else if (low < stack_top && low > stack_top - STACK_SIZE) m = keep(m, low, (size_t)(stack_top - low));
+    if (!top) { for (struct Region* r = S->regions.next; r; r = r->next) if (!r->dead) m = keep(m, r->base, r->size); m = LX_KEEP(m); }
     if (m == (void*)-1) { unfreeze(1); if (!S->fork) guards(1); api->mem_free(f); api->mem_free(c); resume(); return -ENOMEM; }
     f->memory = m; S->fork = f; S->depth++;
     parent_pid = self_pid; self_pid = f->pid; pending = 0; return 0;
@@ -692,11 +695,12 @@ static int do_fork(void) {
 static void put_back(void* unused) {             /* on the helper stack: the program's own is overwritten */
     (void)unused; struct Fork* f = S->fork; S->depth--;
     for (struct Region* r = S->regions.next; r;) { struct Region* n = r->next; if (r->depth > S->depth) region_free(r); else if (r->dead == 1) r->dead = 0; r = n; }
-    LX_BACK();
+    unsigned long note = LX_BACK(f->shared);
     for (struct Saved* s = f->memory; s;) { struct Saved* n = s->next; memcpy(s->at, s->data, s->size); api->mem_free(s); s = n; }
-    __sdos_resume(&f->back, 1);
+    LX_DONE(f->shared, note); __sdos_resume(&f->back, 1);
 }
 static void leave(int status) {                  /* status as wait() reports it */
+    if (!S->fork) LX_LEAVE(status);
     flush(); lock();
     for (struct Child **q = &S->children, *c; (c = *q);) {
         if (c->depth == S->depth) { if (!c->run && !c->busy) { *q = c->next; api->mem_free(c); continue; } c->depth = -1; }
@@ -704,7 +708,7 @@ static void leave(int status) {                  /* status as wait() reports it 
     }
     unlock();
     if (!S->fork) {
-        while (S->children) { api->yield(); service(); }     /* they use our memory */
+        unsigned tries = 0; while (S->children) linger(&tries, 2);     /* they use our memory */
         (void)halt(2000);
     }
     for (int i = 0; i < FDS; i++) if (fds[i].open) (void)fd_close(i);
@@ -853,7 +857,7 @@ static struct Thread* current(void) { void* tls = self(); struct Thread* t; lock
 /* fork() copies the memory of a program and puts it back later, so its other
    threads must not run meanwhile. They wait at their next system call, on a stack
    that is not part of that memory. */
-static void parked(void* first) { __sync_fetch_and_add(&S->parked, 1); while (S->stop) { if (first && S->ending) __sdos_resume(&S->leave, 1); api->yield(); } __sync_fetch_and_sub(&S->parked, 1); }
+static void parked(void* first) { __sync_fetch_and_add(&S->parked, 1); while (S->stop) { if (first && S->ending) __sdos_resume(&S->leave, 1); (void)api->thread_wait(0, 0, 1); } __sync_fetch_and_sub(&S->parked, 1); }
 static void park(void) {
     if (!S->stop || S->stop == self()) return;
     struct Thread* t = current(); __sdos_on_stack((t ? t->rest : S->rest_stack) + 4096, parked, t ? 0 : S);
@@ -899,7 +903,7 @@ static void thread_entry(void* p) {
 int __clone(int (*call)(void*), void* stack, int flags, void* arg, ...) {
     __builtin_va_list ap; __builtin_va_start(ap, arg);
     int* parent = __builtin_va_arg(ap, int*); void* tls = __builtin_va_arg(ap, void*); int* clear = __builtin_va_arg(ap, int*); __builtin_va_end(ap);
-    if (!(flags & 0x10000 /* CLONE_THREAD */)) { int pid = do_fork(); if (!pid) leave((call(arg) & 255) << 8); return pid; }
+    if (!(flags & 0x10000 /* CLONE_THREAD */)) { int pid = do_fork(0); if (!pid) leave((call(arg) & 255) << 8); return pid; }
     park(); struct Thread* t = api->mem_alloc(sizeof(*t)); if (!t) return -EAGAIN;
     if (!K && !S->fork) { flush(); c_start(); }
     memset(t, 0, sizeof(*t)); t->call = call; t->arg = arg; t->stack = stack; t->tls = tls; t->clear = clear;
@@ -1379,7 +1383,7 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_fsync: case SYS_fdatasync: if (!(o = at_fd((int)a))) return -EBADF; if (o->type == F_FILE) c_sync(o->path); return late();
     case SYS_flock: case SYS_chmod: case SYS_fchmod: case SYS_fchmodat: case SYS_chown: case SYS_fchown: case SYS_lchown: case SYS_fchownat: case SYS_utimensat: case SYS_sync: return 0;
     case SYS_umask: { unsigned old = umask_value; umask_value = (unsigned)a & 0777; return old; }
-    case SYS_fork: case SYS_vfork: return do_fork();
+    case SYS_fork: case SYS_vfork: return do_fork(0);
     case SYS_execve: return do_exec((char*)a, (void*)b, (void*)c);
     case SYS_exit: { struct Thread* t = S->fork ? 0 : current(); if (t) __sdos_resume(&t->back, 1); leave((int)(a & 255) << 8); }
     case SYS_exit_group: leave((int)(a & 255) << 8);
