@@ -81,6 +81,7 @@ int kernel_api_net_tcp_connect(const char* host, u16 port, u32 timeout_ms);
 int kernel_api_net_tcp_send(const void* data, usize len);
 int kernel_api_net_tcp_recv(void* data, usize max_len, usize* out_len, u32 timeout_ms);
 int kernel_api_net_tcp_close(void);
+void kernel_api_mem_disown(void* pointer);
 void* kernel_api_mem_alloc(usize size);
 void* kernel_api_mem_realloc(void* pointer, usize size);
 void kernel_api_mem_free(void* pointer);

@@ -963,6 +963,27 @@ static int api_thread_set_syscall_handler(void (*handler)(void)){
 #endif
 }
 static int kernel_api_mem_protect(void* address,usize size,u32 mode);
+static void* api_mem_reserve(usize size,usize align){
+#ifdef SDOS_X86_64
+    return g_current_pid>0?paging_reserve(g_current_pid,size,align):0;
+#else
+    (void)size;(void)align;return 0;
+#endif
+}
+static int api_mem_alias(void* address,void* memory,usize size){
+#ifdef SDOS_X86_64
+    return paging_reserve_alias(g_current_pid,address,memory,size);
+#else
+    (void)address;(void)memory;(void)size;return -1;
+#endif
+}
+static int api_mem_release(void* address,usize size,u32 mode){
+#ifdef SDOS_X86_64
+    return mode>MEM_RELEASE_ADDRESSES?-1:paging_reserve_change(g_current_pid,address,size,mode==MEM_RELEASE_ADDRESSES);
+#else
+    (void)address;(void)size;(void)mode;return -1;
+#endif
+}
 /* No task switch can happen between the look at *word and the sleep. */
 static int api_thread_wait(const volatile u32* word,u32 value,u32 timeout_ms){
     if(word&&*word!=value)return 2;
@@ -2026,7 +2047,10 @@ static const struct KernelApi g_kernel_api = {
     api_thread_wait,
     api_thread_wake,
     api_fs_write_area,
-    api_thread_set_syscall_handler
+    api_thread_set_syscall_handler,
+    api_mem_reserve,
+    api_mem_release,
+    api_mem_alias
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -3306,7 +3330,15 @@ usize kernel_api_allocation_size(void* pointer) {
     struct HeapBlock* b=heap_find_pointer(heap_of(pointer),pointer);
     return b&&b->used?b->size:0;
 }
+/* The block outlives the program that caused it. */
+void kernel_api_mem_disown(void* pointer) {
+    struct HeapBlock* b=heap_find_pointer(heap_of(pointer),pointer);
+    if(b)b->owner_pid=0;
+}
 void kernel_api_owned_usage(int pid,struct ProcessUsage* out) {
+#ifdef SDOS_X86_64
+    out->heap_owned_bytes+=paging_reserve_used(pid);
+#endif
     for(unsigned h=0;h<HEAP_COUNT;h++)for(struct HeapBlock* b=heap_at(h)->first;b;b=b->next)if(b->used&&b->owner_pid==pid) {
         out->heap_owned_bytes+=b->size;out->heap_allocations++;
     }
@@ -3368,6 +3400,9 @@ void kernel_api_mem_release_owner(int pid) {
     if(pid<=0)return;
     heaps_init();
     for(usize i=g_blocked_count;i--;)if(g_blocked[i].block->owner_pid==pid)blocked_remove(i);
+#ifdef SDOS_X86_64
+    paging_reserve_release_owner(pid);
+#endif
     for(unsigned h=0;h<HEAP_COUNT;h++)heap_release_owner_core(heap_at(h),pid);
 }
 /* Memory CPL 3 code may use (see heaps_init). */

@@ -3,6 +3,7 @@
 #include "kernel_ext_api.h"
 #include "terminal.h"
 #include "ring3.h"
+#include "paging.h"
 void print64(const char* s){terminal_print(s);}
 void put64(char c){terminal_put_char(c);}
 void hex64(u64 n){static const char h[]="0123456789ABCDEF";print64("0x");for(int i=15;i>=0;i--)put64(h[(n>>(i*4))&15]);}
@@ -28,6 +29,7 @@ static void interrupts_init(void) {
 void x86_64_set_rsp0(usize top){tss.rsp[0]=top;}
 /* Returns when the frame was changed so that the program handles its fault. */
 void panic64(u64* f) {
+    if(f[15]==14&&!(f[16]&1)){u64 at;__asm__ volatile("mov %%cr2,%0":"=r"(at));if(paging_reserve_fault(at))return;}
     if((f[18]&3)==3&&ring3_fault_deliver((usize*)f))return;
     /* A CPL 3 fault stops only that app, never the kernel. */
     if((f[18]&3)==3)ring3_fault((unsigned)f[15],(usize)f[17],(usize)f[16],(usize)f[20],(const usize*)f);

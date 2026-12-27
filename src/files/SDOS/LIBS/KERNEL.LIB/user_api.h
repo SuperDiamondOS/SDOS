@@ -401,7 +401,23 @@ struct KernelApi {
        instruction), RSP; the other registers are unchanged. The handler reloads them
        and jumps back itself. Every thread sets its own. -1 on other targets. */
     int (*thread_set_syscall_handler)(sdos_syscall_handler_t handler);
+    /* x86_64: addresses for size bytes, a multiple of align (a power of two; 0: any),
+       without memory behind them: each page gets some, zeroed, when it is first
+       touched. A touch without free memory left faults. They end with the program or
+       with mem_release, not mem_free. NULL if that is not possible (other targets). */
+    void* (*mem_reserve)(usize size,usize align);
+    /* For pages of a reservation. MEM_RELEASE_MEMORY: gives their memory back, they
+       are zero again when touched. MEM_RELEASE_ADDRESSES: also ends the reservation if
+       that is all of it, or cuts them off at its start or end. 0, or -1: not from
+       mem_reserve of this process. */
+    int (*mem_release)(void* address,usize size,u32 mode);
+    /* Pages of a reservation show the memory at memory (from mem_alloc) from now on:
+       the same bytes at a second address. Whole pages. The memory must not be freed
+       before they are released. 0 or -1. */
+    int (*mem_alias)(void* address,void* memory,usize size);
 };
+#define MEM_RELEASE_MEMORY 0U
+#define MEM_RELEASE_ADDRESSES 1U
 
 typedef void (*user_entry_t)(const struct KernelApi* api);
 

@@ -356,7 +356,8 @@ r3_u64 ring3_syscall64(usize* regs) {
     }
     for (unsigned i = 0; i < 6; i++) a[i] = regs[1 + i];
     usize sp = regs[9];
-    const usize* stack = sp && sp < 0xffffff00UL ? (const usize*)(sp + 8) : 0;
+    /* Stacks of threads can lie above 4 GiB. */
+    const usize* stack = sp && (sp < 0xffffff00UL || paging_user_writable(sp + 8, 64U)) ? (const usize*)(sp + 8) : 0;
     for (unsigned i = 0; i < 8; i++) a[6 + i] = stack ? stack[i] : 0;
     return ring3_dispatch(regs[0], a);
 }

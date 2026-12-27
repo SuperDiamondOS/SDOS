@@ -102,11 +102,14 @@ done:
     return result;
 }
 
+#include "reserve.h"
+
 int paging_user_writable(unsigned long address, unsigned long size) {
     const unsigned long long wanted = 7ULL;   /* present, writable, user */
     unsigned long end = address + size;
     if (!size || end < address) return 0;
     for (unsigned long at = address & ~4095UL; at < end; at += 4096UL) {
+        if (at >= RV_FIRST) { if (!rv_user_page(at)) return 0; continue; }
         volatile unsigned long long* pd = pd64(at);
         unsigned long long entry = pd ? *pd : 0;
         if ((entry & wanted) != wanted) return 0;

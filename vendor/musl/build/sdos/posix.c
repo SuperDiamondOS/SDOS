@@ -821,7 +821,8 @@ static int end_child(int pid, int signal) {
 }
 
 /* ---- threads ---------------------------------------------------------- */
-struct Thread { struct Thread* next; int (*call)(void*); void *arg, *tls, *stack; volatile int tid; int* clear; struct Context back; void* unmap; size_t unmap_size; char rest[4096] __attribute__((aligned(16))); };
+static void* main_robust;
+struct Thread { struct Thread* next; int (*call)(void*); void *arg, *tls, *stack; volatile int tid; int* clear; void* robust; struct Context back; void* unmap; size_t unmap_size; char rest[4096] __attribute__((aligned(16))); };
 static struct Thread* threads;
 static void lock(void) { while (__sync_lock_test_and_set(&S->lock, 1)) api->yield(); }
 static void unlock(void) { __sync_lock_release(&S->lock); }
@@ -891,7 +892,7 @@ int __clone(int (*call)(void*), void* stack, int flags, void* arg, ...) {
 void __unmapself(void* base, size_t size) { struct Thread* t = current(); t->unmap = base; t->unmap_size = size; __sdos_resume(&t->back, 1); }
 int __set_thread_area(void* p) { return api->thread_set_tls(p) ? -ENOSYS : 0; }
 static long futex(int* at, int op, int value, const struct timespec* t) {
-    op &= 127;
+    unsigned long look = op & 128 ? 50 : 10; op &= 127;       /* one that other programs may share: their wake does not reach us */
     if (op == 1) return api->thread_wake((void*)at, value);
     if (op == 3 || op == 4) return api->thread_wake((void*)at, 0x7fffffff);     /* requeue: they look again */
     if (op) return -ENOSYS;
@@ -899,7 +900,7 @@ static long futex(int* at, int op, int value, const struct timespec* t) {
     unsigned long end = t ? now_ms() + (unsigned long)t->tv_sec * 1000 + (unsigned long)(t->tv_nsec + 999999) / 1000000 : 0;
     for (;;) {
         unsigned long now = t ? now_ms() : 0; if (t && now >= end) return -ETIMEDOUT;
-        if (doze(at, (unsigned)value, t ? end - now : 50) != 1) return 0;
+        if (doze(at, (unsigned)value, t && end - now < look ? end - now : look) != 1) return 0;
     }
 }
 
@@ -1341,7 +1342,8 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_pselect6: return do_select((int)a, (void*)b, (void*)c, (void*)d, e ? ((struct timespec*)e)->tv_sec * 1000 + ((struct timespec*)e)->tv_nsec / 1000000 : -1);
     case SYS_mkdir: case SYS_mkdirat: rc = n == SYS_mkdir ? absolute(AT_FDCWD, (char*)a, path) : absolute((int)a, (char*)b, path); if (rc) return rc; if (api->fs_is_dir(path) || api->fs_is_file(path)) return -EEXIST; rc = api->fs_mkdir(path); c_changed(path); return rc ? -EACCES : 0;
     case SYS_rmdir: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; if (!api->fs_is_dir(path)) return api->fs_is_file(path) ? -ENOTDIR : -ENOENT; rc = api->fs_rmdir(path); c_changed(path); return rc ? -ENOTEMPTY : 0;
-    case SYS_unlink: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; if (api->fs_is_dir(path)) return -EISDIR; if (!api->fs_is_file(path)) return -ENOENT; c_hold(path, 0); c_drop(path, 0); rc = api->fs_delete_file(path); c_release(path, 0); return rc ? -EACCES : 0;
+    case SYS_unlink: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; { char t[512]; if (api->fs_readlink(path, t, sizeof(t)) >= 0) { rc = api->fs_delete_file(path); c_changed(path); return rc ? -EACCES : 0; } }     /* the link, not what it stands for */
+        if (api->fs_is_dir(path)) return -EISDIR; if (!api->fs_is_file(path)) return -ENOENT; c_hold(path, 0); c_drop(path, 0); rc = api->fs_delete_file(path); c_release(path, 0); return rc ? -EACCES : 0;
     case SYS_unlinkat: rc = absolute((int)a, (char*)b, path); return rc ? rc : sys((c & AT_REMOVEDIR) ? SYS_rmdir : SYS_unlink, (long)path, 0, 0, 0, 0, 0);
     case SYS_rename: return two_paths(AT_FDCWD, (char*)a, AT_FDCWD, (char*)b);
     case SYS_renameat: case SYS_renameat2: return two_paths((int)a, (char*)b, (int)c, (char*)d);
@@ -1372,7 +1374,9 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_getppid: return parent_pid;
     case SYS_gettid: { struct Thread* t = self() ? current() : 0; return t ? t->tid : self_pid; }
     case SYS_set_tid_address: return self_pid;
-    case SYS_set_robust_list: case SYS_setpgid: case SYS_setsid: case SYS_setuid: case SYS_setgid: case SYS_setresuid: case SYS_setresgid: case SYS_setgroups: case SYS_getgroups: return 0;
+    case SYS_set_robust_list: { struct Thread* t = self() ? current() : 0; *(t ? &t->robust : &main_robust) = (void*)a; return 0; }
+    case SYS_get_robust_list: { struct Thread* t = self() ? current() : 0; if (a && a != (t ? t->tid : self_pid)) return -EPERM; *(void**)b = t ? t->robust : main_robust; *(size_t*)c = 3 * sizeof(long); return 0; }
+    case SYS_setpgid: case SYS_setsid: case SYS_setuid: case SYS_setgid: case SYS_setresuid: case SYS_setresgid: case SYS_setgroups: case SYS_getgroups: return 0;
     case SYS_getpgrp: case SYS_getpgid: case SYS_getsid: return self_pid;
     case SYS_getuid: case SYS_geteuid: case SYS_getgid: case SYS_getegid: return 0;
     case SYS_getresuid: case SYS_getresgid: *(unsigned*)a = *(unsigned*)b = *(unsigned*)c = 0; return 0;

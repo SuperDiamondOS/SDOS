@@ -1,5 +1,6 @@
 #ifndef PAGING_H
 #define PAGING_H
+#include "types.h"
 
 int paging_set_app_memory(unsigned int physical_base, unsigned int size);
 void paging_init(void);
@@ -24,5 +25,13 @@ int paging_guard_page(unsigned long address, int guard);
 int paging_write_combine(unsigned long address, unsigned long size);
 /* x86_64: 1 if CPL 3 code may write all of [address, address + size). */
 int paging_user_writable(unsigned long address, unsigned long size);
+/* x86_64: address space without memory for KernelApi.mem_reserve (reserve.h). The
+   fault handler asks paging_reserve_fault first; 1: repeat the access. */
+void* paging_reserve(int pid, usize size, usize align);
+int paging_reserve_change(int pid, void* address, usize size, int release);
+int paging_reserve_alias(int pid, void* address, void* memory, usize size);
+void paging_reserve_release_owner(int pid);
+usize paging_reserve_used(int pid);
+int paging_reserve_fault(unsigned long address);
 
 #endif
