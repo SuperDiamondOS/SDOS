@@ -100,7 +100,7 @@ static void lx_path(char* p) {
 static const char* lx_outside(const char* p) { return !strncmp(p, lx_root, lx_root_size) && (!p[lx_root_size] || p[lx_root_size] == '/') ? p[lx_root_size] ? p + lx_root_size : "/" : p; }
 
 /* ---- shared memory (memfd_create) and timers ------------------------------ */
-struct Mem { int refs; volatile int lock; char *raw, *base; size_t size, room; struct Shared *by, *raw_by; };     /* by: who may free it */
+struct Mem { int refs, folder; volatile int lock; char *raw, *base; size_t size, room; struct Shared *by, *raw_by; };     /* by: who may free it */
 /* One table for a program and all that it starts: they live in the same address space, and
    a program stays until its children are gone. */
 struct World {
@@ -108,7 +108,7 @@ struct World {
     struct { char name[100]; struct Mem* m; struct Shared* by; } shm[64];       /* /dev/shm and XDG_RUNTIME_DIR */
     struct { char name[110]; struct Open* o; struct Shared* by; } names[64];    /* sockets that others connect to */
     struct { int used, key, count, waiting; struct Shared* by; volatile int value[16]; } sems[32];      /* semget() */
-    struct { int pid; unsigned real; int up; } live[64];                             /* the programs of this start, and the process of each */
+    struct { int pid; unsigned real; int up, line_size; char name[16], line[480]; } live[64];                             /* the programs of this start, and the process of each */
     struct { struct { struct Open* o; int pid, up, fd; struct sockaddr_in at; } end[2]; } links[128];     /* TCP inside the tree, see /proc/sdos/tcp; one end: listens */
     unsigned short port;                                                        /* the next one for bind() without a number */
     char fifos[8][120], fifo_read[8];                                                         /* mknod() */
@@ -262,10 +262,49 @@ static struct Open* list_links(void) {
     }
     return o;
 }
+static int live_known(int pid);
+static struct Open* text_file(const char* text, size_t n) { struct Open* o = mem_open(); off_t at = 0; if (o) (void)mem_io(mem_of(o), (char*)text, n, &at, 1); return o; }
+/* The folder /proc: its records as getdents64() gives them. */
+static struct Open* list_programs(void) {
+    static const char* const others[] = {".", "..", "self", "cpuinfo", "filesystems", "meminfo", "mounts", "uptime", "version"};
+    struct Open* o = mem_open(); if (!o) return 0; off_t at = 0; mem_of(o)->folder = 1;
+    for (int i = 0; i < 9 + 64; i++) {
+        char name[256]; if (i < 9) strcpy(name, others[i]); else { int pid = W->live[i - 9].pid; if (!pid || !live_known(pid)) continue; put_number(name, (unsigned long)pid); }
+        union { struct dirent d; char all[320]; } u; memset(&u, 0, sizeof(u)); size_t n = strlen(name), size = (offsetof(struct dirent, d_name) + n + 8) & ~7UL;
+        u.d.d_ino = (ino_t)i + 1; u.d.d_off = at + (off_t)size; u.d.d_reclen = (unsigned short)size; u.d.d_type = i < 3 || i >= 9 ? DT_DIR : DT_REG; memcpy(u.d.d_name, name, n + 1); (void)mem_io(mem_of(o), u.all, size, &at, 1);
+    }
+    return o;
+}
+static long list_records(struct Open* o, char* out, size_t room) {
+    struct Mem* m = mem_of(o); size_t used = 0; if (!m->folder) return -ENOTDIR;
+    while ((size_t)*o->at < m->size) { struct dirent* d = (void*)(m->base + *o->at); if (used + d->d_reclen > room) return used ? (long)used : -EINVAL; memcpy(out + used, d, d->d_reclen); used += d->d_reclen; *o->at += d->d_reclen; }
+    return (long)used;
+}
+/* /proc/PID/WHAT of another program. */
+static struct Open* other_program(int pid, const char* what) {
+    if (!live_known(pid)) return 0;
+    char name[16], line[480], text[700], *q = text; int up = 0, size = -1;
+    w_lock(); for (int i = 0; i < 64; i++) if (W->live[i].pid == pid) { up = W->live[i].up ? W->live[i].up : 1; size = W->live[i].line_size; memcpy(name, W->live[i].name, 16); memcpy(line, W->live[i].line, sizeof(line)); break; } w_unlock();
+    if (size < 0) return 0;
+    if (!strcmp(what, "cmdline")) return text_file(line, (size_t)size);
+    if (!strcmp(what, "comm")) { q = put_text(q, name); q = put_text(q, "\n"); }
+    else if (!strcmp(what, "status")) {
+        q = put_text(q, "Name:\t"); q = put_text(q, name); q = put_text(q, "\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t"); q = put_number(q, (unsigned long)pid); q = put_text(q, "\nNgid:\t0\nPid:\t"); q = put_number(q, (unsigned long)pid);
+        q = put_text(q, "\nPPid:\t"); q = put_number(q, (unsigned long)up); q = put_text(q, "\nTracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t1024\n");
+    } else if (!strcmp(what, "stat")) {
+        q = put_number(q, (unsigned long)pid); q = put_text(q, " ("); q = put_text(q, name); q = put_text(q, ") S "); q = put_number(q, (unsigned long)up); q = put_text(q, " "); q = put_number(q, (unsigned long)pid); q = put_text(q, " "); q = put_number(q, (unsigned long)pid);
+        q = put_text(q, " 0 -1"); for (int i = 9; i <= 52; i++) q = put_text(q, i == 18 ? " 20" : i == 20 || i == 22 ? " 1" : " 0"); q = put_text(q, "\n");
+    } else return 0;
+    return text_file(text, (size_t)(q - text));
+}
 /* Text files that Linux makes up (/proc). */
 static struct Open* made_up(const char* p) {
-    char text[1024], *q = text; if (strncmp(p, "/proc/", 6)) return 0;
+    char text[1024], *q = text, own_name[64]; if (!strcmp(p, "/proc") || !strcmp(p, "/proc/")) return list_programs(); if (strncmp(p, "/proc/", 6)) return 0;
     p += 6; if (!strcmp(p, "sdos/tcp")) return list_links();
+    if (*p >= '0' && *p <= '9') {
+        int pid = 0; while (*p >= '0' && *p <= '9' && pid < 100000000) pid = pid * 10 + *p++ - '0'; if (*p != '/' || strlen(p) > 40) return 0;
+        if (pid != self_pid) return other_program(pid, p + 1); strcpy(own_name, "self"); strcat(own_name, p); p = own_name;
+    }
     struct SystemUsage u; memset(&u, 0, sizeof(u)); (void)api->system_usage(&u, sizeof(u));
     if (!strcmp(p, "meminfo")) { q = put_text(q, "MemTotal: "); q = put_number(q, u.heap_total / 1024); q = put_text(q, " kB\nMemFree: "); q = put_number(q, u.heap_free / 1024); q = put_text(q, " kB\nMemAvailable: "); q = put_number(q, u.heap_free / 1024); q = put_text(q, " kB\nBuffers: 0 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"); }
     else if (!strcmp(p, "uptime")) { q = put_number(q, now_ms() / 1000); q = put_text(q, ".00 0.00\n"); }
@@ -273,17 +312,18 @@ static struct Open* made_up(const char* p) {
     else if (!strcmp(p, "cpuinfo")) q = put_text(q, "processor\t: 0\nvendor_id\t: SDOS\nmodel name\t: x86_64 processor\ncpu cores\t: 1\n\n");
     else if (!strcmp(p, "mounts") || !strcmp(p, "self/mounts")) q = put_text(q, "sdos / vfat rw 0 0\n");
     else if (!strcmp(p, "self/cmdline")) { for (char* const* v = lx_argv; v && *v && q + strlen(*v) + 2 < text + sizeof(text); v++) q = put_text(q, *v) + 1; }
+    else if (!strcmp(p, "self/comm")) { const char* name = strrchr(self_path, '/'); name = name ? name + 1 : self_path; strncpy(q, name, 15); q[15] = 0; q += strlen(q); q = put_text(q, "\n"); }
     else if (!strcmp(p, "filesystems")) q = put_text(q, "nodev\tproc\nnodev\ttmpfs\n\tvfat\n");
     else if (!strcmp(p, "self/status") || !strcmp(p, "self/stat") || !strcmp(p, "self/statm")) {
         unsigned long used = 0, n = 1; const char* name = strrchr(self_path, '/'); name = name ? name + 1 : self_path; char own[16]; strncpy(own, name, 15); own[15] = 0;
         lock(); for (struct Region* r = S->regions.next; r; r = r->next) used += r->size; for (struct Thread* h = threads; h; h = h->next) n++; unlock();
         if (p[9] == 'u') {
             q = put_text(q, "Name:\t"); q = put_text(q, own); q = put_text(q, "\nUmask:\t0022\nState:\tR (running)\nTgid:\t"); q = put_number(q, (unsigned long)self_pid); q = put_text(q, "\nNgid:\t0\nPid:\t"); q = put_number(q, (unsigned long)self_pid);
-            q = put_text(q, "\nPPid:\t1\nTracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t1024\nVmPeak:\t"); q = put_number(q, used / 1024); q = put_text(q, " kB\nVmSize:\t"); q = put_number(q, used / 1024); q = put_text(q, " kB\nVmHWM:\t"); q = put_number(q, used / 1024);
+            q = put_text(q, "\nPPid:\t"); q = put_number(q, (unsigned long)parent_pid); q = put_text(q, "\nTracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t1024\nVmPeak:\t"); q = put_number(q, used / 1024); q = put_text(q, " kB\nVmSize:\t"); q = put_number(q, used / 1024); q = put_text(q, " kB\nVmHWM:\t"); q = put_number(q, used / 1024);
             q = put_text(q, " kB\nVmRSS:\t"); q = put_number(q, used / 1024); q = put_text(q, " kB\nVmSwap:\t0 kB\nThreads:\t"); q = put_number(q, n); q = put_text(q, "\nNoNewPrivs:\t0\nSeccomp:\t0\nCpus_allowed:\t1\nCpus_allowed_list:\t0\n");
         } else if (p[9]) { q = put_number(q, used / 4096); q = put_text(q, " "); q = put_number(q, used / 4096); q = put_text(q, " 0 0 0 0 0\n"); }
         else {
-            q = put_number(q, (unsigned long)self_pid); q = put_text(q, " ("); q = put_text(q, own); q = put_text(q, ") R 1 "); q = put_number(q, (unsigned long)self_pid); q = put_text(q, " "); q = put_number(q, (unsigned long)self_pid); q = put_text(q, " 0 -1 0 0 0 0 0 ");
+            q = put_number(q, (unsigned long)self_pid); q = put_text(q, " ("); q = put_text(q, own); q = put_text(q, ") R "); q = put_number(q, (unsigned long)parent_pid); q = put_text(q, " "); q = put_number(q, (unsigned long)self_pid); q = put_text(q, " "); q = put_number(q, (unsigned long)self_pid); q = put_text(q, " 0 -1 0 0 0 0 0 ");
             q = put_number(q, now_ms() / 10); q = put_text(q, " 0 0 0 20 0 "); q = put_number(q, n); q = put_text(q, " 0 1 "); q = put_number(q, used); q = put_text(q, " "); q = put_number(q, used / 4096); q = put_text(q, " 18446744073709551615 0 0 "); q = put_number(q, (unsigned long)stack_top);
             for (int i = 0; i < 24; i++) q = put_text(q, " 0"); q = put_text(q, "\n");
         }
@@ -297,7 +337,7 @@ static int lx_ready(struct Open* o, int write) { return o->type == F_MEM ? 1 : o
 static void unix_gone(const struct Open* o);
 static void lx_drop(struct Open* o) { if (o->type == F_MEM) mem_drop(mem_of(o)); if (o->type == F_SOCKET) unix_gone(o); }
 static void lx_stat(struct Open* o, struct kstat* k) {
-    if (o->type == F_MEM) { k->st_mode = S_IFREG | 0600; k->st_size = (off_t)mem_of(o)->size; k->st_blocks = (k->st_size + 511) / 512; k->st_ino = (ino_t)mem_of(o); }
+    if (o->type == F_MEM) { k->st_mode = mem_of(o)->folder ? S_IFDIR | 0555 : S_IFREG | 0600; k->st_size = (off_t)mem_of(o)->size; k->st_blocks = (k->st_size + 511) / 512; k->st_ino = (ino_t)mem_of(o); }
 }
 static struct Saved* lx_keep(struct Saved* m) { return lx_fixed && m != (void*)-1 ? keep(m, (char*)FIXED_LOW, lx_fixed) : m; }
 
@@ -517,7 +557,18 @@ static long sem_control(int id, int at, int command, long arg) {
     w_unlock(); stir(); return rc;
 }
 /* A named pipe: programs make one so that another copy of them can send commands. Nothing ever comes. */
-static void live_add(void) { w_lock(); for (int i = 0; i < 64; i++) if (!W->live[i].pid || W->live[i].pid == self_pid) { W->live[i].pid = self_pid; W->live[i].real = (unsigned)api->proc_getpid(); if (parent_pid > 1) W->live[i].up = parent_pid; else if (W->live[i].up) parent_pid = W->live[i].up; break; } w_unlock(); }
+static void live_add(void) {
+    int i = 0; w_lock(); while (i < 64 && W->live[i].pid != self_pid) i++;
+    if (i == 64) { for (i = 0; i < 64 && W->live[i].pid; i++); if (i < 64) W->live[i].up = 0; }
+    if (i < 64) {
+        W->live[i].pid = self_pid; W->live[i].real = (unsigned)api->proc_getpid(); if (parent_pid > 1) W->live[i].up = parent_pid; else if (W->live[i].up) parent_pid = W->live[i].up;
+        const char* name = strrchr(self_path, '/'); name = name ? name + 1 : self_path; strncpy(W->live[i].name, name, 15); W->live[i].name[15] = 0; int n = 0;
+        for (char* const* v = lx_argv; v && *v; v++) { size_t k = strlen(*v) + 1; if (n + k > sizeof(W->live[i].line)) break; memcpy(W->live[i].line + n, *v, k); n += (int)k; } W->live[i].line_size = n;
+    }
+    w_unlock();
+}
+/* A child whose exec failed is no program of its own. */
+static void live_drop(void) { w_lock(); for (int i = 0; i < 64; i++) if (W->live[i].pid == self_pid && W->live[i].real == (unsigned)api->proc_getpid()) { W->live[i].pid = 0; W->live[i].up = 0; } w_unlock(); }
 static int live_known(int pid) {
     unsigned real = 0; int found = 0; for (int i = 0; i < 64 && !found; i++) if (W->live[i].pid == pid) { real = W->live[i].real; found = 1; } if (!found) return 0;
     if (!real) return 0; struct ProcessInfo* pi = api->mem_alloc(sizeof(*pi)); if (!pi) return 1; int yes = 0; for (usize i = 0; !yes && api->proc_list(i, pi) > 0; i++) yes = (unsigned)pi->pid == real;
@@ -657,7 +708,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if (pipe) { if ((flags & O_ACCMODE) != O_WRONLY) W->fifo_read[pipe - 1] = 1; *r = sys(SYS_eventfd2, 0, flags & (O_NONBLOCK | O_CLOEXEC), 0, 0, 0, 0); return 1; }
         if (p && (!strcmp(p, "/dev/shm") || !strcmp(p, "/dev/shm/"))) { *r = sys(SYS_openat, AT_FDCWD, (long)"/run/shm", flags, 0, 0, 0); return 1; }     /* its list of names: empty */
         if (shm_folder(p)) { int rc = shm_open_name(p, flags, &o); *r = rc ? rc : fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }
-        if (!p || strncmp(p, "/proc/", 6) || !(o = made_up(p))) return 0; *r = fd_new(o, 0, 0); return 1; }
+        if (!p || strncmp(p, "/proc", 5) || !(o = made_up(p))) return 0; *r = fd_new(o, 0, 0); return 1; }
     case SYS_unlink: case SYS_unlinkat: { const char* p = (char*)(n == SYS_unlink ? a : b); if (!shm_folder(p)) return 0; *r = shm_unlink_name(p); return 1; }
     case SYS_mkdir: case SYS_mkdirat: case SYS_chmod: case SYS_fchmodat: case SYS_fchmod: {
         int made = n == SYS_mkdir || n == SYS_mkdirat, at = n == SYS_mkdirat || n == SYS_fchmodat; const char* p = (char*)(at ? b : a); mode_t mode = (mode_t)(at ? c : b); struct kstat k;
@@ -674,6 +725,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
     case SYS_newfstatat: if (!(d & AT_SYMLINK_NOFOLLOW) || !link_stat((int)a, (char*)b, (void*)c)) return 0; *r = 0; return 1;
     case SYS_utime: case SYS_utimes: case SYS_futimesat: *r = 0; return 1;     /* times stay as they are */
     case SYS_link: case SYS_linkat: *r = -EPERM; return 1;     /* FAT32 has no second names; programs then use another way */
+    case SYS_getdents64: if (!(o = at_fd((int)a)) || o->type != F_MEM) return 0; *r = list_records(o, (char*)b, (size_t)c); return 1;
     case SYS_execve: live_add(); return 0;           /* the new program asks for its parent */
     case SYS_kill: if ((int)b || (int)a <= 0 || (int)a == self_pid || !live_known((int)a)) return 0; *r = 0; return 1;
     case SYS_waitid: *r = lx_waitid((int)a, (int)b, (void*)c, (int)d); return 1;
@@ -774,6 +826,7 @@ __attribute__((used)) void lx_syscall(struct Regs* r) {
     if (n == SYS_clone) { if (S->stop) park(); r->rax = (unsigned long)lx_clone(r); }
     else r->rax = (unsigned long)__sdos_syscall(n, (long)r->rdi, (long)r->rsi, (long)r->rdx, (long)r->r10, (long)r->r8, (long)r->r9);
     long rc = (long)r->rax; int failed = rc < 0 && rc > -4096, often = n == SYS_clock_gettime || (n == SYS_accept && rc == -ENOTSOCK);
+    if (n == SYS_execve && failed && S->fork) live_drop();
     if (w) {
         w->n = -1; w->since = now_ms(); if (n == SYS_exit) w->who = 0;
     }
@@ -895,7 +948,7 @@ void app_main(const struct KernelApi* given) {
         t->refs = 3; for (int i = 0; i < 3; i++) fds[i].open = t;
     }
     if (!api->thread_set_syscall_handler || api->thread_set_tls(0) || api->thread_set_fault_handler(__sdos_fault) || api->thread_set_syscall_handler(lx_entry)) { api->print("LINUX needs a newer SDOS kernel.\n"); return; }
-    live_add(); strcpy(self_path, path); lx_argv = argv; static const char* const folders[] = {"/tmp", "/root", "/run", "/run/shm", "/run/user", "/run/user/0", "/var", "/etc", "/usr", "/usr/bin", "/usr/share", "/usr/share/X11", "/usr/share/X11/xkb"};
+    strcpy(self_path, path); lx_argv = argv; live_add(); static const char* const folders[] = {"/tmp", "/root", "/run", "/run/shm", "/run/user", "/run/user/0", "/var", "/etc", "/usr", "/usr/bin", "/usr/share", "/usr/share/X11", "/usr/share/X11/xkb"};
     if (api->fs_is_dir(lx_root)) for (unsigned i = 0; i < sizeof(folders) / sizeof(*folders); i++) { char t[300]; strcpy(t, lx_root); strcat(t, folders[i]); if (!api->fs_is_dir(t)) (void)api->fs_mkdir(t); }
     stack_top = (char*)(((uintptr_t)stack + STACK_SIZE) & ~15UL);
     struct Image program, loader; unsigned long start_at = 0; int bad = load(path, &program);
