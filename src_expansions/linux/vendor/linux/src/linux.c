@@ -20,6 +20,12 @@ static void lx_drop(struct Open* o), lx_stat(struct Open* o, struct kstat* k), l
 static void lx_mode(struct kstat* k);
 struct CpuFault; static void lx_fault(const struct CpuFault* f);
 static int lx_call(long n, long a, long b, long c, long d, long e, long f, long* result);
+static void lx_file_read(const struct Open* o, char* s, long n, long at), lx_file_wrote(const struct Open* o, const char* s, long n, long at), lx_file_cut(const char* path, long size), lx_file_gone(const char* path), lx_file_moved(const char* from, const char* to);
+#define LX_READ(o, s, n, at) lx_file_read(o, s, n, at)
+#define LX_WROTE(o, s, n, at) lx_file_wrote(o, s, n, at)
+#define LX_CUT(p, size) lx_file_cut(p, size)
+#define LX_GONE(p) lx_file_gone(p)
+#define LX_MOVED(from, to) lx_file_moved(from, to)
 #define LX_PATH(p) lx_path(p)
 #define LX_NATIVE(p) lx_native(p)
 #define LX_LOADER(p) (lx_native(p) ? (p) : lx_own)
@@ -163,7 +169,79 @@ static int shm_open_locked(const char* p, int flags, struct Open** out) {
 static int shm_open_name(const char* p, int flags, struct Open** out) { w_lock(); int rc = shm_open_locked(p, flags, out); w_unlock(); return rc; }
 static int shm_unlink_name(const char* p) { w_lock(); int i = shm_find(p); if (i >= 0) { mem_drop(W->shm[i].m); W->shm[i].m = 0; } w_unlock(); return i < 0 ? -ENOENT : 0; }
 /* What a program that ends has made goes with it. */
-static void world_leave(void) { w_lock(); for (int i = 0; i < 64; i++) { if (W->shm[i].m && W->shm[i].by == S) W->shm[i].m = 0; if (W->names[i].by == S) W->names[i].o = 0; if (i < 32 && W->sems[i].by == S) W->sems[i].used = 0; } w_unlock(); }
+static void fm_range(char* a, size_t size, int drop);
+static void world_leave(void) { fm_range((char*)4096, 1UL << 46, 0); w_lock(); for (int i = 0; i < 64; i++) { if (W->shm[i].m && W->shm[i].by == S) W->shm[i].m = 0; if (W->names[i].by == S) W->names[i].o = 0; if (i < 32 && W->sems[i].by == S) W->sems[i].used = 0; } w_unlock(); }
+/* ---- mapped files ----------------------------------------------------------- */
+/* A file mapped with MAP_SHARED is a copy in memory. What is written to the file goes into
+   the copy too, and reads see what was written into a copy that may be written; such a copy
+   goes back to the file with msync(), munmap() and at the end of the program. SQLite reads
+   its databases this way. Two mappings of one file do not see each other's writes. */
+static struct FileMap { char* at; size_t size; off_t from; int write; char path[512]; } filemaps[256]; static int filemaps_used; static volatile int filemaps_lock;
+static void fm_lock(void) { while (__sync_lock_test_and_set(&filemaps_lock, 1)) api->yield(); }
+static void fm_unlock(void) { __sync_lock_release(&filemaps_lock); }
+static void fm_copy(const char* path, char* s, long n, off_t at, int in) {      /* in: into the mappings; else out of those that may be written */
+    if (!filemaps_used) return;
+    fm_lock(); for (int i = 0; i < 256; i++) {
+        struct FileMap* m = &filemaps[i]; if (!m->at || (!in && !m->write) || strcasecmp(m->path, path)) continue;
+        off_t a = at > m->from ? at : m->from, z = at + n < m->from + (off_t)m->size ? at + n : m->from + (off_t)m->size; if (a >= z) continue;
+        if (in) { if (s) memcpy(m->at + (a - m->from), s + (a - at), (size_t)(z - a)); else memset(m->at + (a - m->from), 0, (size_t)(z - a)); } else memcpy(s + (a - at), m->at + (a - m->from), (size_t)(z - a));
+    }
+    fm_unlock();
+}
+static void lx_file_read(const struct Open* o, char* s, long n, off_t at) { fm_copy(o->path, s, n, at, 0); }
+static void lx_file_wrote(const struct Open* o, const char* s, long n, off_t at) { fm_copy(o->path, (char*)s, n, at, 1); }
+static void lx_file_cut(const char* path, long size) { fm_copy(path, 0, 1L << 40, size, 1); }
+static void fm_save(const struct FileMap* m) {
+    if (!m->write || !m->path[0]) return;
+    struct Open* o = api->mem_alloc(sizeof(*o)); char* b = api->mem_alloc(65536); long all;
+    if (o && b) {
+        memset(o, 0, sizeof(*o)); o->type = F_FILE; o->flags = O_RDWR; strcpy(o->path, m->path); all = file_size(o) - m->from; if (all > (long)m->size) all = (long)m->size;
+        for (long i = 0; i < all; i += 65536) { long n = all - i < 65536 ? all - i : 65536; off_t at = m->from + i; long got = read_it(o, b, (size_t)n, &at); if (got == n && !memcmp(b, m->at + i, (size_t)n)) continue; at = m->from + i; (void)write_it(o, m->at + i, (size_t)n, &at); }
+    }
+    api->mem_free(o); api->mem_free(b);
+}
+static long fm_map(struct Open* o, size_t size, int prot, off_t from) {
+    long to = sys(SYS_mmap, 0, (long)size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, (long)modes); if (to < 0 && to > -4096) return to;
+    fm_lock(); for (int i = 0; i < 256; i++) if (!filemaps[i].at) { struct FileMap* m = &filemaps[i]; m->size = size; m->from = from; m->write = !!(prot & PROT_WRITE); strcpy(m->path, o->path); m->at = (char*)to; filemaps_used = 1; break; } fm_unlock();
+    off_t at = from; return do_read(o, (char*)to, size, &at) < 0 ? -EIO : to;
+}
+/* drop: munmap(); else msync() */
+static void fm_range(char* a, size_t size, int drop) {
+    if (!filemaps_used) return;
+    for (int i = 0; i < 256; i++) {
+        struct FileMap* m = &filemaps[i]; if (!m->at || m->at >= a + size || a >= m->at + m->size) continue;
+        fm_save(m); if (!drop) continue;
+        fm_lock(); if (a > m->at) m->size = (size_t)(a - m->at); else m->at = 0; fm_unlock();
+    }
+}
+static long fm_remap(char* a, size_t old, size_t size, int flags) {
+    struct FileMap* m = 0; for (int i = 0; i < 256; i++) if (filemaps[i].at == a) m = &filemaps[i];
+    if (!a || !m) return 0;
+    if (((size + 4095) & ~4095UL) <= ((old + 4095) & ~4095UL)) { fm_lock(); if (size < m->size) m->size = size; fm_unlock(); return (long)a; }
+    if (!(flags & MREMAP_MAYMOVE)) return -ENOMEM;
+    struct Open* o = api->mem_alloc(sizeof(*o)); if (!o) return -ENOMEM; memset(o, 0, sizeof(*o)); o->type = F_FILE; strcpy(o->path, m->path);
+    fm_save(m); long to = fm_map(o, size, m->write ? PROT_WRITE : 0, m->from); api->mem_free(o);
+    if (to > 0 || to < -4095) { m->write = 0; (void)sys(SYS_munmap, (long)a, (long)old, 0, 0, 0, 0); }
+    return to;
+}
+/* A file that is deleted or replaced while it is open: whoever has it open keeps it, in memory. */
+static void lx_file_gone(const char* path) {
+    if (filemaps_used) { fm_lock(); for (int i = 0; i < 256; i++) if (filemaps[i].at && !strcasecmp(filemaps[i].path, path)) filemaps[i].path[0] = 0; fm_unlock(); }
+    struct Mem* m = 0;
+    for (int i = 0; i < FDS; i++) {
+        struct Open* o = fds[i].open; if (!o || o->type != F_FILE || strcasecmp(o->path, path)) continue;
+        if (!m) {
+            long size = file_size(o); if (size < 0 || size > 64L << 20) return;
+            if (!(m = api->mem_alloc(sizeof(*m)))) return; memset(m, 0, sizeof(*m)); m->by = m->raw_by = S; off_t at = 0;
+            if (mem_resize(m, (size_t)size) || (size && read_it(o, m->base, (size_t)size, &at) != size)) { api->mem_free(m->raw); api->mem_free(m); return; }
+        }
+        (void)__sync_fetch_and_add(&m->refs, 1); memcpy(o->path, &m, sizeof(m)); __sync_synchronize(); o->type = F_MEM;
+    }
+}
+static void lx_file_moved(const char* from, const char* to) {
+    for (int i = 0; i < FDS; i++) { struct Open* o = fds[i].open; if (o && o->type == F_FILE && !strcasecmp(o->path, from)) strcpy(o->path, to); }
+    if (filemaps_used) { fm_lock(); for (int i = 0; i < 256; i++) if (filemaps[i].at && !strcasecmp(filemaps[i].path, from)) strcpy(filemaps[i].path, to); fm_unlock(); }
+}
 static struct Timer* timer_of(struct Open* o) { return (struct Timer*)(void*)o->path; }
 static int timer_due(struct Open* o) { struct Timer* t = timer_of(o); return t->next && now_ms() >= t->next; }
 /* Text files that Linux makes up (/proc). */
@@ -499,10 +577,13 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
             return 1;
         }
         if (!(d & MAP_ANONYMOUS) && (o = at_fd((int)e)) && o->type == F_MEM) { *r = mem_map(mem_of(o), (size_t)b, f); return 1; }
+        if ((d & 15) != MAP_PRIVATE && !(d & (MAP_FIXED | MAP_ANONYMOUS)) && (o = at_fd((int)e)) && o->type == F_FILE) { *r = fm_map(o, (size_t)b, (int)c, f); return 1; }
         if ((d & MAP_FIXED) && !(d & MAP_ANONYMOUS) && (o = at_fd((int)e))) { off_t at = f; memset((void*)a, 0, ((size_t)b + 4095) & ~4095UL); *r = do_read(o, (char*)a, (size_t)b, &at) < 0 ? -EIO : a; return 1; }
         return 0;
     case SYS_madvise: if (a >= RESERVED && c == 4) (void)api->mem_release((void*)a, (size_t)b, MEM_RELEASE_MEMORY); *r = 0; return 1;     /* 4: MADV_DONTNEED */
-    case SYS_munmap: if (a >= RESERVED) { lock(); int alias = mem_unmap((char*)a); unlock(); if (alias) { *r = 0; return 1; } (void)api->mem_release((void*)a, (size_t)b, MEM_RELEASE_ADDRESSES); *r = 0; return 1; } lock(); int was = mem_unmap((char*)a); unlock(); *r = 0; return was;
+    case SYS_msync: fm_range((char*)a, (size_t)b, 0); *r = 0; return 1;
+    case SYS_mremap: *r = fm_remap((char*)a, (size_t)b, (size_t)c, (int)d); return *r != 0;
+    case SYS_munmap: fm_range((char*)a, (size_t)b, 1); if (a >= RESERVED) { lock(); int alias = mem_unmap((char*)a); unlock(); if (alias) { *r = 0; return 1; } (void)api->mem_release((void*)a, (size_t)b, MEM_RELEASE_ADDRESSES); *r = 0; return 1; } lock(); int was = mem_unmap((char*)a); unlock(); *r = 0; return was;
     case SYS_rt_sigprocmask: if (!current()) return 0;      /* signals run on the first thread: the masks of the others do not matter */
         if (c) memset((void*)c, 0, 8);
         *r = 0; return 1;

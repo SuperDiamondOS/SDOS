@@ -64,6 +64,11 @@
 #define LX_MODE(k) (void)0
 #define LX_FAULT(f) (void)0
 #define LX_GIVE(x) (void)0
+#define LX_READ(o, s, n, at) (void)0
+#define LX_WROTE(o, s, n, at) (void)0
+#define LX_CUT(p, size) (void)0
+#define LX_GONE(p) (void)0
+#define LX_MOVED(from, to) (void)0
 #endif
 static const struct KernelApi* api;
 /* Keeps .tdata in every program: posix64.ld takes the start and the alignment of
@@ -523,7 +528,7 @@ static long event_write(struct Open* o, const char* s, size_t n) {
     memcpy(&add, s, 8); if (add < 0) return -EINVAL;
     (void)__sync_fetch_and_add(&o->pos, add); stir(); return 8;
 }
-static long do_read(struct Open* o, char* s, size_t n, off_t* pos) {
+static long read_it(struct Open* o, char* s, size_t n, off_t* pos) {
     if (o->type == F_EVENT) return event_read(o, s, n);
     if (o->type == F_EPOLL) return -EINVAL;
     if (o->type == F_DIR) return -EISDIR;
@@ -547,7 +552,8 @@ static long do_read(struct Open* o, char* s, size_t n, off_t* pos) {
     }
     return (long)done;
 }
-static long do_write(struct Open* o, const char* s, size_t n, off_t* pos) {
+static long do_read(struct Open* o, char* s, size_t n, off_t* pos) { long r = read_it(o, s, n, pos); if (r > 0 && o->type == F_FILE) LX_READ(o, s, r, *pos - r); return r; }
+static long write_it(struct Open* o, const char* s, size_t n, off_t* pos) {
     if ((o->flags & O_ACCMODE) == O_RDONLY) return -EBADF;
     if (o->type == F_EVENT) return event_write(o, s, n);
     if (o->type == F_TTY) { tty_write(s, n); return (long)n; }
@@ -568,6 +574,7 @@ static long do_write(struct Open* o, const char* s, size_t n, off_t* pos) {
     }
     *pos += (off_t)n; return (long)n;
 }
+static long do_write(struct Open* o, const char* s, size_t n, off_t* pos) { long r = write_it(o, s, n, pos); if (r > 0 && o->type == F_FILE) LX_WROTE(o, s, r, *pos - r); return r; }
 static long truncate_held(const char* path, long size) {
     usize old = 0, got = 0; c_drop(path, 1); if (api->fs_get_file_size(path, &old)) return -ENOENT;
     char* b = api->mem_alloc((usize)size + 1); if (!b) return -ENOMEM; memset(b, 0, (size_t)size + 1);
@@ -575,7 +582,7 @@ static long truncate_held(const char* path, long size) {
     if (!bad) bad = api->fs_write_file(path, b, (usize)size);
     api->mem_free(b); return bad ? -EIO : 0;
 }
-static long truncate_path(const char* path, long size) { if (size < 0) return -EINVAL; c_hold(path, 0); long rc = truncate_held(path, size); c_release(path, 0); return rc; }
+static long truncate_path(const char* path, long size) { if (size < 0) return -EINVAL; c_hold(path, 0); long rc = truncate_held(path, size); c_release(path, 0); if (!rc) LX_CUT(path, size); return rc; }
 static long list(struct Open* o, char* out, size_t room) {
     size_t used = 0;
     for (;;) {
@@ -1250,7 +1257,8 @@ static long rename_held(const char* from, const char* to) {
 }
 static long two_paths(int d1, const char* a, int d2, const char* b) {
     char from[512], to[512]; int rc = absolute(d1, a, from); if (!rc) rc = absolute(d2, b, to); if (rc) return rc;
-    c_hold(from, to); long done = rename_held(from, to); c_release(from, to); return done;
+    if (api->fs_is_file(from) && strcasecmp(from, to)) LX_GONE(to);
+    c_hold(from, to); long done = rename_held(from, to); c_release(from, to); if (!done) LX_MOVED(from, to); return done;
 }
 static long sys(long n, long a, long b, long c, long d, long e, long f) {
     char path[512]; struct Open* o; int rc; (void)f;
@@ -1318,7 +1326,8 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
         if (b == F_DUPFD || b == F_DUPFD_CLOEXEC) { if (c < 0 || c >= FDS) return -EINVAL; (void)__sync_fetch_and_add(&o->refs, 1); return fd_new(o, (int)c, b == F_DUPFD_CLOEXEC); }
         if (b == F_GETFD) return fds[a].cloexec; if (b == F_SETFD) { fds[a].cloexec = c & 1; return 0; }
         if (b == F_GETFL) return o->flags & ~(O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC); if (b == F_SETFL) { o->flags = (o->flags & O_ACCMODE) | ((int)c & ~O_ACCMODE); return 0; }
-        return b == F_SETLK || b == F_SETLKW ? 0 : -EINVAL;
+        if (b == F_GETLK || b == F_OFD_GETLK) { ((struct flock*)c)->l_type = F_UNLCK; return 0; }       /* locks are not kept: nobody has one */
+        return b == F_SETLK || b == F_SETLKW || b == F_OFD_SETLK || b == F_OFD_SETLKW ? 0 : -EINVAL;
     case SYS_dup: if (!(o = at_fd((int)a))) return -EBADF; (void)__sync_fetch_and_add(&o->refs, 1); return fd_new(o, 0, 0);
     case SYS_dup2: case SYS_dup3:
         if (!(o = at_fd((int)a)) || b < 0 || b >= FDS) return -EBADF; if (a == b) return n == SYS_dup3 ? -EINVAL : b;
@@ -1343,7 +1352,7 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_mkdir: case SYS_mkdirat: rc = n == SYS_mkdir ? absolute(AT_FDCWD, (char*)a, path) : absolute((int)a, (char*)b, path); if (rc) return rc; if (api->fs_is_dir(path) || api->fs_is_file(path)) return -EEXIST; rc = api->fs_mkdir(path); c_changed(path); return rc ? -EACCES : 0;
     case SYS_rmdir: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; if (!api->fs_is_dir(path)) return api->fs_is_file(path) ? -ENOTDIR : -ENOENT; rc = api->fs_rmdir(path); c_changed(path); return rc ? -ENOTEMPTY : 0;
     case SYS_unlink: rc = absolute(AT_FDCWD, (char*)a, path); if (rc) return rc; { char t[512]; if (api->fs_readlink(path, t, sizeof(t)) >= 0) { rc = api->fs_delete_file(path); c_changed(path); return rc ? -EACCES : 0; } }     /* the link, not what it stands for */
-        if (api->fs_is_dir(path)) return -EISDIR; if (!api->fs_is_file(path)) return -ENOENT; c_hold(path, 0); c_drop(path, 0); rc = api->fs_delete_file(path); c_release(path, 0); return rc ? -EACCES : 0;
+        if (api->fs_is_dir(path)) return -EISDIR; if (!api->fs_is_file(path)) return -ENOENT; LX_GONE(path); c_hold(path, 0); c_drop(path, 0); rc = api->fs_delete_file(path); c_release(path, 0); return rc ? -EACCES : 0;
     case SYS_unlinkat: rc = absolute((int)a, (char*)b, path); return rc ? rc : sys((c & AT_REMOVEDIR) ? SYS_rmdir : SYS_unlink, (long)path, 0, 0, 0, 0, 0);
     case SYS_rename: return two_paths(AT_FDCWD, (char*)a, AT_FDCWD, (char*)b);
     case SYS_renameat: case SYS_renameat2: return two_paths((int)a, (char*)b, (int)c, (char*)d);
