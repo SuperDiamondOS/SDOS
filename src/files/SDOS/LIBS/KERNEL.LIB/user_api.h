@@ -415,6 +415,10 @@ struct KernelApi {
        the same bytes at a second address. Whole pages. The memory must not be freed
        before they are released. 0 or -1. */
     int (*mem_alias)(void* address,void* memory,usize size);
+    /* Memory of this process (from mem_alloc) belongs to the process pid from now on
+       and is freed when that one ends; everybody can use it as before. 0, or -1: not
+       ours, no such process, or pages of it are blocked. NULL on arm32. */
+    int (*mem_give)(void* memory,int pid);
 };
 #define MEM_RELEASE_MEMORY 0U
 #define MEM_RELEASE_ADDRESSES 1U

@@ -963,6 +963,7 @@ static int api_thread_set_syscall_handler(void (*handler)(void)){
 #endif
 }
 static int kernel_api_mem_protect(void* address,usize size,u32 mode);
+static int kernel_api_mem_give(void* memory,int pid);
 static void* api_mem_reserve(usize size,usize align){
 #ifdef SDOS_X86_64
     return g_current_pid>0?paging_reserve(g_current_pid,size,align):0;
@@ -2050,7 +2051,8 @@ static const struct KernelApi g_kernel_api = {
     api_thread_set_syscall_handler,
     api_mem_reserve,
     api_mem_release,
-    api_mem_alias
+    api_mem_alias,
+    kernel_api_mem_give
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -3393,6 +3395,15 @@ static int kernel_api_mem_protect(void* address,usize size,u32 mode) {
         if(paging_guard_page((unsigned long)page,1))return -1;
         g_blocked[g_blocked_count++]=(struct BlockedPage){page,b};
     }
+    return 0;
+}
+
+static int kernel_api_mem_give(void* memory,int pid) {
+    struct HeapBlock* b=memory?heap_find_pointer(heap_of(memory),memory):0;
+    int slot=find_process_slot_by_pid(pid);
+    if(!b||!b->used||g_current_pid<=0||b->owner_pid!=g_current_pid||slot<0||process_at(slot)->thread_owner)return -1;
+    for(usize i=0;i<g_blocked_count;i++)if(g_blocked[i].block==b)return -1;
+    b->owner_pid=pid;
     return 0;
 }
 

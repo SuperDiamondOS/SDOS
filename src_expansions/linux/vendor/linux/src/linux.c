@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #include <stddef.h>
 struct Open; struct Saved; struct kstat;
+static void* lx_share(void* p); struct Shared; static int world_has(const struct Shared* s);
 static struct World* W;                          /* what a program shares with those it starts */
 static char lx_own[512];                         /* this program: starts others */
 static void lx_path(char* path);
@@ -33,6 +34,8 @@ static void lx_file_read(const struct Open* o, char* s, long n, long at), lx_fil
 #define LX_KEEP(m) lx_keep(m)
 #define LX_READY(o, w) do { int lx = lx_ready(o, w); if (lx >= 0) return lx; } while (0)
 #define LX_DROP(o) lx_drop(o)
+#define LX_SHARE(p) lx_share(p)
+#define LX_HOMELESS(p) (!world_has((p)->home))
 #define LX_STAT(o, k) lx_stat(o, k)
 #define LX_MODE(k) lx_mode(k)
 #define LX_FAULT(f) lx_fault(f)
@@ -104,33 +107,39 @@ struct Mem { int refs, folder; volatile int lock; char *raw, *base; size_t size,
 /* One table for a program and all that it starts: they live in the same address space, and
    a program stays until its children are gone. */
 struct World {
-    volatile int lock; int trace; char root[256];
+    volatile int lock; int trace, first; char root[256];                        /* first: the process that outlives the others */
+    struct { struct Pipe* p; struct Open* o; } passing[64];                     /* descriptors on their way through a socket (SCM_RIGHTS) */
     struct { char name[100]; struct Mem* m; struct Shared* by; } shm[64];       /* /dev/shm and XDG_RUNTIME_DIR */
     struct { char name[110]; struct Open* o; struct Shared* by; } names[64];    /* sockets that others connect to */
     struct { int used, key, count, waiting; struct Shared* by; volatile int value[16]; } sems[32];      /* semget() */
     struct { int pid; unsigned real; int up, line_size; char name[16], line[480]; } live[64];                             /* the programs of this start, and the process of each */
-    struct { struct { struct Open* o; int pid, up, fd; struct sockaddr_in at; } end[2]; } links[128];     /* TCP inside the tree, see /proc/sdos/tcp; one end: listens */
+    struct { struct { struct Open* o; struct Shared* by; int pid, up, fd; struct sockaddr_in at; } end[2]; } links[128];     /* TCP inside the tree, see /proc/sdos/tcp; one end: listens */
+    struct { struct Shared* s; unsigned real; } owners[64];                      /* who runs: a program that crashes does not clean up */
     unsigned short port;                                                        /* the next one for bind() without a number */
     char fifos[8][120], fifo_read[8];                                                         /* mknod() */
 };
 static void w_lock(void) { while (__sync_lock_test_and_set(&W->lock, 1)) api->yield(); }
 static void w_unlock(void) { __sync_lock_release(&W->lock); }
+/* Memory that other programs may use: it must not go when this one ends. */
+static void* lx_share(void* p) { if (p && W && api->mem_give) (void)api->mem_give(p, W->first); return p; }
+static int world_has(const struct Shared* s) { if (!W || !api->mem_give) return 1; for (int i = 0; i < 64; i++) if (W->owners[i].s == s) return 1; return 0; }
+static int may_free(const struct Shared* by) { return api->mem_give || by == S; }
 struct Timer { unsigned long next, every; };
 static struct { char* at; size_t size; struct Mem* m; } mapped[1024];       /* see mem_map() */
 static struct Mem* mem_of(const struct Open* o) { struct Mem* m; memcpy(&m, o->path, sizeof(m)); return m; }
-static void mem_drop(struct Mem* m) { if (m && !__sync_sub_and_fetch(&m->refs, 1)) { if (m->raw_by == S) api->mem_free(m->raw); if (m->by == S) api->mem_free(m); } }      /* of another program: it goes with that */
+static void mem_drop(struct Mem* m) { if (m && !__sync_sub_and_fetch(&m->refs, 1)) { if (may_free(m->raw_by)) api->mem_free(m->raw); if (may_free(m->by)) api->mem_free(m); } }
 static struct Open* mem_open(void) {
-    struct Open* o = open_new(F_MEM, O_RDWR); struct Mem* m = api->mem_alloc(sizeof(*m)); if (!o || !m) { api->mem_free(o); api->mem_free(m); return 0; }
+    struct Open* o = open_new(F_MEM, O_RDWR); struct Mem* m = lx_share(api->mem_alloc(sizeof(*m))); if (!o || !m) { api->mem_free(o); api->mem_free(m); return 0; }
     memset(m, 0, sizeof(*m)); m->refs = 1; m->by = m->raw_by = S; memcpy(o->path, &m, sizeof(m)); return o;
 }
 static void mem_lock(struct Mem* m) { while (__sync_lock_test_and_set(&m->lock, 1)) api->yield(); }
 static void mem_unlock(struct Mem* m) { __sync_lock_release(&m->lock); }
 static int mem_grow(struct Mem* m, size_t size, size_t spare) {      /* with mem_lock(): the memory moves */
     if (size > m->room) {
-        size_t room = (size + spare + 4095) & ~4095UL; char* raw = api->mem_alloc(room + 4096); if (!raw && spare) { room = (size + 4095) & ~4095UL; raw = api->mem_alloc(room + 4096); } if (!raw) return -ENOMEM;
+        size_t room = (size + spare + 4095) & ~4095UL; char* raw = lx_share(api->mem_alloc(room + 4096)); if (!raw && spare) { room = (size + 4095) & ~4095UL; raw = lx_share(api->mem_alloc(room + 4096)); } if (!raw) return -ENOMEM;
         for (int i = 0; i < 1024; i++) if (mapped[i].m == m) { api->mem_free(raw); return -ENOMEM; }     /* it cannot move any more */
         char* base = (char*)(((uintptr_t)raw + 4095) & ~4095UL); memset(base, 0, room); if (m->base) memcpy(base, m->base, m->size);
-        if (m->raw_by == S) api->mem_free(m->raw); m->raw_by = S; m->raw = raw; m->base = base; m->room = room;
+        if (may_free(m->raw_by)) api->mem_free(m->raw); m->raw_by = S; m->raw = raw; m->base = base; m->room = room;
     } else if (size < m->size) memset(m->base + size, 0, m->size - size);
     m->size = size; return 0;
 }
@@ -176,7 +185,20 @@ static int shm_open_name(const char* p, int flags, struct Open** out) { w_lock()
 static int shm_unlink_name(const char* p) { w_lock(); int i = shm_find(p); if (i >= 0) { mem_drop(W->shm[i].m); W->shm[i].m = 0; } w_unlock(); return i < 0 ? -ENOENT : 0; }
 /* What a program that ends has made goes with it. */
 static void fm_range(char* a, size_t size, int drop);
-static void world_leave(void) { fm_range((char*)4096, 1UL << 46, 0); w_lock(); for (int i = 0; i < 64; i++) { if (W->shm[i].m && W->shm[i].by == S) W->shm[i].m = 0; if (W->names[i].by == S) W->names[i].o = 0; if (i < 32 && W->sems[i].by == S) W->sems[i].used = 0; } w_unlock(); }
+static void world_forget(struct Shared* s) {      /* with w_lock(): its memory is gone or goes */
+    for (int i = 0; i < 64; i++) { if (!api->mem_give && W->shm[i].m && W->shm[i].by == s) W->shm[i].m = 0; if (W->names[i].by == s) W->names[i].o = 0; if (i < 32 && W->sems[i].by == s) W->sems[i].used = 0; if (W->owners[i].s == s) W->owners[i].s = 0; }
+    for (int i = 0; i < 128; i++) for (int k = 0; k < 2; k++) if (W->links[i].end[k].by == s) W->links[i].end[k].o = 0;
+}
+static void world_leave(void) { fm_range((char*)4096, 1UL << 46, 0); w_lock(); world_forget(S); w_unlock(); }
+static void world_join(void) { w_lock(); world_forget(S); for (int i = 0; i < 64; i++) if (!W->owners[i].s) { W->owners[i].s = S; W->owners[i].real = (unsigned)api->proc_getpid(); break; } w_unlock(); }
+static void world_clean(void) {                   /* programs that ended without world_leave() */
+    struct ProcessInfo* p = api->mem_alloc(sizeof(*p)); if (!p) return;
+    for (int i = 0; i < 64; i++) {
+        struct Shared* s = W->owners[i].s; unsigned real = W->owners[i].real; int runs = !s || s == S; for (usize k = 0; !runs && api->proc_list(k, p) > 0; k++) runs = (unsigned)p->pid == real;
+        if (!runs) { w_lock(); if (W->owners[i].s == s && W->owners[i].real == real) world_forget(s); w_unlock(); }
+    }
+    api->mem_free(p);
+}
 /* ---- mapped files ----------------------------------------------------------- */
 /* A file mapped with MAP_SHARED is a copy in memory. What is written to the file goes into
    the copy too, and reads see what was written into a copy that may be written; such a copy
@@ -238,7 +260,7 @@ static void lx_file_gone(const char* path) {
         struct Open* o = fds[i].open; if (!o || o->type != F_FILE || strcasecmp(o->path, path)) continue;
         if (!m) {
             long size = file_size(o); if (size < 0 || size > 64L << 20) return;
-            if (!(m = api->mem_alloc(sizeof(*m)))) return; memset(m, 0, sizeof(*m)); m->by = m->raw_by = S; off_t at = 0;
+            if (!(m = lx_share(api->mem_alloc(sizeof(*m))))) return; memset(m, 0, sizeof(*m)); m->by = m->raw_by = S; off_t at = 0;
             if (mem_resize(m, (size_t)size) || (size && read_it(o, m->base, (size_t)size, &at) != size)) { api->mem_free(m->raw); api->mem_free(m); return; }
         }
         (void)__sync_fetch_and_add(&m->refs, 1); memcpy(o->path, &m, sizeof(m)); __sync_synchronize(); o->type = F_MEM;
@@ -342,16 +364,14 @@ static void lx_stat(struct Open* o, struct kstat* k) {
 static struct Saved* lx_keep(struct Saved* m) { return lx_fixed && m != (void*)-1 ? keep(m, (char*)FIXED_LOW, lx_fixed) : m; }
 
 /* ---- unix sockets ---------------------------------------------------------- */
-/* Descriptors on their way through a socket (SCM_RIGHTS). */
-static struct { struct Pipe* p; struct Open* o; } passing[64];
 static int pass(struct Pipe* p, struct Open* o) {
-    lock(); for (int i = 0; i < 64; i++) if (!passing[i].p) { passing[i].p = p; passing[i].o = o; (void)__sync_fetch_and_add(&o->refs, 1); unlock(); return 0; }
-    unlock(); return -ETOOMANYREFS;
+    w_lock(); for (int i = 0; i < 64; i++) if (!W->passing[i].p) { W->passing[i].p = p; W->passing[i].o = o; (void)__sync_fetch_and_add(&o->refs, 1); w_unlock(); return 0; }
+    w_unlock(); return -ETOOMANYREFS;
 }
 static struct Open* passed(struct Pipe* p) {       /* in the order they were sent */
-    struct Open* o = 0; lock();
-    for (int i = 0; i < 64; i++) if (passing[i].p == p) { o = passing[i].o; for (int k = i; k < 63; k++) passing[k] = passing[k + 1]; passing[63].p = 0; break; }
-    unlock(); return o;
+    struct Open* o = 0; w_lock();
+    for (int i = 0; i < 64; i++) if (W->passing[i].p == p) { o = W->passing[i].o; for (int k = i; k < 63; k++) W->passing[k] = W->passing[k + 1]; W->passing[63].p = 0; break; }
+    w_unlock(); return o;
 }
 static int is_unix(const struct Open* o) { return o->type == F_SOCKET && o->path[0] == 'U'; }
 #include "display.h"
@@ -452,7 +472,7 @@ static size_t unix_text(const struct sockaddr_un* a, socklen_t size, char* name)
 }
 static int unix_find(const char* name) { for (int i = 0; i < 64; i++) if (W->names[i].o && !strcmp(W->names[i].name, name)) return i; return -1; }
 static int unix_bind(struct Open* o, const struct sockaddr_un* a, socklen_t size) {
-    char name[120]; if (!unix_text(a, size, name)) return 0;
+    char name[120]; if (!unix_text(a, size, name)) return 0; world_clean();
     w_lock(); int free = -1, rc = 0; if (unix_find(name) >= 0) rc = -EADDRINUSE; else { for (int i = 0; i < 64; i++) if (!W->names[i].o) { free = i; break; } if (free < 0) rc = -ENOBUFS; else { strcpy(W->names[free].name, name); W->names[free].by = S; W->names[free].o = o; strcpy(o->path + 1, name); } }
     w_unlock(); return rc;
 }
@@ -464,14 +484,14 @@ static void unix_gone(const struct Open* o) {
 static void link_add(struct Open* o, int fd, struct Open* c) {
     w_lock(); int i = 0; while (i < 128 && (W->links[i].end[0].o || W->links[i].end[1].o)) i++;
     if (i < 128) {
-        memset(&W->links[i], 0, sizeof(W->links[i])); W->links[i].end[0].o = o; W->links[i].end[0].pid = self_pid; W->links[i].end[0].up = parent_pid; W->links[i].end[0].fd = fd; W->links[i].end[0].at = o->net->here;
+        memset(&W->links[i], 0, sizeof(W->links[i])); W->links[i].end[0].o = o; W->links[i].end[0].by = S; W->links[i].end[0].pid = self_pid; W->links[i].end[0].up = parent_pid; W->links[i].end[0].fd = fd; W->links[i].end[0].at = o->net->here;
         if (c) { W->links[i].end[1] = W->links[i].end[0]; W->links[i].end[1].o = c; W->links[i].end[1].at = o->net->there; for (int k = 0; k < 128; k++) if (W->links[k].end[0].o && !W->links[k].end[1].at.sin_port && W->links[k].end[0].at.sin_port == o->net->there.sin_port) { W->links[i].end[1].pid = W->links[k].end[0].pid; W->links[i].end[1].up = W->links[k].end[0].up; W->links[i].end[1].fd = W->links[k].end[0].fd; } }
     }
     w_unlock();
 }
 static void link_taken(struct Open* o, int fd) { w_lock(); for (int i = 0; i < 128; i++) if (W->links[i].end[1].o == o) { W->links[i].end[1].pid = self_pid; W->links[i].end[1].up = parent_pid; W->links[i].end[1].fd = fd; } w_unlock(); }
 static int unix_join(struct Open* o, const char* name) {        /* 1: nobody has this name */
-    w_lock(); int i = unix_find(name); struct Open* to = i < 0 ? 0 : W->names[i].o; w_unlock(); if (!to) return 1;
+    world_clean(); w_lock(); int i = unix_find(name); struct Open* to = i < 0 ? 0 : W->names[i].o; w_unlock(); if (!to) return 1;
     if (to->net->state != S_LISTEN || to->net->waiting >= 16) return -ECONNREFUSED;
     struct Open* c = socket_new(SOCK_STREAM, 0); if (!c) return -ENOMEM; c->path[0] = 'U'; int rc = socket_join(o, c); if (rc) { open_drop(c); return rc; }
     c->net->kind = o->net->kind = to->net->kind; w_lock(); to->net->queue[to->net->waiting++] = c; w_unlock(); stir(); return 0;
@@ -486,7 +506,7 @@ static long port_bind(int fd, struct Open* o, const struct sockaddr_in* a) {
     return rc == -EINVAL ? -EADDRINUSE : rc;        /* a port that SDOS keeps for itself */
 }
 static long port_listen(int fd, struct Open* o, int waiting) {
-    int again = o->net->state == S_LISTEN; char name[120]; if (!again && o->net->here.sin_port) { port_name(&o->net->here, name); w_lock(); int taken = unix_find(name) >= 0; w_unlock(); if (taken) return -EADDRINUSE; }
+    int again = o->net->state == S_LISTEN; char name[120]; world_clean(); if (!again && o->net->here.sin_port) { port_name(&o->net->here, name); w_lock(); int taken = unix_find(name) >= 0; w_unlock(); if (taken) return -EADDRINUSE; }
     long rc = socket_call(SYS_listen, fd, waiting, 0, 0, 0, 0); if (rc || again) return rc;
     port_name(&o->net->here, name); w_lock(); for (int i = 0; i < 64; i++) if (!W->names[i].o) { strcpy(W->names[i].name, name); W->names[i].by = S; W->names[i].o = o; break; } w_unlock(); link_add(o, fd, 0); return 0;
 }
@@ -494,7 +514,7 @@ static long port_connect(int fd, struct Open* o, const struct sockaddr_in* a, so
     long rc = socket_call(SYS_connect, fd, (long)a, size, 0, 0, 0);
     if (!rc && o->net->state == S_PAIR) { struct Open* c = 0; lock(); for (int i = 0; i < 32 && !c; i++) if (listening[i] && listening[i]->net->here.sin_port == a->sin_port) for (int k = 0; k < listening[i]->net->waiting; k++) if (listening[i]->net->queue[k]->net->there.sin_port == o->net->here.sin_port) c = listening[i]->net->queue[k]; unlock(); if (c) link_add(o, fd, c); }
     if (rc != -ECONNREFUSED || !local(a)) return rc;
-    char name[120]; port_name(a, name); w_lock(); int i = unix_find(name); struct Open* to = i < 0 ? 0 : W->names[i].o; w_unlock(); if (!to || to->net->state != S_LISTEN || to->net->waiting >= 16) return rc;
+    char name[120]; port_name(a, name); world_clean(); w_lock(); int i = unix_find(name); struct Open* to = i < 0 ? 0 : W->names[i].o; w_unlock(); if (!to || to->net->state != S_LISTEN || to->net->waiting >= 16) return rc;
     struct Open* c = socket_new(SOCK_STREAM, 0); if (!c) return -ENOMEM; int bad = socket_join(o, c); if (bad) { open_drop(c); return bad; }
     struct Socket *n = o->net, *m = c->net; w_lock(); n->here.sin_port = htons((unsigned short)(40000 + W->port++ % 8000)); w_unlock();
     n->here.sin_addr.s_addr = m->here.sin_addr.s_addr = n->there.sin_addr.s_addr = htonl(INADDR_LOOPBACK); n->there.sin_port = m->here.sin_port = a->sin_port; m->there = n->here;
@@ -708,7 +728,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if (pipe) { if ((flags & O_ACCMODE) != O_WRONLY) W->fifo_read[pipe - 1] = 1; *r = sys(SYS_eventfd2, 0, flags & (O_NONBLOCK | O_CLOEXEC), 0, 0, 0, 0); return 1; }
         if (p && (!strcmp(p, "/dev/shm") || !strcmp(p, "/dev/shm/"))) { *r = sys(SYS_openat, AT_FDCWD, (long)"/run/shm", flags, 0, 0, 0); return 1; }     /* its list of names: empty */
         if (shm_folder(p)) { int rc = shm_open_name(p, flags, &o); *r = rc ? rc : fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }
-        if (!p || strncmp(p, "/proc", 5) || !(o = made_up(p))) return 0; *r = fd_new(o, 0, 0); return 1; }
+        if (!p || strncmp(p, "/proc", 5) || !(o = made_up(p))) return 0; o->flags = O_RDONLY | (flags & O_NONBLOCK); *r = fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }     /* Chromium checks that it cannot write */
     case SYS_unlink: case SYS_unlinkat: { const char* p = (char*)(n == SYS_unlink ? a : b); if (!shm_folder(p)) return 0; *r = shm_unlink_name(p); return 1; }
     case SYS_mkdir: case SYS_mkdirat: case SYS_chmod: case SYS_fchmodat: case SYS_fchmod: {
         int made = n == SYS_mkdir || n == SYS_mkdirat, at = n == SYS_mkdirat || n == SYS_fchmodat; const char* p = (char*)(at ? b : a); mode_t mode = (mode_t)(at ? c : b); struct kstat k;
@@ -943,12 +963,12 @@ void app_main(const struct KernelApi* given) {
             api->print(lx_root); api->print("/usr/bin. Libraries belong into the same tree\n("); api->print(lx_root); api->print("/lib64/ld-linux-x86-64.so.2 and so on). Windows: X11 and Wayland.\n"); return;
         }
         if (!(W = api->mem_alloc(sizeof(*W)))) { api->print("Not enough memory.\n"); return; }
-        memset(W, 0, sizeof(*W)); W->trace = lx_trace; strcpy(W->root, lx_root); argv = first; if (find_program(argv[0], path)) { say("not found: ", argv[0], ""); return; }
+        memset(W, 0, sizeof(*W)); W->first = api->proc_getpid(); W->trace = lx_trace; strcpy(W->root, lx_root); argv = first; if (find_program(argv[0], path)) { say("not found: ", argv[0], ""); return; }
         struct Open* t = open_new(F_TTY, O_RDWR); if (!t) return;
         t->refs = 3; for (int i = 0; i < 3; i++) fds[i].open = t;
     }
     if (!api->thread_set_syscall_handler || api->thread_set_tls(0) || api->thread_set_fault_handler(__sdos_fault) || api->thread_set_syscall_handler(lx_entry)) { api->print("LINUX needs a newer SDOS kernel.\n"); return; }
-    strcpy(self_path, path); lx_argv = argv; live_add(); static const char* const folders[] = {"/tmp", "/root", "/run", "/run/shm", "/run/user", "/run/user/0", "/var", "/etc", "/usr", "/usr/bin", "/usr/share", "/usr/share/X11", "/usr/share/X11/xkb"};
+    strcpy(self_path, path); lx_argv = argv; live_add(); world_join(); static const char* const folders[] = {"/tmp", "/root", "/run", "/run/shm", "/run/user", "/run/user/0", "/var", "/etc", "/usr", "/usr/bin", "/usr/share", "/usr/share/X11", "/usr/share/X11/xkb"};
     if (api->fs_is_dir(lx_root)) for (unsigned i = 0; i < sizeof(folders) / sizeof(*folders); i++) { char t[300]; strcpy(t, lx_root); strcat(t, folders[i]); if (!api->fs_is_dir(t)) (void)api->fs_mkdir(t); }
     stack_top = (char*)(((uintptr_t)stack + STACK_SIZE) & ~15UL);
     struct Image program, loader; unsigned long start_at = 0; int bad = load(path, &program);

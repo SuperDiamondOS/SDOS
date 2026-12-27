@@ -62,6 +62,8 @@
 #define LX_KEEP(m) (m)
 #define LX_READY(o, w)
 #define LX_DROP(o)
+#define LX_SHARE(p) (p)                /* memory that other programs may still use when this one is gone */
+#define LX_HOMELESS(p) 0
 #define LX_STAT(o, k)
 #define LX_SERVICE()
 #define LX_CALL
@@ -204,12 +206,12 @@ static int live(const struct Open* o) { return o && o->refs > o->frozen; }
 static void chunks_free(struct Chunk* c) { while (c) { struct Chunk* n = c->next; api->mem_free(c); c = n; } }
 static void pipe_drop(struct Pipe* p) {          /* with lock() */
     int mine = p->home == S;                     /* another program's: that one sees refs == 0 in service() */
-    if (__sync_sub_and_fetch(&p->refs, 1) || !mine) return;
+    if (__sync_sub_and_fetch(&p->refs, 1) || (!mine && !LX_HOMELESS(p))) return;
     for (struct Pipe** q = &S->pipes; *q; q = &(*q)->next) if (*q == p) { *q = p->next; break; }
     chunks_free(p->first); chunks_free(p->spare); api->mem_free(p);
 }
 static int pipe_grow(struct Pipe* p) {
-    struct Chunk* c = api->mem_alloc(sizeof(*c)); if (!c) return 0;
+    struct Chunk* c = LX_SHARE(api->mem_alloc(sizeof(*c))); if (!c) return 0;
     c->used = c->read = 0; c->next = p->spare; p->spare = c; p->spares++; return 1;
 }
 /* What fits now: 0 when the writer has to wait. */
@@ -257,7 +259,7 @@ static size_t pipe_take(struct Pipe* p, char* s, size_t n) {       /* with pipe_
 }
 static long pipe_read(struct Pipe* p, char* s, size_t n) { pipe_lock(p); size_t done = pipe_take(p, s, n); pipe_unlock(p); if (done) stir(); return (long)done; }
 static struct Pipe* pipe_new(void) {
-    struct Pipe* p = api->mem_alloc(sizeof(*p)); if (!p) return 0;
+    struct Pipe* p = LX_SHARE(api->mem_alloc(sizeof(*p))); if (!p) return 0;
     memset(p, 0, sizeof(*p)); p->refs = 2; p->writers = 1; p->home = S; lock(); p->next = S->pipes; S->pipes = p; unlock(); return p;
 }
 /* Nothing to wait for once every writer is closed or stands still (see do_fork). */
@@ -268,7 +270,7 @@ static int pipe_ready(struct Pipe* p, int write) {
     pipe_unlock(p); return r;
 }
 static struct Open* open_new(int type, int flags) {
-    struct Open* o = api->mem_alloc(sizeof(*o)); if (!o) return 0;
+    struct Open* o = LX_SHARE(api->mem_alloc(sizeof(*o))); if (!o) return 0;
     memset(o, 0, sizeof(*o)); o->type = type; o->flags = flags; o->refs = 1; o->at = &o->pos; return o;
 }
 static void socket_drop(struct Open* o);
@@ -955,7 +957,7 @@ static int net_share(struct Socket* n) {
     struct NetTransportRequest r = {.port = n->kind == SOCK_DGRAM}; return net_call(n, NET_TCP_SHARE, &r);
 }
 static struct Open* socket_new(int kind, int flags) {
-    struct Open* o = open_new(F_SOCKET, O_RDWR | flags); struct Socket* n = api->mem_alloc(sizeof(*n)); if (!o || !n) { api->mem_free(o); api->mem_free(n); return 0; }
+    struct Open* o = open_new(F_SOCKET, O_RDWR | flags); struct Socket* n = LX_SHARE(api->mem_alloc(sizeof(*n))); if (!o || !n) { api->mem_free(o); api->mem_free(n); return 0; }
     memset(n, 0, sizeof(*n)); n->kind = kind; n->here.sin_family = n->there.sin_family = AF_INET; o->net = n; return o;
 }
 static void socket_drop(struct Open* o) {
@@ -971,13 +973,13 @@ static void socket_drop(struct Open* o) {
     api->mem_free(n->data); api->mem_free(n);
 }
 static int socket_join(struct Open* a, struct Open* b) {
-    struct Pipe *p = pipe_new(), *q = pipe_new(); if (!p || !q) { api->mem_free(p); api->mem_free(q); return -ENOMEM; }
+    struct Pipe *p = pipe_new(), *q = pipe_new(); if (!p || !q) { lock(); if (p) { p->refs = 1; pipe_drop(p); } if (q) { q->refs = 1; pipe_drop(q); } unlock(); return -ENOMEM; }
     a->pipe = b->net->out = p; b->pipe = a->net->out = q; a->net->state = b->net->state = S_PAIR; return 0;
 }
 /* Keeps one block of received data, so that waiting can tell whether there is any. */
 static void socket_fill(struct Open* o) {
     struct Socket* n = o->net; if (n->full || n->ended || !n->handle || n->state != S_NET) return;
-    if (!n->data && !(n->data = api->mem_alloc(16384))) return;
+    if (!n->data && !(n->data = LX_SHARE(api->mem_alloc(16384)))) return;
     struct NetTransportRequest r = {.data = n->data, .length = n->kind == SOCK_DGRAM ? NET_UDP_MAX_PAYLOAD : 16384};
     r.version = NET_TRANSPORT_VERSION; r.handle = n->handle; lock();
     if (!n->full && !n->ended) {
