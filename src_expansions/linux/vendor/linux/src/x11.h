@@ -20,7 +20,7 @@ struct XWin {
     int x, y, w, h, border, mapped, override, input_only, bg_kind; u32 bg, border_px, forbid; struct XPix* bg_pix;
     struct { struct Client* c; u32 mask; } want[4]; struct XProp* props;
 };
-struct XClient { u32 base; int ready; u16 seq; };           /* by index in clients[] */
+struct XClient { u32 base, top; int ready; u16 seq; };           /* by index in clients[] */
 static struct {
     struct XRes* table[256]; struct XWin root; u32* px; int w, h; struct Rect view, dirty; struct XWin *shown;
     struct XClient client[16]; char* atoms[2048]; int atom_count; struct { struct Client* c; u32 win, time; } owner[2048];
@@ -182,7 +182,7 @@ static struct XClient* xc(struct Client* c) { for (int i = 0; i < 16; i++) if (c
 static void answer(struct Client* c, u8* b, u32 one, const void* more, size_t n) {      /* b: 32 bytes; n: bytes behind them */
     static const char zero[4]; b[0] = 1; b[1] = (u8)one; w16(b, 2, xc(c)->seq); w32(b, 4, (u32)((n + 3) / 4)); reply(c, b, 32); reply(c, more, n); reply(c, zero, -n & 3);
 }
-static void error(struct Client* c, int code, u32 what, int op) { u8 b[32] = {0, (u8)code}; w16(b, 2, xc(c)->seq); w32(b, 4, what); b[10] = (u8)op; reply(c, b, 32); }
+static void error(struct Client* c, int code, u32 what, int op) { display_note("X error, resource/request*1000+code", what, (unsigned long)op * 1000 + (unsigned long)code); u8 b[32] = {0, (u8)code}; w16(b, 2, xc(c)->seq); w32(b, 4, what); b[10] = (u8)op; reply(c, b, 32); }
 static void event_to(struct Client* c, u8* b) { if (!c || c->dead) return; w16(b, 2, xc(c)->seq); reply(c, b, 32); }
 static void x_send(struct XWin* w, u32 mask, u8* b) { for (int i = 0; i < 4; i++) if (w->want[i].c && (w->want[i].mask & mask)) event_to(w->want[i].c, b); }
 static u32 wanted(const struct XWin* w, const struct Client* c) { u32 m = 0; for (int i = 0; i < 4; i++) if (w->want[i].c && (!c || w->want[i].c == c)) m |= w->want[i].mask; return m; }
@@ -476,6 +476,7 @@ static void request(struct Client* c, const u8* q, size_t n) {
     case 1: { /* CreateWindow */
         struct XWin* p = find(r32(q, 8), X_WINDOW); if (!p) { error(c, 3, r32(q, 8), op); return; }
         if (!(w = make(c, id, X_WINDOW, sizeof(*w)))) { error(c, 11, id, op); return; }
+        if (id > xc(c)->top) xc(c)->top = id;
         w->parent = p; w->x = s16(q, 12); w->y = s16(q, 14); w->w = (int)r16(q, 16); w->h = (int)r16(q, 18); w->border = (int)r16(q, 20); w->input_only = r16(q, 22) == 2; link_top(w); window_values(c, w, r32(q, 28), q + 32);
         u8 e[32] = {16}; w32(e, 4, p->r.id); w32(e, 8, id); w16(e, 12, (u32)w->x); w16(e, 14, (u32)w->y); w16(e, 16, (u32)w->w); w16(e, 18, (u32)w->h); w16(e, 20, (u32)w->border); e[22] = (u8)w->override; x_send(p, M_SUB, e); return; }
     case 2: WIN window_values(c, w, r32(q, 8), q + 12); return;
@@ -602,6 +603,18 @@ static void request(struct Client* c, const u8* q, size_t n) {
     }
     error(c, 1, 0, op);
 }
+/* A question about a window that another connection has announced to its other threads but not
+   made yet. This server runs on the first thread of the program, between two calls: the request
+   that makes the window can still lie in that thread's own buffer, and a browser never draws in
+   a window that it was told does not exist. So the answer waits, for 3 s at most. */
+static int x11_early(struct Client* c, const u8* q, size_t n) {
+    u32 id = n >= 8 ? r32(q, 4) : 0, owner = (id >> 21) - 1; int early = 0;
+    if ((q[0] == 3 || q[0] == 14) && owner < 16 && clients[owner] && clients[owner] != c && X.client[owner].ready && id > X.client[owner].top && !find(id, X_WINDOW) && !find(id, X_PIXMAP)) early = 1;
+    if (early && !c->held) { c->held = now_ms() + 1; return 1; }        /* never 0; may lie 1 ms ahead */
+    if (early && (long)(now_ms() - c->held) < 3000) return 1;
+    if (c->held) { display_note(early ? "no such window after ms" : "window made later, ms", id, now_ms() - c->held); c->held = 0; }
+    return 0;
+}
 /* Takes the complete requests at p; returns how many bytes they were. */
 static size_t x11_take(struct Client* c, const char* data, size_t n) {
     const u8* p = (const u8*)data; size_t at = 0; int index = 0; while (index < 15 && clients[index] != c) index++;
@@ -612,7 +625,7 @@ static size_t x11_take(struct Client* c, const char* data, size_t n) {
         if (p[0] != 'l' || !x11_start()) { c->dead = 1; return n; }
         x->base = 0x200000u * (u32)(index + 1); x->ready = 1; x->seq = 0; hello(c, index); at = size;
     }
-    while (n - at >= 4 && !c->dead) { size_t size = r16(p + at, 2) * 4; if (!size) { c->dead = 1; break; } if (n - at < size) break; x->seq++; request(c, p + at, size); at += size; }
+    while (n - at >= 4 && !c->dead) { size_t size = r16(p + at, 2) * 4; if (!size) { c->dead = 1; break; } if (n - at < size || x11_early(c, p + at, size)) break; x->seq++; request(c, p + at, size); at += size; }
     return at;
 }
 static void x11_gone(struct Client* c) {

@@ -4,11 +4,16 @@
 enum { D_X11 = 1, D_WAYLAND };
 struct Client {
     int kind, dead; struct Open* o; char* in; size_t have, room;
-    char out[65536]; size_t used;
+    char out[65536]; size_t used; unsigned long held;      /* since when a request waits, see x11_early() */
 };
 static struct Client* clients[16];
 static int display_on;
 
+/* With -t. */
+static void display_note(const char* what, unsigned long a, unsigned long b) {
+    static int count; if (!lx_trace || ++count > 200) return;
+    char t[160], *q = put_text(t, "LINUX: display: "); q = put_text(q, what); q = put_text(q, " "); q = put_hex(q, a); q = put_text(q, " "); q = put_number(q, b); put_text(q, "\n"); api->print(t);
+}
 static void reply_flush(struct Client* c) { if (c->used && !c->dead && pipe_write(c->o->net->out, c->out, c->used, 0) < 0) c->dead = 1; c->used = 0; }
 static void reply(struct Client* c, const void* data, size_t n) {
     if (n > sizeof(c->out)) { reply_flush(c); if (!c->dead && pipe_write(c->o->net->out, data, n, 0) < 0) c->dead = 1; return; }
@@ -36,13 +41,15 @@ static void display_pump(void) {
     for (int i = 0; i < 16; i++) {
         struct Client* c = clients[i]; if (!c) continue;
         struct Pipe* p = c->o->pipe;
-        while (p->bytes && !c->dead) {
-            size_t n = p->bytes; if (c->have + n > c->room) { size_t room = c->room ? c->room : 65536; while (room < c->have + n) room *= 2; char* t = api->mem_realloc(c->in, room); if (!t) { c->dead = 1; break; } c->in = t; c->room = room; }
-            long got = pipe_read(p, c->in + c->have, n); if (got <= 0) break;
+        while ((p->bytes || c->held) && !c->dead) {
+            size_t n = p->bytes; if (n && c->have + n > c->room) { size_t room = c->room ? c->room : 65536; while (room < c->have + n) room *= 2; char* t = api->mem_realloc(c->in, room); if (!t) { c->dead = 1; break; } c->in = t; c->room = room; }
+            long got = n ? pipe_read(p, c->in + c->have, n) : 0; if (got < 0 || (!got && !c->held)) break;
             c->have += (size_t)got; size_t done = c->kind == D_X11 ? x11_take(c, c->in, c->have) : wl_take(c, c->in, c->have);
-            memmove(c->in, c->in + done, c->have - done); c->have -= done; changed = 1;
+            memmove(c->in, c->in + done, c->have - done); c->have -= done; if (got || done) changed = 1;
+            if (c->held) break;
         }
         if (c->dead || (!p->bytes && !p->writers)) {
+            display_note(c->dead ? "connection broken off by us, kind/have" : "connection closed, kind/have", (unsigned long)c->kind, c->have);
             if (c->kind == D_X11) x11_gone(c); else wl_gone(c);
             clients[i] = 0; open_drop(c->o); api->mem_free(c->in); api->mem_free(c); int any = 0; for (int k = 0; k < 16; k++) any |= clients[k] != 0;
             if (!any) { display_on = 0; win_close(); }
