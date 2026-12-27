@@ -8,7 +8,8 @@ LINUX busybox ls -l /
 LINUX bash /root/script.sh
 LINUX xmessage -buttons Yes,No Hello
 LINUX weston-simple-shm
-LINUX -t PROGRAM      shows system calls that are missing     -T: all of them
+LINUX -t PROGRAM      shows system calls that are missing     -T: all of them     -f: those that failed
+LINUX -r FOLDER PROGRAM      uses another folder in place of LINUX
 ```
 
 ## The folder LINUX
@@ -26,6 +27,12 @@ program and its libraries there from any x86_64 Linux distribution, in the same 
 The matching files of a whole small distribution work too. A path that does not exist
 there is looked up on SDOS itself, so programs can open `/home` and other drives.
 
+Two files for that folder can be built here, with any Linux gcc:
+
+- `vendor/linux/libgl/build.sh` makes `libGL.so.1`: OpenGL 1.x drawn by the CPU, enough for 2D interfaces.
+- `vendor/linux/lsof/build.sh` makes `lsof` (put it into `usr/bin`). Steam asks it which program
+  opened a connection.
+
 ## How it works
 
 It is a translation layer, not a virtual machine, so programs run at full speed.
@@ -35,6 +42,10 @@ It is a translation layer, not a virtual machine, so programs run at full speed.
 - `linux.c` includes `vendor/musl/build/sdos/posix.c`, which already carries out Linux
   system calls for the programs ported to SDOS, and adds what those never use: the ELF
   loader, thread pointers, unix sockets with descriptor passing, memfd, timerfd, `/proc`.
+- Large mappings are addresses without memory until they are touched (`KernelApi.mem_reserve`).
+- Sockets, pipes and shared memory belong to the first program, which outlives the ones it
+  started (`KernelApi.mem_give`): the other end of a connection stays usable when one ends.
+- `/proc` lists the programs that were started together, with `stat`, `status` and `cmdline`.
 - `x11.h` is an X11 server (core protocol) and `wayland.h` a Wayland compositor. They live
   inside the program's own memory; both draw into one SDOS window (`window.h`).
 
@@ -42,7 +53,7 @@ It is a translation layer, not a virtual machine, so programs run at full speed.
 
 - x86_64 only. 32-bit x86 and ARM programs do not run, on any version of SDOS.
 - Programs that cannot be moved (not PIE) must fit between 4 MiB and 8 MiB, one at a time.
-- No AVX (the kernel does not save its registers), no OpenGL/Vulkan, no sound, no pseudo
+- No AVX (the kernel does not save its registers), no OpenGL on the graphics card (see `libGL.so.1` above), no Vulkan driver, no sound, no pseudo
   terminals, no X11 extensions (so no RENDER: Xft text needs it), no clipboard between
   programs. Each program has its own X11 and Wayland server.
 - A program started while no desktop runs gets a screen of the size in the GUI settings; start the
@@ -52,6 +63,14 @@ It is a translation layer, not a virtual machine, so programs run at full speed.
   child ends or starts another program.
 - All memory can be read, written and run; there is no protection between a program and its
   translation layer, and SDOS' own files are visible to it.
+
+- Two mappings of one file do not see each other's writes.
+
+## Steam
+
+Steam's 64-bit client starts, updates itself, shows the login page and signs in (tested on a
+Lenovo G510 with 4 GB of memory). It is slow: SDOS runs it on one processor core and the
+pages are drawn by the CPU. Games have not been tried.
 
 ## Tests
 
