@@ -3274,7 +3274,7 @@ void task_terminate_cleanup(int id) {
 }
 
 int kernel_api_proc_list(usize index, struct ProcessInfo* out_info) {
-    task_reap_resources();
+    if(!task_storage_busy())task_reap_resources();
     usize seen = 0;
     int i;
 
@@ -3310,7 +3310,7 @@ int users_task_for_pid(int pid){int slot=find_process_slot_by_pid(pid);return sl
 
 int kernel_api_system_usage(struct SystemUsage* out, usize size) {
     if(!out || size<sizeof(*out))return -1;
-    task_reap_resources();
+    if(!task_storage_busy())task_reap_resources();
     struct SystemUsage usage={0};
     heaps_init();heap_initialize(&g_kheap);heap_initialize(&g_uheap);
     for(unsigned h=0;h<HEAP_COUNT;h++)usage.heap_total+=heap_at(h)->size;

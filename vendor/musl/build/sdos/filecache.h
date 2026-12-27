@@ -18,7 +18,7 @@ struct CInfo { unsigned long at; long mtime; off_t size; int type, plain; char p
 struct Cache { volatile int lock; int blocks, limit, dirty, files; unsigned clock, changes, holds; struct CFile* file[128]; struct CInfo info[512]; struct { int on; char path[512]; } held[C_HELD]; };
 static struct Cache* K;
 static int c_on(void) { return K && !S->fork; }
-static void c_lock(void) { while (__sync_lock_test_and_set(&K->lock, 1)) api->yield(); }
+static void c_lock(void) { lock_on(&K->lock); }
 static void c_unlock(void) { __sync_lock_release(&K->lock); }
 static void c_wait(void) { c_unlock(); (void)api->thread_wait(0, 0, 1); c_lock(); }
 static unsigned c_hash(const char* p) { unsigned h = 2166136261U; for (; *p; p++) h = (h ^ (unsigned)(*p >= 'a' && *p <= 'z' ? *p - 32 : *p)) * 16777619U; return h ^ h >> 15; }

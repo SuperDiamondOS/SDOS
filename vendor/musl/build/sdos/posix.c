@@ -202,7 +202,10 @@ static void unmap(void* p, size_t size) {
 
 /* ---- pipes and open files --------------------------------------------- */
 static void lock(void); static void unlock(void); static void rest(void); static int deliver(void); static struct Thread* current(void);
-static void pipe_lock(struct Pipe* p) { while (__sync_lock_test_and_set(&p->lock, 1)) api->yield(); }
+/* Most locks are free again after a turn or two. If not, their owner waits for something, perhaps the
+   drive: dozens of threads that only keep asking would take the processor from those that work. */
+static void lock_on(volatile int* l) { for (int n = 0; __sync_lock_test_and_set(l, 1); n++) if (n < 8) api->yield(); else (void)api->thread_wait(0, 0, 1); }
+static void pipe_lock(struct Pipe* p) { lock_on(&p->lock); }
 static void pipe_unlock(struct Pipe* p) { __sync_lock_release(&p->lock); }
 static void stir(void); static void linger(unsigned* tries, unsigned long ms);
 static int live(const struct Open* o) { return o && o->refs > o->frozen; }
@@ -460,7 +463,7 @@ static long do_open(int dir, const char* given, int flags) {
 static int await(struct Open* o, int write, long ms);
 static long socket_read(struct Open* o, char* s, size_t n, struct sockaddr_in* from, int flags);
 static long socket_write(struct Open* o, const char* s, size_t n, const struct sockaddr_in* to, int flags);
-static void hot_lock(void) { while (__sync_lock_test_and_set(&S->hot.lock, 1)) api->yield(); }
+static void hot_lock(void) { lock_on(&S->hot.lock); }
 static void hot_unlock(void) { __sync_lock_release(&S->hot.lock); }
 static int hot_is(const struct Open* o) { return S->hot.on && o->type == F_FILE && !strcmp(S->hot.path, o->path); }
 static void hot_save(void) {                     /* with hot_lock() */
@@ -472,7 +475,10 @@ static void hot_save(void) {                     /* with hot_lock() */
 static void flush(void) { c_sync_all(1); if (S->hot.on) { hot_lock(); hot_save(); hot_unlock(); } }
 static int late(void) { int e = S->hot.late; S->hot.late = 0; return e; }
 /* In programs with threads one of their own saves, so that no other waits for the disk. */
-static void saver(void* unused) { (void)unused; for (;;) { (void)api->thread_wait(0, 0, 250); if (!S->stop) c_sync_all(0); if (S->hot.on && now_ms() - S->hot.since > (S->hot.rewrite ? 5000 : 1000)) flush(); } }
+/* A stick can take a second for each small write. After a slow round the next one waits four times as
+   long as that took (15 s at most), so that reading gets its turn; fsync() and the end do not wait. */
+static void saver(void* unused) { (void)unused; unsigned long rest = 250; for (;;) { (void)api->thread_wait(0, 0, (unsigned)rest); unsigned long begin = now_ms(); if (!S->stop) c_sync_all(0);
+    rest = (now_ms() - begin) * 4; if (rest < 250) rest = 250; if (rest > 15000) rest = 15000; if (S->hot.on && now_ms() - S->hot.since > (S->hot.rewrite ? 5000 : 1000)) flush(); } }
 static void hot_tick(void) { if (!S->saver && S->hot.on && now_ms() - S->hot.since > (S->hot.rewrite ? 5000 : 1000)) flush(); }
 static int hot_grow(size_t n) {
     struct Hot* h = &S->hot; if (n <= h->room) return 1;
@@ -846,7 +852,7 @@ static int end_child(int pid, int signal) {
 static void* main_robust;
 struct Thread { struct Thread* next; int (*call)(void*); void *arg, *tls, *stack; volatile int tid; int* clear; void* robust; struct Context back; void* unmap; size_t unmap_size; char rest[4096] __attribute__((aligned(16))); };
 static struct Thread* threads;
-static void lock(void) { while (__sync_lock_test_and_set(&S->lock, 1)) api->yield(); }
+static void lock(void) { lock_on(&S->lock); }
 static void unlock(void) { __sync_lock_release(&S->lock); }
 #ifndef SDOS_LINUX
 static void* self(void) { void* p; __asm__("mov %%fs:0,%0" : "=r"(p)); return p; }

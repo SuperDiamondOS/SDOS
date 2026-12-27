@@ -68,6 +68,8 @@ int task_wake(usize key,u32 space,int count);
    possible now (the driver then waits by itself). Until the drive is done, API calls
    of other tasks that could use storage wait at their start (task_kernel_enter_named). */
 u32 task_storage_pause(void);
+/* Such a storage call is halfway through: leave alone what it may use. */
+int task_storage_busy(void);
 /* At the start of every filesystem and disk operation: waits for such a drive. */
 void task_storage_enter(void);
 u32 task_preemptions(void);
