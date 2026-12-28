@@ -24,6 +24,13 @@ typedef unsigned long long u64;
 #define XHCI_COMMAND_WAIT_MS 2000U
 #define XHCI_BOOT_COMMAND_WAIT_MS 10000U
 #define XHCI_COMMAND_ABORT_WAIT_MS 5000U
+/* A stick that tidies up after long writing may not answer for many seconds. Giving up takes the
+   system's drive away, so it gets as long as other systems allow. */
+#define XHCI_TRANSFER_WAIT_MS 5000U
+#define XHCI_DRIVE_WAIT_MS 30000U
+/* For Address Device the controller talks to the stick. Without an answer in time nothing can be
+   known about the controller any more, and the drive stays away until a restart. */
+#define XHCI_RECOVERY_COMMAND_WAIT_MS 5000U
 #define XHCI_PORT_CCS 0x00000001U
 #define XHCI_PORT_PED 0x00000002U
 #define XHCI_PORT_RESET 0x00000010U
@@ -694,7 +701,7 @@ static int recover_boot_command_ring(void) {
 
 static int wait_command(u32 command_address, u32* out_slot) {
     struct XhciTrb event;
-    u32 timeout=g_recovery_wait_ms?g_recovery_wait_ms:
+    u32 timeout=g_recovery_wait_ms?XHCI_RECOVERY_COMMAND_WAIT_MS:
         (g_boot_enumerating?XHCI_BOOT_COMMAND_WAIT_MS:XHCI_COMMAND_WAIT_MS);
     for (u32 elapsed=0;;elapsed++) {
         /* Drain a bounded batch, then advance time with the PIT delay. Port or
@@ -747,7 +754,9 @@ static int wait_transfer(u32 slot_id, u32 endpoint_id, u32 requested,
     g_debug_transfer_residual = requested;
     g_debug_transfer_event = 0U;
     g_debug_transfer_trb_type = 0U;
-    for (elapsed = 0U; elapsed < (g_recovery_wait_ms?g_recovery_wait_ms:5000U); elapsed++) {
+    u32 limit = g_recovery_wait_ms ? g_recovery_wait_ms :
+        g_pause && g_pause_allowed ? XHCI_DRIVE_WAIT_MS : XHCI_TRANSFER_WAIT_MS;
+    for (elapsed = 0U; elapsed < limit; elapsed++) {
         u32 type;
         u32 completion;
         u32 event_slot;

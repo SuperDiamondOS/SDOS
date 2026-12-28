@@ -30,6 +30,7 @@ void task_yield(void);
 /* Cached-media suspension: in-flight APIs may unwind, application code may not.
    Poll admission is task 0 only, outside IRQs and with all APIs quiescent. */
 int task_media_quiescent(void);
+void task_park(u32 ms);
 void task_finish(void);
 void task_remove(int id);
 int task_current(void);

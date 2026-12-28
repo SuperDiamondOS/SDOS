@@ -6,6 +6,7 @@ struct Task {
     volatile int preempt_pending;
     u32 interrupt_depth;
     int termination_point;
+    int parked;             /* in task_park(): inside an API call, but uses nothing */
     int terminate_requested;
     u32 cpu_ticks, generation;
     u32 uid,parent_generation;
@@ -158,7 +159,7 @@ int task_media_quiescent(void) {
        TASK(0).kernel_call_name||TASK(0).fs_internal_depth||!irq_enabled())return 0;
     if(media_wait_storage_busy&&media_wait_storage_busy())return 0;
     for(int id=1;id<task_capacity();id++)if(TASK(id).live&&
-        (TASK(id).fs_internal_depth||(TASK(id).kernel_depth&&!TASK(id).termination_point)))return 0;
+        (TASK(id).fs_internal_depth||(TASK(id).kernel_depth&&!TASK(id).termination_point&&!TASK(id).parked)))return 0;
     return 1;
 }
 static void supervise_media(void) {
@@ -255,6 +256,7 @@ int task_create(int id,void* stack,usize size,void (*entry)(void)) {
     TASK(id).preempt_pending=0;
     TASK(id).interrupt_depth=0;
     TASK(id).termination_point=0;
+    TASK(id).parked=0;
     TASK(id).terminate_requested=0;
     TASK(id).cpu_ticks=0;
     TASK(id).kernel_call_name=0;
@@ -397,6 +399,18 @@ int task_wait(usize key,u32 space,u32 ms) {
     task->waiting=0;irq_restore(flags);
     return result;
 }
+/* A round of waiting for something that no storage call is needed for: the end of a program,
+   a key. Such a call may last for hours. It must not count as one that is being finished
+   while a lost drive is waited for, or the search for the drive would never begin. */
+void task_park(u32 ms) {
+    init();
+    struct Task* task=task_at(current);
+    int idle_call=current&&task->kernel_depth==1&&!task->fs_internal_depth&&storage_owner!=current&&
+        !(media_wait_storage_busy&&media_wait_storage_busy());
+    task->parked=idle_call;
+    (void)task_wait(0,0,ms);
+    task->parked=0;
+}
 int task_wake(usize key,u32 space,int count) {
     int found=0,id=0;
     if(!key||count<=0)return 0;
@@ -470,7 +484,7 @@ static void reschedule(int preempted) {
     else for(int i=0;i<task_capacity();i++) {
         candidate=candidate+1==task_capacity()?0:candidate+1;
         if(TASK(candidate).live&&(!paused||!candidate||
-           (TASK(candidate).kernel_depth&&!TASK(candidate).termination_point))){next=candidate;break;}
+           (TASK(candidate).kernel_depth&&!TASK(candidate).termination_point&&!TASK(candidate).parked))){next=candidate;break;}
     }
     run_since=millis;if(TASK(next).busy)busy_since=millis;
     if(next==previous) {irq_restore(flags);supervise_media();return;}

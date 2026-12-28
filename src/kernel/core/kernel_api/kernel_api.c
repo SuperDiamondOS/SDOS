@@ -1898,10 +1898,10 @@ static char poll_input_once(void) {
 
 /* One round of a loop that waits for something without a wake-up: input, network and
    the other tasks get their turn, then this task sleeps. */
-static void wait_round(u32 ms) {kernel_api_yield();(void)task_wait(0,0,ms);}
+static void wait_round(u32 ms) {kernel_api_yield();task_park(ms);}
 static char api_read_char_impl(void) {
     char c;
-    while(!(c=kernel_api_read_char_nonblock()))(void)task_wait(0,0,2);
+    while(!(c=kernel_api_read_char_nonblock()))task_park(2);
     return c;
 }
 
