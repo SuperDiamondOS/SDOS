@@ -659,12 +659,12 @@ static void quad(int x, int y, int cover, float* z, __m128 iw, const __m128* V) 
    The colours lie at most 1 of 255 beside those of the long way: places between texels are exact to 1/256. */
 #define TEXEL(p) _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)(p)), none), none))
 typedef struct { const Level* e; int linear, ws, wt, deep, dfunc, dwrite, way; uint32_t mask; float z;      /* way: out_way, or 5: 4 but the old alpha does not count */
-    int squares, none; __m128 k, l, m, q; } Texels;
+    int squares, none, plain; __m128 k, l, m, q; } Texels;      /* plain: the colour is the texel's, 1: where that is opaque, 2: everywhere */
 static __m128 texel_out(const Texels* t, __m128 T) {      /* 0 to 255 */
     __m128 c = _mm_add_ps(t->k, _mm_mul_ps(T, t->l)); if (t->squares) c = _mm_add_ps(c, _mm_mul_ps(_mm_shuffle_ps(T, T, 0xff), _mm_add_ps(t->m, _mm_mul_ps(T, t->q)))); return _mm_min_ps(_mm_max_ps(c, _mm_setzero_ps()), _mm_set1_ps(255));
 }
 static void texel_row(const Texels* t, uint32_t* o, float* depths, int n, int64_t U, int64_t V, int64_t du, int64_t dv) {
-    const Level* e = t->e; const uint32_t* px = e->px; const int w1 = e->w - 1, h1 = e->h - 1, ew = e->w, linear = t->linear, way = t->way; const __m128i none = _mm_setzero_si128(), keep = _mm_set1_epi32((int)~t->mask), bias = _mm_set1_epi32(32768), back = _mm_set1_epi32(32768 * 256);
+    const Level* e = t->e; const uint32_t* px = e->px; const int w1 = e->w - 1, h1 = e->h - 1, ew = e->w, linear = t->linear, way = t->way; const int plain = t->plain; const __m128i none = _mm_setzero_si128(), keep = _mm_set1_epi32((int)~t->mask), bias = _mm_set1_epi32(32768), back = _mm_set1_epi32(32768 * 256);
     const __m128 part_ = _mm_set1_ps(1 / 255.f), one = _mm_set1_ps(1), fine = _mm_set1_ps(1 / 65536.f); uint32_t last = 0, last_px = 0; int known = 0, solid = 0, masked = t->mask != 0xffffffffu; __m128 last_c = _mm_setzero_ps();
     for (int x = 0; x < n; x++, U += du, V += dv) {
         if (t->deep) { float d = depths[x]; if (!(t->dfunc >> (t->z < d ? 0 : t->z == d ? 1 : 2) & 1)) continue; if (t->dwrite) depths[x] = t->z; }
@@ -679,18 +679,39 @@ static void texel_row(const Texels* t, uint32_t* o, float* depths, int n, int64_
         } else {
             const int fx = (int)((uint32_t)U >> 24), fy = (int)((uint32_t)V >> 24); const __m128i mx = _mm_set1_epi32((256 - fx) | fx << 16), my = _mm_set1_epi32((256 - fy) | fy << 16);
             __m128i a = _mm_madd_epi16(_mm_unpacklo_epi8(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)p00), _mm_cvtsi32_si128((int)p01)), none), mx), b = _mm_madd_epi16(_mm_unpacklo_epi8(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)p10), _mm_cvtsi32_si128((int)p11)), none), mx);
-            a = _mm_sub_epi32(a, bias); b = _mm_sub_epi32(b, bias); a = _mm_packs_epi32(a, a); b = _mm_packs_epi32(b, b); a = _mm_add_epi32(_mm_madd_epi16(_mm_unpacklo_epi16(a, b), my), back); c = texel_out(t, _mm_mul_ps(_mm_cvtepi32_ps(a), fine));
+            a = _mm_sub_epi32(a, bias); b = _mm_sub_epi32(b, bias); a = _mm_packs_epi32(a, a); b = _mm_packs_epi32(b, b); a = _mm_add_epi32(_mm_madd_epi16(_mm_unpacklo_epi16(a, b), my), back);
+            if (plain == 2 || (plain && (p00 & p01 & p10 & p11) >> 24 == 255)) { a = _mm_srli_epi32(_mm_add_epi32(a, bias), 16); a = _mm_packs_epi32(a, a); o[x] = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(a, a)); continue; }
+            c = texel_out(t, _mm_mul_ps(_mm_cvtepi32_ps(a), fine));
         }
         const __m128i old_ = _mm_cvtsi32_si128((int)o[x]);
         if (way > 1) { __m128 a = _mm_mul_ps(_mm_shuffle_ps(c, c, 0xff), part_), d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(way == 5 ? _mm_and_si128(old_, _mm_set1_epi32(0xffffff)) : old_, none), none)); if (way == 3) c = _mm_mul_ps(c, a); else if (way > 3) c = _mm_mul_ps(c, _mm_shuffle_ps(a, _mm_shuffle_ps(a, one, 0), 0x80)); c = _mm_add_ps(c, _mm_mul_ps(d, _mm_sub_ps(one, a))); }
         __m128i v = _mm_cvtps_epi32(c); v = _mm_packs_epi32(v, v); v = _mm_packus_epi16(v, v); if (masked) v = _mm_or_si128(_mm_andnot_si128(keep, v), _mm_and_si128(keep, old_)); o[x] = (uint32_t)_mm_cvtsi128_si32(v);
     }
 }
-#undef TEXEL
+/* A row of one colour, c (0 to 255), four pixels at a time. */
+static void texel_fill(const Texels* t, uint32_t* o, float* depths, int n, __m128 c) {
+    float v[4]; _mm_storeu_ps(v, c); const float a = v[3] / 255.f; const int way = t->way; const __m128i none = _mm_setzero_si128(), half = _mm_set1_epi16(128), mask = _mm_set1_epi32((int)t->mask), low = _mm_set1_epi32(way == 5 ? 0xffffff : -1); const __m128 Z = _mm_set1_ps(t->z);
+    short s_[8]; for (int k = 0; k < 4; k++) { float x = v[k] * (way == 3 || (way > 3 && k < 3) ? a : 1) * 256 + .5f; s_[k] = s_[k + 4] = (short)(unsigned short)(x > 65280 ? 65280 : x); }
+    float rest = way == 1 ? 0 : (1 - a) * 65536 + .5f; const __m128i S = _mm_loadu_si128((const __m128i*)s_), K = _mm_set1_epi16((short)(unsigned short)(rest > 65535 ? 65535 : rest));
+    for (int x = 0; x < n; x += 4) {
+        uint32_t some[4] = {0}; float deep[4] = {0}; uint32_t* p = o + x; float* d = depths + x; int left = n - x, in = 15; if (left < 4) { in = (1 << left) - 1; for (int i = 0; i < left; i++) { some[i] = p[i]; if (t->deep) deep[i] = d[i]; } p = some; d = deep; }
+        __m128i M = _mm_set1_epi32(-1), old_ = _mm_loadu_si128((const __m128i*)p), old_c = _mm_and_si128(old_, low);
+        if (t->deep) { __m128 D = _mm_loadu_ps(d), m = _mm_setzero_ps(); if (t->dfunc & 1) m = _mm_or_ps(m, _mm_cmplt_ps(Z, D)); if (t->dfunc & 2) m = _mm_or_ps(m, _mm_cmpeq_ps(Z, D)); if (t->dfunc & 4) m = _mm_or_ps(m, _mm_cmpgt_ps(Z, D)); M = _mm_castps_si128(m); if (t->dwrite) _mm_storeu_ps(d, _mm_or_ps(_mm_and_ps(m, Z), _mm_andnot_ps(m, D))); }
+        samples += (unsigned)bits_of[_mm_movemask_ps(_mm_castsi128_ps(M)) & in]; M = _mm_and_si128(M, mask);
+        __m128i r = _mm_srli_epi16(_mm_adds_epu16(_mm_adds_epu16(S, _mm_mulhi_epu16(_mm_unpacklo_epi8(none, old_c), K)), half), 8), g = _mm_srli_epi16(_mm_adds_epu16(_mm_adds_epu16(S, _mm_mulhi_epu16(_mm_unpackhi_epi8(none, old_c), K)), half), 8);
+        _mm_storeu_si128((__m128i*)p, _mm_or_si128(_mm_and_si128(M, _mm_packus_epi16(r, g)), _mm_andnot_si128(M, old_)));
+        if (left < 4) for (int i = 0; i < left; i++) { o[x + i] = some[i]; if (t->deep && t->dwrite) depths[x + i] = deep[i]; }
+    }
+}
+/* A small picture that is one colour all over. */
+static int one_colour(const Level* e) { int n = e->w * e->h; if (n > 1024) return 0; for (int i = 1; i < n; i++) if (e->px[i] != e->px[0]) return 0; return 1; }
 /* All rows of one. u0, v0: the texel at (px, py) of the picture; ux, uy, vx, vy: how that changes. */
-static int texel_rows(const Texels* a, const int64_t* X, const int64_t* Y, int y0, int y1, double px, double py, double u0, double v0, double ux, double uy, double vx, double vy) {
+static int texel_rows(Texels* a, const int64_t* X, const int64_t* Y, int y0, int y1, double px, double py, double u0, double v0, double ux, double uy, double vx, double vy) {
     const double off = a->linear ? .5 - 1 / 512. : 0, big = 4294967296.; const int64_t du = (int64_t)(ux * big), dv = (int64_t)(vx * big);
     for (int i = 0; i < 4; i++) { double x = (i & 1 ? ras.x1 : ras.x0) - px, y = (i & 2 ? y1 : y0) - py; if (!(fabs(u0 + ux * x + uy * y) < 1e6) || !(fabs(v0 + vx * x + vy * y) < 1e6)) return 0; }
+    { __m128 l = a->l, k = a->k, full = _mm_set1_ps(255); if (a->squares) { l = _mm_add_ps(l, _mm_mul_ps(a->q, full)); k = _mm_add_ps(k, _mm_mul_ps(a->m, full)); } const __m128 sign = _mm_set1_ps(-0.f); l = _mm_andnot_ps(sign, _mm_sub_ps(l, _mm_set1_ps(1))); k = _mm_andnot_ps(sign, k);
+      a->plain = a->mask == 0xffffffffu && !_mm_movemask_ps(_mm_or_ps(_mm_cmpgt_ps(l, _mm_set1_ps(1e-4f)), _mm_cmpgt_ps(k, _mm_set1_ps(.01f)))) ? a->way == 1 && !a->squares ? 2 : 1 : 0; }
+    const __m128i none = _mm_setzero_si128(); int same = y1 - y0 >= 8 && one_colour(a->e); __m128 c = same ? texel_out(a, TEXEL(a->e->px[0])) : _mm_setzero_ps();
     for (int y = y0; y < y1; y++) {
         int64_t left = ras.x0, right = ras.x1 - 1, cy = ((int64_t)y << 8) + 128;
         for (int i = 0; i < 3 && left <= right; i++) {
@@ -699,10 +720,12 @@ static int texel_rows(const Texels* a, const int64_t* X, const int64_t* Y, int y
             if (ay > 0) { int64_t m = (down(e_, ay) - 128) >> 8; if (m < right) right = m; } else { int64_t m = -((down(e_, -ay) + 128) >> 8); if (m > left) left = m; }
         }
         if (left > right) continue; double ox = (double)left + .5 - px, oy = (double)y + .5 - py; size_t at_ = (size_t)y * (size_t)W + (size_t)left;
+        if (same) { texel_fill(a, fb + at_, zb + at_, (int)(right - left + 1), c); continue; }
         texel_row(a, fb + at_, zb + at_, (int)(right - left + 1), (int64_t)((u0 + ux * ox + uy * oy - off) * big), (int64_t)((v0 + vx * ox + vy * oy - off) * big), du, dv);
     }
     return 1;
 }
+#undef TEXEL
 /* The same for triangle() of gl.c, when it is that simple: one texture, no fog, no alpha test. */
 static int flat_triangle(const Scr* p, const int64_t* X, const int64_t* Y, int y0, int y1, const float* dx, const float* dy, float z, int level_z) {
     if (sdgl_exact || !fast || !ras.t[0] || ras.t[1] || s.fog || s.alpha || (s.depth && !level_z)) return 0; for (int k = 0; k <= A_A; k++) if ((k == A_W || k >= A_R) && (dx[k] != 0 || dy[k] != 0)) return 0;

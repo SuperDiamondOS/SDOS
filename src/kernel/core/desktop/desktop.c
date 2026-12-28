@@ -174,13 +174,20 @@ static void compose(void) {
             }
             break;
         }
-    if(canvas)for(int y=y0;y<y1;y++){u32* row=canvas+(usize)y*width;for(int x=x0;x<x1;x++)row[x]=0;}
-    for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++){
+    /* What lies under a window that fills the whole changed area is not drawn. A title
+       bar may show what is under it. */
+    struct Window* cover=0;
+    for(struct Window* w=order_last;w&&!cover;w=w->below)
+        if(w->id!=owner&&w->id!=shell&&w->visible&&w->front&&w->x<=x0&&w->x+w->w>=x1&&w->y+w->h>=y1&&
+           y0>=w->y+(chrome.enabled?max(12,16*w->h/w->sh):0))cover=w;
+    if(canvas&&!cover)for(int y=y0;y<y1;y++){u32* row=canvas+(usize)y*width;for(int x=x0;x<x1;x++)row[x]=0;}
+    if(!cover)for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++){
         frame[y*width+x]=background&&background->front&&x<background->width&&y<background->height?
             background->front[y*background->width+x]:17;
         if(frame[y*width+x]==255&&glass_base&&glass_at(x,y)>=0)frame[y*width+x]=glass_base[y*width+x];
     }
-    for(struct Window* w=order_first;w;w=w->above) {
+    const u8 *red=cube_part[0],*green=cube_part[1],*blue=cube_part[2];
+    for(struct Window* w=cover?cover:order_first;w;w=w->above) {
         int id=w->id;
         if(id==owner || id==shell || !w->visible)continue;
         int left=max(x0,w->x),top=max(y0,w->y),right=min(x1,w->x+w->w),bottom=min(y1,w->y+w->h);
@@ -195,7 +202,7 @@ static void compose(void) {
             for(int x=left;x<right;x++) {
                 /* A picture of its own size: straight over, up to a pixel without full colour. */
                 if(deep_row) {
-                    while(x<right&&deep_row[src_x]>>24==255U){u32 p=deep_row[src_x++];frame_row[x]=nearest(p);canvas_row[x++]=p;}
+                    while(x<right&&deep_row[src_x]>>24==255U){u32 p=deep_row[src_x++];frame_row[x]=(u8)(red[p>>16&255]+green[p>>8&255]+blue[p&255]);canvas_row[x++]=p;}
                     if(x>=right)break;
                 }
                 u8 pixel=w->front[src_y*w->width+src_x];
