@@ -429,6 +429,11 @@ struct KernelApi {
        every second or so only while that is all right. 0: writes everything now and ends it.
        0, or -1: not possible, or a write failed. */
     int (*fs_lazy_writes)(int on);
+    /* x86_64: from now on this process has memory of its own at 0x400000-0x7fffff, zeroed,
+       for programs of other systems that only run at these addresses. All threads see it,
+       other processes do not: give them no pointers into it. It ends with the process.
+       0 (also when it was there already), or -1: no memory, or another target. */
+    int (*mem_window)(void);
 };
 #define MEM_RELEASE_MEMORY 0U
 #define MEM_RELEASE_ADDRESSES 1U

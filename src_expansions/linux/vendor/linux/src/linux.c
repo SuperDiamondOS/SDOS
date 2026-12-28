@@ -53,7 +53,7 @@ static void lx_file_read(const struct Open* o, char* s, long n, long at), lx_fil
 /* Nothing here may use errno, stdio or other thread-local data of the C library:
    the thread pointer belongs to the Linux program. */
 enum { F_MEM = 100, F_TIMER, F_SIGNAL };
-#define FIXED_LOW 0x400000UL                     /* unused by SDOS: programs that cannot be moved */
+#define FIXED_LOW 0x400000UL                     /* unused by SDOS, see mem_window(): programs that cannot be moved */
 #define FIXED_HIGH 0x7ff000UL
 static char lx_root[256] = "/LINUX"; static size_t lx_root_size = 6;
 static size_t lx_fixed;                          /* bytes in use from FIXED_LOW */
@@ -1078,8 +1078,9 @@ static int load(const char* path, struct Image* m) {
     if (h->e_type == ET_EXEC) {
         int* own = fixed_owner();
         if (low < FIXED_LOW || high > FIXED_HIGH) { say(path, " only runs at its own address, and SDOS needs the memory there", ""); return -1; }
-        if (own[0] == 0x4c584658 && own[1] != api->proc_getpid() && running(own[1])) { say(path, " needs the memory of another running program", ""); return -1; }
-        own[0] = 0x4c584658; own[1] = api->proc_getpid(); m->bias = 0; lx_fixed = ((high + 4095) & ~4095UL) - FIXED_LOW; memset((void*)FIXED_LOW, 0, lx_fixed);
+        int alone = !api->mem_window || api->mem_window();         /* all programs share these addresses: only one at a time */
+        if (alone && own[0] == 0x4c584658 && own[1] != api->proc_getpid() && running(own[1])) { say(path, " needs the memory of another running program", ""); return -1; }
+        if (alone) { own[0] = 0x4c584658; own[1] = api->proc_getpid(); } m->bias = 0; lx_fixed = ((high + 4095) & ~4095UL) - FIXED_LOW; memset((void*)FIXED_LOW, 0, lx_fixed);
     } else { char* base = map(high - low, 1); if (!base) { say("not enough memory for ", path, ""); return -1; } m->bias = base - low; }
     for (int i = 0; i < h->e_phnum; i++) if (p[i].p_type == PT_LOAD) {
         if (read_part(path, p[i].p_offset, m->bias + p[i].p_vaddr, p[i].p_filesz)) { say("cannot read ", path, ""); return -1; }

@@ -627,6 +627,7 @@ struct KernelProcess {
     /* Current directory (KernelApi.cwd_set); empty means the user's home.
        Children inherit it; threads use their owner's. */
     char cwd[SDOS_CWD_MAX];
+    usize window;               /* KernelApi.mem_window: what it has at 4 MiB, or 0 */
 };
 
 static struct KernelProcess* process_at(int slot) {
@@ -992,6 +993,22 @@ static int api_mem_release(void* address,usize size,u32 mode){
     return mode>MEM_RELEASE_ADDRESSES?-1:paging_reserve_change(g_current_pid,address,size,mode==MEM_RELEASE_ADDRESSES);
 #else
     (void)address;(void)size;(void)mode;return -1;
+#endif
+}
+static int find_process_slot_by_pid(int pid);
+static int api_mem_window(void){
+#ifdef SDOS_X86_64
+    int slot=find_process_slot_by_pid(g_current_pid);
+    if(slot<0)return -1;
+    if(process_at(slot)->window)return 0;
+    usize raw=(usize)kernel_api_user_mem_alloc(0x600000U);      /* 4 MiB on a border of 2 MiB; freed with the process */
+    if(!raw)return -1;
+    usize at=(raw+0x1fffffU)&~(usize)0x1fffffU;
+    for(usize i=0;i<0x400000U/sizeof(usize);i++)((usize*)at)[i]=0;
+    process_at(slot)->window=at;paging_window(at);
+    return 0;
+#else
+    return -1;
 #endif
 }
 /* No task switch can happen between the look at *word and the sleep. */
@@ -2066,7 +2083,8 @@ static const struct KernelApi g_kernel_api = {
     api_mem_alias,
     kernel_api_mem_give,
     api_mem_present,
-    api_fs_lazy_writes
+    api_fs_lazy_writes,
+    api_mem_window
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -2153,6 +2171,9 @@ int kernel_api_power_semireboot(u32 flags) {
         return -1;
     }
     (void)video_set_mode_physical(VIDEO_MODE_TEXT, 0, 0);
+#ifdef SDOS_X86_64
+    paging_window(0);
+#endif
     soft_restart_run();
 }
 
@@ -3000,6 +3021,10 @@ void task_select(int id) {
     int thread=p&&p->used&&p->thread_owner;
     g_current_pid=p?(thread?p->owner_pid:p->pid):0;
     paging_switch_context(thread?p->page_context:id);
+#ifdef SDOS_X86_64
+    struct KernelProcess* owner=thread?process_at(p->page_context-1):p;
+    paging_window(owner?owner->window:0);
+#endif
     ring3_task_switched(id);
 }
 
@@ -3432,6 +3457,12 @@ void kernel_api_mem_release_owner(int pid) {
     for(usize i=g_blocked_count;i--;)if(g_blocked[i].block->owner_pid==pid)blocked_remove(i);
 #ifdef SDOS_X86_64
     paging_reserve_release_owner(pid);
+    for(int i=0;i<PROCESS_CAPACITY;i++) {
+        struct KernelProcess* p=process_at(i);
+        if(!p||!p->window||p->pid!=pid)continue;
+        if(paging_window_shown()==p->window)paging_window(0);
+        p->window=0;
+    }
 #endif
     for(unsigned h=0;h<HEAP_COUNT;h++)heap_release_owner_core(heap_at(h),pid);
 }

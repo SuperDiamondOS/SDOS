@@ -34,5 +34,9 @@ int paging_reserve_present(int pid, const void* address, usize size, usize* run)
 void paging_reserve_release_owner(int pid);
 usize paging_reserve_used(int pid);
 int paging_reserve_fault(unsigned long address);
+/* x86_64: the addresses 4-8 MiB show the 4 MiB at memory (a multiple of 2 MiB) from now
+   on; 0: what is really there. The scheduler calls it for the process that runs next. */
+void paging_window(unsigned long memory);
+unsigned long paging_window_shown(void);
 
 #endif

@@ -47,6 +47,20 @@ static volatile unsigned long long* pd64(unsigned long address) {
     if ((entry & 7ULL) != 7ULL) return 0;
     return (volatile unsigned long long*)(unsigned long)(entry & 0x000ffffffffff000ULL) + ((address >> 21) & 511UL);
 }
+/* The two entries for 4-8 MiB (SDOS itself keeps nothing there) show the memory of the
+   process that runs, see paging.h. No other entry of the tables is ever different. */
+static unsigned long window_now;
+void paging_window(unsigned long memory) {
+    static unsigned long long plain[2];
+    volatile unsigned long long* pd = (volatile unsigned long long*)PD64_BASE + 2;
+    if (memory == window_now) return;
+    if (!window_now) { plain[0] = pd[0]; plain[1] = pd[1]; }
+    pd[0] = memory ? memory | 0x87ULL : plain[0];            /* present, writable, user, 2 MiB */
+    pd[1] = memory ? (memory + 0x200000UL) | 0x87ULL : plain[1];
+    window_now = memory;
+    __asm__ volatile("invlpg (%0); invlpg (%1)" :: "r"(0x400000UL), "r"(0x600000UL) : "memory");
+}
+unsigned long paging_window_shown(void) { return window_now; }
 int paging_map_ram(unsigned long address, unsigned long long physical, unsigned long size) {
     const unsigned long two = 0x200000UL;
     if (address != physical || !size || ((address | size) & (two - 1UL)) || address < 1UL << 32 ||
