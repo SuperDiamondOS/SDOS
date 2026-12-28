@@ -71,6 +71,14 @@ static char* put_hex(char* q, unsigned long v) { char t[20]; int n = 0; do t[n++
 static void say(const char* a, const char* b, const char* c) { api->print("LINUX: "); api->print(a); api->print(b); api->print(c); api->print("\n"); }
 
 static int lib_place(char** q, unsigned long at);
+/* With -w: the last 16 calls of each thread. */
+static struct { void* who; long n, a, b, c, r; unsigned long ip, sp; } past[256][16]; static unsigned past_at[256];
+static void past_report(const void* who) {
+    char t[400]; for (unsigned j = 0; j < 256; j++) for (unsigned i = 0; i < 16; i++) {
+        if (past[j][(past_at[j] + i) & 15].who != who) continue;
+        char* q = put_text(t, "LINUX: before that "); q = put_number(q, (unsigned long)past[j][(past_at[j] + i) & 15].n); q = put_text(q, "("); q = put_hex(q, (unsigned long)past[j][(past_at[j] + i) & 15].a); q = put_text(q, ","); q = put_hex(q, (unsigned long)past[j][(past_at[j] + i) & 15].b); q = put_text(q, ","); q = put_hex(q, (unsigned long)past[j][(past_at[j] + i) & 15].c); q = put_text(q, ") = "); q = put_hex(q, (unsigned long)past[j][(past_at[j] + i) & 15].r); q = put_text(q, " stack "); q = put_hex(q, past[j][(past_at[j] + i) & 15].sp); q = put_text(q, " from"); (void)lib_place(&q, past[j][(past_at[j] + i) & 15].ip); put_text(q, "\n"); api->print(t);
+    }
+}
 static void lx_fault(const struct CpuFault* f) {
     if (!lx_trace) return;
     char t[300], *q = put_text(t, "LINUX: fault "); q = put_number(q, f->vector); q = put_text(q, " error "); q = put_hex(q, f->error); q = put_text(q, " at "); q = put_hex(q, f->ip); q = put_text(q, " address "); q = put_hex(q, f->address);
@@ -82,6 +90,7 @@ static void lx_fault(const struct CpuFault* f) {
         q = put_text(t, "LINUX: in"); for (int i = -6, k = 0; i < 400 && k < 16; i++) if (s[i] >= 0x1000000 && !(s[i] >> 40) && lib_place(&q, s[i])) { k++; if (q > t + 220) { put_text(q, "\n"); api->print(t); q = put_text(t, "LINUX: in"); } } put_text(q, "\n"); api->print(t);
         q = put_text(t, "LINUX: registers"); for (int i = 0; i < 15; i++) { q = put_text(q, " "); q = put_hex(q, f->regs[i]); } put_text(q, "\n"); api->print(t);
     }
+    if (lx_trace >= 3) past_report(self());
     const unsigned long* b = (const unsigned long*)f->regs[8];                 /* rbp: programs with frame pointers */
     for (int i = 0; i < 40 && (unsigned long)b >= f->sp && (unsigned long)b < f->sp + 0x40000 && !((unsigned long)b & 7); i++) { q = put_text(t, "LINUX: call 0x"); q = put_hex(q, b[1]); put_text(q, "\n"); api->print(t); if (b[0] <= (unsigned long)b) break; b = (const unsigned long*)b[0]; }
 }
@@ -1161,6 +1170,7 @@ __attribute__((used)) void lx_syscall(struct Regs* r) {
     if (n == SYS_vfork) { struct Regs v = *r; v.rdi = 0x4100 | SIGCHLD; v.rsi = 0; if (S->stop) park(); r->rax = (unsigned long)lx_clone(&v); }
     else if (n == SYS_clone) { if (S->stop) park(); r->rax = (unsigned long)lx_clone(r); }
     else r->rax = (unsigned long)__sdos_syscall(n, (long)r->rdi, (long)r->rsi, (long)r->rdx, (long)r->r10, (long)r->r8, (long)r->r9);
+    if (w) { unsigned j = (unsigned)(w - waits), i = past_at[j]++ & 15; past[j][i].who = self(); past[j][i].n = n; past[j][i].a = (long)r->rdi; past[j][i].b = (long)r->rsi; past[j][i].c = (long)r->rdx; past[j][i].r = (long)r->rax; past[j][i].ip = r->rip; past[j][i].sp = r->rsp; }
     long rc = (long)r->rax; int failed = rc < 0 && rc > -4096, often = n == SYS_clock_gettime || (n == SYS_accept && rc == -ENOTSOCK);
     if (n == SYS_execve && failed && S->fork) live_drop();
     if (w) {
