@@ -7,20 +7,39 @@
 #define PATH_CAP 1024U
 #define JSON_CAP 16384U
 #define RULE_MAX 64U
-#define RECORD_MAX 1024U
+#ifndef RECORD_MAX                      /* volume_test.sh fills a smaller one */
+#define RECORD_MAX 16384U
+#endif
+#define LINK_BUCKETS 1024U
 #define LINK_HOPS 32U
 #define META_DIR "/__sdos_vol__"
 #define LEGACY_DIR "/sdos_vol"
 #define DIRECTORY_MAX 1024U
 struct Rule { u32 id; u8 kind; signed char read,write; };
-struct Record {
-    struct Record* next;
-    char path[PATH_CAP],target[PATH_CAP],source[PATH_CAP];
+/* What one file says, while it is read. */
+struct Parsed {
+    char path[PATH_CAP],target[PATH_CAP];
     struct Rule rules[RULE_MAX];
     usize rule_count;
+    int link;
+};
+/* The same, no larger than it has to be: the strings and rules follow it. Links are found by
+   their path (same_path) and by the folder they are in (same_parent). */
+struct Record {
+    struct Record *next,*same_path,*same_parent;
+    const char *path,*target,*source;
+    const struct Rule* rules;
+    usize rule_count,path_length,parent_length;
+    u32 path_hash,parent_hash;
     int link,directory;
 };
-struct Cache { struct Record* records; usize directories; int loaded,loading,error; };
+struct Cache {
+    struct Record *records,*links;              /* rules; symbolic links */
+    struct Record** buckets;                    /* LINK_BUCKETS by path, as many by folder */
+    usize directories,count,link_count;
+    u32 serial;                                 /* where to look for a free name for the next link */
+    int loaded,loading,error;
+};
 static struct Cache cache[FS_MAX_MOUNTS];
 void volume_mount_changed(usize index){if(index<FS_MAX_MOUNTS)cache[index].loaded=0;}
 static int initialized,virtual_permissions=1;
@@ -34,8 +53,50 @@ static int copy(char* d,const char* s,usize cap){if(!d||!s||!cap)return -1;usize
 static int join(char* d,const char* a,const char* b){usize n=len(a);if(n==1&&*a=='/')n=0;if(n+len(b)>=PATH_CAP)return -1;for(usize i=0;i<n;i++)d[i]=a[i];return copy(d+n,b,PATH_CAP-n);}
 static void number(char* p,u32 v){char digits[11];int n=0;do{digits[n++]=(char)('0'+v%10);v/=10;}while(v);while(n)*p++=digits[--n];*p=0;}
 static void release(struct Record* p){while(p){struct Record* next=p->next;kernel_api_mem_free(p);p=next;}}
+#define HASH_START 2166136261U
+static u32 hash_more(u32 h,char c){return (h^(u8)lower(c))*16777619U;}
+static u32 hash_of(const char* s,usize n){u32 h=HASH_START;for(usize i=0;i<n;i++)h=hash_more(h,s[i]);return h;}
+static int same(const char* a,const char* b,usize n){for(usize i=0;i<n;i++)if(lower(a[i])!=lower(b[i]))return 0;return 1;}
+static struct Record* record_new(const struct Parsed* from,const char* source,int directory){
+    usize rules=from->rule_count*sizeof(struct Rule),a=len(from->path)+1,b=len(from->target)+1,c=len(source)+1;
+    struct Record* r=kernel_api_mem_alloc(sizeof(*r)+rules+a+b+c);if(!r)return 0;
+    *r=(struct Record){0};struct Rule* q=(struct Rule*)(r+1);char* text=(char*)q+rules;
+    for(usize i=0;i<from->rule_count;i++)q[i]=from->rules[i];
+    copy(text,from->path,a);copy(text+a,from->target,b);copy(text+a+b,source,c);
+    r->rules=q;r->path=text;r->target=text+a;r->source=text+a+b;
+    r->rule_count=from->rule_count;r->link=from->link;r->directory=directory;r->path_length=a-1;
+    usize n=a-1;while(n>1&&text[n-1]!='/')n--;if(n>1)n--;
+    r->parent_length=n;r->path_hash=hash_of(text,a-1);r->parent_hash=hash_of(text,n);return r;
+}
+static void link_add(struct Cache* c,struct Record* r){
+    struct Record **path=&c->buckets[r->path_hash%LINK_BUCKETS],**parent=&c->buckets[LINK_BUCKETS+r->parent_hash%LINK_BUCKETS];
+    r->next=c->links;c->links=r;r->same_path=*path;*path=r;r->same_parent=*parent;*parent=r;c->count++;c->link_count++;
+}
+static void link_remove(struct Cache* c,struct Record* r){
+    struct Record** p=&c->links;while(*p!=r)p=&(*p)->next;*p=r->next;
+    p=&c->buckets[r->path_hash%LINK_BUCKETS];while(*p!=r)p=&(*p)->same_path;*p=r->same_path;
+    p=&c->buckets[LINK_BUCKETS+r->parent_hash%LINK_BUCKETS];while(*p!=r)p=&(*p)->same_parent;*p=r->same_parent;
+    c->count--;c->link_count--;kernel_api_mem_free(r);
+}
+static struct Record* link_at(const struct Cache* c,const char* path,usize n,u32 hash){
+    if(!c->link_count)return 0;
+    for(struct Record* r=c->buckets[hash%LINK_BUCKETS];r;r=r->same_path)if(r->path_hash==hash&&r->path_length==n&&same(r->path,path,n))return r;
+    return 0;
+}
+static struct Record* link_find(const struct Cache* c,const char* path){usize n=len(path);return c->link_count?link_at(c,path,n,hash_of(path,n)):0;}
+/* The first link on the way to path; path itself only with last. */
+static struct Record* link_on(const struct Cache* c,const char* path,int last){
+    if(!c->link_count)return 0;
+    u32 h=HASH_START;
+    for(usize i=0;;i++){
+        if(i&&(!path[i]||path[i]=='/')&&(path[i]||last)){struct Record* r=link_at(c,path,i,h);if(r)return r;}
+        if(!path[i])return 0;
+        h=hash_more(h,path[i]);
+    }
+}
 static int root_path(usize index,char* path){struct FsMountInfo m;if(!fat32_get_mount_info(index,&m))return -1;return copy(path,m.mount_path,PATH_CAP);}
 static int raw_read(const char* path,char* data,usize cap){usize n=0,size=0;users_fs_internal(1);int rc=fat32_get_file_size(path,&size)||size>=cap||fat32_read_file(path,data,cap-1,&n);users_fs_internal(-1);if(rc)return -1;data[n]=0;return 0;}
+static int raw_read_known(const char* path,usize size,char* data,usize cap){usize n=0;if(size>=cap)return -1;users_fs_internal(1);int rc=fat32_read_file(path,data,cap-1,&n);users_fs_internal(-1);if(rc)return -1;data[n]=0;return 0;}
 static int raw_write(const char* path,const char* text){users_fs_internal(1);int rc=fat32_write_file(path,text,len(text));users_fs_internal(-1);volume_note_write(path);return rc;}
 static int raw_dir(const char* path){users_fs_internal(1);int rc=fat32_is_dir(path);users_fs_internal(-1);return rc;}
 static int raw_mkdir(const char* path){
@@ -73,7 +134,7 @@ static void rights(struct Json* j,struct Rule* r){int seen=0;r->read=r->write=-1
     if(seen)take(j,',');char key[16];string(j,key,sizeof(key));take(j,':');int bit=equal(key,"read")?1:equal(key,"write")?2:0;
     if(!bit||(seen&bit)){j->error=1;break;}seen|=bit;int v=tri(j);if(bit==1)r->read=(signed char)v;else r->write=(signed char)v;
 }take(j,'}');}
-static void rule(struct Json* j,struct Record* r,u8 kind,u32 id){
+static void rule(struct Json* j,struct Parsed* r,u8 kind,u32 id){
     if(r->rule_count>=RULE_MAX){j->error=1;return;}
     for(usize i=0;i<r->rule_count;i++)if(r->rules[i].kind==kind&&r->rules[i].id==id){j->error=1;return;}
     struct Rule* q=&r->rules[r->rule_count++];q->kind=kind;q->id=id;rights(j,q);
@@ -86,7 +147,7 @@ static int normalize_local(const char* p){
         if(*s++==0)break;if(!*s)return 0;
     }return 1;
 }
-static int parse(const char* text,struct Record* r,int link,const char* expected){
+static int parse(const char* text,struct Parsed* r,int link,const char* expected){
     struct Json j={text,0};int seen=0;r->link=link;r->rule_count=0;r->path[0]=r->target[0]=0;
     take(&j,'{');while(!peek(&j,'}')&&!j.error){if(seen)take(&j,',');char key[32];string(&j,key,sizeof(key));take(&j,':');
         int bit=equal(key,"path")?1:equal(key,"target")?2:equal(key,"everyone")?4:equal(key,"uid")?8:(equal(key,"guid")||equal(key,"gid"))?16:0;
@@ -102,8 +163,9 @@ static int parse(const char* text,struct Record* r,int link,const char* expected
     for(const char* p=r->target;*p;p++)if(*p=='"'||*p=='\\'||(u8)*p<32)return -1;
     return j.error?-1:0;
 }
+static struct Record* rule_find(const struct Cache* c,const char* path){for(struct Record* r=c->records;r;r=r->next)if(equal(r->path,path))return r;return 0;}
 struct ScanDir {struct ScanDir* next;char path[PATH_CAP],local[PATH_CAP];};
-static int scan_records(const char* base,int kind,int legacy,char* text,struct Record** head,usize* count,usize* directory_count){
+static int scan_records(const char* base,int kind,int legacy,char* text,struct Parsed* parsed,struct Cache* c){
     struct ScanDir* pending=kernel_api_mem_alloc(sizeof(*pending));
     if(!pending)return -1;
     pending->next=0;copy(pending->path,base,PATH_CAP);copy(pending->local,"/",PATH_CAP);
@@ -123,7 +185,7 @@ static int scan_records(const char* base,int kind,int legacy,char* text,struct R
                 continue;
             }
             usize n=len(e.name);if(n<5||!equal(e.name+n-5,".json"))continue;
-            if(++(*count)>RECORD_MAX){failed=1;break;}
+            if(c->count>=RECORD_MAX){failed=1;break;}
             const char* expected=0;int directory=1;
             if(!kind&&!legacy){
                 directory=n==5;
@@ -131,27 +193,30 @@ static int scan_records(const char* base,int kind,int legacy,char* text,struct R
                 else {suffix[n-4]=0;if(join(local,dir->local,suffix)){failed=1;break;}}
                 expected=local;
             }
-            struct Record* r=kernel_api_mem_alloc(sizeof(*r));
+            if(raw_read_known(file,e.size,text,JSON_CAP)||parse(text,parsed,kind,expected)){failed=1;break;}
+            if(kind?link_find(c,parsed->path)!=0:rule_find(c,parsed->path)!=0){failed=1;break;}
+            struct Record* r=record_new(parsed,file,directory);
             if(!r){failed=1;break;}
-            if(raw_read(file,text,JSON_CAP)||parse(text,r,kind,expected)){kernel_api_mem_free(r);failed=1;break;}
-            for(struct Record* p=*head;p;p=p->next)if(p->link==r->link&&equal(p->path,r->path)){failed=1;break;}
-            r->directory=directory;copy(r->source,file,sizeof(r->source));r->next=*head;*head=r;if(failed)break;
+            if(kind)link_add(c,r);else {r->next=c->records;c->records=r;c->count++;}
         }
         kernel_api_mem_free(dir);
     }
     while(pending){struct ScanDir* next=pending->next;kernel_api_mem_free(pending);pending=next;}
-    if(!kind)*directory_count=directories;
+    if(!kind)c->directories=directories;
     return failed?-1:0;
 }
 static int load(usize volume){
     if(volume>=FS_MAX_MOUNTS)return -1;struct Cache* c=&cache[volume];if(c->loaded)return c->error?-1:0;if(c->loading)return -1;
-    c->loading=1;struct Record* head=0;int failed=0,legacy=0,io_failed=0;usize count=0,directories=0;u32 errors=fat32_read_errors();char root[PATH_CAP],dir[PATH_CAP];
-    char* text=kernel_api_mem_alloc(JSON_CAP);if(!text||metadata_root(volume,root,&legacy)){failed=1;goto done;}
+    c->loading=1;struct Cache fresh={0};int failed=0,legacy=0,io_failed=0;u32 errors=fat32_read_errors();char root[PATH_CAP],dir[PATH_CAP];
+    char* text=kernel_api_mem_alloc(JSON_CAP);struct Parsed* parsed=kernel_api_mem_alloc(sizeof(*parsed));
+    fresh.buckets=kernel_api_mem_alloc(2U*LINK_BUCKETS*sizeof(*fresh.buckets));
+    if(fresh.buckets)for(usize i=0;i<2U*LINK_BUCKETS;i++)fresh.buckets[i]=0;
+    if(!text||!parsed||!fresh.buckets||metadata_root(volume,root,&legacy)){failed=1;goto done;}
     users_fs_internal(1);
     for(int kind=0;kind<2&&!failed;kind++){
         if(join(dir,root,kind?"/links":"/perms")){failed=1;break;}
         if(!fat32_is_dir(dir))continue;
-        if(scan_records(dir,kind,legacy,text,&head,&count,&directories))failed=1;
+        if(scan_records(dir,kind,legacy,text,parsed,&fresh))failed=1;
     }
     users_fs_internal(-1);
 done:
@@ -159,7 +224,10 @@ done:
        poison the volume after the device recovers. Never use the partial set. */
     io_failed=fat32_read_errors()!=errors;
     if(io_failed)failed=1;
-    if(text)kernel_api_mem_free(text);release(c->records);c->records=head;c->directories=directories;c->error=failed;c->loaded=!io_failed;c->loading=0;return failed?-1:0;
+    if(text)kernel_api_mem_free(text);
+    if(parsed)kernel_api_mem_free(parsed);
+    release(c->records);release(c->links);if(c->buckets)kernel_api_mem_free(c->buckets);
+    fresh.serial=(u32)fresh.link_count+1U;fresh.error=failed;fresh.loaded=!io_failed;*c=fresh;return failed?-1:0;
 }
 int volume_virtual_permissions(void){return virtual_permissions;}
 int volume_is_metadata(const char* path){usize v;const char* p;return fs_dispatch_metadata(path)||(!fat32_path_volume(path,&v,&p)&&(prefix(p,META_DIR)||prefix(p,LEGACY_DIR)));}
@@ -177,7 +245,7 @@ int volume_check(const char* path,u32 uid,u32 groups,int write){
     if(groups&1U)return 0;usize v;const char* local;if(fat32_path_volume(path,&v,&local)||load(v))return -1;
     int result=0;usize longest=0;
     /* The most-specific non-null decision overrides inherited permissions. */
-    for(struct Record* r=cache[v].records;r;r=r->next)if(!r->link&&(equal(local,r->path)||(r->directory&&(equal(r->path,"/")||prefix(local,r->path))))){
+    for(struct Record* r=cache[v].records;r;r=r->next)if(equal(local,r->path)||(r->directory&&(equal(r->path,"/")||prefix(local,r->path)))){
         int d=decision(r,uid,groups,write);usize n=len(r->path);if(d>=0&&n>=longest){longest=n;result=d;}
     }return result?0:-1;
 }
@@ -194,10 +262,9 @@ int volume_resolve(const char* path,char* out,usize cap,int follow_last){
         usize v;const char* local;if(fat32_path_volume(canonical,&v,&local))return -1;
         if(volume_is_metadata(canonical))return copy(out,canonical,cap);
         if(load(v))return -1;
-        struct Record* found=0;usize shortest=PATH_CAP;
-        for(struct Record* r=cache[v].records;r;r=r->next)if(r->link&&prefix(local,r->path)&&
-            (follow_last||!equal(local,r->path))&&len(r->path)<shortest){found=r;shortest=len(r->path);}
+        const struct Record* found=link_on(&cache[v],local,follow_last);
         if(!found)return copy(out,canonical,cap);
+        usize shortest=found->path_length;
         if(identified&&volume_check(canonical,uid,groups,0))return -1;
         char next[PATH_CAP];
         if(found->target[0]=='/'){if(copy(next,found->target,sizeof(next)))return -1;}
@@ -260,16 +327,14 @@ int volume_protect_home_path(const char* home,u32 uid){
     u32 errors=fat32_read_errors();users_fs_internal(1);int exists=fat32_is_file(path);users_fs_internal(-1);
     if(errors!=fat32_read_errors())return -1;
     if(load(v))return -1;
-    usize count=0;
     for(struct Record* r=cache[v].records;r;r=r->next){
         if(exists&&equal(r->source,path)){
-            if(r->link||!r->directory||!equal(r->path,local))return -1;
+            if(!r->directory||!equal(r->path,local))return -1;
             for(usize j=0;j<r->rule_count;j++)if(r->rules[j].kind==1&&r->rules[j].id==uid)return 0;
             return -1;
         }
-        count++;
     }
-    if(exists||count>=RECORD_MAX)return -1;
+    if(exists||cache[v].count>=RECORD_MAX)return -1;
     if(!legacy){
         char parent[PATH_CAP],base[PATH_CAP];copy(parent,path,sizeof(parent));
         if(join(base,root,"/perms"))return -1;
@@ -297,13 +362,13 @@ int volume_next_uid(u32 first,u32* out){
        fat32_path_volume(resolved,&v,&local)||root_path(v,root)||load(v))return -1;
     int legacy;char meta[PATH_CAP];if(metadata_root(v,meta,&legacy))return -1;
     usize reserved=legacy?RECORD_MAX:0;
-    for(struct Record* r=cache[v].records;r;r=r->next)if(!r->link)
+    for(struct Record* r=cache[v].records;r;r=r->next)
         for(usize j=0;j<r->rule_count;j++)if(r->rules[j].kind==1)reserved++;
     /* UID references in retained ACLs reserve identities after failed saves or
        account deletion, independent of the policy filename. */
     for(usize attempt=0;attempt<=reserved&&first<0xffffffffU;attempt++,first++){
         int exists=0;
-        for(struct Record* r=cache[v].records;r&&!exists;r=r->next)if(!r->link)
+        for(struct Record* r=cache[v].records;r&&!exists;r=r->next)
             for(usize j=0;j<r->rule_count;j++)if(r->rules[j].kind==1&&r->rules[j].id==first){exists=1;break;}
         if(legacy&&!exists){
             number(id,first);if(join(path,meta,"/perms/user-"))return -1;
@@ -320,8 +385,8 @@ int volume_readlink(const char* link,char* target,usize capacity){
     if(users_fs_is_internal())return -1;
     char path[PATH_CAP];if(users_fs_prepare_mode(link,path,sizeof(path),0,0))return -1;
     usize v;const char* local;if(fat32_path_volume(path,&v,&local)||load(v))return -1;
-    for(struct Record* r=cache[v].records;r;r=r->next)if(r->link&&equal(local,r->path))return copy(target,r->target,capacity);
-    return -1;
+    const struct Record* r=link_find(&cache[v],local);
+    return r?copy(target,r->target,capacity):-1;
 }
 int volume_symlink(const char* target,const char* link){
     if(recovery())return -1;
@@ -331,17 +396,22 @@ int volume_symlink(const char* target,const char* link){
     int access=users_fs_prepare_mode(link,path,sizeof(path),1,0);if(access)return access;
     if(equal(path,"/"))return -1;
     usize v;const char* local;if(fat32_path_volume(path,&v,&local)||load(v)||equal(local,"/")||!normalize_local(local))return -1;
-    usize count=0;
-    for(struct Record* r=cache[v].records;r;r=r->next){if(r->link&&equal(r->path,local))return -1;count++;}
-    if(count>=RECORD_MAX)return -1;
+    struct Cache* c=&cache[v];if(link_find(c,local)||c->count>=RECORD_MAX)return -1;
     users_fs_internal(1);int exists=fat32_is_file(path)||fat32_is_dir(path);users_fs_internal(-1);if(exists)return -1;
     char parent[PATH_CAP];copy(parent,path,sizeof(parent));usize n=len(parent);while(n>1&&parent[n-1]!='/')n--;if(n>1)n--;parent[n]=0;if(!raw_dir(parent))return -1;
     int legacy;if(ensure_metadata(v)||metadata_root(v,root,&legacy))return -1;
-    u32 serial=1;for(;serial<=RECORD_MAX;serial++){char id[12];number(id,serial);join(file,root,"/links/link-");copy(file+len(file),id,sizeof(file)-len(file));copy(file+len(file),".json",sizeof(file)-len(file));
+    u32 serial=c->serial?c->serial:1;const u32 end=serial+2U*RECORD_MAX;for(;serial<end;serial++){char id[12];number(id,serial);join(file,root,"/links/link-");copy(file+len(file),id,sizeof(file)-len(file));copy(file+len(file),".json",sizeof(file)-len(file));
         users_fs_internal(1);exists=fat32_is_file(file);users_fs_internal(-1);if(!exists)break;
-    }if(serial>RECORD_MAX)return -1;
+    }if(serial==end)return -1;
     copy(text,"{\"path\":\"",sizeof(text));copy(text+len(text),local,sizeof(text)-len(text));copy(text+len(text),"\",\"target\":\"",sizeof(text)-len(text));copy(text+len(text),target,sizeof(text)-len(text));copy(text+len(text),"\"}\n",sizeof(text)-len(text));
-    return raw_write(file,text);
+    /* The new link joins those in memory; reading all of them again is only for when that fails. */
+    struct Parsed* parsed=kernel_api_mem_alloc(sizeof(*parsed));struct Record* r=0;
+    if(parsed&&!parse(text,parsed,1,0))r=record_new(parsed,file,1);
+    if(parsed)kernel_api_mem_free(parsed);
+    int rc=raw_write(file,text);                /* also says that the memory is out of date */
+    if(rc||!r){if(r)kernel_api_mem_free(r);return rc;}
+    if(link_find(c,r->path)){kernel_api_mem_free(r);return 0;}   /* read anew in the meantime */
+    link_add(c,r);c->serial=serial+1U;c->loaded=1;return 0;
 }
 int volume_delete_link(const char* input){
     if(recovery())return 0;
@@ -349,9 +419,10 @@ int volume_delete_link(const char* input){
     char path[PATH_CAP];int access=users_fs_prepare_mode(input,path,sizeof(path),1,0);if(access)return access;
     if(volume_is_metadata(path))return 0;
     usize v;const char* local;if(fat32_path_volume(path,&v,&local)||load(v))return -1;
-    for(struct Record* r=cache[v].records;r;r=r->next)if(r->link&&equal(local,r->path)){
-        char file[PATH_CAP];copy(file,r->source,sizeof(file));users_fs_internal(1);int rc=fat32_delete_file(file);users_fs_internal(-1);volume_note_write(file);return rc?rc:1;
-    }return 0;
+    struct Record* r=link_find(&cache[v],local);if(!r)return 0;
+    users_fs_internal(1);int rc=fat32_delete_file(r->source);users_fs_internal(-1);
+    if(rc){cache[v].loaded=0;return rc;}
+    link_remove(&cache[v],r);return 1;
 }
 int volume_refuse_link_mutation(const char* input){
     if(recovery())return 0;
@@ -359,8 +430,7 @@ int volume_refuse_link_mutation(const char* input){
     char path[PATH_CAP];if(users_fs_prepare_mode(input,path,sizeof(path),1,0))return 1;
     if(volume_is_metadata(path))return 0;
     usize v;const char* local;if(fat32_path_volume(path,&v,&local)||load(v))return 1;
-    for(struct Record* r=cache[v].records;r;r=r->next)if(r->link&&equal(local,r->path))return 1;
-    return 0;
+    return link_find(&cache[v],local)!=0;
 }
 int volume_list_extra(const char* path,usize index,struct FsDirEntry* out,usize* physical_index){
     *physical_index=index;if(users_fs_is_internal()||recovery())return 0;
@@ -373,10 +443,10 @@ int volume_list_extra(const char* path,usize index,struct FsDirEntry* out,usize*
             if(!index){copy(out->name,"data",sizeof(out->name));out->is_directory=1;out->size=0;return 1;}index--;break;
         }
     }
-    for(struct Record* r=cache[v].records;r;r=r->next)if(r->link){
-        if(prefix(r->path,META_DIR)||prefix(r->path,LEGACY_DIR))continue;
-        char parent[PATH_CAP];copy(parent,r->path,sizeof(parent));usize n=len(parent);while(n>1&&parent[n-1]!='/')n--;const char* name=r->path+n;if(n>1)n--;parent[n]=0;
-        if(!equal(parent,local))continue;
+    usize n=len(local);u32 h=cache[v].link_count?hash_of(local,n):0;
+    for(struct Record* r=cache[v].link_count?cache[v].buckets[LINK_BUCKETS+h%LINK_BUCKETS]:0;r;r=r->same_parent){
+        if(r->parent_hash!=h||r->parent_length!=n||!same(r->path,local,n)||prefix(r->path,META_DIR)||prefix(r->path,LEGACY_DIR))continue;
+        const char* name=r->path+n+(n>1);
         if(!index){copy(out->name,name,sizeof(out->name));char root[PATH_CAP],full[PATH_CAP],target[PATH_CAP];root_path(v,root);join(full,root,r->path);
             out->is_directory=0;out->size=0;
             if(!users_fs_prepare(full,target,sizeof(target),0)){users_fs_internal(1);out->is_directory=(u8)fat32_is_dir(target);if(!out->is_directory){usize size=0;if(!fat32_get_file_size(target,&size))out->size=(u32)size;}users_fs_internal(-1);}return 1;
