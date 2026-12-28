@@ -12,6 +12,7 @@ LINUX -t PROGRAM      shows system calls that are missing     -T: all of them   
 LINUX -w PROGRAM      shows what threads wait for when that takes more than 4 s, every 15 s
 LINUX -r FOLDER PROGRAM      uses another folder in place of LINUX
 LINUX -m /FOLDER PROGRAM     keeps the files of that folder in memory until the program ends
+LINUX -e NAME=VALUE PROGRAM  gives the program a variable (up to eight)
 ```
 
 `-m` is for caches (up to four folders, 256 MB together). Browsers create, rename and delete cache files all the
@@ -63,12 +64,12 @@ It is a translation layer, not a virtual machine, so programs run at full speed.
 - x86_64 only. 32-bit x86 and ARM programs do not run, on any version of SDOS.
 - Programs that cannot be moved (not PIE) must fit between 4 MiB and 8 MiB, one at a time.
 - No AVX (the kernel does not save its registers), no OpenGL on the graphics card (see `libGL.so.1` above), no Vulkan driver, no sound, no pseudo
-  terminals, no X11 extensions but X-Resource (so no RENDER: Xft text needs it), no clipboard between
+  terminals, no X11 extensions but X-Resource and RANDR (so no RENDER: Xft text needs it), no clipboard between
   programs. Each program has its own X11 and Wayland server.
-- A program started while no desktop runs gets a screen of the size in the GUI settings; start the
-  desktop first (`GUI`) for all of it. Programs may need data files too (Weston's crash without
+- Programs may need data files too (Weston's crash without
   `/usr/share/weston`), and fonts in `/usr/share/fonts` for text drawn by themselves.
-- Signals run on the first thread. `fork()` copies memory, but not mappings of 64 MB and more: what
+- A signal for one thread runs when that thread makes its next system call or waits, not in the middle of a
+  computation; the others run on the first thread. `fork()` copies memory, but not mappings of 64 MB and more: what
   the child writes there stays. `vfork()` and `posix_spawn()` copy nothing. The parent stands still
   until the child ends or starts another program.
 - All memory can be read, written and run; there is no protection between a program and its
@@ -81,7 +82,12 @@ It is a translation layer, not a virtual machine, so programs run at full speed.
 Steam's 64-bit client starts, updates itself, shows the login page and signs in (tested on a
 Lenovo G510 with 4 GB of memory). It is slow: SDOS runs it on one processor core and the
 pages are drawn by the CPU. Start it with `-m /steam/config/htmlcache`: the cache of its browser is not
-needed after the end. Games have not been tried.
+needed after the end, and with `-e LD_PRELOAD=libXrandr.so.2`, which its own start script would do.
+
+Games start without Valve's containers. A Unity 6 game (Super Auto Pets) opens and draws its start screen.
+What it needed in the folder: `steam/unity.c` in place of Unity's 4 KB start program, which can only run
+where SDOS' kernel lies, a C library of version 2.34 or later in `/usr/lib/sdos/glibc`, and `libGL.so.1`
+of `vendor/linux/gl/build.sh` (OpenGL 3.3 on the processor).
 
 ## Tests
 

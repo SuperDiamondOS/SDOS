@@ -1269,7 +1269,7 @@ static void lx_begin(void* p) { struct Regs r; memset(&r, 0, sizeof(r)); r.rip =
 void app_main(const struct KernelApi* given) {
     static char line[PROC_ARGS_MAX]; static char* words[128];
     static char* env[] = {"HOME=/root", "USER=root", "LOGNAME=root", "TMPDIR=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TERM=dumb", "SHELL=/bin/sh", "LANG=C",
-                          "DISPLAY=:0", "WAYLAND_DISPLAY=wayland-0", "XDG_RUNTIME_DIR=/run/user/0", "XDG_SESSION_TYPE=x11", "GLIBC_TUNABLES=glibc.malloc.arena_max=1:glibc.pthread.rseq=0", 0};
+                          "DISPLAY=:0", "WAYLAND_DISPLAY=wayland-0", "XDG_RUNTIME_DIR=/run/user/0", "XDG_SESSION_TYPE=x11", "GLIBC_TUNABLES=glibc.malloc.arena_max=1:glibc.pthread.rseq=0", 0, 0, 0, 0, 0, 0, 0, 0, 0};
     api = given;
     struct Shared* s = api->mem_alloc(sizeof(*s)); char* stack = api->mem_alloc(STACK_SIZE); char* helper = api->mem_alloc(65536);
     if (!s || !stack || !helper) { api->print("Not enough memory.\n"); return; }
@@ -1287,13 +1287,15 @@ void app_main(const struct KernelApi* given) {
         s->exec = given_exec; W = given_exec->world; lx_trace = W->trace; (void)set_root(W->root); mf_start(); self_pid = given_exec->pid; strcpy(path, given_exec->path); argv = given_exec->argv; envp = given_exec->envp; for (argc = 0; argv[argc]; argc++);
         for (int i = 0; i < EXEC_FDS; i++) if (given_exec->fd[i].from) fds[i].open = &given_exec->fd[i].open;
     } else {
-        argc = split(line, words, 126); words[argc] = 0; char** first = words; const char* mem[4]; int mems = 0;
+        argc = split(line, words, 126); words[argc] = 0; char** first = words; const char* mem[4]; int mems = 0, vars = 0; while (env[vars]) vars++; const int own_vars = vars;
         while (argc && first[0][0] == '-') {
-            if (!strcmp(first[0], "-r") && argc > 1) { if (set_root(first[1])) { say("not a folder: ", first[1], ""); return; } first++; argc--; } else if (!strcmp(first[0], "-m") && argc > 1 && first[1][0] == '/' && first[1][1] && strlen(first[1]) < 200 && mems < 4) { mem[mems++] = first[1]; first++; argc--; } else if (!strcmp(first[0], "-t")) lx_trace = 1; else if (!strcmp(first[0], "-T")) lx_trace = 2; else if (!strcmp(first[0], "-f")) lx_trace = 3; else if (!strcmp(first[0], "-w")) lx_trace = 4; else { argc = 0; break; }
+            if (!strcmp(first[0], "-r") && argc > 1) { if (set_root(first[1])) { say("not a folder: ", first[1], ""); return; } first++; argc--; } else if (!strcmp(first[0], "-m") && argc > 1 && first[1][0] == '/' && first[1][1] && strlen(first[1]) < 200 && mems < 4) { mem[mems++] = first[1]; first++; argc--; } else if (!strcmp(first[0], "-e") && argc > 1 && strchr(first[1], '=') && vars < own_vars + 8) {      /* a variable, in place of one of ours */
+                size_t n = (size_t)(strchr(first[1], '=') - first[1]) + 1; int i = 0; while (i < vars && strncmp(env[i], first[1], n)) i++; env[i] = first[1]; if (i == vars) vars++; first++; argc--;
+            } else if (!strcmp(first[0], "-t")) lx_trace = 1; else if (!strcmp(first[0], "-T")) lx_trace = 2; else if (!strcmp(first[0], "-f")) lx_trace = 3; else if (!strcmp(first[0], "-w")) lx_trace = 4; else { argc = 0; break; }
             first++; argc--;
         }
         if (!argc) {
-            api->print("Runs programs made for Linux (x86_64).\n  LINUX PROGRAM [ARGUMENTS]     -t: show system calls that are missing, -T: all\n                                -w: threads that wait for more than 4 s\n                                -r FOLDER: use it in place of LINUX\n                                -m /FOLDER: keep its files in memory only, for caches\nPROGRAM is a path or a name in ");
+            api->print("Runs programs made for Linux (x86_64).\n  LINUX PROGRAM [ARGUMENTS]     -t: show system calls that are missing, -T: all\n                                -w: threads that wait for more than 4 s\n                                -r FOLDER: use it in place of LINUX\n                                -m /FOLDER: keep its files in memory only, for caches\n                                -e NAME=VALUE: a variable for the program\nPROGRAM is a path or a name in ");
             api->print(lx_root); api->print("/usr/bin. Libraries belong into the same tree\n("); api->print(lx_root); api->print("/lib64/ld-linux-x86-64.so.2 and so on). Windows: X11 and Wayland.\n"); return;
         }
         if (!(W = api->mem_alloc(sizeof(*W)))) { api->print("Not enough memory.\n"); return; }
