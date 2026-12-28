@@ -122,6 +122,7 @@ struct World {
     volatile int mem_lock; char mem_at[4][300]; struct MNode* mem_files; size_t mem_used;       /* memfolder.h */
     char fifos[8][120], fifo_read[8];                                                         /* mknod() */
     struct { int pid, group, session; } groups[128];                                          /* setpgid(), setsid() */
+    volatile int front;                                                                       /* the process whose window gets the keys, see keys_follow() */
 };
 static void w_lock(void) { while (__sync_lock_test_and_set(&W->lock, 1)) api->yield(); }
 static void w_unlock(void) { __sync_lock_release(&W->lock); }

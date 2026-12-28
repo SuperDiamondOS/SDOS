@@ -7,7 +7,7 @@ enum { WE_POINTER = 1, WE_KEY, WE_CLOSE };
 struct WinEvent { int type, x, y, buttons, down, scan; };
 static struct {
     struct GuiCanvas c; struct GuiWindowFrame f; char title[64];
-    int open, w, h, framed, dragging, dx, dy, started, moved, last_x, last_y, last_b, queue_close; u8 buttons; u32* exact;
+    int open, w, h, framed, dragging, dx, dy, started, moved, last_x, last_y, last_b, queue_close, keys, clicked; u8 buttons; u32* exact;
 } win;
 
 static int win_max(int* w, int* h) {      /* the largest picture; before the desktop runs, of the small mode */
@@ -36,12 +36,11 @@ static int win_open(int w, int h) {
     gui_window_init_centered(&win.f, &win.c, 6, 12, 96, 60, win.title, 16, 24); win.open = 1; win_size(w, h);
     win.f.x = (win.c.view_w - win.f.w) / 2; win.f.y = (win.c.view_h - win.f.h) / 2; win_clamp();
     struct DeskSurface32 s; win.exact = win.c.screen_w == win.c.view_w && win.c.screen_h == win.c.view_h && api->desktop_control && !api->desktop_control(DESK_SURFACE32, &s, sizeof(s)) && s.width == win.c.screen_w && s.height == win.c.screen_h ? s.pixels : 0;
-    if (api->keyboard_capture) api->keyboard_capture(1);
     win.buttons = 0; win.dragging = 0; win.last_x = win.last_y = -1; win.last_b = 0; return 1;
 }
 static void win_close(void) {
     if (!win.open) return;
-    win.open = 0; if (api->keyboard_capture) api->keyboard_capture(0);
+    win.open = 0; if (win.keys) api->keyboard_capture(0); win.keys = 0;
     gui_canvas_close(&win.c); int manager = api->desktop_start(DESKTOP_DISCONNECT);
     if (manager > 0) while (running(manager)) api->yield();
 }
@@ -90,6 +89,7 @@ static int win_event(struct WinEvent* e) {
     win.buttons = m.buttons; int x = m.screen_x - win.f.x - SIDE, y = m.screen_y - win.f.y - TOP, b = m.buttons, inside = x >= 0 && y >= 0 && x < win.w && y < win.h;
     if (win.dragging || (!inside && !win.last_b)) return 0;
     if (x == win.last_x && y == win.last_y && b == win.last_b) return 0;
+    if (b & ~win.last_b) win.clicked = 1;
     win.last_x = x; win.last_y = y; win.last_b = b; e->type = WE_POINTER; e->x = x; e->y = y; e->buttons = b; return 1;
 }
 /* USB scan code -> code of Linux' input system (X11: 8 more). */

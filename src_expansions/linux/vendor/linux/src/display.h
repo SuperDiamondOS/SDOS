@@ -35,6 +35,17 @@ static int display_add(int kind, struct Open* o) {
     }
     return 0;
 }
+/* SDOS gives the keys to one process at a time. Of the programs of a start several may have a window
+   (Steam: the one that starts it, hidden later, and its browser): the last that appeared or was clicked has them. */
+static void keys_follow(unsigned long now) {
+    static int was; static unsigned long looked; int me = api->proc_getpid(), seen = win.open && (X.shown || Y.shown); if (!api->keyboard_capture) return;
+    if (!seen) { (void)__sync_bool_compare_and_swap(&W->front, me, 0); if (win.keys) (void)api->keyboard_capture(0); win.keys = was = win.clicked = 0; return; }
+    int front = W->front; if (!was || win.clicked) W->front = me;
+    else if (front != me && (!front || now - looked > 1000)) { looked = now; if (!front || !running(front)) (void)__sync_bool_compare_and_swap(&W->front, front, me); }
+    was = 1; win.clicked = 0;
+    if (W->front != me) { if (win.keys) (void)api->keyboard_capture(0); win.keys = 0; return; }
+    int have = !api->keyboard_capture(1); if (have && !win.keys) { memset(X.keys, 0, sizeof(X.keys)); X.state &= ~0xfdu; display_note("has the keyboard, process", (unsigned long)me, 0); } win.keys = have;
+}
 static void display_pump(void) {
     static int busy; static unsigned long last; if (busy) return;
     busy = 1; int changed = 0;
@@ -49,7 +60,7 @@ static void display_pump(void) {
             if (c->held) break;
         }
         if (c->dead || (!p->bytes && !p->writers)) {
-            display_note(c->dead ? "connection broken off by us, kind/have" : "connection closed, kind/have", (unsigned long)c->kind, c->have);
+            if (c->dead || c->have) display_note(c->dead ? "connection broken off by us, kind/have" : "connection closed, kind/have", (unsigned long)c->kind, c->have);
             if (c->kind == D_X11) x11_gone(c); else wl_gone(c);
             clients[i] = 0; open_drop(c->o); api->mem_free(c->in); api->mem_free(c); int any = 0; for (int k = 0; k < 16; k++) any |= clients[k] != 0;
             if (!any) { display_on = 0; win_close(); }
@@ -57,7 +68,7 @@ static void display_pump(void) {
     }
     unsigned long now = now_ms();
     if (now - last >= 8 || changed) {
-        if (now - last >= 8) { struct WinEvent e; last = now; for (int k = 0; k < 32 && win_event(&e); k++) { x11_event(&e); wl_event(&e); } }
+        if (now - last >= 8) { struct WinEvent e; last = now; keys_follow(now); for (int k = 0; k < 32 && win_event(&e); k++) { x11_event(&e); wl_event(&e); } }
         x11_show(); wl_frame(now);
     }
     for (int i = 0; i < 16; i++) if (clients[i]) reply_flush(clients[i]);
