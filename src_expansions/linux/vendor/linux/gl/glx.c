@@ -90,7 +90,7 @@ API Context* glXCreateContextAttribsARB(Display* d, Config* c, Context* share, i
     return major == 3 && minor >= 2 && !(profile & 2) ? context(d, c, 3, 3) : major == 3 && minor >= 2 ? context(d, c, 3, 3) : context(d, c, 2, 1);
 }
 API void glXDestroyContext(Display* d, Context* c) { (void)d; if (c && mine == c) mine = 0; free(c); }
-API int glXMakeContextCurrent(Display* d, XID draw, XID read, Context* c) {
+API int glXMakeContextCurrent(Display* d, XID draw, XID read, Context* c) { { extern int sdgl_costs_on; const char* q = getenv("SDOS_GL_STATS"); if (q) sdgl_costs_on = atoi(q); }
     pthread_mutex_lock(&lock); int ok = 1; if (mine) mine->current = 0; mine = c;
     if (c) { c->d = d; c->draw = draw; c->read = read; c->current = 1; sdgl_version(c->major, c->minor); if (draw) ok = fit(c); else if (!width) { ok = !sdgl_resize(16, 16); width = height = 16; } if (!ok) { mine = 0; c->current = 0; } }
     LOG("thread %lx: context %p, window %lx: %s", (unsigned long)pthread_self(), (void*)c, draw, ok ? "done" : "failed"); pthread_mutex_unlock(&lock); return ok;
@@ -141,7 +141,7 @@ API void glXSwapBuffers(Display* d, XID to) {
         if (i) { i->data = 0; XFree(i); }
         XSync(d, 0);      /* not a queue of pictures nobody has seen yet */
     }
-    { extern int sdgl_costs_on; extern void sdgl_costs(int); if (!count && getenv("SDOS_GL_STATS")) sdgl_costs_on = 1; if (sdgl_costs_on && count % 50 == 49) sdgl_costs(50); }
+    { extern int sdgl_costs_on; extern void sdgl_costs(int);  if (sdgl_costs_on && count % 50 == 49) sdgl_costs(50); }
     if (!(count++ % 100)) { unsigned m[4] = {0};
 #ifdef SDGL_COLD
         void sdgl_memory(unsigned*); if (log_on()) sdgl_memory(m);

@@ -70,7 +70,10 @@ static struct { Array a; int unit, div, place, rel, vs, vd; Buf* vb; size_t vo; 
 static Buf *array_buf, *index_buf, *pack_buf, *unpack_buf, *other_buf[6]; static struct { Buf* buf; size_t at, n; } block_buf[32];     /* glBindBufferRange(GL_UNIFORM_BUFFER) */
 static int instance, first_instance, base_vertex, restart_on; static GLuint restart_at;                /* gl3.h */
 #define ELEMENT(k, i) (!attr[k].div ? (i) : attr[k].div == 0x7fffffff ? 0 : first_instance + instance / attr[k].div)     /* of attribute k for vertex i */
-static void vao_forget(const Buf* b); static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int base);
+static void vao_forget(const Buf* b); static int quick_draw(GLenum mode, int n, GLenum type, const void* index, int base); int sdgl_costs_on;      /* 1: what draws cost, 2: also the text of the programs */
+static void cost_add(uint64_t t, uint64_t px, int n, int quick_); static uint64_t samples;
+static int quick_try(GLenum mode, int n, GLenum type, const void* index, int base) { if (!sdgl_costs_on) return quick_draw(mode, n, type, index, base); uint64_t t = __builtin_ia32_rdtsc(), px = samples; int done = quick_draw(mode, n, type, index, base); if (done) cost_add(t, samples - px, n, 1); return done; }
+    
 static Mat mv[64], pr[8], tx[XU][8]; static int mvi, pri, txi[XU];
 static Tex* table[256]; static Tex *cur[XU], *curx[XU][4];                                /* curx: 1D, 3D, cube, buffer */ static GLuint next_tex = 1; static GLenum error;
 static uint32_t* fb; static float* zb; static unsigned char* sb; static int W, H;     /* where drawing goes; sb: the stencil, once it is used */
@@ -279,6 +282,7 @@ enum { T_REST, T_DRAW, T_SORT, T_WAIT, T_READ, T_TEXTURE, T_SHOW };
 /* Exact for the sizes that triangle() lets through as "small". */
 static inline int64_t down_small(int64_t a, int64_t b) { double q = (double)a / (double)b; int64_t i = (int64_t)q; return i - ((double)i > q); }
 static int64_t down(int64_t a, int64_t b) { int64_t q = a / b; return q * b > a ? q - 1 : q; }   /* b > 0 */
+static int flat_triangle(const Scr* p, const int64_t* X, const int64_t* Y, int y0, int y1, const float* dx, const float* dy, float z, int level_z);      /* glwide.h */
 static void triangle(const Scr* p, const Scr* q, const Scr* r) {
     if (gpu) { Scr t[3] = {*p, *q, *r}; if (gpu_polygon(t, 3)) return; }
     float area = (q->x - p->x) * (r->y - p->y) - (r->x - p->x) * (q->y - p->y);
@@ -298,6 +302,7 @@ static void triangle(const Scr* p, const Scr* q, const Scr* r) {
         float s0[3], t0[3]; for (int i = 0; i < 3; i++) { float w = 1.f / v[i]->a[A_W]; s0[i] = v[i]->a[A_S0+2*u] * w; t0[i] = v[i]->a[A_T0+2*u] * w; }
         float ta = fabsf((s0[1]-s0[0]) * (t0[2]-t0[0]) - (s0[2]-s0[0]) * (t0[1]-t0[0])) * (float)LOW(ras.t[u])->w * (float)LOW(ras.t[u])->h; choose_level(u, ta * ia);
     }
+    if (fast && flat_triangle(p, X, Y, y0, y1, dx, dy, p->z + zo, zx == 0 && zy == 0)) return;
     for (int y = y0; y < y1; y++) {
         int64_t left = ras.x0, right = ras.x1 - 1, cy = ((int64_t)y << 8) + 128;
         for (int i = 0; i < 3 && left <= right; i++) {
@@ -565,7 +570,7 @@ static int samplers_in(void); static void samplers_out(int* in);
 #define SAMPLERS int sam_ __attribute__((cleanup(samplers_out))) = samplers_in(); (void)sam_       /* gl3.h */
 API void glDrawArrays(GLenum mode, GLint first, GLsizei n) {
     if (n < 0) { fail(GL_INVALID_VALUE); return; } if ((!arr.v.on && !(attr_on & 1) && !program_on()) || inside) return;
-    SAMPLERS; if (quick_draw(mode, n, 0, 0, first) || draw_direct(mode, first, n)) return;
+    SAMPLERS; if (quick_try(mode, n, 0, 0, first) || draw_direct(mode, first, n)) return;
     count = extras = 0; extra_arrays(); for (int i = 0; i < n; i++) element(first + i); finish(mode);
 }
 static int hold(Buf* b, size_t end);
@@ -574,7 +579,7 @@ API void glDrawElements(GLenum mode, GLsizei n, GLenum type, const void* p) {
     if (index_buf) { size_t at_ = (size_t)p; if (!index_buf->data || at_ > index_buf->full || (index_buf->full - at_) / (size_t)type_size(type) < (size_t)n) { fail(GL_INVALID_OPERATION); return; } if (!hold(index_buf, at_ + (size_t)n * (size_t)type_size(type))) return; p = index_buf->data + at_; } else if (!p) return;
 #define NUMBER(i) (type == GL_UNSIGNED_BYTE ? ((const GLubyte*)p)[i] : type == GL_UNSIGNED_SHORT ? ((const GLushort*)p)[i] : ((const GLuint*)p)[i])
     if (restart_on) { int from = 0; restart_on = 0; for (int i = 0; i <= n; i++) if (i == n || NUMBER(i) == restart_at) { if (i > from) glDrawElements(mode, i - from, type, (const char*)given + (size_t)from * (size_t)type_size(type)); from = i + 1; } restart_on = 1; return; }
-    SAMPLERS; if (quick_draw(mode, n, type, p, base_vertex)) return;
+    SAMPLERS; if (quick_try(mode, n, type, p, base_vertex)) return;
     count = extras = 0; extra_arrays(); for (int i = 0; i < n; i++) element(base_vertex + (int)NUMBER(i)); finish(mode);
 }
 API void glArrayElement(GLint i) { if (inside && (arr.v.on || attr_on & 1)) { extra_arrays(); element(i); } }

@@ -55,6 +55,11 @@ int glsl_cut(const GlslShader*, const GlslShader* once, int id, const int* out, 
 /* The texture units it may read: a bit for each, all bits if that is not certain. Added to by[] for each kind of texture: 1 to 3
    dimensions, 4 a cube, 5 a buffer. One unit has a texture of every kind, and a shader reads one of them. */
 void glsl_units(const GlslShader*, const __m128* regs, unsigned by[8]);
+/* What a fragment shader makes of one texel T, if it is that plain: channel i is k + l * T[i] + m * T[3] + q * T[i] * T[3].
+   regs: the registers as for glsl_run(), the same in all lanes; but those in in[] change from pixel to pixel, and are only
+   allowed as the place in the texture: s and t come from in[u] and in[v]. mode, level: see GlslTexture. 0: it is something else. */
+typedef struct { int unit, mode, u, v; float level, k[4], l[4], m[4], q[4]; } GlslTexel;
+int glsl_texel(const GlslShader*, const __m128* regs, const int* in, int ins, int out, GlslTexel* to);
 enum { GLSL_TEXTURES, GLSL_SLOPES, GLSL_DISCARDS, GLSL_ALL };
 int glsl_count(const GlslShader*, int what);          /* instructions of a kind */
 #endif

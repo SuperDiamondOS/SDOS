@@ -146,8 +146,9 @@ static void link_program(Program* p, int simple) {
     }
     p->linked = 1; prepare_quick(p);
 }
+/* 1: what draws cost, 2: also the text of the programs */
 API void glLinkProgram(GLuint id) {
-    Program* p = prog(id); if (!p) return; link_program(p, 0); if (!p->linked || p->quick == 1 || !p->part[0] || !p->part[1] || !strstr(p->part[1]->text, "textureGrad")) return;
+    Program* p = prog(id); if (!p) return; link_program(p, 0); if (sdgl_costs_on > 1) for (int k = 0; k < 2; k++) if (p->part[k] && p->part[k]->text) fprintf(stderr, "GLTEXT program %u part %d\n%s\nGLTEXT end\n", id, k, p->part[k]->text); if (!p->linked || p->quick == 1 || !p->part[0] || !p->part[1] || !strstr(p->part[1]->text, "textureGrad")) return;
     Program* q = calloc(1, sizeof(*q)); if (!q) return; memcpy(q->part, p->part, sizeof(p->part)); memcpy(q->bind, p->bind, sizeof(p->bind)); q->binds = p->binds; link_program(q, 1);
     int same = q->quick == 1 && q->blocks == p->blocks; for (int i = 0; same && i < p->blocks; i++) same = !strcmp(q->block[i].name, p->block[i].name);
     const GlslShader* c = q->code[1]; for (int i = 0; same && i < c->zeros; i++) { int k = 0; while (k < p->blocks && strcmp(p->block[k].name, c->block[c->zero[i].block].name)) k++; if (k == p->blocks) same = 0; else { p->zero[i].block = k; p->zero[i].off = c->zero[i].off; } }
@@ -652,6 +653,92 @@ static void quad(int x, int y, int cover, float* z, __m128 iw, const __m128* V) 
     for (int i = 0; i < 4; i++) if (in >> i & 1) pixel(x + (i & 1), y + (i >> 1), z[i], o[i]);
 }
 
+/* ---- the short way for pictures in two dimensions ----------------------------------
+   A triangle seen straight on, whose colours are the same in all corners, and a shader that only multiplies the texel
+   (glsl_texel()): backgrounds, sprites, buttons, copies of whole pictures. One pixel after the other, row by row.
+   The colours lie at most 1 of 255 beside those of the long way: places between texels are exact to 1/256. */
+#define TEXEL(p) _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)(p)), none), none))
+typedef struct { const Level* e; int linear, ws, wt, deep, dfunc, dwrite, way; uint32_t mask; float z;      /* way: out_way, or 5: 4 but the old alpha does not count */
+    int squares, none; __m128 k, l, m, q; } Texels;
+static __m128 texel_out(const Texels* t, __m128 T) {      /* 0 to 255 */
+    __m128 c = _mm_add_ps(t->k, _mm_mul_ps(T, t->l)); if (t->squares) c = _mm_add_ps(c, _mm_mul_ps(_mm_shuffle_ps(T, T, 0xff), _mm_add_ps(t->m, _mm_mul_ps(T, t->q)))); return _mm_min_ps(_mm_max_ps(c, _mm_setzero_ps()), _mm_set1_ps(255));
+}
+static void texel_row(const Texels* t, uint32_t* o, float* depths, int n, int64_t U, int64_t V, int64_t du, int64_t dv) {
+    const Level* e = t->e; const uint32_t* px = e->px; const int w1 = e->w - 1, h1 = e->h - 1, ew = e->w, linear = t->linear, way = t->way; const __m128i none = _mm_setzero_si128(), keep = _mm_set1_epi32((int)~t->mask), bias = _mm_set1_epi32(32768), back = _mm_set1_epi32(32768 * 256);
+    const __m128 part_ = _mm_set1_ps(1 / 255.f), one = _mm_set1_ps(1), fine = _mm_set1_ps(1 / 65536.f); uint32_t last = 0, last_px = 0; int known = 0, solid = 0, masked = t->mask != 0xffffffffu; __m128 last_c = _mm_setzero_ps();
+    for (int x = 0; x < n; x++, U += du, V += dv) {
+        if (t->deep) { float d = depths[x]; if (!(t->dfunc >> (t->z < d ? 0 : t->z == d ? 1 : 2) & 1)) continue; if (t->dwrite) depths[x] = t->z; }
+        samples++; int i = (int)(U >> 32), j = (int)(V >> 32); uint32_t p00, p01, p10, p11; __m128 c;
+        if (!linear) { if ((unsigned)i > (unsigned)w1) i = wrap(i, ew, (GLenum)t->ws); if ((unsigned)j > (unsigned)h1) j = wrap(j, e->h, (GLenum)t->wt); p00 = p01 = p10 = p11 = px[(size_t)j * (size_t)ew + (size_t)i]; }
+        else if ((unsigned)i < (unsigned)w1 && (unsigned)j < (unsigned)h1) { const uint32_t* r = px + (size_t)j * (size_t)ew + i; p00 = r[0]; p01 = r[1]; p10 = r[ew]; p11 = r[ew + 1]; }
+        else { const uint32_t *r0 = px + (size_t)wrap(j, e->h, (GLenum)t->wt) * (size_t)ew, *r1 = px + (size_t)wrap(j + 1, e->h, (GLenum)t->wt) * (size_t)ew; int a = wrap(i, ew, (GLenum)t->ws), b = wrap(i + 1, ew, (GLenum)t->ws); p00 = r0[a]; p01 = r0[b]; p10 = r1[a]; p11 = r1[b]; }
+        if (!((p00 ^ p01) | (p10 ^ p11) | (p00 ^ p10))) {
+            if (!p00 && t->none) continue;      /* nothing to be seen here */
+            if (!known || p00 != last) { known = 1; last = p00; last_c = texel_out(t, TEXEL(p00)); __m128i v = _mm_cvtps_epi32(last_c); v = _mm_packs_epi32(v, v); last_px = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(v, v)); solid = way == 1 || last_px >> 24 == 255; }
+            if (solid) { o[x] = masked ? (last_px & t->mask) | (o[x] & ~t->mask) : last_px; continue; } c = last_c;
+        } else {
+            const int fx = (int)((uint32_t)U >> 24), fy = (int)((uint32_t)V >> 24); const __m128i mx = _mm_set1_epi32((256 - fx) | fx << 16), my = _mm_set1_epi32((256 - fy) | fy << 16);
+            __m128i a = _mm_madd_epi16(_mm_unpacklo_epi8(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)p00), _mm_cvtsi32_si128((int)p01)), none), mx), b = _mm_madd_epi16(_mm_unpacklo_epi8(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)p10), _mm_cvtsi32_si128((int)p11)), none), mx);
+            a = _mm_sub_epi32(a, bias); b = _mm_sub_epi32(b, bias); a = _mm_packs_epi32(a, a); b = _mm_packs_epi32(b, b); a = _mm_add_epi32(_mm_madd_epi16(_mm_unpacklo_epi16(a, b), my), back); c = texel_out(t, _mm_mul_ps(_mm_cvtepi32_ps(a), fine));
+        }
+        const __m128i old_ = _mm_cvtsi32_si128((int)o[x]);
+        if (way > 1) { __m128 a = _mm_mul_ps(_mm_shuffle_ps(c, c, 0xff), part_), d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(way == 5 ? _mm_and_si128(old_, _mm_set1_epi32(0xffffff)) : old_, none), none)); if (way == 3) c = _mm_mul_ps(c, a); else if (way > 3) c = _mm_mul_ps(c, _mm_shuffle_ps(a, _mm_shuffle_ps(a, one, 0), 0x80)); c = _mm_add_ps(c, _mm_mul_ps(d, _mm_sub_ps(one, a))); }
+        __m128i v = _mm_cvtps_epi32(c); v = _mm_packs_epi32(v, v); v = _mm_packus_epi16(v, v); if (masked) v = _mm_or_si128(_mm_andnot_si128(keep, v), _mm_and_si128(keep, old_)); o[x] = (uint32_t)_mm_cvtsi128_si32(v);
+    }
+}
+#undef TEXEL
+/* All rows of one. u0, v0: the texel at (px, py) of the picture; ux, uy, vx, vy: how that changes. */
+static int texel_rows(const Texels* a, const int64_t* X, const int64_t* Y, int y0, int y1, double px, double py, double u0, double v0, double ux, double uy, double vx, double vy) {
+    const double off = a->linear ? .5 - 1 / 512. : 0, big = 4294967296.; const int64_t du = (int64_t)(ux * big), dv = (int64_t)(vx * big);
+    for (int i = 0; i < 4; i++) { double x = (i & 1 ? ras.x1 : ras.x0) - px, y = (i & 2 ? y1 : y0) - py; if (!(fabs(u0 + ux * x + uy * y) < 1e6) || !(fabs(v0 + vx * x + vy * y) < 1e6)) return 0; }
+    for (int y = y0; y < y1; y++) {
+        int64_t left = ras.x0, right = ras.x1 - 1, cy = ((int64_t)y << 8) + 128;
+        for (int i = 0; i < 3 && left <= right; i++) {
+            int k = i == 2 ? 0 : i + 1; int64_t ax = X[k] - X[i], ay = Y[k] - Y[i], e_ = ax * (cy - Y[i]) + ay * X[i] - (ay < 0 || (!ay && ax < 0) ? 0 : 1);
+            if (!ay) { if (e_ < 0) right = left - 1; continue; }
+            if (ay > 0) { int64_t m = (down(e_, ay) - 128) >> 8; if (m < right) right = m; } else { int64_t m = -((down(e_, -ay) + 128) >> 8); if (m > left) left = m; }
+        }
+        if (left > right) continue; double ox = (double)left + .5 - px, oy = (double)y + .5 - py; size_t at_ = (size_t)y * (size_t)W + (size_t)left;
+        texel_row(a, fb + at_, zb + at_, (int)(right - left + 1), (int64_t)((u0 + ux * ox + uy * oy - off) * big), (int64_t)((v0 + vx * ox + vy * oy - off) * big), du, dv);
+    }
+    return 1;
+}
+/* The same for triangle() of gl.c, when it is that simple: one texture, no fog, no alpha test. */
+static int flat_triangle(const Scr* p, const int64_t* X, const int64_t* Y, int y0, int y1, const float* dx, const float* dy, float z, int level_z) {
+    if (sdgl_exact || !fast || !ras.t[0] || ras.t[1] || s.fog || s.alpha || (s.depth && !level_z)) return 0; for (int k = 0; k <= A_A; k++) if ((k == A_W || k >= A_R) && (dx[k] != 0 || dy[k] != 0)) return 0;
+    const Level* e = ras.l[0]; if (!e->px || e->px == fb) return 0; Texels a; memset(&a, 0, sizeof(a)); a.e = e; a.linear = ras.lin[0]; a.ws = (int)(ras.t[0]->ws == GL_REPEAT ? GL_REPEAT : GL_CLAMP); a.wt = (int)(ras.t[0]->wt == GL_REPEAT ? GL_REPEAT : GL_CLAMP);
+    a.deep = s.depth; a.dfunc = 3; a.dwrite = s.dmask; a.z = z; a.mask = 0xffffffffu; a.way = !s.blend ? 1 : s.bsrca == GL_SRC_ALPHA ? 3 : 5; a.none = a.way == 3; const float w0 = 1.f / p->a[A_W];
+    float c[4]; for (int k = 0; k < 4; k++) { float v = p->a[A_R + k] * w0; v = v < 0 ? 0 : v > 255 ? 255 : v; c[k] = floorf(v + .5f) / 255.f; } a.l = _mm_loadu_ps(c); const double u = (double)w0 * e->w, v = (double)w0 * e->h;
+    return texel_rows(&a, X, Y, y0, y1, p->x, p->y, p->a[A_S0] * u, p->a[A_T0] * v, dx[A_S0] * u, dy[A_S0] * u, dx[A_T0] * v, dy[A_T0] * v);
+}
+/* V: what is the same in all corners; vary: the others, as wide_triangle() has them. 0: not such a triangle, nothing is drawn. */
+static int texel_triangle(const WS* p, const int64_t* X, const int64_t* Y, int y0, int y1, const float* dx, const float* dy, float w0, const __m128* V, const int* vary, int many, float z, int level_z) {
+    if (sdgl_exact || !out_way || out_way > 4 || sten_on || !out_mask || program->color < 0 || program->fragdepth >= 0) return 0;
+    __m128* r = program->regs[1]; int in[64], slot[64], ins = 0;
+    for (int i = 0; i < program->ins; i++) for (int k = 0; k < program->in[i].n; k++) {
+        int s_ = program->in[i].slot, v = 0; if (s_ < 0) return 0; s_ += k; while (v < many && w.act[vary[v] - 1] != s_) v++;
+        if (v == many) r[program->in[i].reg + k] = V[s_]; else { if (ins == 64) return 0; in[ins] = program->in[i].reg + k; slot[ins++] = vary[v]; }
+    }
+    GlslTexel g; if (!glsl_texel(program->code[1], r, in, ins, program->color, &g)) return 0;
+    const Tex* t = bound_tex(g.unit, 2); if (!t || !LOW(t)->px || t->base == GL_DEPTH_COMPONENT || !(t->ws == GL_REPEAT || t->ws == GL_CLAMP_TO_EDGE || t->ws == GL_CLAMP) || !(t->wt == GL_REPEAT || t->wt == GL_CLAMP_TO_EDGE || t->wt == GL_CLAMP)) return 0;
+    const Level* e = LOW(t); if (e->srgb || e->px == fb) return 0; Texels a; memset(&a, 0, sizeof(a)); a.linear = t->mag == GL_LINEAR; int ku = slot[g.u], kv = slot[g.v], mip = t->min != GL_NEAREST && t->min != GL_LINEAR;
+    if (mip || t->min != t->mag) {
+        if (g.mode & 32) { if (g.level > 0 || t->bias != 0 || t->lodmin > 0) return 0; }
+        else {
+            float a1 = dx[ku] * w0 * (float)e->w, b1 = dx[kv] * w0 * (float)e->h, a2 = dy[ku] * w0 * (float)e->w, b2 = dy[kv] * w0 * (float)e->h, big = a1 * a1 + b1 * b1; if (a2 * a2 + b2 * b2 > big) big = a2 * a2 + b2 * b2; if (!(big < 1e30f)) return 0;
+            float lod = (big > 0 ? .5f * log2f(big) : -100) + t->bias; if (lod < t->lodmin) lod = t->lodmin; if (lod > t->lodmax) lod = t->lodmax;
+            if (lod > (t->mag == GL_LINEAR && (t->min == GL_NEAREST_MIPMAP_NEAREST || t->min == GL_NEAREST_MIPMAP_LINEAR) ? .5f : 0)) {
+                a.linear = t->min == GL_LINEAR || t->min == GL_LINEAR_MIPMAP_NEAREST || t->min == GL_LINEAR_MIPMAP_LINEAR; int last = mip ? last_level(t) : 0; if (lod > (float)last) lod = (float)last;
+                if (mip) { int i = (int)(lod + (t->min == GL_NEAREST_MIPMAP_NEAREST || t->min == GL_LINEAR_MIPMAP_NEAREST ? .5f : 0)); if (i > last) i = last; if ((t->min == GL_NEAREST_MIPMAP_LINEAR || t->min == GL_LINEAR_MIPMAP_LINEAR) && lod != (float)i) return 0; if (e[i].px) e += i; }
+            }
+        }
+    }
+    a.e = e; a.ws = (int)t->ws; a.wt = (int)t->wt; a.way = out_way; a.z = z; a.dfunc = (int)(s.dfunc & 7); a.dwrite = s.dmask; a.deep = s.depth && !(s.dfunc == GL_ALWAYS && !s.dmask); if (a.deep && !level_z) return 0;
+    a.k = _mm_mul_ps(_mm_loadu_ps(g.k), _mm_set1_ps(255)); a.l = _mm_loadu_ps(g.l); a.m = _mm_loadu_ps(g.m); a.q = _mm_mul_ps(_mm_loadu_ps(g.q), _mm_set1_ps(1 / 255.f)); int zero_k = 1; for (int i = 0; i < 4; i++) { zero_k &= g.k[i] <= 0; a.squares |= g.m[i] != 0 || g.q[i] != 0; } a.none = zero_k && out_way > 1;
+    const double u = (double)w0 * e->w, v = (double)w0 * e->h; a.mask = out_mask;
+    return texel_rows(&a, X, Y, y0, y1, p->x, p->y, p->a[ku] * u, p->a[kv] * v, dx[ku] * u, dy[ku] * u, dx[kv] * v, dy[kv] * v);
+}
+
 /* ---- triangles. The pixels and depths are those of triangle() in gl.c ------------------------ */
 static void wide_triangle(const WS* p, const WS* q, const WS* r) {
     float area = (q->x - p->x) * (r->y - p->y) - (r->x - p->x) * (q->y - p->y); if (!(area != 0) || !isfinite(area)) return;
@@ -666,6 +753,7 @@ static void wide_triangle(const WS* p, const WS* q, const WS* r) {
     for (int k = 0; k < n; k++) { P0[k] = _mm_set1_ps(p->a[k]); PX[k] = _mm_set1_ps(dx[k]); PY[k] = _mm_set1_ps(dy[k]); PQ[k] = _mm_setr_ps(0, dx[k], dy[k], dx[k] + dy[k]); }
     /* flat: seen straight on, as everything in two dimensions is; what is the same in all corners is worked out here. */
     int flat = dx[0] == 0 && dy[0] == 0, many = 0, vary[1 + V_ALL]; const __m128 w0 = _mm_div_ps(_mm_set1_ps(1), P0[0]); for (int k = 1; k < n; k++) if (flat && dx[k] == 0 && dy[k] == 0) V[w.act[k - 1]] = _mm_mul_ps(P0[k], w0); else vary[many++] = k;
+    if (flat && program && program->code[1] && texel_triangle(p, X, Y, y0, y1, dx, dy, _mm_cvtss_f32(w0), V, vary, many, p->z + zo, zx == 0 && zy == 0)) return;
     for (int y = y0 & ~1; y < y1; y += 2) {
         const __m128 oy = _mm_set1_ps((float)y + .5f - p->y);
         int64_t L[2], R[2]; float zr[2] = {0};
@@ -764,9 +852,9 @@ struct SdglSlow { unsigned id, vs, fs, n, w, h, blend, corners; uint64_t t; } sd
     e->blend = s.blend ? s.bsrc << 16 | s.bdst : 0; e->vs = program && program->part[0] && program->part[0]->text ? (unsigned)strlen(program->part[0]->text) : 0; e->fs = program && program->part[1] && program->part[1]->text ? (unsigned)strlen(program->part[1]->text) : 0; }
 #endif
 /* What each kind of draw costs, for SDOS_GL_STATS of glx.c. */
-int sdgl_costs_on; static struct Cost { unsigned id, key, w, h, tw, th, filter, draws, corners; uint64_t t, px; } costs[64];
-static void cost_add(uint64_t t, uint64_t px, int n) {
-    const Tex* x = cur[0]; unsigned id = program ? program->id : 0, key = (unsigned)(out_way | sten_on << 4 | (s.depth ? 256 : 0) | (out_mask == 0xffffffffu ? 0 : 512)), tw = x && LOW(x)->px ? (unsigned)LOW(x)->w : 0; int k = 0;
+static struct Cost { unsigned id, key, w, h, tw, th, filter, draws, corners; uint64_t t, px; } costs[64];
+static void cost_add(uint64_t t, uint64_t px, int n, int quick_) {
+    const Tex* x = cur[0]; unsigned id = program ? program->id : 0, key = quick_ ? 9 : (unsigned)(out_way | sten_on << 4 | (s.depth ? 256 : 0) | (out_mask == 0xffffffffu ? 0 : 512)), tw = x && LOW(x)->px ? (unsigned)LOW(x)->w : 0; int k = 0;
     while (k < 63 && costs[k].draws && (costs[k].id != id || costs[k].key != key || costs[k].w != (unsigned)W || costs[k].tw != tw)) k++; struct Cost* c = &costs[k]; c->id = id; c->key = key; c->w = (unsigned)W; c->h = (unsigned)H; c->tw = tw; c->th = tw ? (unsigned)LOW(x)->h : 0; c->filter = x ? (unsigned)x->min : 0; c->draws++; c->corners += (unsigned)n; c->t += __builtin_ia32_rdtsc() - t; c->px += px;
 }
 void sdgl_costs(int pictures) {
@@ -796,7 +884,7 @@ static void wide_draw(GLenum mode, const Vert* v, const Extra* x, int n) {
     case GL_TRIANGLE_FAN: case GL_POLYGON: for (int i = 1; i + 1 < n; i++) P3(0, i, i + 1); break; case GL_QUAD_STRIP: for (int i = 0; i + 3 < n; i += 2) P4(i, i + 1, i + 3, i + 2); break;
     default: fail(GL_INVALID_ENUM);
     }
-    part_end(); if (sdgl_costs_on) cost_add(cost_t, samples - cost_px, n);
+    part_end(); if (sdgl_costs_on) cost_add(cost_t, samples - cost_px, n, 0);
 }
 
 /* ---- state that only this way of drawing knows ------------------------------------------- */

@@ -986,6 +986,43 @@ GlslShader* glsl_part(const GlslShader* s, const uint8_t* wanted, int discards, 
     uint8_t* l = realloc(live, (size_t)p.fresh + 1); if (!l) { free(live); free(p.main.p); free(p.once.p); return 0; } memset(l, 0, (size_t)p.fresh); memcpy(l, wanted, (size_t)s->statics);
     Code b = needed(p.main.p, p.main.n, l, discards); free(p.main.p); free(l); GlslShader* o = only_code(s, &b, p.fresh); *once = only_code(s, &p.once, p.fresh); if (!o || !*once) { glsl_free(o); glsl_free(*once); *once = 0; return 0; } return o;
 }
+/* j: which part of the texel l and q are times of, -1: none; in: 1 + the number of an input. */
+typedef struct { int in, j; float k, l, m, q; } Tv;
+static int tv_add(Tv a, Tv b, float times, Tv* o) { if (a.in || b.in || (a.j >= 0 && b.j >= 0 && a.j != b.j)) return 0; *o = (Tv){0, a.j >= 0 ? a.j : b.j, a.k + b.k * times, a.l + b.l * times, a.m + b.m * times, a.q + b.q * times}; return 1; }
+static int tv_mul(Tv a, Tv b, Tv* o) {
+    if (a.in || b.in) return 0; if (a.j >= 0) { Tv t = a; a = b; b = t; } if (a.j >= 0 || (a.m != 0 && (b.m != 0 || b.q != 0))) return 0;
+    *o = (Tv){0, b.j, a.k * b.k, a.k * b.l, a.k * b.m + a.m * b.k, a.k * b.q + a.m * b.l}; return 1;
+}
+int glsl_texel(const GlslShader* s, const __m128* regs, const int* in, int ins, int out, GlslTexel* to) {
+    static __thread Tv* v; static __thread int room; if (s->regs > room) { free(v); v = malloc((size_t)s->regs * sizeof(Tv)); room = v ? s->regs : 0; if (!v) return 0; }
+    for (int i = 0; i < s->ops; i++) { int o = s->code[i].op; if (o >= OP_IF && o != OP_CALLB && o != OP_CALLE && o != OP_RET && o != OP_END) return 0; }
+    for (int i = 0; i < s->regs; i++) v[i] = (Tv){0, -1, _mm_cvtss_f32(regs[i]), 0, 0, 0}; for (int i = 0; i < ins; i++) v[in[i]].in = i + 1;
+    to->unit = -1; int deep = 0;
+#define FIXED(x) ((x).j < 0 && !(x).in && (x).m == 0)
+    for (int i = 0; i < s->ops; i++) {
+        const GlslOp* o = &s->code[i]; Tv *d = v + o->d, *a = v + o->a, *b = v + o->b; int n = o->n;
+        switch (o->op) {
+        case OP_NOP: break; case OP_CALLB: deep++; break; case OP_CALLE: deep--; break; case OP_END: goto end;
+        case OP_RET: if (!deep) goto end; for (int k = deep; ; i++) { if (s->code[i].op == OP_CALLB) k++; if (s->code[i].op == OP_CALLE && --k < deep) break; } deep--; break;
+        case OP_MOV: { Tv A = *a; for (int k = 0; k < n; k++) d[k] = o->ba ? A : a[k]; break; }
+        case OP_ADD: case OP_SUB: for (int k = 0; k < n; k++) if (!tv_add(a[o->ba ? 0 : k], b[o->bb ? 0 : k], o->op == OP_ADD ? 1 : -1, &d[k])) return 0; break;
+        case OP_MUL: for (int k = 0; k < n; k++) if (!tv_mul(a[o->ba ? 0 : k], b[o->bb ? 0 : k], &d[k])) return 0; break;
+        case OP_MAD: { const Tv* c = v + o->c; Tv B = *b; for (int k = 0; k < n; k++) { Tv t; if (!tv_mul(a[k], o->bb ? B : b[k], &t) || !tv_add(t, c[k], 1, &d[k])) return 0; } break; }
+        case OP_NEG: for (int k = 0; k < n; k++) if (!tv_add((Tv){0, -1, 0, 0, 0, 0}, a[k], -1, &d[k])) return 0; break;
+        case OP_DIV: case OP_MIN: case OP_MAX: for (int k = 0; k < n; k++) { Tv A = a[o->ba ? 0 : k], B = b[o->bb ? 0 : k]; if (!FIXED(A) || !FIXED(B)) return 0; d[k] = (Tv){0, -1, o->op == OP_DIV ? A.k / B.k : (o->op == OP_MIN ? A.k < B.k : A.k > B.k) ? A.k : B.k, 0, 0, 0}; } break;
+        case OP_FLOOR: case OP_ABS: for (int k = 0; k < n; k++) { if (!FIXED(a[k])) return 0; d[k] = (Tv){0, -1, o->op == OP_ABS ? fabsf(a[k].k) : floorf(a[k].k), 0, 0, 0}; } break;
+        case OP_TEX: {
+            if (to->unit >= 0 || !FIXED(*b) || !a[0].in || !a[1].in || (o->c != 2 && o->c != (2 | 32)) || (o->c & 32 && !FIXED(a[3]))) return 0; to->unit = (int)b->k; to->mode = o->c; to->level = o->c & 32 ? a[3].k : 0; to->u = a[0].in - 1; to->v = a[1].in - 1;
+            for (int k = 0; k < 3; k++) d[k] = (Tv){0, k, 0, 1, 0, 0}; d[3] = (Tv){0, -1, 0, 0, 1, 0}; break; }
+        default: return 0;
+        }
+    }
+end:
+    if (to->unit < 0) return 0;
+    for (int k = 0; k < 4; k++) { Tv x = v[out + k]; if (x.in || (x.j >= 0 && x.j != k && (x.l != 0 || x.q != 0)) || !(fabsf(x.k) + fabsf(x.l) + fabsf(x.m) + fabsf(x.q) < 1e6f)) return 0; if (k == 3) { if (x.j >= 0 && (x.l != 0 || x.q != 0)) return 0; x.l = x.m; x.m = x.q = 0; } to->k[k] = x.k; to->l[k] = x.l; to->m[k] = x.m; to->q[k] = x.q; }
+    return 1;
+#undef FIXED
+}
 int glsl_uses(const GlslShader* s, int reg, int n) { for (int i = 0; i < s->ops; i++) { int *at[3], k[3], r = reads(&s->code[i], at, k); for (int j = 0; j < r; j++) if (*at[j] < reg + n && *at[j] + k[j] > reg) return 1; } return 0; }
 int glsl_linear(const GlslShader* s, int in, int out) {
     uint8_t* d = calloc(1, (size_t)s->regs + 1); int good = d != 0; if (!d) return 0; memset(d + in, 1, 3);        /* 0: the same for all, 1: a sum as wanted, 2: something else */
