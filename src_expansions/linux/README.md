@@ -34,13 +34,14 @@ program and its libraries there from any x86_64 Linux distribution, in the same 
 The matching files of a whole small distribution work too. A path that does not exist
 there is looked up on SDOS itself, so programs can open `/home` and other drives.
 
-Three files for that folder can be built here, with any Linux gcc:
+These files for that folder can be built here, with any Linux gcc:
 
 - `vendor/linux/libgl/build.sh` makes `libGL.so.1`: OpenGL 1.x drawn by the CPU, enough for 2D interfaces.
 - `vendor/linux/lsof/build.sh` makes `lsof` (put it into `usr/bin`). Steam asks it which program
   opened a connection.
 - `vendor/linux/mallinfo/build.sh` makes `libmallinfo.so`, for `LD_PRELOAD` with Steam's browser: its
   memory statistics stop it above 2 GB because glibc's `mallinfo()` overflows.
+- `vendor/linux/sound/build.sh FOLDER libasound.so.2` puts in what the ALSA library needs to play on SDOS.
 
 ## How it works
 
@@ -59,11 +60,16 @@ It is a translation layer, not a virtual machine, so programs run at full speed.
 - `x11.h` is an X11 server (core protocol) and `wayland.h` a Wayland compositor. They live
   inside the program's own memory; both draw into one SDOS window (`window.h`).
 
+- `sound.h` is `/dev/dsp`, the sound device of the Open Sound System. The sounds of all programs that were
+  started together are mixed to 48000 Hz stereo, about 80 ms ahead. ALSA programs reach it through a small
+  plugin (`sound/pcm_sdos.c`); there is no PulseAudio server, so programs have to fall back to ALSA. While no
+  audio driver works (`DRIVER DISABLE HDA`), programs run on without being heard.
+
 ## Limits
 
 - x86_64 only. 32-bit x86 and ARM programs do not run, on any version of SDOS.
 - Programs that cannot be moved (not PIE) must fit between 4 MiB and 8 MiB, one at a time.
-- No AVX (the kernel does not save its registers), no OpenGL on the graphics card (see `libGL.so.1` above), no Vulkan driver, no sound, no pseudo
+- No AVX (the kernel does not save its registers), no OpenGL on the graphics card (see `libGL.so.1` above), no Vulkan driver, no recording of sound, no pseudo
   terminals, no X11 extensions but X-Resource and RANDR (so no RENDER: Xft text needs it), no clipboard between
   programs. Each program has its own X11 and Wayland server.
 - Programs may need data files too (Weston's crash without

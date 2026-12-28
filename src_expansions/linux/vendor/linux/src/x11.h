@@ -226,6 +226,7 @@ static void focus_on(struct XWin* w) {
    name of its class) and the best of its pictures, which is the smallest from 32x32 on. */
 enum { WM_NAME = 39, WM_CLASS = 67 };
 static void name_shown(void) {
+    if (lx_trace) for (struct XProp* p = X.shown->props; p; p = p->next) if (p->name < 2048 && X.atoms[p->name] && (strstr(X.atoms[p->name], "NAME") || p->name == WM_CLASS)) { char t[200], *q = put_text(t, "LINUX: display: window's "); size_t n = strlen(X.atoms[p->name]); if (n < 60) q = put_text(q, X.atoms[p->name]); q = put_text(q, ": "); for (size_t i = 0; i < p->size && i < 80; i++) *q++ = p->data[i] ? (char)p->data[i] : '|'; put_text(q, "\n"); api->print(t); }
     struct XProp* t = property(X.shown, atom("_NET_WM_NAME", 12, 1)); if (!t || !t->size) t = property(X.shown, WM_NAME);
     if (t && t->size) { win_title((char*)t->data, t->size); return; }
     t = property(X.shown, WM_CLASS); size_t at = 0; if (t) { while (at < t->size && t->data[at]) at++; at++; }

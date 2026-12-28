@@ -58,7 +58,7 @@ struct Thread; static void own_signals(void), thread_born(struct Thread* t), thr
 
 /* Nothing here may use errno, stdio or other thread-local data of the C library:
    the thread pointer belongs to the Linux program. */
-enum { F_MEM = 100, F_TIMER, F_SIGNAL };
+enum { F_MEM = 100, F_TIMER, F_SIGNAL, F_SOUND };
 #define FIXED_LOW 0x400000UL                     /* unused by SDOS, see mem_window(): programs that cannot be moved */
 #define FIXED_HIGH 0x7ff000UL
 static char lx_root[256] = "/LINUX"; static size_t lx_root_size = 6;
@@ -142,6 +142,7 @@ struct World { unsigned long memory_told;
     volatile int mem_lock; char mem_at[4][300]; struct MNode* mem_files; size_t mem_used;       /* memfolder.h */
     char fifos[8][120], fifo_read[8];                                                         /* mknod() */
     struct { int pid, group, session; } groups[128];                                          /* setpgid(), setsid() */
+    struct Sound* sounds[32]; int mixers[16]; volatile int sound_lock, sound_by, sound_state; u32 sound_queued; unsigned long sound_last, sound_tried, sound_start, sound_sent;      /* sound.h; state: 1 driver, 2 none */
     volatile int front;                                                                       /* the process whose window gets the keys, see keys_follow() */
 };
 static void w_lock(void) { while (__sync_lock_test_and_set(&W->lock, 1)) api->yield(); }
@@ -442,9 +443,10 @@ static struct Open* made_up(const char* p) {
     return o;
 }
 
-static int lx_ready(struct Open* o, int write) { return o->type == F_MEM ? 1 : o->type == F_TIMER ? !write && timer_due(o) : o->type == F_SIGNAL ? !write && signals_due(o) : -1; }
+#include "sound.h"
+static int lx_ready(struct Open* o, int write) { return o->type == F_MEM ? 1 : o->type == F_SOUND ? sound_ready(o, write) : o->type == F_TIMER ? !write && timer_due(o) : o->type == F_SIGNAL ? !write && signals_due(o) : -1; }
 static void unix_gone(const struct Open* o);
-static void lx_drop(struct Open* o) { if (o->type == F_MEM) mem_drop(mem_of(o)); if (o->type == F_SOCKET) unix_gone(o); }
+static void lx_drop(struct Open* o) { if (o->type == F_MEM) mem_drop(mem_of(o)); if (o->type == F_SOUND) sound_drop(o); if (o->type == F_SOCKET) unix_gone(o); }
 static void lx_stat(struct Open* o, struct kstat* k) {
     if (o->type == F_MEM) { k->st_mode = mem_of(o)->folder ? S_IFDIR | 0555 : S_IFREG | 0600; k->st_size = (off_t)mem_of(o)->size; k->st_blocks = (k->st_size + 511) / 512; k->st_ino = (ino_t)mem_of(o); }
 }
@@ -978,6 +980,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if (o->type != F_MEM) { *r = -EOPNOTSUPP; return 1; } *r = (size_t)(c + d) > mem_of(o)->size ? mem_resize(mem_of(o), (size_t)(c + d)) : 0; return 1;
     case SYS_read: case SYS_write: case SYS_pread64: case SYS_pwrite64: {
         if (!(o = at_fd((int)a))) return 0;
+        if (o->type == F_SOUND) { *r = n == SYS_write ? sound_write(o, (const char*)b, (size_t)c) : -EINVAL; return 1; }
         if (o->type == F_MEM) { off_t at = d; *r = mem_io(mem_of(o), (char*)b, (size_t)c, n == SYS_read || n == SYS_write ? o->at : &at, n == SYS_write || n == SYS_pwrite64); return 1; }
         if (is_message(o) && (n == SYS_read || n == SYS_write)) { struct iovec v = {(void*)b, (size_t)c}; struct msghdr m = {.msg_iov = &v, .msg_iovlen = 1}; *r = n == SYS_write ? message_send(o, &m, 0) : message_receive(o, &m, 0); return 1; }
         if (o->type == F_SIGNAL) { if (n != SYS_read || c < 128) { *r = -EINVAL; return 1; } do { if ((*r = await(o, 0, -1))) return 1; } while (!(*r = signals_read(o, (char*)b, (size_t)c))); return 1; }
@@ -1011,6 +1014,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if (pipe) { if ((flags & O_ACCMODE) != O_WRONLY) W->fifo_read[pipe - 1] = 1; *r = sys(SYS_eventfd2, 0, flags & (O_NONBLOCK | O_CLOEXEC), 0, 0, 0, 0); return 1; }
         if (p && (!strcmp(p, "/dev/shm") || !strcmp(p, "/dev/shm/"))) { *r = sys(SYS_openat, AT_FDCWD, (long)"/run/shm", flags, 0, 0, 0); return 1; }     /* its list of names: empty */
         if (p && (flags & O_ACCMODE) == O_RDONLY && (!strcmp(p, "/etc/os-release") || !strcmp(p, "/usr/lib/os-release"))) { if ((o = os_release(p))) o->flags = O_RDONLY | (flags & O_NONBLOCK); *r = fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }
+        if (p && !strcmp(p, "/dev/dsp")) { *r = sound_open(flags); return 1; }
         if (shm_folder(p)) { int rc = shm_open_name(p, flags, &o); *r = rc ? rc : fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }
         if (!p || strncmp(p, "/proc", 5) || !(o = made_up(p))) return 0; o->flags = O_RDONLY | (flags & O_NONBLOCK); *r = fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }     /* Chromium checks that it cannot write */
     case SYS_unlink: case SYS_unlinkat: { const char* p = (char*)(n == SYS_unlink ? a : b); if (!shm_folder(p)) return 0; *r = shm_unlink_name(p); return 1; }
@@ -1038,7 +1042,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
     case SYS_setsid: *r = session_new(); return 1;
     case SYS_getpgrp: *r = group_of(self_pid, 0); return 1;
     case SYS_getpgid: case SYS_getsid: { int s, g = group_of(a ? (int)a : self_pid, &s); *r = !g ? -ESRCH : n == SYS_getsid ? s : g; return 1; }
-    case SYS_ioctl: if (b != TIOCGPGRP || !(o = at_fd((int)a)) || o->type != F_TTY) return 0; *(int*)c = group_of(self_pid, 0); *r = 0; return 1;     /* who asks is in front */
+    case SYS_ioctl: if ((o = at_fd((int)a)) && o->type == F_SOUND) { *r = sound_ioctl(o, (unsigned long)(unsigned)b, (void*)c); return 1; } if (b != TIOCGPGRP || !(o = at_fd((int)a)) || o->type != F_TTY) return 0; *(int*)c = group_of(self_pid, 0); *r = 0; return 1;     /* who asks is in front */
     case SYS_kill: if ((int)a <= 0 && (int)a != -1) { *r = group_kill(-(int)a, (int)b); return 1; } if ((int)a != self_pid && harmless((int)b) && b && (is_child((int)a) || live_known((int)a))) { *r = 0; return 1; }
         if ((int)b || (int)a <= 0 || (int)a == self_pid || !live_known((int)a)) return 0; *r = 0; return 1;
     case SYS_waitid: *r = lx_waitid((int)a, (int)b, (void*)c, (int)d); return 1;
