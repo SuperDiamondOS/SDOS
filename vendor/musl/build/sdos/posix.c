@@ -70,6 +70,10 @@
 #define LX_STAT(o, k)
 #define LX_SERVICE()
 #define LX_CALL
+#define LX_OWN() (void)0               /* signals to this thread alone */
+#define LX_SEAT(at) (void)0            /* where it sleeps, for who sends one */
+#define LX_BORN(t) (void)0
+#define LX_GOES(t) (void)0
 #define LX_STATIC _Thread_local
 #define LX_MODE(k) (void)0
 #define LX_FAULT(f) (void)0
@@ -856,7 +860,7 @@ static int end_child(int pid, int signal) {
 
 /* ---- threads ---------------------------------------------------------- */
 static void* main_robust;
-struct Thread { struct Thread* next; int (*call)(void*); void *arg, *tls, *stack; volatile int tid; int* clear; void* robust; struct Context back; void* unmap; size_t unmap_size; char rest[4096] __attribute__((aligned(16))); };
+struct Thread { struct Thread* next; int (*call)(void*); void *arg, *tls, *stack; volatile int tid; int* clear; void* robust; struct Context back; void* unmap; size_t unmap_size; unsigned long due, mask; unsigned ran; char rest[4096] __attribute__((aligned(16))); };
 static struct Thread* threads;
 static void lock(void) { lock_on(&S->lock); }
 static void unlock(void) { __sync_lock_release(&S->lock); }
@@ -886,11 +890,11 @@ static int halt(unsigned long limit) {
     }
 }
 static void resume(void) { if (!S->fork) S->stop = 0; }
-static void rest(void) { api->yield(); park(); service(); hot_tick(); }
+static void rest(void) { api->yield(); park(); LX_OWN(); service(); hot_tick(); }
 /* Sleeps for at most ms while *at is value. Never long: there may be work for park(),
    service() or hot_tick(). 1: nothing happened. */
 static int doze(const volatile void* at, unsigned value, unsigned long ms) {
-    int rc = api->thread_wait(at, value, ms > 50 ? 50 : (u32)ms); park(); service(); hot_tick(); return rc;
+    LX_SEAT(at); int rc = api->thread_wait(at, value, ms > 50 ? 50 : (u32)ms); LX_SEAT(0); park(); LX_OWN(); service(); hot_tick(); return rc;
 }
 /* For what nobody tells us about (a key, a child that ends): look a few times, then every ms. */
 static void linger(unsigned* tries, unsigned long ms) { if (++*tries < 8) rest(); else (void)doze(0, 0, ms); }
@@ -907,6 +911,7 @@ static void thread_entry(void* p) {
     (void)api->thread_set_fault_handler(__sdos_fault);
     if (!api->thread_set_tls(t->tls) && !__sdos_save(&t->back)) __sdos_on_stack(t->stack, thread_call, t);
     lock(); for (struct Thread** q = &threads; *q; q = &(*q)->next) if (*q == t) { *q = t->next; break; }
+    LX_GOES(t);
     if (t->unmap) unmap(t->unmap, t->unmap_size);
     if (t->clear) { *t->clear = 0; (void)api->thread_wake((void*)t->clear, 0x7fffffff); }
     unlock();
@@ -918,7 +923,7 @@ int __clone(int (*call)(void*), void* stack, int flags, void* arg, ...) {
     if (!(flags & 0x10000 /* CLONE_THREAD */)) { int pid = do_fork(0); if (!pid) leave((call(arg) & 255) << 8); return pid; }
     park(); struct Thread* t = api->mem_alloc(sizeof(*t)); if (!t) return -EAGAIN;
     if (!K && !S->fork) { flush(); c_start(); }
-    memset(t, 0, sizeof(*t)); t->call = call; t->arg = arg; t->stack = stack; t->tls = tls; t->clear = clear;
+    memset(t, 0, sizeof(*t)); t->call = call; t->arg = arg; t->stack = stack; t->tls = tls; t->clear = clear; LX_BORN(t);
     int id = api->thread_create(thread_entry, t, 65536); if (id <= 0) { api->mem_free(t); return -EAGAIN; }
     lock(); t->next = threads; threads = t; unlock();
     if (!S->saver && !__sync_lock_test_and_set(&S->saver, 1) && api->thread_create(saver, 0, 65536) <= 0) S->saver = 0;
@@ -1446,7 +1451,7 @@ long __sdos_syscall(long n, long a, long b, long c, long d, long e, long f) {
     if (S->stop) park();
     long r = sys(n, a, b, c, d, e, f); service(); hot_tick();
     if (pending & ~blocked) (void)deliver();
-    return r;
+    LX_OWN(); return r;
 }
 
 #ifndef SDOS_LINUX

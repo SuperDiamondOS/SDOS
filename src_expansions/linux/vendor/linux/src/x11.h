@@ -1,4 +1,4 @@
-/* An X11 server: the core protocol (version 11), of the extensions only X-Resource. One screen in
+/* An X11 server: the core protocol (version 11), of the extensions X-Resource and RANDR. One screen in
    true colour, as large as the desktop. The SDOS window shows the part of it that the
    program's own windows cover; this server also does a window manager's work (title,
    focus, close button). Everything is drawn straight into the picture of the screen,
@@ -225,6 +225,7 @@ static void focus_on(struct XWin* w) {
 /* The main window: the first one with a frame of its own. Its title is the window's. */
 static void choose_shown(void) {
     struct XWin* was = X.shown; X.shown = 0; for (struct XWin* s = X.root.child; s; s = s->above) if (s->mapped && !s->override && !s->input_only && (!X.shown || s == was)) X.shown = s;
+    if (!X.shown) for (struct XWin* s = X.root.child; s; s = s->above) if (s->mapped && !s->input_only && s->w >= X.w && s->h >= X.h) X.shown = s;      /* without a frame, but the whole screen: a game's */
     if (X.shown != was) { struct XProp* t = X.shown ? property(X.shown, 39 /* WM_NAME */) : 0; if (t) win_title((char*)t->data, t->size); focus_on(X.shown); }
 }
 static void move_pointer(int x, int y, u32 changed);
@@ -470,6 +471,38 @@ static void res_request(struct Client* c, const u8* q, size_t n) {
     }
     error(c, 1, 0, X_RES);
 }
+/* RANDR 1.4: one screen of one size, at 60 Hz. SDL (and so Unity) knows of no screen without it. */
+#define X_RANDR 129
+enum { RR_CRTC = 0x3f1, RR_OUTPUT, RR_MODE };
+static void randr_request(struct Client* c, const u8* q, size_t n) {
+    static const char name[] = "Screen"; u8 b[32] = {0}, a[1600] = {0}; u32 w = (u32)X.root.w, h = (u32)X.root.h, now = 1, mw = w * 254 / 960, mh = h * 254 / 960, id = n >= 8 ? r32(q, 4) : 0; w32(b, 8, now);
+    switch (q[1]) {
+    case 0: w32(b, 8, 1); w32(b, 12, 4); answer(c, b, 0, 0, 0); return;                /* QueryVersion */
+    case 4: case 7: case 13: case 14: case 24: case 26: case 30: return;             /* SelectInput and what sets something: nothing ever changes */
+    case 2: b[1] = 0; w32(b, 12, now); w32(b, 16, X_ROOT); answer(c, b, 3, 0, 0); return;        /* SetScreenConfig: failed */
+    case 5: w32(b, 8, X_ROOT); w32(b, 12, now); w32(b, 16, now); w16(b, 20, 1); w16(b, 24, 1); w16(b, 26, 60); w16(b, 28, 2); w16(a, 0, w); w16(a, 2, h); w16(a, 4, mw); w16(a, 6, mh); w16(a, 8, 1); w16(a, 10, 60); answer(c, b, 1, a, 12); return;       /* GetScreenInfo */
+    case 6: w16(b, 8, w); w16(b, 10, h); w16(b, 12, w); w16(b, 14, h); answer(c, b, 0, 0, 0); return;     /* GetScreenSizeRange */
+    case 8: case 25: {                                                               /* GetScreenResources, ...Current */
+        w32(b, 12, now); w16(b, 16, 1); w16(b, 18, 1); w16(b, 20, 1); w16(b, 22, sizeof(name) - 1); w32(a, 0, RR_CRTC); w32(a, 4, RR_OUTPUT); u8* m = a + 8;
+        w32(m, 0, RR_MODE); w16(m, 4, w); w16(m, 6, h); w32(m, 8, (w + 160) * (h + 30) * 60); w16(m, 12, w + 48); w16(m, 14, w + 80); w16(m, 16, w + 160); w16(m, 20, h + 3); w16(m, 22, h + 8); w16(m, 24, h + 30); w16(m, 26, sizeof(name) - 1); memcpy(m + 32, name, sizeof(name) - 1);
+        answer(c, b, 0, a, 8 + 32 + sizeof(name) - 1); return; }
+    case 9: if (id != RR_OUTPUT) { error(c, 147, id, X_RANDR); return; }              /* GetOutputInfo */
+        w32(b, 12, RR_CRTC); w32(b, 16, mw); w32(b, 20, mh); w16(b, 26, 1); w16(b, 28, 1); w16(b, 30, 1); w16(a, 2, sizeof(name) - 1); w32(a, 4, RR_CRTC); w32(a, 8, RR_MODE); memcpy(a + 12, name, sizeof(name) - 1); answer(c, b, 0, a, 12 + sizeof(name) - 1); return;
+    case 10: w32(b, 8, 0); answer(c, b, 0, 0, 0); return;                              /* ListOutputProperties: none */
+    case 15: w32(b, 8, 0); answer(c, b, 0, 0, 0); return;                              /* GetOutputProperty: there is none */
+    case 20: if (id != RR_CRTC) { error(c, 148, id, X_RANDR); return; }               /* GetCrtcInfo */
+        w16(b, 16, w); w16(b, 18, h); w32(b, 20, RR_MODE); w16(b, 24, 1); w16(b, 26, 1); w16(b, 28, 1); w16(b, 30, 1); w32(a, 0, RR_OUTPUT); w32(a, 4, RR_OUTPUT); answer(c, b, 0, a, 8); return;
+    case 21: answer(c, b, 0, 0, 0); return;                                            /* SetCrtcConfig: it is so already */
+    case 22: w32(b, 8, 256); answer(c, b, 0, 0, 0); return;                            /* GetCrtcGammaSize */
+    case 23: w32(b, 8, 256); for (u32 i = 0; i < 768; i++) w16(a, 2 * i, (i & 255) * 257); answer(c, b, 0, a, 1536); return;
+    case 27: w32(b, 8, 65536); w32(b, 24, 65536); w32(a, 8, 65536); w32(a, 16, 65536); w32(a, 32, 65536); w32(a, 48, 65536); answer(c, b, 0, a, 64); return;      /* GetCrtcTransform */
+    case 28: answer(c, b, 0, a, 4); return;                                            /* GetPanning */
+    case 31: w32(b, 8, RR_OUTPUT); answer(c, b, 0, 0, 0); return;                      /* GetOutputPrimary */
+    case 32: answer(c, b, 0, 0, 0); return;                                            /* GetProviders: none */
+    case 42: w32(b, 12, 1); w32(b, 16, 1); w32(a, 0, atom("Screen", 6, 0)); a[4] = a[5] = 1; w16(a, 6, 1); w16(a, 12, w); w16(a, 14, h); w32(a, 16, mw); w32(a, 20, mh); w32(a, 24, RR_OUTPUT); answer(c, b, 0, a, 28); return;     /* GetMonitors */
+    }
+    error(c, 1, 0, X_RANDR);
+}
 static void request(struct Client* c, const u8* q, size_t n) {
     static struct Canvas v; u8 b[32]; int op = q[0]; u32 id = n >= 8 ? r32(q, 4) : 0; memset(b, 0, sizeof(b)); struct XWin* w = n >= 8 ? find(id, X_WINDOW) : 0;
 #define WIN if (!w) { error(c, 3, id, op); return; }
@@ -484,7 +517,13 @@ static void request(struct Client* c, const u8* q, size_t n) {
     case 3: WIN { u8 a[12] = {0}; b[1] = 0; w32(b, 8, X_VISUAL); w16(b, 12, w->input_only ? 2 : 1); b[14] = 1; w32(b, 20, 0); b[25] = 1; b[26] = w->mapped ? viewable(w) ? 2 : 1 : 0; b[27] = (u8)w->override; w32(b, 28, X_COLORS); w32(a, 0, wanted(w, 0)); w32(a, 4, wanted(w, c)); w16(a, 8, w->forbid); answer(c, b, 0, a, 12); return; }
     case 4: WIN if (w != &X.root) destroy(w); return;
     case 5: WIN while (w->child) destroy(w->child); return;
-    case 6: case 7: return;
+    case 6: return;
+    case 7: WIN {                                                                    /* ReparentWindow: a window that can be seen goes and comes back; programs wait for both */
+        struct XWin *p = find(r32(q, 8), X_WINDOW), *was = w->parent; if (!p) { error(c, 3, r32(q, 8), op); return; } if (w == &X.root || inside(p, w)) { error(c, 8, id, op); return; }
+        int seen = w->mapped; unmap_win(w); unlink_win(w); w->parent = p; w->x = s16(q, 12); w->y = s16(q, 14); link_top(w);
+        u8 e[32] = {21}; w32(e, 8, id); w32(e, 12, p->r.id); w16(e, 16, (u32)w->x); w16(e, 18, (u32)w->y); e[20] = (u8)w->override; structure(w, e); if (was != p) { w32(e, 4, was->r.id); x_send(was, M_SUB, e); }
+        if (seen) map_win(w);
+        return; }
     case 8: WIN map_win(w); return;
     case 9: WIN for (struct XWin* s = w->child; s; s = s->above) map_win(s); return;
     case 10: WIN unmap_win(w); return;
@@ -589,9 +628,10 @@ static void request(struct Client* c, const u8* q, size_t n) {
     case 91: { size_t k = (n - 8) / 4; u8* out = api->mem_alloc(k * 8 + 1); if (!out) return; memset(out, 0, k * 8); for (size_t i = 0; i < k; i++) rgb48(out + 8 * i, r32(q, 8 + 4 * i)); w16(b, 8, (u32)k); answer(c, b, 0, out, k * 8); api->mem_free(out); return; }
     case 93: case 94: case 95: case 96: return;
     case 97: w16(b, 8, r16(q, 8)); w16(b, 10, r16(q, 10)); if (!q[1]) { w16(b, 8, 16); w16(b, 10, 16); } answer(c, b, 0, 0, 0); return;
-    case 98: if (n >= 18 && r16(q, 4) == 10 && !memcmp(q + 8, "X-Resource", 10)) { b[8] = 1; b[9] = X_RES; } answer(c, b, 0, 0, 0); return;
-    case 99: answer(c, b, 1, "\012X-Resource", 11); return;
+    case 98: if (n >= 18 && r16(q, 4) == 10 && !memcmp(q + 8, "X-Resource", 10)) { b[8] = 1; b[9] = X_RES; } else if (n >= 13 && r16(q, 4) == 5 && !memcmp(q + 8, "RANDR", 5)) { b[8] = 1; b[9] = X_RANDR; b[10] = 89; b[11] = 147; } answer(c, b, 0, 0, 0); return;
+    case 99: answer(c, b, 2, "\012X-Resource\005RANDR", 17); return;
     case X_RES: res_request(c, q, n); return;
+    case X_RANDR: randr_request(c, q, n); return;
     case 100: case 102: case 104: case 105: case 107: case 109: case 111: case 112: case 113: case 114: case 115: case 127: return;
     case 101: { static u32 list[256 * 2]; u32 k = q[5]; for (u32 i = 0; i < k; i++) key_symbols((int)(q[4] + i) - 8, list + 2 * i); answer(c, b, 2, list, k * 8); return; }
     case 103: { u8 a[20] = {0}; w32(b, 8, 0); b[12] = 50; b[13] = 50; w16(b, 14, 400); w16(b, 16, 100); memset(b + 20, 255, 12); memset(a, 255, 20); answer(c, b, 1, a, 20); return; }

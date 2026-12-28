@@ -46,6 +46,11 @@ static void lx_file_read(const struct Open* o, char* s, long n, long at), lx_fil
 #define LX_SERVICE() lx_service()
 #define LX_CALL { long lx; if (lx_call(n, a, b, c, d, e, f, &lx)) return lx; }
 #define LX_STATIC
+struct Thread; static void own_signals(void), thread_born(struct Thread* t), thread_goes(struct Thread* t); static const volatile void* seats[256]; static unsigned seat(const void* tls) { unsigned long v = (unsigned long)tls; return (unsigned)(v >> 6 ^ v >> 12) & 255; }
+#define LX_OWN() own_signals()
+#define LX_SEAT(at) (seats[seat(self())] = (at))
+#define LX_BORN(t) thread_born(t)
+#define LX_GOES(t) thread_goes(t)
 #include "posix.c"
 #include <stdlib.h>
 #include <sys/un.h>
@@ -65,13 +70,18 @@ static char* put_number(char* q, unsigned long v) { char t[24]; int n = 0; do t[
 static char* put_hex(char* q, unsigned long v) { char t[20]; int n = 0; do t[n++] = "0123456789abcdef"[v & 15]; while (v >>= 4); while (n) *q++ = t[--n]; *q = 0; return q; }
 static void say(const char* a, const char* b, const char* c) { api->print("LINUX: "); api->print(a); api->print(b); api->print(c); api->print("\n"); }
 
+static int lib_place(char** q, unsigned long at);
 static void lx_fault(const struct CpuFault* f) {
     if (!lx_trace) return;
     char t[300], *q = put_text(t, "LINUX: fault "); q = put_number(q, f->vector); q = put_text(q, " error "); q = put_hex(q, f->error); q = put_text(q, " at "); q = put_hex(q, f->ip); q = put_text(q, " address "); q = put_hex(q, f->address);
     q = put_text(q, " stack "); q = put_hex(q, f->sp); q = put_text(q, " thread "); q = put_hex(q, (unsigned long)self()); q = put_text(q, " code");
     if (f->ip > 4096 && !(f->vector == 14 && f->address == f->ip)) for (int i = -16; i < 16; i++) { q = put_text(q, i ? " " : " > "); q = put_hex(q, ((const unsigned char*)f->ip)[i]); }
     put_text(q, "\n"); api->print(t);
-    if (f->vector == 14 && f->address == f->ip && f->sp > 4096) for (int i = 0; i < 120; i++) { unsigned long v = ((const unsigned long*)f->sp)[i]; if (v < 0x1000000 || v >> 36) continue; q = put_text(t, "LINUX: stack 0x"); q = put_hex(q, v); put_text(q, "\n"); api->print(t); }
+    if (f->vector == 14 && f->address == f->ip && f->sp > 4096) {      /* a jump into nothing: what lies on the stack, and who called */
+        const unsigned long* s = (const unsigned long*)f->sp; q = put_text(t, "LINUX: stack from -6:"); for (int i = -6; i < 12; i++) { q = put_text(q, " "); q = put_hex(q, s[i]); } put_text(q, "\n"); api->print(t);
+        q = put_text(t, "LINUX: in"); for (int i = -6, k = 0; i < 400 && k < 16; i++) if (s[i] >= 0x1000000 && !(s[i] >> 40) && lib_place(&q, s[i])) { k++; if (q > t + 220) { put_text(q, "\n"); api->print(t); q = put_text(t, "LINUX: in"); } } put_text(q, "\n"); api->print(t);
+        q = put_text(t, "LINUX: registers"); for (int i = 0; i < 15; i++) { q = put_text(q, " "); q = put_hex(q, f->regs[i]); } put_text(q, "\n"); api->print(t);
+    }
     const unsigned long* b = (const unsigned long*)f->regs[8];                 /* rbp: programs with frame pointers */
     for (int i = 0; i < 40 && (unsigned long)b >= f->sp && (unsigned long)b < f->sp + 0x40000 && !((unsigned long)b & 7); i++) { q = put_text(t, "LINUX: call 0x"); q = put_hex(q, b[1]); put_text(q, "\n"); api->print(t); if (b[0] <= (unsigned long)b) break; b = (const unsigned long*)b[0]; }
 }
@@ -514,6 +524,15 @@ static struct Open* passed(struct Pipe* p) {       /* in the order they were sen
     for (int i = 0; i < 64; i++) if (W->passing[i].p == p) { o = W->passing[i].o; for (int k = i; k < 63; k++) W->passing[k] = W->passing[k + 1]; W->passing[63].p = 0; break; }
     w_unlock(); return o;
 }
+/* News of the kernel about devices (netlink): there never are any. libudev wants to listen, and SDL
+   takes back its whole start, windows too, if it cannot. */
+static int is_news(const struct Open* o) { return o->path[0] == 'N' && !o->path[1]; }
+static long news_call(long n, long fd, struct Open* o, long b, long c) {
+    if (n == SYS_bind || n == SYS_setsockopt || n == SYS_connect) return 0;
+    if (n == SYS_getsockname) { unsigned a[3] = {AF_NETLINK, (unsigned)self_pid, 1}; socklen_t* size = (void*)c; if (!b || !size) return -EFAULT; memcpy((void*)b, a, *size < 12 ? *size : 12); *size = 12; return 0; }
+    if (n == SYS_recvmsg || n == SYS_recvfrom) { long none; return o->flags & O_NONBLOCK ? -EAGAIN : sys(SYS_read, fd, (long)&none, 8, 0, 0, 0); }
+    return n == SYS_sendmsg || n == SYS_sendto ? -ECONNREFUSED : -EOPNOTSUPP;
+}
 static int is_unix(const struct Open* o) { return o->type == F_SOCKET && o->path[0] == 'U'; }
 #include "display.h"
 
@@ -663,8 +682,27 @@ static long port_connect(int fd, struct Open* o, const struct sockaddr_in* a, so
 }
 
 /* ---- calls ------------------------------------------------------------------ */
+/* Locks "with priority inheritance": the word has the owner's number, and its top bit if somebody
+   waits. The priorities stay as they are. glibc asks for UNLOCK first, to see whether there are any. */
+static long lock_pi(int* at, int own, const struct timespec* until, int try) {
+    unsigned me = (unsigned)sys(SYS_gettid, 0, 0, 0, 0, 0, 0), more = 0;
+    for (;;) {
+        unsigned v = *(volatile unsigned*)at; if (!(v & 0x3fffffff)) { if (__sync_bool_compare_and_swap((unsigned*)at, v, me | (v & 0x80000000u) | more)) return 0; continue; }
+        if ((v & 0x3fffffff) == me) return -EDEADLK; if (try) return -EAGAIN;
+        if (!(v & 0x80000000u) && !__sync_bool_compare_and_swap((unsigned*)at, v, v | 0x80000000u)) continue;
+        struct timespec left; if (until) { struct timespec now; (void)clock_now(CLOCK_REALTIME, &now); long ns = (until->tv_sec - now.tv_sec) * 1000000000L + until->tv_nsec - now.tv_nsec; if (ns <= 0) return -ETIMEDOUT; left = (struct timespec){ns / 1000000000L, ns % 1000000000L}; }
+        long r = futex(at, own, (int)(v | 0x80000000u), until ? &left : 0); if (r == -EINTR) return r;
+        more = 0x80000000u;                    /* others may wait as well: whoever unlocks wakes only one */
+    }
+}
+static long unlock_pi(int* at, int own) {
+    unsigned v = *(volatile unsigned*)at; if ((v & 0x3fffffff) != (unsigned)sys(SYS_gettid, 0, 0, 0, 0, 0, 0)) return -EPERM;
+    __sync_lock_test_and_set(at, 0); (void)futex(at, 1 | own, 1, 0); return 0;
+}
 static long lx_futex(int* at, int op, int value, const struct timespec* t, int bits) {
     struct timespec left; int real = op & 256, own = op & 128; op &= 127; (void)bits;
+    if (op == 6 || op == 8 || op == 13) return lock_pi(at, own, t, op == 8);
+    if (op == 7) return unlock_pi(at, own);
     if (op == 10) op = 1;
     if (op == 9) {
         op = 0;
@@ -835,6 +873,36 @@ static long lx_reserve(size_t size) {
     size_t align = 4096; while (align < size && align < 1UL << 40) align <<= 1;      /* programs that need an alignment ask for one of their size */
     void* p = api->mem_reserve ? api->mem_reserve(size, align) : 0; return p ? (long)p : -ENOMEM;
 }
+/* Signals to one thread. It runs them at its next system call or while it waits in one, the places where it
+   would stop for a fork(), too; one that only computes is not interrupted. The garbage collector of Unity's
+   games stops all threads this way. The first thread keeps its mask in "blocked", as signals to the whole
+   program run there. */
+static unsigned long main_due; static unsigned main_ran; static volatile int dues; static void* main_tls;
+static struct Thread* me(void) { return self() ? current() : 0; }
+static void thread_born(struct Thread* t) { struct Thread* m = me(); t->mask = m ? m->mask : blocked; if (!m) main_tls = self(); }
+static void thread_goes(struct Thread* t) { if (t->due) (void)__sync_sub_and_fetch(&dues, __builtin_popcountl(t->due)); }
+static void own_signals(void) {
+    if (!dues || S->fork) return;
+    struct Thread* t = me(); volatile unsigned long *due = t ? &t->due : &main_due, *mask = t ? &t->mask : &blocked;
+    for (int s = 1; s < 65; s++) {
+        unsigned long bit = 1UL << (s - 1); if (!(*due & bit) || (*mask & bit) || !(__sync_fetch_and_and(due, ~bit) & bit)) continue;
+        (void)__sync_sub_and_fetch(&dues, 1); void (*h)(int) = actions[s].handler; if (h == SIG_IGN || (h == SIG_DFL && harmless(s))) continue; if (h == SIG_DFL) leave(s);
+        unsigned long old = *mask; *mask = old | actions[s].mask | (actions[s].flags & SA_NODEFER ? 0 : bit); if (actions[s].flags & SA_RESETHAND) actions[s].handler = SIG_DFL;
+        if (actions[s].flags & SA_SIGINFO) { siginfo_t info; static char none[1024]; memset(&info, 0, sizeof(info)); info.si_signo = s; info.si_code = -6 /* SI_TKILL */; info.si_pid = self_pid; ((void (*)(int, siginfo_t*, void*))h)(s, &info, none); } else h(s);
+        *mask = old; ++*(t ? &t->ran : &main_ran);
+    }
+}
+static int own_send(int tid, int s, long* r) {
+    if (s < 0 || s > 64) { *r = -EINVAL; return 1; } struct Thread *m = me(), *t = 0; if (!m) main_tls = self(); if (!m && tid == self_pid) return 0;
+    if (s && actions[s].handler == SIG_DFL && !harmless(s)) return 0;       /* the end of the program */
+    unsigned long bit = s ? 1UL << (s - 1) : 0; void* tls = main_tls; lock(); if (tid != self_pid) { for (t = threads; t && t->tid != tid; t = t->next); if (!t) { unlock(); *r = -ESRCH; return 1; } tls = t->tls; }
+    if (bit && !(__sync_fetch_and_or(t ? &t->due : &main_due, bit) & bit)) (void)__sync_add_and_fetch(&dues, 1);
+    unlock(); if (bit && t != m) { const volatile void* at = seats[seat(tls)]; if (at) (void)api->thread_wake(at, 0x7fffffff); } *r = 0; return 1;
+}
+static long own_suspend(const unsigned long* wanted) {
+    struct Thread* t = me(); volatile unsigned long* mask = t ? &t->mask : &blocked; volatile unsigned* ran = t ? &t->ran : &main_ran; unsigned long old = *mask; unsigned was = *ran, tries = 0;
+    *mask = *wanted; for (;;) { own_signals(); if (*ran != was || (!t && deliver())) break; linger(&tries, 1); } *mask = old; return -EINTR;
+}
 /* Links in /proc and folders that are no links. 1: to is filled, 0: there and no link, -1: another path or not there.
    realpath() asks for every part of a path; Unity looks for its own program this way. */
 static int proc_link(const char* p, char* to) {
@@ -887,9 +955,10 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         *r = fm_remap((char*)a, (size_t)b, (size_t)c, (int)d); return *r != 0;
     case SYS_munmap: if (in_area((uintptr_t)a)) { lock(); area_free((uintptr_t)a, ((uintptr_t)a + (size_t)b + 4095) & ~4095UL); unlock(); *r = 0; return 1; }
         fm_range((char*)a, (size_t)b, 1); if (a >= RESERVED) { lock(); int alias = mem_unmap((char*)a); unlock(); if (alias) { *r = 0; return 1; } (void)api->mem_release((void*)a, (size_t)b, MEM_RELEASE_ADDRESSES); *r = 0; return 1; } lock(); int was = mem_unmap((char*)a); unlock(); *r = 0; return was;
-    case SYS_rt_sigprocmask: if (!current()) return 0;      /* signals run on the first thread: the masks of the others do not matter */
-        if (c) memset((void*)c, 0, 8);
-        *r = 0; return 1;
+    case SYS_rt_sigprocmask: { struct Thread* t = me(); if (!t) return 0; if (c) *(unsigned long*)c = t->mask; if (b) { unsigned long m = *(unsigned long*)b; t->mask = a == SIG_BLOCK ? t->mask | m : a == SIG_UNBLOCK ? t->mask & ~m : m; } *r = 0; return 1; }
+    case SYS_tkill: return own_send((int)a, (int)b, r);
+    case SYS_tgkill: return (int)a == self_pid ? own_send((int)b, (int)c, r) : 0;
+    case SYS_rt_sigsuspend: *r = own_suspend((const unsigned long*)a); return 1;
     case SYS_statfs: case SYS_fstatfs: { struct { long type, block, blocks, free, avail, files, left; int id[2]; long name, fragment, flags, spare[4]; }* s = (void*)b; memset(s, 0, sizeof(*s)); s->type = n == SYS_statfs && a && !strncmp((char*)a, "/dev/shm", 8) ? 0x01021994 /* tmpfs */ : 0x4d44; s->block = s->fragment = 4096; s->blocks = 1 << 20; s->free = s->avail = 1 << 18; s->files = s->left = 1 << 20; s->name = 255; *r = 0; return 1; }
     case 436: { unsigned first = (unsigned)a, last = (unsigned)b; if (first > last || (c & ~6L)) { *r = -EINVAL; return 1; }      /* close_range */
         for (unsigned i = first; i <= last && i < FDS; i++) if (fds[i].open) { if (c & 4) fds[i].cloexec = 1; else (void)sys(SYS_close, i, 0, 0, 0, 0, 0); } *r = 0; return 1; }
@@ -972,17 +1041,31 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
     case SYS_uname: { struct utsname* u = (void*)a; memset(u, 0, sizeof(*u)); strcpy(u->sysname, "Linux"); strcpy(u->nodename, "sdos"); strcpy(u->release, "6.1.0-sdos"); strcpy(u->version, SYSTEM_NAME); strcpy(u->machine, "x86_64"); *r = 0; return 1; }
     case SYS_getrlimit: if (a != RLIMIT_STACK) return 0; ((struct rlimit*)b)->rlim_cur = ((struct rlimit*)b)->rlim_max = 1UL << 20; *r = 0; return 1;     /* the size of thread stacks */
     case SYS_futex: *r = lx_futex((int*)a, (int)b, (int)c, (void*)d, (int)f); return 1;
+    case SYS_sendmmsg: case SYS_recvmmsg: {         /* many at once: one after the other; glibc asks for names so */
+        struct mmsghdr { struct msghdr h; unsigned size; }* m = (void*)b; long k = 0, rc = 0; if (!m) { *r = -EFAULT; return 1; }
+        for (; k < (long)(unsigned)c && k < 1024; k++) { rc = __sdos_syscall(n == SYS_sendmmsg ? SYS_sendmsg : SYS_recvmsg, a, (long)&m[k].h, (d & ~0x10000L) | (k && n == SYS_recvmmsg ? MSG_DONTWAIT : 0), 0, 0, 0); if (rc < 0) break; m[k].size = (unsigned)rc; }
+        *r = k ? k : rc; return 1; }
+    case SYS_sendfile: {
+        char* t = api->mem_alloc(65536); off_t* at = (void*)c; long all = 0, rc = 0; if (!t) { *r = -ENOMEM; return 1; }
+        while ((size_t)all < (size_t)d) { size_t k = (size_t)d - (size_t)all; if (k > 65536) k = 65536; rc = at ? sys(SYS_pread64, b, (long)t, (long)k, *at, 0, 0) : sys(SYS_read, b, (long)t, (long)k, 0, 0, 0); if (rc <= 0) break;
+            long got = rc, done = 0; while (done < got && (rc = sys(SYS_write, a, (long)t + done, got - done, 0, 0, 0)) > 0) done += rc;
+            if (at) *at += done; else if (done < got) (void)sys(SYS_lseek, b, done - got, SEEK_CUR, 0, 0, 0);
+            all += done; if (rc < 0) break; }
+        api->mem_free(t); *r = all ? all : rc; return 1; }
     case SYS_fcntl: if (b < 1031 || b > 1034) return 0; *r = at_fd((int)a) ? 0 : -EBADF; return 1;       /* seals, pipe size */
-    case SYS_socket: if (a != AF_UNIX) return 0;
+    case SYS_socket: if (a == AF_NETLINK && c == 15) { *r = sys(SYS_eventfd2, 0, b & (SOCK_NONBLOCK | SOCK_CLOEXEC), 0, 0, 0, 0); if (*r >= 0 && (o = at_fd((int)*r))) strcpy(o->path, "N"); return 1; }
+        if (a != AF_UNIX) return 0;
         if ((o = socket_new(SOCK_STREAM, b & SOCK_NONBLOCK ? O_NONBLOCK : 0))) { o->path[0] = 'U'; if ((b & 15) != SOCK_STREAM) o->net->kind = SOCK_SEQPACKET; }
         *r = fd_new(o, 0, !!(b & SOCK_CLOEXEC)); return 1;
     case SYS_socketpair: if ((b & 15) != SOCK_SEQPACKET && (b & 15) != SOCK_DGRAM) return 0;
         if (!(*r = sys(SYS_socketpair, a, (b & ~15L) | SOCK_STREAM, 0, d, 0, 0))) at_fd(((int*)d)[0])->net->kind = at_fd(((int*)d)[1])->net->kind = SOCK_SEQPACKET;
         return 1;
     case SYS_listen: if (!(o = at_fd((int)a)) || !o->net) return 0; if (!is_unix(o)) { *r = port_listen((int)a, o, (int)b); return 1; } if (o->net->state != S_NEW || !o->path[1]) { *r = -EINVAL; return 1; } o->net->state = S_LISTEN; *r = 0; return 1;
-    case SYS_sendto: case SYS_recvfrom: { if (!(o = at_fd((int)a)) || !is_message(o)) return 0; struct iovec v = {(void*)b, (size_t)c}; struct msghdr m = {.msg_iov = &v, .msg_iovlen = 1}; *r = n == SYS_sendto ? message_send(o, &m, (int)d) : message_receive(o, &m, (int)d); return 1; }
+    case SYS_setsockopt: if (!(o = at_fd((int)a)) || !is_news(o)) return 0; *r = 0; return 1;
+    case SYS_sendto: case SYS_recvfrom: { if ((o = at_fd((int)a)) && is_news(o)) { *r = news_call(n, a, o, b, c); return 1; } if (!o || !is_message(o)) return 0; struct iovec v = {(void*)b, (size_t)c}; struct msghdr m = {.msg_iov = &v, .msg_iovlen = 1}; *r = n == SYS_sendto ? message_send(o, &m, (int)d) : message_receive(o, &m, (int)d); return 1; }
     case SYS_connect: case SYS_getpeername: case SYS_getsockname: case SYS_sendmsg: case SYS_recvmsg: case SYS_bind: case SYS_getsockopt:
         if (!(o = at_fd((int)a))) return 0;
+        if (is_news(o)) { *r = news_call(n, a, o, b, c); return 1; }
         if ((n == SYS_sendmsg || n == SYS_recvmsg) && is_message(o)) { *r = n == SYS_sendmsg ? message_send(o, (void*)b, (int)c) : message_receive(o, (void*)b, (int)c); return 1; }
         if (n == SYS_getsockopt && b == SOL_SOCKET && c == SO_TYPE && o->net && o->net->kind == SOCK_SEQPACKET) { *(int*)d = SOCK_SEQPACKET; *(socklen_t*)e = 4; *r = 0; return 1; }
         if (n == SYS_sendmsg && o->net && o->net->state == S_PAIR) { *r = unix_send(o, (void*)b, (int)c); return 1; }
@@ -993,6 +1076,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         *r = n == SYS_connect ? unix_connect(o, (void*)b, (socklen_t)c) : n == SYS_bind ? unix_bind(o, (void*)b, (socklen_t)c) : unix_name(o, (char*)b, (socklen_t*)c); return 1;
     case SYS_fadvise64: case SYS_prctl: case SYS_getpriority: case SYS_setpriority: case SYS_sched_getscheduler: case SYS_sched_setscheduler: case SYS_mlockall: case SYS_syncfs: case SYS_setregid: case SYS_setreuid: case SYS_capset: *r = 0; return 1;
     case SYS_sched_getparam: *(int*)b = 0; *r = 0; return 1;
+    case SYS_sched_get_priority_max: case SYS_sched_get_priority_min: *r = a == 1 || a == 2 ? n == SYS_sched_get_priority_max ? 99 : 1 : 0; return 1;
     /* Watching files: allowed, but nothing is ever reported. */
     case SYS_inotify_init: case SYS_inotify_init1: *r = sys(SYS_eventfd2, 0, n == SYS_inotify_init1 ? a : 0, 0, 0, 0, 0); return 1;
     case SYS_inotify_add_watch: { static int watch; struct kstat k; if (!at_fd((int)a)) { *r = -EBADF; return 1; } *r = sys(SYS_newfstatat, AT_FDCWD, b, (long)&k, 0, 0, 0); if (!*r) *r = __sync_add_and_fetch(&watch, 1); return 1; }

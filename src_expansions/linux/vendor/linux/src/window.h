@@ -7,11 +7,18 @@ enum { WE_POINTER = 1, WE_KEY, WE_CLOSE };
 struct WinEvent { int type, x, y, buttons, down, scan; };
 static struct {
     struct GuiCanvas c; struct GuiWindowFrame f; char title[64];
-    int open, w, h, framed, dragging, dx, dy, started, moved, last_x, last_y, last_b, queue_close, keys, clicked; u8 buttons; u32* exact;
+    int open, linked, w, h, framed, dragging, dx, dy, started, moved, last_x, last_y, last_b, queue_close, keys, clicked; u8 buttons; u32* exact;
 } win;
 
-static int win_max(int* w, int* h) {      /* the largest picture; before the desktop runs, of the small mode */
-    struct DeskRect size = {0}; *w = 640; *h = 480;
+static int win_link(void) {                /* to the desktop, which is started if there is none */
+    int rc = 1; if (win.linked) return 1; if (!api->desktop_start) return 0;
+    if (!win.started) win.started = api->desktop_start(DESKTOP_STATUS) <= 0 ? 2 : 1;
+    for (int tries = 0; tries < 10000 && rc > 0; tries++) { rc = api->desktop_start(DESKTOP_CONNECT); if (rc > 0) api->yield(); }
+    if (rc) api->desktop_start(DESKTOP_DISCONNECT);
+    return win.linked = !rc;
+}
+static int win_max(int* w, int* h) {      /* the largest picture: programs ask for the size of the screen before they open anything, so the desktop starts here */
+    struct DeskRect size = {0}; *w = 640; *h = 480; if (!win.open) (void)win_link();
     if (win.open) { *w = win.c.view_w; *h = win.c.view_h; }
     else if (api->desktop_control && !api->desktop_control(DESK_SURFACE_SIZE, &size, sizeof(size))) { *w = size.w; *h = size.h; }
     else gui_load_resolution(api, w, h);
@@ -24,14 +31,12 @@ static void win_size(int w, int h) {
     win.f.w = w + 2 * SIDE < 96 ? 96 : w + 2 * SIDE; win.f.h = h + TOP + BOTTOM; win_clamp();
 }
 static int win_open(int w, int h) {
-    int rc = 1; if (win.open) { if (w != win.w || h != win.h) win_size(w, h); return 1; }
+    if (win.open) { if (w != win.w || h != win.h) win_size(w, h); return 1; }
     if (!api->window_surface || !api->window_present || !api->desktop_start) return 0;
-    if (!win.started) win.started = api->desktop_start(DESKTOP_STATUS) <= 0 ? 2 : 1;
-    for (int tries = 0; tries < 10000 && rc > 0; tries++) { rc = api->desktop_start(DESKTOP_CONNECT); if (rc > 0) api->yield(); }
-    if (rc) { api->desktop_start(DESKTOP_DISCONNECT); return 0; }
+    if (!win_link()) return 0;
     int vw = 640, vh = 480; gui_load_resolution(api, &vw, &vh); struct DeskRect all = {0}; if (api->desktop_control && !api->desktop_control(DESK_SURFACE_SIZE, &all, sizeof(all))) (void)api->desktop_control(DESK_SURFACE_SIZE, &all, sizeof(all));      /* asked, then wanted: as large as the desktop */
     gui_canvas_init(&win.c, api, vw, vh);
-    if (!win.c.managed) { gui_canvas_close(&win.c); api->desktop_start(DESKTOP_DISCONNECT); return 0; }
+    if (!win.c.managed) { gui_canvas_close(&win.c); api->desktop_start(DESKTOP_DISCONNECT); win.linked = 0; return 0; }
     if (!win.title[0]) strcpy(win.title, "Linux");
     gui_window_init_centered(&win.f, &win.c, 6, 12, 96, 60, win.title, 16, 24); win.open = 1; win_size(w, h);
     win.f.x = (win.c.view_w - win.f.w) / 2; win.f.y = (win.c.view_h - win.f.h) / 2; win_clamp();
@@ -39,7 +44,8 @@ static int win_open(int w, int h) {
     win.buttons = 0; win.dragging = 0; win.last_x = win.last_y = -1; win.last_b = 0; return 1;
 }
 static void win_close(void) {
-    if (!win.open) return;
+    if (!win.linked) return;
+    win.linked = 0; if (!win.open) { api->desktop_start(DESKTOP_DISCONNECT); return; }
     win.open = 0; if (win.keys) api->keyboard_capture(0); win.keys = 0;
     gui_canvas_close(&win.c); int manager = api->desktop_start(DESKTOP_DISCONNECT);
     if (manager > 0) while (running(manager)) api->yield();
