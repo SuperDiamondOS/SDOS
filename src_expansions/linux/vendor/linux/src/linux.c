@@ -1079,6 +1079,10 @@ static int load(const char* path, struct Image* m) {
     low &= ~4095UL;
     if (h->e_type == ET_EXEC) {
         int* own = fixed_owner();
+        if (low < FIXED_LOW) {                                     /* a Unity game: steam/unity.c does the same at any address */
+            char t[512]; const char* e = strrchr(path, '/'); size_t n = e ? (size_t)(e - path) : 0; usize size = 0;
+            if (e && n + 20 < sizeof(t)) { memcpy(t, path, n); strcpy(t + n, "/UnityPlayer.so"); if (!api->fs_get_file_size(t, &size) && size) { strcpy(t, lx_root); strcat(t, "/usr/lib/sdos/unity-player"); if (!api->fs_get_file_size(t, &size) && size) return load(t, m); } }
+        }
         if (low < FIXED_LOW || high > FIXED_HIGH) { say(path, " only runs at its own address, and SDOS needs the memory there", ""); return -1; }
         int alone = !api->mem_window || api->mem_window();         /* all programs share these addresses: only one at a time */
         if (alone && own[0] == 0x4c584658 && own[1] != api->proc_getpid() && running(own[1])) { say(path, " needs the memory of another running program", ""); return -1; }
