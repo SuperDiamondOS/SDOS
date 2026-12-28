@@ -353,6 +353,19 @@ static char* const* without_container(const char* p, char* const* v) {
     for (int i = 1; v[i]; i++) if (!strcmp(v[i], "--")) return v[i + 1] ? v + i + 1 : 0;
     return 0;
 }
+/* open("/proc/self/fd/N"), "/dev/fd/N": a file is opened once more, with a position of its own; the rest is shared. -1: another path. */
+static int fd_path(const char* p) {
+    if (!strncmp(p, "/dev/fd/", 8)) p += 8; else if (!strncmp(p, "/proc/self/fd/", 14)) p += 14;
+    else { if (strncmp(p, "/proc/", 6)) return -1; int pid = 0; for (p += 6; *p >= '0' && *p <= '9' && pid < 100000000; p++) pid = pid * 10 + *p - '0'; if (pid != self_pid || strncmp(p, "/fd/", 4)) return -1; p += 4; }
+    if (!*p) return -1; int n = 0; for (; *p; p++) { if (*p < '0' || *p > '9' || n > 100000) return -1; n = n * 10 + *p - '0'; } return n;
+}
+static long fd_again(int fd, int flags) {
+    struct Open *o = at_fd(fd), *c; if (!o) return -ENOENT;
+    if (o->type == F_FILE || o->type == F_DIR) return sys(SYS_openat, AT_FDCWD, (long)o->path, flags & ~(O_CREAT | O_EXCL), 0, 0, 0);
+    if (o->type != F_MEM) return sys(SYS_fcntl, fd, flags & O_CLOEXEC ? F_DUPFD_CLOEXEC : F_DUPFD, 0, 0, 0, 0);
+    if (!(c = open_new(F_MEM, flags & (O_ACCMODE | O_NONBLOCK | O_APPEND)))) return -ENOMEM;
+    memcpy(c->path, o->path, sizeof(c->path)); (void)__sync_fetch_and_add(&mem_of(c)->refs, 1); return fd_new(c, 0, !!(flags & O_CLOEXEC));
+}
 /* Text files that Linux makes up (/proc). */
 static struct Open* made_up(const char* p) {
     char text[1024], *q = text, own_name[64]; if (!strcmp(p, "/proc") || !strcmp(p, "/proc/")) return list_programs(); if (strncmp(p, "/proc/", 6)) return 0;
@@ -874,6 +887,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         *r = 0; return 1; }
     case SYS_open: case SYS_openat: { const char* p = (char*)(n == SYS_open ? a : b); int flags = (int)(n == SYS_open ? b : c);
         if ((flags & O_TMPFILE) == O_TMPFILE) { *r = fd_new(mem_open(), 0, !!(flags & O_CLOEXEC)); return 1; }
+        int known = p ? fd_path(p) : -1; if (known >= 0) { *r = fd_again(known, flags); return 1; }
         int pipe = p ? fifo_known(p) : 0, send = (flags & (O_ACCMODE | O_NONBLOCK)) == (O_WRONLY | O_NONBLOCK);
         if (send && p && (pipe ? !W->fifo_read[pipe - 1] : strncmp(p, "/proc/", 6) && strncmp(p, "/dev/", 5) && fifo_file(p))) { *r = -ENXIO; return 1; }
         if (pipe) { if ((flags & O_ACCMODE) != O_WRONLY) W->fifo_read[pipe - 1] = 1; *r = sys(SYS_eventfd2, 0, flags & (O_NONBLOCK | O_CLOEXEC), 0, 0, 0, 0); return 1; }
