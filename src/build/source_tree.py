@@ -37,7 +37,7 @@ def layers(root, names):
         if folder.is_symlink() or not folder.is_dir():
             raise ValueError('Missing expansion directory (or symlink): ' + str(folder))
         for child in folder.iterdir():
-            if child.name in DELETE_FILES or child.name.lower().startswith('readme') or child.name == 'build.sh':
+            if child.name in DELETE_FILES or child.name.lower().startswith('readme') or child.name in ('build.sh', 'tools'):
                 continue
             if child.name == 'vendor':
                 for library in child.iterdir():

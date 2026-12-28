@@ -1,4 +1,5 @@
 #include "user_api.h"
+#include "env_api.h"
 
 #define COMMAND_CAP 1024U
 #define PROGRAM_CAP 256U
@@ -223,6 +224,63 @@ static const char* binary_alias(const char* program) {
     return program;
 }
 
+static struct EnvRequest g_env;
+
+static int env_ask(const struct KernelApi* api, u32 operation) {
+    g_env.size = sizeof(g_env);
+    return api->env_control ? api->env_control(operation, &g_env, sizeof(g_env)) : ENV_INVALID;
+}
+
+/* The folders of PATH, which the scripts in /SDOS/env make. */
+static int find_in_path(const struct KernelApi* api, const char* program,
+                        char* output, usize capacity) {
+    const char* at = g_env.value;
+
+    string_copy(g_env.name, "PATH", sizeof(g_env.name));
+    if (env_ask(api, ENV_GET) != 0) return 0;
+    while (*at) {
+        usize length = 0;
+        while (*at && *at != ':') {
+            if (length + 2U < capacity) output[length++] = *at;
+            at++;
+        }
+        if (*at) at++;
+        if (!length) continue;
+        if (output[length - 1U] != '/') output[length++] = '/';
+        output[length] = 0;
+        string_copy(output + length, program, capacity - length);
+        append_bin_if_missing(output, capacity);
+        if (path_exists(api, output)) return 1;
+    }
+    return 0;
+}
+
+/* SET: list; SET NAME: show; SET NAME=VALUE: change, SET NAME=: remove. */
+static void set_variable(const struct KernelApi* api, const char* text) {
+    usize n = 0;
+
+    if (!api->env_control) { api->print("SET: this kernel has no variables.\n"); return; }
+    if (!*text) {
+        for (g_env.index = 0; env_ask(api, ENV_LIST) == 0; g_env.index++) {
+            api->print(g_env.name); api->print("="); api->print(g_env.value); api->print("\n");
+        }
+        return;
+    }
+    while (text[n] && text[n] != '=' && !is_space(text[n]) && n + 1U < sizeof(g_env.name)) { g_env.name[n] = text[n]; n++; }
+    g_env.name[n] = 0;
+    text = skip_spaces(text + n);
+    if (!*text) {
+        if (env_ask(api, ENV_GET) == 0) { api->print(g_env.value); api->print("\n"); }
+        else api->print("SET: there is no such variable.\n");
+        return;
+    }
+    if (*text != '=') { api->print("Usage: SET [NAME[=VALUE]]\n"); return; }
+    text = skip_spaces(text + 1);
+    string_copy(g_env.value, text, sizeof(g_env.value));
+    if (env_ask(api, *text ? ENV_SET : ENV_UNSET) < 0)
+        api->print("SET: a name has letters, digits and _ only, and no digit first.\n");
+}
+
 static int resolve_launch_path(const struct KernelApi* api, const char* program,
                                char* output, usize capacity) {
     static const char* search_roots[] = {
@@ -261,6 +319,8 @@ static int resolve_launch_path(const struct KernelApi* api, const char* program,
     int explicit_path = program[0] == '.';
     for (i = 0; program[i]; i++) if (program[i] == '/') explicit_path = 1;
     if (!explicit_path) {
+        if (find_in_path(api, resolved_program, output, capacity)) return 1;
+        /* Without the scripts, and for what they leave out. */
         for (i = 0; i < sizeof(search_roots) / sizeof(search_roots[0]); i++) {
             join_path(output, capacity, search_roots[i], resolved_program);
             append_bin_if_missing(output, capacity);
@@ -305,9 +365,10 @@ static void show_help(const struct KernelApi* api) {
     api->print("  RUN app [args]    start an application process\n");
     api->print("  CD [folder]       change the current folder (no folder: home)\n");
     api->print("  PWD               print the current folder\n");
-    api->print("  DIR / LS [folder] list a folder (default: the current one)\n\n");
+    api->print("  DIR / LS [folder] list a folder (default: the current one)\n");
+    api->print("  SET [name[=value]] show or change variables for this terminal\n\n");
     api->print("All other commands are loaded as real .BIN files.\n");
-    api->print("Search path starts at /SDOS/TERM/TOOLS/, then the current folder.\n");
+    api->print("They are looked for in the folders of PATH (scripts in /SDOS/env), then in the current one.\n");
     api->print("Relative file names (X.TXT, ../A, SUB/B) start from the current folder.\n");
     api->print("Examples:\n");
     api->print("  DD if=/dev/zero of=/TEST.BIN bs=512 count=4\n");
@@ -319,7 +380,7 @@ static void show_help(const struct KernelApi* api) {
 
 static void show_about(const struct KernelApi* api) {
     api->print("SDOS terminal\n");
-    api->print("Only HELP, ABOUT, RUN, CD, PWD and DIR/LS are built into the terminal.\n");
+    api->print("Only HELP, ABOUT, RUN, SET, CD, PWD and DIR/LS are built into the terminal.\n");
     api->print("Every other command is resolved and executed from FAT32.\n");
 }
 
@@ -363,6 +424,10 @@ static void execute_command(const struct KernelApi* api, const char* command) {
     }
     if (starts_with_ci(command, "RUN")) {
         handle_run(api, command);
+        return;
+    }
+    if (starts_with_ci(command, "SET")) {
+        set_variable(api, skip_spaces(command + 3));
         return;
     }
     if (starts_with_ci(command, "CD")) {

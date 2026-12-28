@@ -136,6 +136,8 @@ void kernel_boot(void* context,const struct KernelBootOps* ops) {
     ops->print("Loading ");ops->print(path);ops->print(" from FAT32...\n");
     if(ops->start_scheduler)ops->start_scheduler(context);
     if(remote_dbg_start)remote_dbg_start();
+    /* The variables that the scripts in /SDOS/env set, before the first program looks for them. */
+    if(fat32_is_file(KERNEL_ENV_PATH))(void)ops->run(KERNEL_ENV_PATH,"BOOT");
     for(;;) {
         int status=ops->run(path,"");
         if(status||!ops->restart_terminal){ops->failure(context);return;}

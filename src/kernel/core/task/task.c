@@ -82,6 +82,11 @@ static int media_supervising;
 static volatile int storage_owner;
 /* Who waited last, and how many tasks wait for it to finish. */
 static int storage_last,storage_waiters;
+/* A program that writes a lot (a download) would keep a slow drive busy all the time. After a
+   call of STORAGE_LONG_MS or more that others had to wait for, writes to files rest
+   STORAGE_REST times as long, so that reading and everything on the screen goes on. */
+enum { STORAGE_LONG_MS = 200, STORAGE_REST = 2, STORAGE_REST_MAX_MS = 4000, STORAGE_WRITE_LATEST_MS = 12000 };
+static u32 storage_rest_until,storage_rests;
 static u32 missing_media(void){return media_wait_mask?media_wait_mask():0;}
 static struct KernelCallInfo kernel_calls={.resolution_ms=10};
 /* The last kernel calls that took SLOW_CALL_MS or more, to find out over the remote debugger
@@ -106,6 +111,13 @@ static void kernel_run_checkpoint(struct Task* task) {
 static void kernel_call_complete(struct Task* task) {
     if(!task->kernel_call_name)return;
     note_slow_call(task,task->kernel_call_name);
+    if(storage_last==current&&storage_waiters) {
+        u32 own=millis-task->call_admitted;
+        if(own>=STORAGE_LONG_MS) {
+            own=own>STORAGE_REST_MAX_MS/STORAGE_REST?STORAGE_REST_MAX_MS:own*STORAGE_REST;
+            storage_rest_until=millis+own;storage_rests=1;
+        }
+    }
     kernel_run_checkpoint(task);
     kernel_calls.samples++;
     if(task->kernel_max_run>=KERNEL_CALL_SLOW_TICKS) {
@@ -427,7 +439,7 @@ int task_wake(usize key,u32 space,int count) {
 static int storage_free(const char* name) {
     static const char* const names[]={"yield","thread_wait","thread_wake","thread_set_tls","thread_set_fault_handler","thread_set_syscall_handler",
         "uptime_ms","mem_alloc","mem_realloc","mem_free","mem_protect","proc_getpid","mouse_get_state","keyboard_read_event",
-        "keyboard_get_state","read_char_nonblock","audio_write","audio_poll","audio_buffered_frames","audio_writable_frames",
+        "keyboard_get_state","keyboard_capture","read_char_nonblock","audio_write","audio_poll","audio_buffered_frames","audio_writable_frames",
         "video_get_info","window_present","desktop_control","print","put_char",
         /* The clock, the name of the own folder, and the network: programs call these with their
            own locks held, so that one of them waiting here stops all threads of the program.
@@ -436,7 +448,7 @@ static int storage_free(const char* name) {
         "rtc_get_time","cwd_get","net_transport","net_poll","proc_list","system_usage","mem_give",
         "mem_reserve","mem_release","mem_alias","mem_present","mem_window",
         /* Waits by itself when it has to write. */
-        "fs_lazy_writes"};
+        "fs_lazy_writes","env_control"};
     for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
         const char* a=names[i];const char* b=name;
         while(*a&&*a==*b){a++;b++;}
@@ -462,7 +474,16 @@ void task_storage_enter(void) {
 }
 /* At the start of an API call. A task that keeps using a slow drive lets those that
    wait for it go first. */
+static int storage_resting(void) {
+    if(storage_rests&&(int)(millis-storage_rest_until)>=0)storage_rests=0;
+    return storage_rests;
+}
 static void storage_gate(const char* name) {
+    if(storage_resting()&&(same_name(name,"fs_write_area")||same_name(name,"fs_append_file")||same_name(name,"fs_write_file"))) {
+        u32 begin=millis;
+        do {(void)task_wait(0,0,5);task_storage_enter();}
+        while(storage_resting()&&millis-begin<STORAGE_WRITE_LATEST_MS);
+    }
     if((!storage_owner&&(!storage_waiters||storage_last!=current))||storage_free(name))return;
     /* kernel_depth is set: a waiting task is not ended, and nobody else can run between
        the last look at storage_owner and the call. */

@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include "user_api.h"
 #include "user_home.h"
+#include "env_api.h"
 #include "sdos_libc.h"
 
 typedef unsigned long size_t;
@@ -477,7 +478,13 @@ char* realpath(const char* path, char* resolved) {
     sdos_absolute_path(path, resolved, FS_NAME_MAX);
     return resolved;
 }
-char* getenv(const char* name) { (void)name; return 0; }
+char* getenv(const char* name) {
+    static struct EnvRequest* r; size_t n = 0; if (!name || !sdos_api->env_control || (!r && !(r = malloc(sizeof(*r))))) return 0;
+    while (name[n]) n++;
+    if (n >= sizeof(r->name)) return 0;
+    r->size = sizeof(*r); r->index = 0; memcpy(r->name, name, n + 1);
+    return sdos_api->env_control(ENV_GET, r, sizeof(*r)) ? 0 : r->value;
+}
 char** environ;
 int execvp(const char* file, char* const argv[]) { (void)file; (void)argv; errno_value = E_NOSYS; return -1; }
 

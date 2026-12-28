@@ -3,6 +3,7 @@
 #include "types.h"
 #define KERNEL_TERMINAL_PATH "/SDOS/TERM/CORE/TERMINAL.BIN"
 #define KERNEL_STARTUP_PATH "/SDOS/EZBOOT/EZBOOT.BIN"
+#define KERNEL_ENV_PATH "/SDOS/TERM/TOOLS/ENV.BIN"
 /* Platform code brings up hardware; filesystem/startup policy is shared. */
 struct KernelBootOps {
     int (*prepare)(void* context);

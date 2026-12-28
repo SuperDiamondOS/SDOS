@@ -140,7 +140,7 @@ struct World { unsigned long memory_told;
     struct { char name[100]; struct Mem* m; struct Shared* by; } shm[64];       /* /dev/shm and XDG_RUNTIME_DIR */
     struct { char name[110]; struct Open* o; struct Shared* by; } names[64];    /* sockets that others connect to */
     struct { int used, key, count, waiting; struct Shared* by; volatile int value[16]; } sems[32];      /* semget() */
-    struct { int pid; unsigned real; int up, line_size; char name[16], line[480]; } live[64];                             /* the programs of this start, and the process of each */
+    struct { int pid; unsigned real; int up, line_size, window; char name[16], line[480]; } live[64];                             /* the programs of this start, and the process of each */
     struct { struct { struct Open* o; struct Shared* by; int pid, up, fd; struct sockaddr_in at; } end[2]; } links[128];     /* TCP inside the tree, see /proc/sdos/tcp; one end: listens */
     struct { struct Shared* s; unsigned real; } owners[64];                      /* who runs: a program that crashes does not clean up */
     unsigned short port;                                                        /* the next one for bind() without a number */
@@ -149,6 +149,7 @@ struct World { unsigned long memory_told;
     struct { int pid, group, session; } groups[128];                                          /* setpgid(), setsid() */
     struct Sound* sounds[32]; int mixers[16]; volatile int sound_lock, sound_by, sound_state; u32 sound_queued; unsigned long sound_last, sound_tried, sound_start, sound_sent;      /* sound.h; state: 1 driver, 2 none */
     struct Volume* volumes; int volume_count, host; unsigned volume_next; volatile int volumes_lock; unsigned long volumes_when;                      /* host.h */
+    volatile int quit, closed, forced, desk; unsigned long empty_at, quit_at;                               /* LINUX -q, see quit_look(): 1 wanted, 2 under way */
     volatile int front;                                                                       /* the process whose window gets the keys, see keys_follow() */
 };
 static void w_lock(void) { while (__sync_lock_test_and_set(&W->lock, 1)) api->yield(); }
@@ -777,7 +778,7 @@ static void live_add(void) {
     int i = 0; w_lock(); while (i < 64 && W->live[i].pid != self_pid) i++;
     if (i == 64) { for (i = 0; i < 64 && W->live[i].pid; i++); if (i < 64) W->live[i].up = 0; }
     if (i < 64) {
-        W->live[i].pid = self_pid; W->live[i].real = (unsigned)api->proc_getpid(); if (parent_pid > 1) W->live[i].up = parent_pid; else if (W->live[i].up) parent_pid = W->live[i].up;
+        W->live[i].window = 0; W->live[i].pid = self_pid; W->live[i].real = (unsigned)api->proc_getpid(); if (parent_pid > 1) W->live[i].up = parent_pid; else if (W->live[i].up) parent_pid = W->live[i].up;
         const char* name = strrchr(self_path, '/'); name = name ? name + 1 : self_path; strncpy(W->live[i].name, name, 15); W->live[i].name[15] = 0; int n = 0;
         for (char* const* v = lx_argv; v && *v; v++) { size_t k = strlen(*v) + 1; if (n + k > sizeof(W->live[i].line)) break; memcpy(W->live[i].line + n, *v, k); n += (int)k; } W->live[i].line_size = n;
     }
@@ -1209,9 +1210,22 @@ __attribute__((used)) void lx_syscall(struct Regs* r) {
         put_text(q, "\n"); api->print(t);
     }
 }
-/* Linux too keeps what programs write in memory for some seconds. All programs of a start ask for it. */
+/* Linux too keeps what programs write in memory for a while. All programs of a start ask for it. */
 static void lazy_ask(int on) { static unsigned last; unsigned now = (unsigned)now_ms(); if (!api->fs_lazy_writes || (on && last && now - last < 1000)) return; last = now | 1; (void)api->fs_lazy_writes(on); }
-static void lx_service(void) { if (!S->fork) lazy_ask(1); if (lx_trace == 4 && !S->fork) wait_report(); if (display_on && !S->fork && !current()) display_pump(); }
+/* LINUX -q: programs like Steam hide in the tray when their window is closed, and SDOS has no tray for them. So
+   when the user has closed the last window and none came back for 5 s, the first program gets SIGTERM as at the
+   end of a session on Linux. What still runs 30 s later is ended. A second click on the cross of a window that
+   did not react to the first one does the same, with 10 s. */
+static void quit_look(void) {
+    static unsigned long looked; unsigned long now = now_ms(); if (now - looked < 500) return;
+    looked = now;
+    if (W->quit == 2) { if (now - W->quit_at > (W->forced ? 10000 : 30000)) leave(SIGKILL); return; }
+    if (self_pid != W->first || (!W->forced && (!W->closed || now - W->empty_at < 5000))) return;
+    if (!W->forced) for (int i = 0; i < 64; i++) if (W->live[i].window && live_known(W->live[i].pid)) return;
+    W->quit_at = now; W->quit = 2; if (lx_trace) api->print("LINUX: the last window was closed, ending the programs\n");
+    (void)__sync_fetch_and_or(&pending, 1UL << (SIGTERM - 1));
+}
+static void lx_service(void) { if (W->quit && !S->fork && !current()) quit_look(); if (!S->fork) lazy_ask(1); if (lx_trace == 4 && !S->fork) wait_report(); if (display_on && !S->fork && !current()) display_pump(); }
 
 /* ---- loading ------------------------------------------------------------------- */
 struct Image { char* bias; unsigned long entry, headers; int count; char loader[256]; };
@@ -1309,19 +1323,19 @@ void app_main(const struct KernelApi* given) {
         s->exec = given_exec; W = given_exec->world; lx_trace = W->trace; lx_host = W->host; (void)set_root(W->root); mf_start(); self_pid = given_exec->pid; strcpy(path, given_exec->path); argv = given_exec->argv; envp = given_exec->envp; for (argc = 0; argv[argc]; argc++);
         for (int i = 0; i < EXEC_FDS; i++) if (given_exec->fd[i].from) fds[i].open = &given_exec->fd[i].open;
     } else {
-        argc = split(line, words, 126); words[argc] = 0; char** first = words; const char* mem[4]; int mems = 0, vars = 0; while (env[vars]) vars++; const int own_vars = vars;
+        argc = split(line, words, 126); words[argc] = 0; char** first = words; const char* mem[4]; int mems = 0, vars = 0, quit = 0; while (env[vars]) vars++; const int own_vars = vars;
         lx_host = 1; while (argc && first[0][0] == '-') {
             if (!strcmp(first[0], "-r") && argc > 1) { if (set_root(first[1])) { say("not a folder: ", first[1], ""); return; } first++; argc--; } else if (!strcmp(first[0], "-m") && argc > 1 && first[1][0] == '/' && first[1][1] && strlen(first[1]) < 200 && mems < 4) { mem[mems++] = first[1]; first++; argc--; } else if (!strcmp(first[0], "-e") && argc > 1 && strchr(first[1], '=') && vars < own_vars + 8) {      /* a variable, in place of one of ours */
                 size_t n = (size_t)(strchr(first[1], '=') - first[1]) + 1; int i = 0; while (i < vars && strncmp(env[i], first[1], n)) i++; env[i] = first[1]; if (i == vars) vars++; first++; argc--;
-            } else if (!strcmp(first[0], "--no-host-volumes")) lx_host = 0; else if (!strcmp(first[0], "-t")) lx_trace = 1; else if (!strcmp(first[0], "-T")) lx_trace = 2; else if (!strcmp(first[0], "-f")) lx_trace = 3; else if (!strcmp(first[0], "-w")) lx_trace = 4; else { argc = 0; break; }
+            } else if (!strcmp(first[0], "--no-host-volumes")) lx_host = 0; else if (!strcmp(first[0], "-q")) quit = 1; else if (!strcmp(first[0], "-t")) lx_trace = 1; else if (!strcmp(first[0], "-T")) lx_trace = 2; else if (!strcmp(first[0], "-f")) lx_trace = 3; else if (!strcmp(first[0], "-w")) lx_trace = 4; else { argc = 0; break; }
             first++; argc--;
         }
         if (!argc) {
-            api->print("Runs programs made for Linux (x86_64).\n  LINUX PROGRAM [ARGUMENTS]     -t: show system calls that are missing, -T: all\n                                -w: threads that wait for more than 4 s\n                                -r FOLDER: use it in place of LINUX\n                                -m /FOLDER: keep its files in memory only, for caches\n                                -e NAME=VALUE: a variable for the program\n                                --no-host-volumes: without /mnt/host, the drives of SDOS\nPROGRAM is a path or a name in ");
+            api->print("Runs programs made for Linux (x86_64).\n  LINUX PROGRAM [ARGUMENTS]     -t: show system calls that are missing, -T: all\n                                -w: threads that wait for more than 4 s\n                                -r FOLDER: use it in place of LINUX\n                                -m /FOLDER: keep its files in memory only, for caches\n                                -e NAME=VALUE: a variable for the program\n                                -q: end the programs when their last window is closed\n                                --no-host-volumes: without /mnt/host, the drives of SDOS\nPROGRAM is a path or a name in ");
             api->print(lx_root); api->print("/usr/bin. Libraries belong into the same tree\n("); api->print(lx_root); api->print("/lib64/ld-linux-x86-64.so.2 and so on). Windows: X11 and Wayland.\n"); return;
         }
         if (!(W = api->mem_alloc(sizeof(*W)))) { api->print("Not enough memory.\n"); return; }
-        memset(W, 0, sizeof(*W)); if (!(W->volumes = api->mem_alloc(16 * sizeof(struct Volume)))) { api->print("Not enough memory.\n"); return; } W->host = lx_host; W->first = api->proc_getpid(); W->trace = lx_trace; strcpy(W->root, lx_root); for (int i = 0; i < mems; i++) { char* to = W->mem_at[i]; strcpy(to, lx_root); strcat(to, mem[i]); for (size_t n = strlen(to); n && to[n - 1] == '/';) to[--n] = 0; } mf_start(); argv = first; if (find_program(argv[0], path)) { say("not found: ", argv[0], ""); return; }
+        memset(W, 0, sizeof(*W)); if (!(W->volumes = api->mem_alloc(16 * sizeof(struct Volume)))) { api->print("Not enough memory.\n"); return; } W->host = lx_host; W->quit = quit; W->first = api->proc_getpid(); W->trace = lx_trace; strcpy(W->root, lx_root); for (int i = 0; i < mems; i++) { char* to = W->mem_at[i]; strcpy(to, lx_root); strcat(to, mem[i]); for (size_t n = strlen(to); n && to[n - 1] == '/';) to[--n] = 0; } mf_start(); argv = first; if (find_program(argv[0], path)) { say("not found: ", argv[0], ""); return; }
         struct Open* t = open_new(F_TTY, O_RDWR); if (!t) return;
         t->refs = 3; for (int i = 0; i < 3; i++) fds[i].open = t;
     }
@@ -1351,7 +1365,17 @@ void app_main(const struct KernelApi* given) {
         memcpy(q, aux, sizeof(aux)); unsigned long go[2] = {start_at, (unsigned long)top};
         if (!__sdos_save(&s->leave)) lx_begin(go);
     }
-    display_close(); world_leave(); lazy_ask(0); if (fixed_owner()[0] == 0x4c584658 && fixed_owner()[1] == api->proc_getpid()) fixed_owner()[0] = 0;
+    /* Only the last program has what is kept written out: others still ask for keeping it. */
+    display_close();
+    /* The desktop that was started for our windows clears the screen when it ends: the terminal writes after that. */
+    if (self_pid == W->first && W->desk) for (unsigned long from = now_ms(), asked = 0; api->desktop_start(DESKTOP_STATUS) > 0 && now_ms() - from < 6000;) {
+        /* A program that had to be ended did not ask for the text terminal, see win_text(). */
+        if (!asked && now_ms() - from > 500 && api->desktop_start(DESKTOP_WINDOW_COUNT) <= 0) { asked = 1; if (!api->desktop_start(DESKTOP_CONNECT)) api->desktop_start(DESKTOP_REQUEST_TEXT); api->desktop_start(DESKTOP_DISCONNECT); }
+        (void)api->thread_wait(0, 0, 50);
+    }
+    world_leave(); int more = 0; for (int i = 0; i < 64; i++) more |= W->owners[i].s != 0;
+    if (!more) lazy_ask(0);
+    if (fixed_owner()[0] == 0x4c584658 && fixed_owner()[1] == api->proc_getpid()) fixed_owner()[0] = 0;
     if (threads || S->saver) return;               /* they still stand on this memory; the system frees it */
     s = S; for (struct Region* r = s->regions.next; r;) { struct Region* next = r->next; api->mem_free(r); r = next; }
     (void)api->thread_set_syscall_handler(0); (void)api->thread_set_tls(0); (void)api->thread_set_fault_handler(0); api->mem_free(s->hot.data); api->mem_free(s->helper_stack); api->mem_free(stack); api->mem_free(s);

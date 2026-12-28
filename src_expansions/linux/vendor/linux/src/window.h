@@ -10,9 +10,18 @@ static struct {
     int open, linked, w, h, framed, dragging, dx, dy, started, moved, last_x, last_y, last_b, queue_close, keys, clicked; u8 buttons; u32* exact;
 } win;
 
+/* For LINUX -q: is there a window, and was it the user who closed it (our cross, or a click where programs draw theirs)? */
+static unsigned long win_left;
+static void win_known(int on) {
+    int others = 0; unsigned long now = now_ms(); w_lock();
+    for (int i = 0; i < 64; i++) if (W->live[i].pid == self_pid && W->live[i].real == (unsigned)api->proc_getpid()) W->live[i].window = on; else if (W->live[i].pid && W->live[i].window) others = 1;
+    if (on) W->closed = 0;
+    if (!on && !others) { W->empty_at = now; if (win_left && now - win_left < 5000) W->closed = 1; }
+    w_unlock();
+}
 static int win_link(void) {                /* to the desktop, which is started if there is none */
     int rc = 1; if (win.linked) return 1; if (!api->desktop_start) return 0;
-    if (!win.started) win.started = api->desktop_start(DESKTOP_STATUS) <= 0 ? 2 : 1;
+    if (!win.started) { win.started = api->desktop_start(DESKTOP_STATUS) <= 0 ? 2 : 1; if (win.started == 2) W->desk = 1; }
     for (int tries = 0; tries < 10000 && rc > 0; tries++) { rc = api->desktop_start(DESKTOP_CONNECT); if (rc > 0) api->yield(); }
     if (rc) api->desktop_start(DESKTOP_DISCONNECT);
     return win.linked = !rc;
@@ -70,12 +79,12 @@ static int win_open(int w, int h) {
     gui_window_init_centered(&win.f, &win.c, 6, 12, 96, 60, win.title, 16, 24); win.open = 1; win_size(w, h);
     win.f.x = (win.c.view_w - win.f.w) / 2; win.f.y = (win.c.view_h - win.f.h) / 2; win_clamp();
     struct DeskSurface32 s; win.exact = win.c.screen_w == win.c.view_w && win.c.screen_h == win.c.view_h && api->desktop_control && !api->desktop_control(DESK_SURFACE32, &s, sizeof(s)) && s.width == win.c.screen_w && s.height == win.c.screen_h ? s.pixels : 0;
-    win.buttons = 0; win.dragging = 0; win.last_x = win.last_y = -1; win.last_b = 0; win_tell(); return 1;
+    win.buttons = 0; win.dragging = 0; win.last_x = win.last_y = -1; win.last_b = 0; win_tell(); win_known(1); return 1;
 }
 static void win_close(void) {
     if (!win.linked) return;
     win.linked = 0; if (!win.open) { api->desktop_start(DESKTOP_DISCONNECT); return; }
-    win.open = 0; if (win.keys) api->keyboard_capture(0); win.keys = 0;
+    win.open = 0; win_known(0); if (win.keys) api->keyboard_capture(0); win.keys = 0;
     gui_canvas_close(&win.c); int manager = api->desktop_start(DESKTOP_DISCONNECT);
     if (manager > 0) while (running(manager)) api->yield();
 }
@@ -116,7 +125,12 @@ static int win_event(struct WinEvent* e) {
     if (api->keyboard_read_event && api->keyboard_read_event(&k) > 0) { e->type = WE_KEY; e->down = k.type == SD_KEY_DOWN ? 1 + (k.repeat != 0) : 0; e->scan = (int)k.scancode; return 1; }
     if (gui_mouse_sample(&win.c, api, win.buttons, &m)) return 0;
     if (m.left_pressed) {
-        if (gui_window_hit_close_frame(m.view_x, m.view_y, &win.f)) { win.buttons = m.buttons; e->type = WE_CLOSE; return 1; }
+        if (gui_window_hit_close_frame(m.view_x, m.view_y, &win.f)) {
+            /* An earlier click did nothing. A window that stands still gets several at once: the third counts at any time, a double click does not. */
+            unsigned long now = now_ms(); static int clicks; clicks = win_left && now - win_left < 60000 ? clicks + 1 : 1;
+            if (W->quit == 1 && clicks > 1 && (clicks > 2 || now - win_left > 700)) W->forced = 1;
+            win.buttons = m.buttons; win_left = now; e->type = WE_CLOSE; return 1;
+        }
         if (gui_window_hit_title_frame(m.view_x, m.view_y, &win.f)) { win.dragging = 1; win.dx = m.view_x - win.f.x; win.dy = m.view_y - win.f.y; }
     }
     if (!(m.buttons & 1)) win.dragging = 0;
@@ -124,7 +138,7 @@ static int win_event(struct WinEvent* e) {
     win.buttons = m.buttons; int x = m.screen_x - win.f.x - SIDE, y = m.screen_y - win.f.y - TOP, b = m.buttons, inside = x >= 0 && y >= 0 && x < win.w && y < win.h;
     if (win.dragging || (!inside && !win.last_b)) return 0;
     if (x == win.last_x && y == win.last_y && b == win.last_b) return 0;
-    if (b & ~win.last_b) win.clicked = 1;
+    if (b & ~win.last_b) { win.clicked = 1; if (y < 48 && x >= win.w - 48) win_left = now_ms(); }
     win.last_x = x; win.last_y = y; win.last_b = b; e->type = WE_POINTER; e->x = x; e->y = y; e->buttons = b; return 1;
 }
 /* USB scan code -> code of Linux' input system (X11: 8 more). */

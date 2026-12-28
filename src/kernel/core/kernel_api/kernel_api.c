@@ -603,6 +603,7 @@ static struct KernelGpuDriver g_gpu_drivers[MAX_GPU_ACCEL_DRIVERS];
 static usize g_gpu_driver_count;
 static int g_gpu_initialized;
 
+struct EnvBlock;
 struct KernelProcess {
     int used;
     int pid;
@@ -628,6 +629,7 @@ struct KernelProcess {
        Children inherit it; threads use their owner's. */
     char cwd[SDOS_CWD_MAX];
     usize window;               /* KernelApi.mem_window: what it has at 4 MiB, or 0 */
+    struct EnvBlock* env;       /* its variables (kernel_env.h); 0: those of the system */
 };
 
 static struct KernelProcess* process_at(int slot) {
@@ -995,6 +997,8 @@ static int api_mem_release(void* address,usize size,u32 mode){
     (void)address;(void)size;(void)mode;return -1;
 #endif
 }
+static int api_env_control(u32 operation,void* request,usize size);
+static void env_drop(struct EnvBlock* e);
 static int find_process_slot_by_pid(int pid);
 static int api_mem_window(void){
 #ifdef SDOS_X86_64
@@ -2084,7 +2088,8 @@ static const struct KernelApi g_kernel_api = {
     kernel_api_mem_give,
     api_mem_present,
     api_fs_lazy_writes,
-    api_mem_window
+    api_mem_window,
+    api_env_control
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -3041,6 +3046,7 @@ static void process_entry(void) {
     usb_api_release_owner(id);
     kernel_api_lib_release_owner(id);
     kernel_api_mem_release_owner(p->pid);
+    env_drop(p->env);p->env=0;
     /* Preserve the session/service ownership tree when a launcher exits.
        Otherwise its background children evade later session termination. */
     int parent=find_process_slot_by_pid(p->parent_pid)>=0?p->parent_pid:0;
@@ -3169,6 +3175,7 @@ int kernel_api_cwd_set(const char* path) {
     string_copy(p->cwd,full,sizeof(p->cwd));
     return 0;
 }
+#include "kernel_env.h"
 int kernel_api_thread_join(int thread_id,u32 timeout_ms) {
     u32 start=uptime_ms();
     for(;;) {
@@ -3222,6 +3229,8 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     string_copy(p->path,path,sizeof(p->path));
     string_copy(p->args,args?args:"",sizeof(p->args));
     string_copy(p->cwd,parent_cwd&&!detached?parent_cwd:"",sizeof(p->cwd));
+    struct KernelProcess* starter=current_process_record();
+    env_drop(p->env);p->env=starter&&!detached?starter->env:0;env_keep(p->env);
     /* Detached WM.BIN outlives the capturing command; it must neither write
        into its buffer nor keep term_exec_capture waiting. */
     task_set_data(slot+1,TASK_DATA_CAPTURE,detached?0:capture_at(task_current()));
@@ -3242,7 +3251,11 @@ int users_spawn_as(const char* path,const char* args,u32 uid) {
     int pid=kernel_api_proc_spawn(path,args,1);
     if(pid>0){
         int slot=find_process_slot_by_pid(pid);
-        if(slot>=0)process_at(slot)->cwd[0]=0;  /* starts in the new user's home */
+        if(slot>=0){
+            struct KernelProcess* p=process_at(slot);
+            p->cwd[0]=0;  /* starts in the new user's home, with the variables of the system */
+            env_drop(p->env);p->env=0;
+        }
         /* A service started from a remote shell outlives that connection. */
         if(slot>=0)task_set_data(slot+1,TASK_DATA_PTY,0);
         if(slot<0||task_set_uid(slot+1,uid)){
@@ -3297,6 +3310,7 @@ void task_terminate_cleanup(int id) {
     usb_api_release_owner(slot+1);
     kernel_api_lib_release_owner(slot+1);
     kernel_api_mem_release_owner(pid);
+    env_drop(process_at(slot)->env);process_at(slot)->env=0;
     kernel_api_mem_free(process_at(slot)->image);process_at(slot)->image=0;
     /* A ring 3 app killed while it ran: its frames lived on the dead stack. */
     task_set_data(slot+1,TASK_DATA_RING3,0);
@@ -3517,8 +3531,9 @@ void kernel_api_start_disk_cache(void) {
     if(!disk_cache_start||size<HEAP_MIB)return;
     void* memory=heap_alloc_core(&g_kheap,size);
     if(memory)disk_cache_start(memory,size);
-    memory=disk_lazy_start&&size>=4U*HEAP_MIB?heap_alloc_core(&g_kheap,HEAP_MIB):0;
-    if(memory)disk_lazy_start(memory,HEAP_MIB);
+    size/=4U;
+    memory=disk_lazy_start&&size>=HEAP_MIB?heap_alloc_core(&g_kheap,size):0;
+    if(memory)disk_lazy_start(memory,size);
 }
 
 void kernel_api_mem_free(void* pointer) {

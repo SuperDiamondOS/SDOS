@@ -62,11 +62,12 @@ int disk_write_sectors(u32 disk_id, u32 lba, u32 count, const void* in);
 /* Memory for the read cache (kernel only: it can hold any file). Not in BOOT2. */
 void disk_cache_start(void* memory, usize size);
 /* Collected writes, see lazy_writes.h (not in BOOT2). disk_lazy(1): for the next 10 s
-   disk_write_lazily() may keep sectors in memory for some seconds; disk_lazy(0): no longer, and
+   disk_write_lazily() may keep sectors in memory for about a minute; disk_lazy(0): no longer, and
    everything kept is written now. 0, or -1: not possible, or a write failed. */
 void disk_lazy_start(void* memory, usize size);
 int disk_lazy(int on);
 int disk_write_lazily(u32 disk_id, u32 lba, const void* in_sector);
+int disk_write_piece(u32 disk_id, u32 lba, u32 count, const void* in_sectors);   /* the same for 1 or more */
 
 /* Optional pinned driver callback. Return exactly 1 only after all preceding
    writes reach nonvolatile storage; never implement this as a successful no-op.

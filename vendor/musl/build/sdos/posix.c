@@ -37,6 +37,7 @@
 #include "user_api.h"
 #include "fs_metadata.h"
 #include "pty_api.h"
+#include "env_api.h"
 #include "kstat.h"
 #include "transport.h"
 
@@ -1478,9 +1479,22 @@ static int split(char* text, char** v, int room) {
     return n;
 }
 static void begin(void* p) { long* s = p; __libc_start_main(main, (int)s[0], (char**)(s + 1), 0, 0, 0); }
+enum { ENV_MOST = 128 };
+/* The variables of SDOS (env_api.h, the scripts in /SDOS/env) in place of ours; who we are is not theirs to say. */
+static void system_env(char** env) {
+    struct EnvRequest* r; if (!api->env_control || !(r = api->mem_alloc(sizeof(*r)))) return;
+    for (unsigned i = 0, k; i < ENV_MOST; i++) {
+        r->size = sizeof(*r); r->index = i; if (api->env_control(ENV_LIST, r, sizeof(*r))) break;
+        size_t n = strlen(r->name), v = strlen(r->value); if (!strcmp(r->name, "HOME") || !strcmp(r->name, "USER")) continue;
+        for (k = 0; env[k] && (strncmp(env[k], r->name, n) || env[k][n] != '='); k++);
+        char* s = k < ENV_MOST - 1 ? api->mem_alloc(n + v + 2) : 0; if (!s) break;
+        memcpy(s, r->name, n); s[n] = '='; memcpy(s + n + 1, r->value, v + 1); env[k] = s;
+    }
+    api->mem_free(r);
+}
 void app_main(const struct KernelApi* given) {
     static char line[PROC_ARGS_MAX], home[96] = "HOME=", user[48] = "USER=", temporary[112] = "TMPDIR="; static char* words[128];
-    static char* env[] = {home, user, temporary, "PATH=/SDOS/TERM/TOOLS:/SDOS/TERM/NETWORK:/SDOS/TERM/CORE:/SDOS/PROGRAMS/SDCUTILS",
+    static char* env[ENV_MOST] = {home, user, temporary, "PATH=/SDOS/TERM/TOOLS:/SDOS/TERM/NETWORK:/SDOS/TERM/CORE:/SDOS/PROGRAMS/SDCUTILS",
                           "TERM=dumb", "SHELL=" BASH_PATH, "LANG=C.UTF-8", 0};
     api = given;
     struct Shared* s = api->mem_alloc(sizeof(*s)); char* stack = api->mem_alloc(STACK_SIZE); char* helper = api->mem_alloc(65536);
@@ -1507,6 +1521,7 @@ void app_main(const struct KernelApi* given) {
         strcpy(self_path, own); argc = 1 + split(line, words + 1, 126); words[argc] = 0;
         struct UserInfo u; memset(&u, 0, sizeof(u)); if (api->user_control(USER_CURRENT, 0, &u, sizeof(u))) strcpy(u.home, "/");
         strcat(home, u.home); strcat(user, u.name); strcat(temporary, u.home); strcat(temporary, "/.tmp"); if (!api->fs_is_dir(temporary + 7)) (void)api->fs_mkdir(temporary + 7);
+        system_env(env);
         struct Open* t = open_new(F_TTY, O_RDWR); if (!t) return;
         t->refs = 3; for (int i = 0; i < 3; i++) fds[i].open = t;
     }

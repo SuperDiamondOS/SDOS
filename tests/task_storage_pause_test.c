@@ -1,5 +1,5 @@
 /* task_storage_pause: while a storage call waits for its drive, computing tasks and calls
-   without storage go on; storage calls of others and the end of programs wait. */
+   without storage go on; storage calls of others and the end of programs wait. Long writes rest for the others. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +34,20 @@ static void drawer(void) {
     }
     task_app_leave();
 }
+/* A download on a slow drive and a program that only looks at files now and then. */
+static u32 slow_calls,looks,least_rest=0xffffffffU;
+static void download(void) {
+    u32 last=0;task_app_enter();
+    while(slow_calls<6) {
+        task_kernel_enter_named("fs_write_area");
+        u32 now=task_millis();if(last&&now-last<least_rest)least_rest=now-last;
+        for(u32 begin=now;task_millis()-begin<300;)(void)task_storage_pause();
+        last=task_millis();slow_calls++;
+        task_kernel_leave();task_timer_tick();
+    }
+    task_app_leave();
+}
+static void looker(void){task_app_enter();while(slow_calls<6){task_kernel_enter_named("fs_is_file");looks++;task_kernel_leave();task_timer_tick();}task_app_leave();}
 static void doomed(void){task_app_enter();for(;;)task_timer_tick();}
 int main(void) {
     assert(!task_storage_pause());                      /* before the scheduler, and in task 0 */
@@ -50,6 +64,9 @@ int main(void) {
     assert(paused>100&&frees[3]>100&&work>100);
     stop=1;for(int i=0;i<3000&&(task_live(1)||task_live(2)||task_live(3));i++)(void)task_wait(0,0,1);
     assert(!task_live(1)&&!task_live(2)&&!task_live(3));
+    start(5,download);start(6,looker);
+    for(int i=0;i<20000&&(task_live(5)||task_live(6));i++)(void)task_wait(0,0,1);
+    assert(!task_live(5)&&!task_live(6)&&slow_calls==6&&looks>30&&least_rest>=500&&least_rest<1000);
     printf("PASS: storage pauses: %d+%d storage calls never overlap, %d free calls and %d turns meanwhile\n",stores[1],stores[2],frees[3],work);
     return 0;
 }

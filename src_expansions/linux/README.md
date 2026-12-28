@@ -13,12 +13,20 @@ LINUX -w PROGRAM      shows what threads wait for when that takes more than 4 s,
 LINUX -r FOLDER PROGRAM      uses another folder in place of LINUX
 LINUX -m /FOLDER PROGRAM     keeps the files of that folder in memory until the program ends
 LINUX -e NAME=VALUE PROGRAM  gives the program a variable (up to eight)
+LINUX -q PROGRAM             ends all programs when the last window is closed
 LINUX --no-host-volumes PROGRAM  leaves out /mnt/host
 ```
 
 `-m` is for caches (up to four folders, 256 MB together). Browsers create, rename and delete cache files all the
 time, and a USB stick can take a second for each step. The folder starts empty; files on the drive in the
 same folder are hidden, not changed. A program cannot make it its current folder.
+
+`-q` is for programs such as Steam that go on in a tray when their window is closed; SDOS has no tray for them.
+5 s after the user closed the last window the first program gets SIGTERM, and what still runs 30 s later is ended.
+A window that does not react to its cross: click it again (10 s then).
+
+Everything that programs write is collected in memory for up to half a minute while LINUX runs, because a USB stick
+can take a second for each small write. A power cut in that time loses these changes.
 
 ## The drives of SDOS: /mnt/host
 

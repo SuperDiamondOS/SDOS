@@ -424,7 +424,7 @@ struct KernelApi {
        same. -1: not from mem_reserve of this process, or not possible. NULL on arm32. */
     int (*mem_present)(const void* address,usize size,usize* run);
     /* on: for the next 10 seconds, changes to folders and small pieces of files may stay in
-       memory for some seconds before they go to the drive together, which is much faster on
+       memory for up to half a minute before they go to the drive together, which is much faster on
        USB sticks. Everybody sees them at once, but losing power loses them: call it again
        every second or so only while that is all right. 0: writes everything now and ends it.
        0, or -1: not possible, or a write failed. */
@@ -434,6 +434,9 @@ struct KernelApi {
        other processes do not: give them no pointers into it. It ends with the process.
        0 (also when it was there already), or -1: no memory, or another target. */
     int (*mem_window)(void);
+    /* Environment variables such as PATH, for this program and those it starts: env_api.h.
+       NULL on arm32. */
+    int (*env_control)(u32 operation,void* request,usize size);
 };
 #define MEM_RELEASE_MEMORY 0U
 #define MEM_RELEASE_ADDRESSES 1U

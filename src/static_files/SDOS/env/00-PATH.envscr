@@ -1,0 +1,4 @@
+# The folders that the terminal looks for commands in, in this order. Scripts of other
+# packages add theirs with PATH += FOLDER.
+PATH = /SDOS/TERM/TOOLS:/SDOS/TERM/GAMES:/SDOS/TERM/CORE:/SDOS/TERM:/SDOS/TERM/TEST
+PATH += /SDOS/PROGRAMS/SDCUTILS

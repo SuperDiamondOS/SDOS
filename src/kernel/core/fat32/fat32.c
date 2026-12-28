@@ -142,6 +142,7 @@ static usize recovery_mount[DISK_MAX_DEVICES];
 static u32 writes_done;
 /* May stay in memory for some seconds while a program asked for that: disk/lazy_writes.h. */
 extern int disk_write_lazily(u32,u32,const void*) __attribute__((weak));
+extern int disk_write_piece(u32,u32,u32,const void*) __attribute__((weak));
 static int write_counted(u32 disk,u32 lba,const void* data){
     writes_done++;
     return disk_write_lazily?disk_write_lazily(disk,lba,data):disk_write_sector(disk,lba,data);
@@ -2113,7 +2114,7 @@ static int file_io(const struct Fat32Mount* mount,u32 first,usize offset,
             }
             if(n>span) n=span;
             bytes=n*512U;
-            if(writing ? !(n==1U?write_counted(mount->disk_id,lba,p):disk_write_sectors(mount->disk_id,lba,n,p)) :
+            if(writing ? !(n==1U?write_counted(mount->disk_id,lba,p):disk_write_piece?disk_write_piece(mount->disk_id,lba,n,p):disk_write_sectors(mount->disk_id,lba,n,p)) :
                          !disk_read_sectors(mount->disk_id,lba,n,p)) return refused(__LINE__,lba);
         } else {
             bytes=512U-part; if(bytes>size) bytes=size;

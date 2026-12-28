@@ -1,0 +1,43 @@
+# Steam for SDOS (unofficial)
+
+Adds the command `STEAM`, which starts Valve's Linux client with `LINUX.BIN` (expansion `linux`) and
+looks after the folder it lives in. x86_64 only. Not made, supported or approved by Valve.
+
+```sh
+EXPANSIONS='linux;steam_UNOFFICIAL' ARCH=x86_64 ./build.sh
+```
+
+This expansion contains nothing of Valve's. You fetch the client from Valve's server on your PC
+(Debian, also in WSL) and send it to SDOS over your own network:
+
+```sh
+python3 tools/get_client.py                  # about 1 GB to ~/.cache/sdos-steam
+bash tools/mkroot.sh ~/steam-root            # Steam, its libraries and SDOS's helpers, about 850 MB
+python3 tools/serve.py ~/steam-root          # offers it on port 8000 until you stop it
+```
+
+In SDOS, on a volume with 2 GB free:
+
+```
+STEAM ROOT /mnt/NAME/STEAM
+STEAM INSTALL http://YOUR-PC:8000
+STEAM
+```
+
+| Command | |
+| --- | --- |
+| `STEAM [OPTIONS]` | starts Steam; options go to Steam. Closing its window ends it (`LINUX -q`) |
+| `STEAM ROOT [FOLDER]` | shows or sets the folder; kept in `/SDOS/env/51-STEAM-ROOT.envscr` |
+| `STEAM CHECK` | lists important files that are missing |
+| `STEAM DRIVES` | offers every volume in Steam's install window |
+| `STEAM INSTALL URL` | fetches what is missing or different; run it again to continue |
+
+Without `STEAM_ROOT`, the first folder `STEAM` on a volume is used.
+
+**Drives.** Steam only offers folders from its own list when it installs a game. Each start of `STEAM`
+adds a folder `SteamLibrary` on every volume that can be written and has 256 MB or more, and enters it in that list. `/` is the
+volume with the Steam folder, `/mnt/host` the system volume of SDOS, `/mnt/host/mnt/NAME` any other.
+
+**PATH.** `/SDOS/env/50-STEAM.envscr` adds `/SDOS/PROGRAMS/STEAM` to it.
+
+Do not hand on a folder in which you have signed in: it contains your login.

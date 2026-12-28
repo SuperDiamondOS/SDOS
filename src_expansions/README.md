@@ -36,6 +36,9 @@ build. See `cpython`, `openjdk` and `lwjgl`, which becomes a part of `openjdk`.
 `mclaunch`, a Minecraft launcher, needs all three:
 `EXPANSIONS='cpython;openjdk;lwjgl;mclaunch'`.
 `linux` runs unchanged Linux programs (x86_64 only), see its README.
+`steam_UNOFFICIAL` starts Valve's Steam client with it.
+
+`tools/` holds helpers to run by hand; the build does not look at it.
 
 `deletion_list.txt` is also accepted. Lists from the base and all expansions
 are combined, not overwritten. Paths refer to the logical filesystem staging
