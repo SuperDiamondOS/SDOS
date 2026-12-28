@@ -1433,7 +1433,7 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
         if (b & TIMER_ABSTIME) { struct timespec now; (void)clock_now((int)a, &now); unsigned long at = (unsigned long)now.tv_sec * 1000 + (unsigned long)now.tv_nsec / 1000000; ms = ms > at ? ms - at : 0; }
         return nap(ms); }
     case SYS_times: { unsigned long t = now_ms() / 10; if (a) { memset((void*)a, 0, 32); *(long*)a = (long)t; } return (long)t; }
-    case SYS_getrusage: { memset((void*)b, 0, sizeof(struct rusage)); unsigned long t = now_ms(); ((struct rusage*)b)->ru_utime = (struct timeval){(time_t)(t / 1000), (long)(t % 1000) * 1000}; return 0; }
+    case SYS_getrusage: { memset((void*)b, 0, 144);      /* as the kernel's; musl's has room for more behind it */ unsigned long t = now_ms(); ((struct rusage*)b)->ru_utime = (struct timeval){(time_t)(t / 1000), (long)(t % 1000) * 1000}; return 0; }
     case SYS_getrlimit: ((struct rlimit*)b)->rlim_cur = ((struct rlimit*)b)->rlim_max = a == RLIMIT_NOFILE ? FDS : a == RLIMIT_STACK ? STACK_SIZE : RLIM_INFINITY; return 0;
     case SYS_prlimit64: return d ? sys(SYS_getrlimit, b, d, 0, 0, 0, 0) : 0;
     case SYS_uname: { struct utsname* u = (void*)a; memset(u, 0, sizeof(*u)); strcpy(u->sysname, "SDOS"); strcpy(u->nodename, "sdos"); strcpy(u->release, "1.0"); strcpy(u->version, "SDOS"); strcpy(u->machine, "x86_64"); return 0; }
