@@ -133,7 +133,7 @@ API void glGetRenderbufferParameteriv(GLenum t, GLenum p, GLint* v) {
     case GL_RENDERBUFFER_RED_SIZE: case GL_RENDERBUFFER_GREEN_SIZE: case GL_RENDERBUFFER_BLUE_SIZE: case GL_RENDERBUFFER_ALPHA_SIZE: *v = depth_ ? 0 : 8; break; }
 }
 API void glGenerateMipmap(GLenum target) {
-    int face; Tex* t = target_tex(target, &face); if (!t) { fail(GL_INVALID_ENUM); return; } if (!t->level[0].px) return;
+    int face; Tex* t = target_tex(target, &face); if (!t) { fail(GL_INVALID_ENUM); return; } if (!level_of(t, face, 0, 0)->px) return;
     fbo_leave(); int was = t->make_mips; t->make_mips = 1; for (face = 0; face < (target == GL_TEXTURE_CUBE_MAP ? 6 : 1); face++) mipmaps(t, face, 0); t->make_mips = was; fbo_enter();
 }
 /* The colours of a framebuffer object as a rectangle with a texture, so that the card copies them and nobody

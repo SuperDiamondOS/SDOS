@@ -141,7 +141,11 @@ API void glXSwapBuffers(Display* d, XID to) {
         if (i) { i->data = 0; XFree(i); }
         XSync(d, 0);      /* not a queue of pictures nobody has seen yet */
     }
-    if (!(count++ % 100)) LOG("picture %u, %dx%d", count, w, h);
+    if (!(count++ % 100)) { unsigned m[4] = {0};
+#ifdef SDGL_COLD
+        void sdgl_memory(unsigned*); if (log_on()) sdgl_memory(m);
+#endif
+        LOG("picture %u, %dx%d; MiB: textures %u, compressed %u, both %u, buffers %u", count, w, h, m[0], m[1], m[2], m[3]); }
     if (mine && mine->draw == to) (void)fit(mine);
     pthread_mutex_unlock(&lock);
 }

@@ -31,6 +31,9 @@ static void storage(GLenum t, int dims, int levels, GLenum f, int w, int h, int 
     for (int l = 0; l < levels; l++) {
         if (dims == 1) glTexImage1D(t, l, (GLint)f, w, 0, form, type, 0); else if (dims == 3) glTexImage3D(t, l, (GLint)f, w, h, d, 0, form, type, 0);
         else for (int k = 0; k < (t == GL_TEXTURE_CUBE_MAP ? 6 : 1); k++) glTexImage2D(t == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + (GLenum)k : t, l, (GLint)f, w, h, 0, form, type, 0);
+#ifdef SDGL_COLD
+        int light; if (dims == 2) for (int k = 0; k < (t == GL_TEXTURE_CUBE_MAP ? 6 : 1); k++) cold_blank(t == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + (GLenum)k : t, l, block_kind(f, &light));
+#endif
         w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; d = d > 1 ? d / 2 : 1;
     }
     unpack_buf = was; glTexParameteri(t, GL_TEXTURE_MAX_LEVEL, levels - 1);

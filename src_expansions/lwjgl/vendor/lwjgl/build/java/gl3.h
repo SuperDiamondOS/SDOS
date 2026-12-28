@@ -113,6 +113,9 @@ static void look(Tex* t, Look* give, const Look* put) {
 /* Only for units that the program reads: Minecraft leaves its whole picture bound to others, with other
    samplers, and a twin of that would have to come from the card for every draw. */
 static int samplers_in(void) {
+#ifdef SDGL_COLD
+    if (!sampling) cold_units();
+#endif
     int any = 0; if (sampling) return 0; for (int u = 0; u < XU; u++) any |= unit_sampler[u] != 0; if (!any) return 0; sampling = 1; own_looks = 0;
     unsigned by[8]; units_read(by);
     for (int u = 0; u < XU; u++) if (unit_sampler[u]) { Tex* all[4] = {cur[u], curx[u][0], curx[u][1], curx[u][2]}; for (int i = 0; i < 4; i++) if (all[i] && by[kind_dims[i]] >> u & 1 && all[i]->level[0].px) {

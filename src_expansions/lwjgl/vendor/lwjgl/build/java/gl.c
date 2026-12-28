@@ -39,9 +39,9 @@ typedef struct { float p[4], n[3], c[4], t[VU][2]; unsigned char own_color; } Ve
 enum { A_W, A_R, A_G, A_B, A_A, A_FOG, A_S0, A_T0, A_S1, A_T1, ATTRS };
 typedef struct { float x, y, z, w, a[ATTRS]; } Out;                                      /* clip space */
 typedef struct { float tc[XU][4], sec[4], fog, at[16][4]; int id; } Extra;                       /* of a vertex, when it has more than Vert holds */
-typedef struct { int w, h, d; GLenum base; int srgb; uint32_t* px; uint32_t off, used; int from, to, stale; uint16_t slot; } Level; /* from off on: glgpu.h */
+typedef struct { int w, h, d; GLenum base; int srgb; uint32_t* px; uint32_t off, used; int from, to, stale; uint16_t slot; unsigned char kind, *blocks; } Level; /* from off on: glgpu.h */
 /* more: the other five sides of a cube. A depth texture has floats in px. */
-typedef struct Tex { GLuint id; struct Tex* next; Level level[LEVELS]; GLenum min, mag, ws, wt, wr, base, cmpfunc, dmode; int cmp, make_mips; float border[4], lodmin, lodmax, ownbias, bias; Level* more; struct Buf* buf; GLenum bufform; int low, most; unsigned char swizzle[4]; int swizzled; } Tex;     /* buf: a buffer texture; low, most: GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_MAX_LEVEL */
+typedef struct Tex { GLuint id; struct Tex* next; Level level[LEVELS]; GLenum min, mag, ws, wt, wr, base, cmpfunc, dmode; int cmp, make_mips; float border[4], lodmin, lodmax, ownbias, bias; Level* more; struct Buf* buf; GLenum bufform; int low, most; unsigned char swizzle[4]; int swizzled, drawn, fresh; } Tex;     /* buf: a buffer texture; low, most: GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_MAX_LEVEL */
 #define ALL_LEVELS(t) ((t)->more ? 6 * LEVELS : LEVELS)          /* with the other sides of a cube */
 #define ANY_LEVEL(t, k) ((k) < LEVELS ? &(t)->level[k] : &(t)->more[(k) - LEVELS])
 #define LOW(t) (&(t)->level[(t)->low])     /* what a shader sees as level 0 */
@@ -738,13 +738,22 @@ static GLuint own_id(GLuint id, int kind) { return id ? id : 0xfffffff0u + (GLui
 static void rebind(void) { for (int u = 0; u < XU; u++) { cur[u] = texture(s.bound[u], 1); for (int k = 0; k < 4; k++) curx[u][k] = texture(own_id(s.boundx[u][k], k), 1); } }
 static int kind_of(GLenum t) { return t == GL_TEXTURE_1D ? 0 : t == GL_TEXTURE_3D ? 1 : t == GL_TEXTURE_CUBE_MAP || t - GL_TEXTURE_CUBE_MAP_POSITIVE_X < 6 ? 2 : t == GL_TEXTURE_BUFFER ? 3 : -1; }
 static Tex* target_tex(GLenum t, int* face) { *face = 0; if (t == GL_TEXTURE_2D) return cur[s.unit]; int k = kind_of(t); if (k < 0) return 0; if (t - GL_TEXTURE_CUBE_MAP_POSITIVE_X < 6) *face = (int)(t - GL_TEXTURE_CUBE_MAP_POSITIVE_X); return curx[s.unit][k]; }
-static Level* level_of(Tex* t, int face, int level, int make) { if (!face) return &t->level[level]; if (!t->more && make) t->more = calloc(5 * LEVELS, sizeof(Level)); return t->more ? &t->more[(face - 1) * LEVELS + level] : 0; }
+/* Compressed textures that wait: glcold.h */
+#ifdef SDGL_COLD
+static void cold_own(const Tex* t, Level* l), cold_drop(Level* l), cold_units(void), cold_next(void);
+#else
+#define cold_own(t, l) ((void)0)
+#define cold_drop(l) ((void)0)
+#define cold_next() ((void)0)
+#endif
+static Level* level_raw(Tex* t, int face, int level, int make) { if (!face) return &t->level[level]; if (!t->more && make) t->more = calloc(5 * LEVELS, sizeof(Level)); return t->more ? &t->more[(face - 1) * LEVELS + level] : 0; }
+static Level* level_of(Tex* t, int face, int level, int make) { Level* l = level_raw(t, face, level, make); if (l && l->blocks) cold_own(t, l); return l; }
 API void glGenTextures(GLsizei n, GLuint* id) { for (int i = 0; i < n; i++) { while (!next_tex || texture(next_tex, 0)) next_tex++; id[i] = next_tex++; } }
 API void glBindTexture(GLenum target, GLuint id) { REC_I(O_BIND, 0, (int)target, (int)id); if (target != GL_TEXTURE_2D) { int k = kind_of(target); if (k < 0) { fail(GL_INVALID_ENUM); return; } s.boundx[s.unit][k] = id; curx[s.unit][k] = texture(own_id(id, k), 1); return; } s.bound[s.unit] = id; cur[s.unit] = texture(id, 1); }
 API void glDeleteTextures(GLsizei n, const GLuint* id) {
     for (int i = 0; i < n; i++) { const Tex* t = id[i] ? texture(id[i], 0) : 0; if (t) fbo_forget_texture(t); }
     for (int i = 0; i < n; i++) { if (!id[i]) continue; Tex** p = &table[id[i] & 255]; while (*p && (*p)->id != id[i]) p = &(*p)->next;
-        if (*p) { Tex* t = *p; *p = t->next; for (int l = 0; l < LEVELS; l++) { gpu_forget(&t->level[l]); free(t->level[l].px); } if (t->more) for (int l = 0; l < 5 * LEVELS; l++) { gpu_forget(&t->more[l]); free(t->more[l].px); } free(t->more); free(t); } for (int u = 0; u < XU; u++) { if (s.bound[u] == id[i]) s.bound[u] = 0; for (int k = 0; k < 4; k++) if (s.boundx[u][k] == id[i]) s.boundx[u][k] = 0; } }
+        if (*p) { Tex* t = *p; *p = t->next; for (int l = 0; l < LEVELS; l++) { gpu_forget(&t->level[l]); cold_drop(&t->level[l]); free(t->level[l].px); } if (t->more) for (int l = 0; l < 5 * LEVELS; l++) { gpu_forget(&t->more[l]); cold_drop(&t->more[l]); free(t->more[l].px); } free(t->more); free(t); } for (int u = 0; u < XU; u++) { if (s.bound[u] == id[i]) s.bound[u] = 0; for (int k = 0; k < 4; k++) if (s.boundx[u][k] == id[i]) s.boundx[u][k] = 0; } }
     rebind();
 }
 API GLboolean glIsTexture(GLuint id) { return id && texture(id, 0) != 0; }
@@ -821,7 +830,7 @@ static void swizzle(GLenum target, int from, int n, const GLint* v) {
     for (int i = 0; i < n; i++) { int k = from + i, c = v[i] == GL_ZERO ? 5 : v[i] == GL_ONE ? 6 : v[i] >= GL_RED && v[i] <= GL_ALPHA ? v[i] - GL_RED + 1 : 0; if (!c) { fail(GL_INVALID_ENUM); return; } t->swizzle[k] = (unsigned char)(c == k + 1 ? 0 : c); }
     t->swizzled = t->swizzle[0] | t->swizzle[1] | t->swizzle[2] | t->swizzle[3]; if (!memcmp(was, t->swizzle, 4)) return;
     for (int k = 0; k < 4; k++) if (t->swizzle[k] != was[k]) step[k] = t->swizzle[k];      /* what is there already */
-    for (int f = 0; f < (target == GL_TEXTURE_CUBE_MAP ? 6 : 1); f++) for (int i = 0; i < LEVELS; i++) { Level* l = level_of(t, f, i, 0); if (!l || !l->px || l->base == GL_DEPTH_COMPONENT) continue; gpu_fetch(l); gpu_changed(l, 0, l->h); size_t all = (size_t)l->w * (size_t)l->h * (size_t)(l->d ? l->d : 1); for (size_t x = 0; x < all; x++) l->px[x] = swizzled(l->px[x], step); }
+    for (int f = 0; f < (target == GL_TEXTURE_CUBE_MAP ? 6 : 1); f++) for (int i = 0; i < LEVELS; i++) { Level* l = level_raw(t, f, i, 0); if (l && l->blocks && !l->px) continue; if (l && l->blocks) l = level_of(t, f, i, 0); if (!l || !l->px || l->base == GL_DEPTH_COMPONENT) continue; gpu_fetch(l); gpu_changed(l, 0, l->h); size_t all = (size_t)l->w * (size_t)l->h * (size_t)(l->d ? l->d : 1); for (size_t x = 0; x < all; x++) l->px[x] = swizzled(l->px[x], step); }
 }
 static void upload_any(Level* l, int x, int y, int z, int w, int h, int d, GLenum f, GLenum t, const void* data) {
     if (!data || w <= 0 || h <= 0 || d <= 0) return;
@@ -850,7 +859,7 @@ API void glTexImage2D(GLenum target, GLint level, GLint inner, GLsizei w, GLsize
 API void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, const void* data) { sub_any(target, level, x, y, 0, w, h, 1, f, t, data); }
 API void glCopyTexSubImage2D(GLenum target, GLint level, GLint dx, GLint dy, GLint x, GLint y, GLsizei w, GLsizei h) {
     Tex* q = cur[s.unit]; if (level < 0 || level >= LEVELS) { fail(GL_INVALID_VALUE); return; } if (target != GL_TEXTURE_2D || !q || !fb || q->level[level].base != GL_RGBA || q->make_mips) { copy_any(target, level, dx, dy, 0, x, y, w, h); return; }
-    Level* l = &q->level[level]; if (!l->px) return; Fbo* back = fbo_read(); if (no_target) { fbo_to(back); return; }
+    Level* l = level_of(q, 0, level, 0); if (!l->px) return; Fbo* back = fbo_read(); if (no_target) { fbo_to(back); return; }
     if (gpu) {
         int a = 0, b = 0, c = w, d = h; if (a < -x) a = -x; if (a < -dx) a = -dx; if (b < -y) b = -y; if (b < -dy) b = -dy; if (c > W - x) c = W - x; if (c > l->w - dx) c = l->w - dx; if (d > H - y) d = H - y; if (d > l->h - dy) d = l->h - dy;
         if (a >= c || b >= d || gpu_copy(l, dx + a, dy + b, x + a, y + b, c - a, d - b)) { fbo_to(back); return; }
@@ -984,7 +993,7 @@ API void glGetIntegerv(GLenum p, GLint* v) { double o[16]; int n = values(p, o),
 API void glGetBooleanv(GLenum p, GLboolean* v) { double o[16]; int n = values(p, o); for (int i = 0; i < n; i++) v[i] = o[i] != 0; }
 API void glGetPointerv(GLenum p, void** v) { *v = (void*)(p == GL_VERTEX_ARRAY_POINTER ? arr.v.p : p == GL_NORMAL_ARRAY_POINTER ? arr.n.p : p == GL_COLOR_ARRAY_POINTER ? arr.c.p : p == GL_TEXTURE_COORD_ARRAY_POINTER ? arr.t[arr.unit].p : p == GL_SECONDARY_COLOR_ARRAY_POINTER ? arr.sec.p : p == GL_FOG_COORDINATE_ARRAY_POINTER ? arr.fog.p : 0); }
 API void glGetTexLevelParameteriv(GLenum target, GLint level, GLenum p, GLint* v) {
-    int face; Tex* x = target_tex(target, &face); const Level* l = target == GL_PROXY_TEXTURE_2D || target == GL_PROXY_TEXTURE_1D || target == GL_PROXY_TEXTURE_3D || target == GL_PROXY_TEXTURE_CUBE_MAP ? &proxy : x && level >= 0 && level < LEVELS ? level_of(x, face, level, 0) : 0;
+    int face; Tex* x = target_tex(target, &face); const Level* l = target == GL_PROXY_TEXTURE_2D || target == GL_PROXY_TEXTURE_1D || target == GL_PROXY_TEXTURE_3D || target == GL_PROXY_TEXTURE_CUBE_MAP ? &proxy : x && level >= 0 && level < LEVELS ? level_raw(x, face, level, 0) : 0;
     switch (p) { case GL_TEXTURE_WIDTH: *v = l ? l->w : 0; break; case GL_TEXTURE_HEIGHT: *v = l ? l->h : 0; break; case GL_TEXTURE_DEPTH: *v = l ? l->d : 0; break; case GL_TEXTURE_COMPRESSED: *v = 0; break; case GL_TEXTURE_INTERNAL_FORMAT: *v = (GLint)(l && l->base && l->base != GL_RGBA ? l->base : GL_RGBA8); break; case GL_TEXTURE_BORDER: *v = 0; break; default: *v = 8; }
 }
 API void glGetTexLevelParameterfv(GLenum t, GLint l, GLenum p, GLfloat* v) { GLint i; glGetTexLevelParameteriv(t, l, p, &i); *v = (float)i; }
@@ -1020,5 +1029,5 @@ const uint32_t* sdgl_pixels(int* w, int* h) { fbo_leave(); gpu_look(0); const ui
 #ifdef SDGL_TIMES
 #define gpu_present() NOTED("present", gpu_present())
 #endif
-const uint32_t* sdgl_present(int* w, int* h) { fbo_leave(); gpu_present(); const uint32_t* p = fb; *w = W; *h = H; fbo_enter(); return p; }
+const uint32_t* sdgl_present(int* w, int* h) { fbo_leave(); gpu_present(); cold_next(); const uint32_t* p = fb; *w = W; *h = H; fbo_enter(); return p; }
 const uint32_t* sdgl_shown(int* w, int* h) { *w = window.away ? window.w : W; *h = window.away ? window.h : H; return window.away ? window.fb : fb; }

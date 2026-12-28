@@ -854,10 +854,17 @@ static uint32_t* unblocked(int kind, int width, int h, const unsigned char* p) {
     }
     return o;
 }
+#ifdef SDGL_COLD
+#include "glcold.h"
+#endif
 /* The numbers of glPixelStore are not for these. */
 static void put_blocks(GLenum t, int level, int part, int x, int y, GLenum c, int width, int h, int size, const void* data) {
     int light, kind = block_kind(c, &light); if (!kind) { fail(GL_INVALID_ENUM); return; } if (width < 0 || h < 0 || width > MAX_TEXTURE || h > MAX_TEXTURE || size != (width + 3) / 4 * ((h + 3) / 4) * (kind < 3 || kind == 5 ? 8 : 16) || (part && (x % 4 || y % 4))) { fail(GL_INVALID_VALUE); return; }
-    if (unpack_buf && (size_t)data + (size_t)size > unpack_buf->size) { fail(GL_INVALID_OPERATION); return; } const unsigned char* p = unpacked(data); uint32_t* o = p && width && h ? unblocked(kind, width, h, p) : 0;
+    if (unpack_buf && (size_t)data + (size_t)size > unpack_buf->size) { fail(GL_INVALID_OPERATION); return; } const unsigned char* p = unpacked(data);
+#ifdef SDGL_COLD
+    if (cold_put(t, level, part, x, y, kind, light, width, h, (size_t)size, p)) return;
+#endif
+    uint32_t* o = p && width && h ? unblocked(kind, width, h, p) : 0;
     int was[] = {up_align, up_row, up_skipr, up_skipp, up_rows, up_images}; Buf* from = unpack_buf; unpack_buf = 0; up_align = 4; up_row = up_skipr = up_skipp = up_rows = up_images = 0;
     if (part) { if (o) sub_any(t, level, x, y, 0, width, h, 1, GL_RGBA, GL_UNSIGNED_BYTE, o); } else image_any(t, level, light ? GL_SRGB8_ALPHA8 : kind == 1 ? GL_RGB8 : GL_RGBA8, width, h, 1, GL_RGBA, GL_UNSIGNED_BYTE, o, 0);
     unpack_buf = from; up_align = was[0]; up_row = was[1]; up_skipr = was[2]; up_skipp = was[3]; up_rows = was[4]; up_images = was[5]; free(o);

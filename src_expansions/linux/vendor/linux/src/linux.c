@@ -129,7 +129,7 @@ static const char* lx_outside(const char* p) { return !strncmp(p, lx_root, lx_ro
 struct Mem { int refs, folder; volatile int lock; char *raw, *base; size_t size, room; struct Shared *by, *raw_by; };     /* by: who may free it */
 /* One table for a program and all that it starts: they live in the same address space, and
    a program stays until its children are gone. */
-struct World {
+struct World { unsigned long memory_told;
     volatile int lock; int trace, first; char root[256];                        /* first: the process that outlives the others */
     struct { struct Pipe* p; struct Open* o; } passing[64];                     /* descriptors on their way through a socket (SCM_RIGHTS) */
     struct { char name[100]; struct Mem* m; struct Shared* by; } shm[64];       /* /dev/shm and XDG_RUNTIME_DIR */
@@ -1164,7 +1164,17 @@ static void exit_report(const struct Regs* r, const char* what, unsigned long co
     (void)lib_place(&q, r->rip); for (int i = 0; i < n; i++) if (s[i] > 0x100000 && !(s[i] >> 40)) { char* z = q; if (!lib_place(&q, s[i])) continue; if (!after_call(s[i])) { q = z; *q = 0; } if (q > t + 800) { put_text(q, "\n"); api->print(t); q = put_text(t, "LINUX: and"); } }
     put_text(q, "\n"); api->print(t);
 }
+/* With -t, every 20 s: how much memory each of the programs has, and what is left. */
+static void memory_report(void) {
+    static unsigned calls; if (__sync_fetch_and_add(&calls, 1) & 1023) return;
+    unsigned long now = now_ms(), was = W->memory_told; if (now - was < 20000 || !__sync_bool_compare_and_swap(&W->memory_told, was, now)) return;
+    struct ProcessInfo* p = api->mem_alloc(sizeof(*p)); if (!p) return; struct SystemUsage u; memset(&u, 0, sizeof(u)); (void)api->system_usage(&u, sizeof(u));
+    char t[900], *q = put_text(t, "MEMORY MB: free "); q = put_number(q, u.heap_free >> 20); q = put_text(q, " of "); q = put_number(q, u.heap_total >> 20);
+    for (usize i = 0; q < t + 800 && api->proc_list(i, p) > 0; i++) { struct ProcessUsage g; memset(&g, 0, sizeof(g)); if (!api->proc_usage || api->proc_usage(p->pid, &g, sizeof(g)) || g.heap_owned_bytes < 8UL << 20) continue; const char* name = "?"; for (unsigned k = 0; k < sizeof(W->live) / sizeof(*W->live); k++) if (W->live[k].real == p->pid) name = W->live[k].name; q = put_text(q, ", "); q = put_text(q, name); q = put_text(q, " "); q = put_number(q, g.heap_owned_bytes >> 20); }
+    put_text(q, "\n"); api->print(t); api->mem_free(p);
+}
 __attribute__((used)) void lx_syscall(struct Regs* r) {
+    if (lx_trace) memory_report();
     long n = (long)r->rax; if (n == SYS_exit_group && lx_trace && (r->rdi & 255) && !S->fork) exit_report(r, "LINUX: exit(", r->rdi & 255); if (n == SYS_tgkill && lx_trace && (r->rdx == SIGABRT || r->rdx == SIGTRAP)) exit_report(r, "LINUX: signal(", r->rdx); struct Wait* w = lx_trace >= 3 && lx_tls ? wait_slot() : 0;
     if (w) { w->n = n; w->a = (long)r->rdi; w->b = (long)r->rsi; w->c = (long)r->rdx; w->ip = r->rip; w->sp = r->rsp; w->since = now_ms(); wait_report(); }
     if (n == SYS_vfork) { struct Regs v = *r; v.rdi = 0x4100 | SIGCHLD; v.rsi = 0; if (S->stop) park(); r->rax = (unsigned long)lx_clone(&v); }
