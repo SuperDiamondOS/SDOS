@@ -256,6 +256,19 @@ API void glShadeModel(u32 m) { (void)m; }
 API void glHint(u32 a, u32 b) { (void)a; (void)b; }
 API void glDepthMask(u8 a) { (void)a; }
 API void glDepthFunc(u32 a) { (void)a; }
+/* Steam's overlay is loaded into every program of a game and must find these. Vertex arrays are not drawn. */
+API void glDepthRange(double a, double b) { (void)a; (void)b; }
+API void glPixelZoom(float x, float y) { (void)x; (void)y; }
+API void glDrawArrays(u32 mode, int first, int n) { (void)mode; (void)first; (void)n; }
+API void glDrawElements(u32 mode, int n, u32 type, const void* at) { (void)mode; (void)n; (void)type; (void)at; }
+API void glGetDoublev(u32 name, double* v) { int n = name >= 0xBA6 && name <= 0xBA8 ? 16 : name == 0xB00 || name == 0xC22 ? 4 : 0; float f[16] = {0}; if (n) { glGetFloatv(name, f); for (int i = 0; i < n; i++) v[i] = f[i]; } else { int t[16] = {0}; glGetIntegerv(name, t); n = name == 0xBA2 || name == 0xC10 ? 4 : 1; for (int i = 0; i < n; i++) v[i] = t[i]; } }
+#define KEPT (offsetof(struct Ctx, align) - offsetof(struct Ctx, color))
+#define KEPT_CLIENT (offsetof(struct Ctx, prim) - offsetof(struct Ctx, align))
+static __thread char kept[16][KEPT], kept_client[16][KEPT_CLIENT]; static __thread int kept_n, kept_client_n;
+API void glPushAttrib(u32 mask) { (void)mask; if (kept_n < 16) memcpy(kept[kept_n++], cur()->color, KEPT); else cur()->err = 0x503; }        /* always all of it */
+API void glPopAttrib(void) { if (kept_n) memcpy(cur()->color, kept[--kept_n], KEPT); else cur()->err = 0x504; }
+API void glPushClientAttrib(u32 mask) { (void)mask; if (kept_client_n < 16) memcpy(kept_client[kept_client_n++], &cur()->align, KEPT_CLIENT); else cur()->err = 0x503; }
+API void glPopClientAttrib(void) { if (kept_client_n) memcpy(&cur()->align, kept_client[--kept_client_n], KEPT_CLIENT); else cur()->err = 0x504; }
 API void glCullFace(u32 a) { (void)a; }
 API void glDrawBuffer(u32 a) { (void)a; }
 API void glReadBuffer(u32 a) { (void)a; }
@@ -327,7 +340,7 @@ API void* glXGetProcAddress(const u8* name) {
         F(glMatrixMode), F(glLoadIdentity), F(glLoadMatrixf), F(glMultMatrixf), F(glPushMatrix), F(glPopMatrix), F(glTranslatef), F(glScalef), F(glTranslated), F(glScaled), F(glOrtho), F(glBegin), F(glEnd), F(glVertex4f), F(glVertex2f), F(glVertex3f), F(glVertex2i), F(glVertex2d), F(glVertex2fv), F(glVertex3fv),
         F(glColor4f), F(glColor3f), F(glColor4fv), F(glColor3fv), F(glColor4ub), F(glColor3ub), F(glColor4ubv), F(glTexCoord2f), F(glTexCoord2i), F(glTexCoord2d), F(glTexCoord2fv), F(glGenTextures), F(glDeleteTextures), F(glIsTexture), F(glBindTexture), F(glTexParameteri), F(glTexParameterf), F(glTexParameteriv), F(glTexEnvi), F(glTexEnvf), F(glTexEnvfv),
         F(glPixelStorei), F(glPixelStoref), F(glTexSubImage2D), F(glTexImage2D), F(glReadPixels), F(glEnable), F(glDisable), F(glIsEnabled), F(glBlendFunc), F(glBlendFuncSeparate), F(glAlphaFunc), F(glColorMask), F(glScissor), F(glViewport), F(glLineWidth), F(glClearColor), F(glClear), F(glGetError), F(glGetString), F(glGetIntegerv), F(glGetFloatv), F(glGetBooleanv),
-        F(glRenderMode), F(glShadeModel), F(glHint), F(glDepthMask), F(glDepthFunc), F(glCullFace), F(glDrawBuffer), F(glReadBuffer), F(glPolygonMode), F(glEnableClientState), F(glDisableClientState), F(glFlush), F(glFinish),
+        F(glRenderMode), F(glShadeModel), F(glHint), F(glDepthMask), F(glDepthFunc), F(glDepthRange), F(glPixelZoom), F(glDrawArrays), F(glDrawElements), F(glGetDoublev), F(glPushAttrib), F(glPopAttrib), F(glPushClientAttrib), F(glPopClientAttrib), F(glCullFace), F(glDrawBuffer), F(glReadBuffer), F(glPolygonMode), F(glEnableClientState), F(glDisableClientState), F(glFlush), F(glFinish),
         F(glXChooseVisual), F(glXChooseFBConfig), F(glXGetFBConfigs), F(glXGetVisualFromFBConfig), F(glXGetConfig), F(glXGetFBConfigAttrib), F(glXCreateContext), F(glXCreateNewContext), F(glXDestroyContext), F(glXMakeCurrent), F(glXMakeContextCurrent), F(glXSwapBuffers), F(glXGetCurrentContext), F(glXGetCurrentDrawable), F(glXGetCurrentReadDrawable), F(glXGetCurrentDisplay), F(glXIsDirect), F(glXQueryExtension), F(glXQueryVersion),
         F(glXQueryExtensionsString), F(glXGetClientString), F(glXQueryServerString), F(glXCreateWindow), F(glXDestroyWindow), F(glXQueryDrawable), F(glXQueryContext), F(glXWaitGL), F(glXWaitX), F(glXGetProcAddress), F(glXGetProcAddressARB),
     };
