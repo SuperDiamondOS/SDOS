@@ -94,7 +94,7 @@ static void scene_look(const Program* p, SceneLook* o) {
     for (int i = 0; i < 4; i++) o->fogs[i] = f[at_[SCENE_FOG + i]]; for (int i = 0; i < 2; i++) o->fogr[i] = _mm_sub_ps(o->fogs[2 * i + 1], o->fogs[2 * i]);
     int late = at_[SCENE_LATE] >= 0; o->fogm = late ? _mm_set1_ps(1) : f[at_[SCENE_FOGC] + 3]; o->shown = _mm_set1_ps(scene_shown(p)); o->fades = scene_shown(p) != 1 ? 1 + late : 0;
     float s0 = _mm_cvtss_f32(o->fogs[0]), s1 = _mm_cvtss_f32(o->fogs[2]); if (s1 < s0) s0 = s1; o->near2 = _mm_set1_ps(s0 > 0 && !o->fades ? s0 * s0 * .9999f : -1);
-    float v[6] = {(float)s.vp[2], (float)s.vp[0], (float)s.vp[3], (float)s.vp[1], s.far_ - s.near_, s.near_}; for (int i = 0; i < 6; i++) o->view[i] = _mm_set1_ps(v[i]);
+    float v[6] = {VP(2), VP(0), VP(3), VP(1), s.far_ - s.near_, s.near_}; for (int i = 0; i < 6; i++) o->view[i] = _mm_set1_ps(v[i]);
 }
 static inline __m128 fog_part(__m128 d, __m128 from, __m128 to, __m128 range) { const __m128 one = _mm_set1_ps(1), full = _mm_cmpge_ps(d, to); __m128 v = _mm_div_ps(_mm_sub_ps(d, from), range); v = _mm_or_ps(_mm_and_ps(full, one), _mm_andnot_ps(full, v)); return _mm_and_ps(_mm_cmpgt_ps(d, from), v); }
 /* How much of a corner's colour the fog leaves. */

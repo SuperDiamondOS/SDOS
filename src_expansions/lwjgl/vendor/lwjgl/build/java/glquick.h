@@ -117,7 +117,7 @@ static void give(Out* q, const Shade* h, int n) {
 /* Pixels from side to side; much if a corner is behind the eye. */
 static float extent(const Out* q, int n) {
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f; for (int i = 0; i < n; i++) { if (q[i].w < 1e-4f) return 1e9f; float x = q[i].x / q[i].w, y = q[i].y / q[i].w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-    x1 = (x1 - x0) * (float)s.vp[2] * .5f; y1 = (y1 - y0) * (float)s.vp[3] * .5f; return x1 > y1 ? x1 : y1;
+    x1 = (x1 - x0) * VP(2) * .5f; y1 = (y1 - y0) * VP(3) * .5f; return x1 > y1 ? x1 : y1;
 }
 static void corner_regs(const Corner* const* c, int n) { __m128* r = program->regs[1]; int at_ = 0; for (int i = 0; i < program->ins; i++) for (int k = 0; k < program->in[i].n; k++, at_++) r[program->in[i].reg + k] = _mm_setr_ps(c[0]->v[at_], c[1 % n]->v[at_], c[2 % n]->v[at_], c[3 % n]->v[at_]); }
 static void half_way(const Corner* a, const Corner* b, int n, Corner* o) { o->o.x = (a->o.x + b->o.x) * .5f; o->o.y = (a->o.y + b->o.y) * .5f; o->o.z = (a->o.z + b->o.z) * .5f; o->o.w = (a->o.w + b->o.w) * .5f; for (int i = 0; i < n; i++) o->v[i] = (a->v[i] + b->v[i]) * .5f; }

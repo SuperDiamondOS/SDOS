@@ -351,11 +351,11 @@ int sdgl_exact = SDGL_EXACT;      /* for tests: 1 takes the way without these tw
 static void shader_texture(void* fragment, int unit, int mode, const __m128* at, __m128* out) {
     if (mode == 2 && fragment && !sdgl_exact && usual_texture(bound_tex(unit, 2), at, out)) return;
     int dims = mode & 7; float m[4]; if (dims == 5) { buffer_texels(unit < 0 || unit >= XU ? 0 : curx[unit][3], mode & 64, mode & 256, at, out); return; } _mm_storeu_ps(m, at[3]); const Tex* t = bound_tex(unit, dims);
-    if (mode & 64) { int l = (int)m[0]; const Level* e = t && l >= 0 && l + t->low < LEVELS ? LOW(t) + l : 0; out[0] = _mm_set1_ps(e ? (float)e->w : 0); out[1] = _mm_set1_ps(e ? (float)e->h : 0); out[2] = _mm_set1_ps(e ? (float)e->d : 0); out[3] = _mm_setzero_ps(); return; }
+    if (mode & 64) { int l = (int)m[0]; const Level* e = t && l >= 0 && l + t->low < LEVELS ? LOW(t) + l : 0; out[0] = _mm_set1_ps(e ? (float)FULL_W(e) : 0); out[1] = _mm_set1_ps(e ? (float)FULL_H(e) : 0); out[2] = _mm_set1_ps(e ? (float)e->d : 0); out[3] = _mm_setzero_ps(); return; }
     int plain_ = t && t->base != GL_DEPTH_COMPONENT;
     if (mode & 128) {                                   /* whole texels */
         float c[3][4], o[4][4] = {{0}}; for (int i = 0; i < 3; i++) _mm_storeu_ps(c[i], at[i]);
-        for (int k = 0; k < 4 && t; k++) { int x = (int)c[0][k], y = dims > 1 ? (int)c[1][k] : 0, z = dims == 3 ? (int)c[2][k] : 0, l = (int)m[k]; const Level* e = l >= 0 && l + t->low < LEVELS ? LOW(t) + l : 0; if (e && e->px && x >= 0 && y >= 0 && z >= 0 && x < e->w && y < e->h && z < (e->d ? e->d : 1)) texel_at(t, e, x, y, z, 0, 1, o[k]); }
+        for (int k = 0; k < 4 && t; k++) { int x = (int)c[0][k], y = dims > 1 ? (int)c[1][k] : 0, z = dims == 3 ? (int)c[2][k] : 0, l = (int)m[k]; const Level* e = l >= 0 && l + t->low < LEVELS ? LOW(t) + l : 0; if (e && e->half) { x >>= 1; y >>= 1; } if (e && e->px && x >= 0 && y >= 0 && z >= 0 && x < e->w && y < e->h && z < (e->d ? e->d : 1)) texel_at(t, e, x, y, z, 0, 1, o[k]); }
         for (int i = 0; i < 4; i++) out[i] = _mm_setr_ps(o[0][i], o[1][i], o[2][i], o[3][i]); return;
     }
     if (dims == 2 && !fragment && (!(mode & ~7) || (mode == (2 | 32) && m[0] <= 0 && m[1] <= 0 && m[2] <= 0 && m[3] <= 0)) && plain_ && LOW(t)->px && t->lodmin <= 0 && t->bias <= 0 && (t->ws == GL_REPEAT || t->ws == GL_CLAMP_TO_EDGE || t->ws == GL_CLAMP) && (t->wt == GL_REPEAT || t->wt == GL_CLAMP_TO_EDGE || t->wt == GL_CLAMP)) { /* light maps */
@@ -639,7 +639,7 @@ static void quad(int x, int y, int cover, float* z, __m128 iw, const __m128* V) 
         __m128* r = program->regs[1];
         for (int i = 0; i < program->ins; i++) { __m128* d = r + program->in[i].reg; int slot = program->in[i].slot;
             if (slot >= 0) for (int k = 0; k < program->in[i].n; k++) d[k] = V[slot + k];
-            else if (slot == -3) d[0] = _mm_set1_ps((float)facing); else { d[0] = _mm_setr_ps((float)x + .5f, (float)x + 1.5f, (float)x + .5f, (float)x + 1.5f); d[1] = _mm_setr_ps((float)y + .5f, (float)y + .5f, (float)y + 1.5f, (float)y + 1.5f); d[2] = _mm_loadu_ps(z); d[3] = iw; } }
+            else if (slot == -3) d[0] = _mm_set1_ps((float)facing); else { d[0] = _mm_setr_ps((float)x + .5f, (float)x + 1.5f, (float)x + .5f, (float)x + 1.5f); d[1] = _mm_setr_ps((float)y + .5f, (float)y + .5f, (float)y + 1.5f, (float)y + 1.5f); if (view < 1) { d[0] = _mm_add_ps(d[0], d[0]); d[1] = _mm_add_ps(d[1], d[1]); } d[2] = _mm_loadu_ps(z); d[3] = iw; } }
         in &= glsl_run(program->code[1], r, 15, shader_texture, r); if (!in) return;
         for (int k = 0; k < 4; k++) c[k] = program->color >= 0 ? r[program->color + k] : _mm_setzero_ps(); if (program->fragdepth >= 0) _mm_storeu_ps(z, clamp_ps(r[program->fragdepth]));
     } else {
@@ -801,7 +801,7 @@ static void wide_triangle(const WS* p, const WS* q, const WS* r) {
         }
     }
 }
-static WS wide_screen(const WV* o) { WS r; float i = 1.f / o->w; r.x = (o->x * i + 1) * .5f * (float)s.vp[2] + (float)s.vp[0]; r.y = (o->y * i + 1) * .5f * (float)s.vp[3] + (float)s.vp[1]; r.z = (o->z * i + 1) * .5f * (s.far_ - s.near_) + s.near_; r.a[0] = i; for (int k = 0; k < w.n; k++) r.a[k + 1] = o->v[w.act[k]] * i; return r; }
+static WS wide_screen(const WV* o) { WS r; float i = 1.f / o->w; r.x = (o->x * i + 1) * .5f * VP(2) + VP(0); r.y = (o->y * i + 1) * .5f * VP(3) + VP(1); r.z = (o->z * i + 1) * .5f * (s.far_ - s.near_) + s.near_; r.a[0] = i; for (int k = 0; k < w.n; k++) r.a[k + 1] = o->v[w.act[k]] * i; return r; }
 static float wide_plane(const WV* o, int i) { switch (i) { case 0: return o->w + o->x; case 1: return o->w - o->x; case 2: return o->w + o->y; case 3: return o->w - o->y; case 4: return o->w + o->z; case 5: return o->w - o->z; } return o->v[V_CLIP + i - 6]; }
 static void wide_between(const WV* a, const WV* b, float t, WV* r) { float* x = &r->x; const float *p = &a->x, *q = &b->x; for (int i = 0; i < 4 + w.slots; i++) x[i] = p[i] + (q[i] - p[i]) * t; }
 #define PLANES 12
@@ -813,11 +813,11 @@ static void strip(WS a, WS b, float width) {
 static void wide_line(const WV* a, const WV* b) {
     WV p = *a, q = *b, t; if (s.shade == GL_FLAT) memcpy(p.v, q.v, 64);
     for (int i = 0; i < PLANES; i++) if (plane_on(i)) { float da = wide_plane(&p, i), db = wide_plane(&q, i); if (da < 0 && db < 0) return; if (da < 0) { wide_between(&p, &q, da / (da - db), &t); p = t; } else if (db < 0) { wide_between(&p, &q, da / (da - db), &t); q = t; } }
-    if (p.w <= 0 || q.w <= 0) return; strip(wide_screen(&p), wide_screen(&q), s.lw < 1 ? 1 : s.lw);
+    if (p.w <= 0 || q.w <= 0) return; strip(wide_screen(&p), wide_screen(&q), s.lw * view < 1 ? 1 : s.lw * view);
 }
 static void wide_point(const WV* a) {
     for (int i = 0; i < PLANES; i++) if (plane_on(i) && wide_plane(a, i) < 0) return; if (a->w <= 0) return;
-    WS c = wide_screen(a), k[4]; float half = (a->v[V_PS] < 1 ? 1 : a->v[V_PS]) * .5f;
+    WS c = wide_screen(a), k[4]; float half = (a->v[V_PS] * view < 1 ? 1 : a->v[V_PS] * view) * .5f;
     for (int i = 0; i < 4; i++) { float u = (float)(i & 1), v = (float)(i >> 1), t = s.pcorner == GL_LOWER_LEFT ? v : 1 - v; k[i] = c; k[i].x += (u * 2 - 1) * half; k[i].y += (v * 2 - 1) * half;
         for (int j = 0; j < w.n; j++) { int slot = w.act[j]; float to_; if (slot == V_PC) to_ = u; else if (slot == V_PC + 1) to_ = t; else if (s.sprite && slot >= V_TC && slot < V_USER && s.replace[(slot - V_TC) / 4]) { int m = (slot - V_TC) & 3; to_ = m == 0 ? u : m == 1 ? t : m == 2 ? 0 : 1; } else continue; k[i].a[j + 1] = to_ * c.a[0]; } }
     wide_triangle(&k[0], &k[1], &k[2]); wide_triangle(&k[2], &k[1], &k[3]);
@@ -857,7 +857,7 @@ static void part_move(uint32_t card, void* mem, int out) {
 static int part_begin(GLenum mode, const WV* o, int n) {
     part.on = 0; if (!gpu || !window.away || soft_ahead || (W & 3) || W * H <= 4096 || s.stencil || s.poly != GL_FILL || mode < GL_TRIANGLES) return 0;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
-    for (int i = 0; i < n; i++) { if (!(o[i].w > 1e-6f)) return 0; float x = (o[i].x / o[i].w + 1) * .5f * (float)s.vp[2] + (float)s.vp[0], y = (o[i].y / o[i].w + 1) * .5f * (float)s.vp[3] + (float)s.vp[1]; if (!(fabsf(x) < 1e6f) || !(fabsf(y) < 1e6f)) return 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    for (int i = 0; i < n; i++) { if (!(o[i].w > 1e-6f)) return 0; float x = (o[i].x / o[i].w + 1) * .5f * VP(2) + VP(0), y = (o[i].y / o[i].w + 1) * .5f * VP(3) + VP(1); if (!(fabsf(x) < 1e6f) || !(fabsf(y) < 1e6f)) return 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
     part.x0 = (int)floorf(x0) - 1; part.y0 = (int)floorf(y0) - 1; part.x1 = (int)ceilf(x1) + 1; part.y1 = (int)ceilf(y1) + 1;
     if (part.x0 < ras.x0) part.x0 = ras.x0; if (part.y0 < ras.y0) part.y0 = ras.y0; if (part.x1 > ras.x1) part.x1 = ras.x1; if (part.y1 > ras.y1) part.y1 = ras.y1; if (part.x0 >= part.x1 || part.y0 >= part.y1) { part.x1 = part.x0; part.y1 = part.y0; }
     if ((int64_t)(part.x1 - part.x0) * (part.y1 - part.y0) * 8 > (int64_t)W * H) return 0;
@@ -974,16 +974,16 @@ API void glGetTexEnviv(GLenum t, GLenum p, GLint* v) { float f[4] = {0}; glGetTe
 /* ---- textures ------------------------------------------------------------------------------- */
 static void image_any(GLenum target, int level, int inner, int width, int h, int d, GLenum f, GLenum t, const void* data, int proxy_) {
     int face, limit = target == GL_TEXTURE_3D || target == GL_PROXY_TEXTURE_3D ? 256 : MAX_TEXTURE, ok = level >= 0 && level < LEVELS && width >= 0 && h >= 0 && d >= 0 && width <= limit && h <= limit && d <= limit; if (proxy_) { proxy.w = ok ? width : 0; proxy.h = ok ? h : 0; proxy.d = ok ? d : 0; return; }
-    Tex* x = target_tex(target, &face); if (!ok || !x) { fail(GL_INVALID_VALUE); return; } Level* l = level_of(x, face, level, 1); if (!l) { fail(GL_OUT_OF_MEMORY); return; } int in = fbo_uses(l); if (in) fbo_leave();
+    Tex* x = target_tex(target, &face); if (!ok || !x) { fail(GL_INVALID_VALUE); return; } Level* l = level_of(x, face, level, 1); if (!l) { fail(GL_OUT_OF_MEMORY); return; } int in = fbo_uses(l); if (in) fbo_leave(); l->half = 0;
     size_t n = (size_t)width * (size_t)h * (size_t)d; if (l->w != width || l->h != h || l->d != d || !l->px) { gpu_forget(l); l->from = l->to = 0; free(l->px); l->px = n ? calloc(n, 4) : 0; l->w = l->px ? width : 0; l->h = l->px ? h : 0; l->d = l->px ? d : 0; if (n && !l->px) { fail(GL_OUT_OF_MEMORY); fbo_enter(); return; } }
     l->base = base_of(inner); l->srgb = is_srgb(inner); if (!level && !face) x->base = l->base; if (l->px && l->base == GL_RGB && !data && !unpack_buf) { gpu_changed(l, 0, h); l->stale = 0; fill(l->px, (int)n, 0xff000000u); } up_tex = x; if (l->px) upload_any(l, 0, 0, 0, width, h, d, f, t, unpacked(data)); up_tex = 0; mipmaps(x, face, level); if (in || no_target) fbo_enter();
 }
 static void sub_any(GLenum target, int level, int x, int y, int z, int width, int h, int d, GLenum f, GLenum t, const void* data) {
-    int face; Tex* q = target_tex(target, &face); Level* l = q && level >= 0 && level < LEVELS ? level_of(q, face, level, 0) : 0;
+    int face; Tex* q = target_tex(target, &face); Level* l = q && level >= 0 && level < LEVELS ? level_of(q, face, level, 0) : 0; if (l) all_there(l);
     if (!l || !l->px || x < 0 || y < 0 || z < 0 || width < 0 || h < 0 || d < 0 || x + width > l->w || y + h > l->h || z + d > (l->d ? l->d : 1)) { fail(GL_INVALID_VALUE); return; } int in = fbo_uses(l); if (in) fbo_leave(); up_tex = q; upload_any(l, x, y, z, width, h, d, f, t, unpacked(data)); up_tex = 0; mipmaps(q, face, level); if (in) fbo_enter();
 }
 static void copy_any(GLenum target, int level, int dx, int dy, int dz, int x, int y, int width, int h) {
-    int face; Tex* q = target_tex(target, &face); Level* l = q && level >= 0 && level < LEVELS ? level_of(q, face, level, 0) : 0; if (!l || !l->px || !fb) return; Fbo* back = fbo_read(); if (no_target) { fbo_to(back); return; } int deep = l->base == GL_DEPTH_COMPONENT; gpu_look(deep); gpu_fetch(l); if (!q->more && !l->slot) l->from = 0; gpu_changed(l, 0, l->h);
+    int face; Tex* q = target_tex(target, &face); Level* l = q && level >= 0 && level < LEVELS ? level_of(q, face, level, 0) : 0; if (!l || !l->px || !fb) return; all_there(l); Fbo* back = fbo_read(); if (no_target) { fbo_to(back); return; } int deep = l->base == GL_DEPTH_COMPONENT; gpu_look(deep); gpu_fetch(l); if (!q->more && !l->slot) l->from = 0; gpu_changed(l, 0, l->h);
     for (int j = 0; j < h; j++) for (int i = 0; i < width; i++) if (x + i >= 0 && x + i < W && y + j >= 0 && y + j < H && dx + i >= 0 && dx + i < l->w && dy + j >= 0 && dy + j < l->h && dz >= 0 && dz < (l->d ? l->d : 1)) { size_t a = (size_t)(y + j) * (size_t)W + (size_t)(x + i); uint32_t v; if (deep) memcpy(&v, &zb[a], 4); else v = to_base(fb[a], l->base); l->px[((size_t)dz * (size_t)l->h + (size_t)(dy + j)) * (size_t)l->w + (size_t)(dx + i)] = v; }
     mipmaps(q, face, level); fbo_to(back);
 }
@@ -1103,7 +1103,7 @@ API void glInterleavedArrays(GLenum f, GLsizei st, const void* p) {
 static float zoom[2] = {1, 1};
 static void raster_pos(float x, float y, float z, float q) {
     LISTED(glRasterPos4f, bits(x), bits(y), bits(z), bits(q)); float p[4] = {x, y, z, q}, e[4], c[4]; apply(&mv[mvi], p, e); apply(&pr[pri], e, c); s.rvalid = c[3] > 0 && fabsf(c[0]) <= c[3] && fabsf(c[1]) <= c[3] && fabsf(c[2]) <= c[3]; if (!s.rvalid) return;
-    s.rpos[0] = (c[0] / c[3] + 1) * .5f * (float)s.vp[2] + (float)s.vp[0]; s.rpos[1] = (c[1] / c[3] + 1) * .5f * (float)s.vp[3] + (float)s.vp[1]; s.rpos[2] = (c[2] / c[3] + 1) * .5f * (s.far_ - s.near_) + s.near_; s.rpos[3] = c[3]; memcpy(s.rcolor, s.color, 16);
+    s.rpos[0] = (c[0] / c[3] + 1) * .5f * VP(2) + VP(0); s.rpos[1] = (c[1] / c[3] + 1) * .5f * VP(3) + VP(1); s.rpos[2] = (c[2] / c[3] + 1) * .5f * (s.far_ - s.near_) + s.near_; s.rpos[3] = c[3]; memcpy(s.rcolor, s.color, 16);
 }
 static void window_pos(float x, float y, float z) { LISTED(glWindowPos3f, bits(x), bits(y), bits(z)); s.rvalid = 1; s.rpos[0] = x; s.rpos[1] = y; s.rpos[2] = s.near_ + clamp01(z) * (s.far_ - s.near_); s.rpos[3] = 1; memcpy(s.rcolor, s.color, 16); }
 #define POSITIONS(x, t) API void glRasterPos2##x(t a, t b) { raster_pos((float)a, (float)b, 0, 1); } API void glRasterPos3##x(t a, t b, t c) { raster_pos((float)a, (float)b, (float)c, 1); } API void glRasterPos4##x(t a, t b, t c, t d) { raster_pos((float)a, (float)b, (float)c, (float)d); } API void glWindowPos2##x(t a, t b) { window_pos((float)a, (float)b, 0); } API void glWindowPos3##x(t a, t b, t c) { window_pos((float)a, (float)b, (float)c); }

@@ -90,7 +90,7 @@ API Context* glXCreateContextAttribsARB(Display* d, Config* c, Context* share, i
     return major == 3 && minor >= 2 && !(profile & 2) ? context(d, c, 3, 3) : major == 3 && minor >= 2 ? context(d, c, 3, 3) : context(d, c, 2, 1);
 }
 API void glXDestroyContext(Display* d, Context* c) { (void)d; if (c && mine == c) mine = 0; free(c); }
-API int glXMakeContextCurrent(Display* d, XID draw, XID read, Context* c) { { extern int sdgl_costs_on; const char* q = getenv("SDOS_GL_STATS"); if (q) sdgl_costs_on = atoi(q); }
+API int glXMakeContextCurrent(Display* d, XID draw, XID read, Context* c) { { extern int sdgl_costs_on, sdgl_half; const char* q = getenv("SDOS_GL_STATS"); if (q) sdgl_costs_on = atoi(q); sdgl_half = !getenv("SDOS_GL_FULL"); }
     pthread_mutex_lock(&lock); int ok = 1; if (mine) mine->current = 0; mine = c;
     if (c) { c->d = d; c->draw = draw; c->read = read; c->current = 1; sdgl_version(c->major, c->minor); if (draw) ok = fit(c); else if (!width) { ok = !sdgl_resize(16, 16); width = height = 16; } if (!ok) { mine = 0; c->current = 0; } }
     LOG("thread %lx: context %p, window %lx: %s", (unsigned long)pthread_self(), (void*)c, draw, ok ? "done" : "failed"); pthread_mutex_unlock(&lock); return ok;

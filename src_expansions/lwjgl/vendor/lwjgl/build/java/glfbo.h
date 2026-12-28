@@ -19,7 +19,21 @@ static GLenum fbo_status(const Fbo* f) {
     if (!c && !d) return GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
     if ((c && (!c->px || c->base == GL_DEPTH_COMPONENT)) || (d && (!d->px || d->base != GL_DEPTH_COMPONENT))) return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
     if (c && c->base != GL_RGBA && c->base != GL_RGB) return GL_FRAMEBUFFER_UNSUPPORTED;
-    return c && d && (c->w != d->w || c->h != d->h) ? GL_FRAMEBUFFER_UNSUPPORTED : GL_FRAMEBUFFER_COMPLETE;
+    return c && d && (FULL_W(c) != FULL_W(d) || FULL_H(c) != FULL_H(d)) ? GL_FRAMEBUFFER_UNSUPPORTED : GL_FRAMEBUFFER_COMPLETE;
+}
+/* With sdgl_half a picture that is exactly twice as wide and high as the window gets a quarter of the pixels: the
+   window could not show more of them, and without a card each one costs. The program does not notice: viewport,
+   scissor and gl_FragCoord are converted, and before it reads or writes pixels itself they are all there again. */
+static int whole_only;
+static int may_halve(const Attached* a, const Level* l) { return !l || (l->d <= 1 && !l->blocks && FULL_W(l) == 2 * W && FULL_H(l) == 2 * H && (!a->t || (!a->face && !a->level && !a->t->more && !a->t->make_mips && !a->t->level[1].px))); }
+static void halve(Level* l, int half) {
+    if (!l || l->half == half) return; int w = l->w, h = l->h, deep = l->base == GL_DEPTH_COMPONENT; uint32_t *p = l->px, *q = 0;
+    if (half) { w /= 2; h /= 2; const size_t row = (size_t)w * 2;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { const uint32_t* a = p + (size_t)(2 * y) * row + (size_t)(2 * x); uint32_t v = a[0];
+            if (!deep && ((v ^ a[1]) | (v ^ a[row]) | (v ^ a[row + 1]))) { uint32_t o = 0; for (int k = 0; k < 32; k += 8) o |= ((v >> k & 255) + (a[1] >> k & 255) + (a[row] >> k & 255) + (a[row + 1] >> k & 255) + 2) / 4 << k; v = o; } p[(size_t)y * (size_t)w + (size_t)x] = v; }
+        q = realloc(p, (size_t)w * (size_t)h * 4); if (!q) q = p;
+    } else { if (!(q = malloc((size_t)w * (size_t)h * 16))) { fail(GL_OUT_OF_MEMORY); return; } for (int y = 0; y < 2 * h; y++) for (int x = 0; x < 2 * w; x++) q[(size_t)y * (size_t)(2 * w) + (size_t)x] = p[(size_t)(y / 2) * (size_t)w + (size_t)(x / 2)]; free(p); w *= 2; h *= 2; }
+    l->px = q; l->w = w; l->h = h; l->half = (unsigned char)half; l->from = 0; l->to = h;
 }
 /* What is not attached exists all the same, so that nobody has to ask; but not on the card: there it lies
    behind the end of the memory (gpu->size), where the card reads 0 and what it writes is lost. */
@@ -39,12 +53,14 @@ static void fbo_leave(void) {
         if (soft_ahead) { gpu_changed(c, 0, c->h); gpu_changed(d, 0, d->h); }
         at.color = window.color; at.depth = window.depth; gpu_ahead = window.ahead; soft_ahead = window.soft; state_known = 0;
     }
-    f->sb = sb; f->sw = W; f->sh = H; fb = window.fb; zb = window.zb; sb = window.sb; W = window.w; H = window.h; tiles_x = (W + 7) / 8; tiles_y = (H + 7) / 8; inside_fbo = window.away = opaque = 0;
+    f->sb = sb; f->sw = W; f->sh = H; fb = window.fb; zb = window.zb; sb = window.sb; W = window.w; H = window.h; tiles_x = (W + 7) / 8; tiles_y = (H + 7) / 8; inside_fbo = window.away = opaque = 0; view = 1;
 }
 static void fbo_enter(void) {
     if (inside_fbo) return;
     no_target = drawing && (!fb || fbo_status(drawing) != GL_FRAMEBUFFER_COMPLETE); if (!drawing || no_target) return;
-    Fbo* f = drawing; Level *c = attached(&f->color), *d = attached(&f->depth); int w = c ? c->w : d->w, h = c ? c->h : d->h;
+    Fbo* f = drawing; Level *c = attached(&f->color), *d = attached(&f->depth); 
+    if (sdgl_half) { int half = !gpu && !whole_only && W * H >= 100000 && may_halve(&f->color, c) && may_halve(&f->depth, d); halve(c, half); halve(d, half); if (c && d && c->half != d->half) { no_target = 1; return; } }
+    int w = c ? c->w : d->w, h = c ? c->h : d->h; view = (c ? c : d)->half ? .5f : 1;
     if (!c) c = spare(f, 0, w, h); if (!d) d = spare(f, 1, w, h); if (!c || !d) { fail(GL_OUT_OF_MEMORY); no_target = 1; return; }
     if (gpu) (void)gpu_flush();
     if (gpu && (uint32_t)w * (uint32_t)h > GPU_LARGEST) gpu_leave();
@@ -57,7 +73,8 @@ static void fbo_enter(void) {
 /* Around everything that changes or reads levels which may be attached. */
 static void fbo_to(Fbo* f) { if (f == drawing) return; fbo_leave(); *(drawing ? &drawing->nodraw : &window.nodraw) = s.nodraw; drawing = f; s.nodraw = f ? f->nodraw : window.nodraw; fbo_enter(); }
 /* Pixels are read from "reading": goes there, gives where to go back to. */
-static Fbo* fbo_read(void) { Fbo* f = drawing; fbo_to(reading); return f; }
+static Fbo* fbo_read(void) { Fbo* f = drawing; whole_only = 1; if (view < 1 && f == reading) { fbo_leave(); fbo_enter(); } fbo_to(reading); whole_only = 0; return f; }
+static void all_there(Level* l) { if (!l->half) return; fbo_leave(); halve(l, 0); whole_only = 1; fbo_enter(); whole_only = 0; }
 static int fbo_uses(const Level* l) { return inside_fbo && l->px && (l->px == fb || l->px == (uint32_t*)zb); }
 /* For gpu_evict(): also the pictures of renderbuffers and the spare ones, whose pixels nobody may ask for (keep). */
 static void fbo_oldest(Level** l, int* keep) {
@@ -129,11 +146,11 @@ API void glRenderbufferStorage(GLenum target, GLenum inner, GLsizei w, GLsizei h
 API void glRenderbufferStorageMultisample(GLenum t, GLsizei n, GLenum inner, GLsizei w, GLsizei h) { if (n > 0) { fail(GL_INVALID_VALUE); return; } glRenderbufferStorage(t, inner, w, h); }
 API void glGetRenderbufferParameteriv(GLenum t, GLenum p, GLint* v) {
     (void)t; *v = 0; if (!cur_rb) { fail(GL_INVALID_OPERATION); return; } int depth_ = cur_rb->l.base == GL_DEPTH_COMPONENT;
-    switch (p) { case GL_RENDERBUFFER_WIDTH: *v = cur_rb->l.w; break; case GL_RENDERBUFFER_HEIGHT: *v = cur_rb->l.h; break; case GL_RENDERBUFFER_INTERNAL_FORMAT: *v = cur_rb->inner; break; case GL_RENDERBUFFER_DEPTH_SIZE: *v = depth_ ? 24 : 0; break; case GL_RENDERBUFFER_STENCIL_SIZE: *v = depth_ ? 8 : 0; break;
+    switch (p) { case GL_RENDERBUFFER_WIDTH: *v = FULL_W(&cur_rb->l); break; case GL_RENDERBUFFER_HEIGHT: *v = FULL_H(&cur_rb->l); break; case GL_RENDERBUFFER_INTERNAL_FORMAT: *v = cur_rb->inner; break; case GL_RENDERBUFFER_DEPTH_SIZE: *v = depth_ ? 24 : 0; break; case GL_RENDERBUFFER_STENCIL_SIZE: *v = depth_ ? 8 : 0; break;
     case GL_RENDERBUFFER_RED_SIZE: case GL_RENDERBUFFER_GREEN_SIZE: case GL_RENDERBUFFER_BLUE_SIZE: case GL_RENDERBUFFER_ALPHA_SIZE: *v = depth_ ? 0 : 8; break; }
 }
 API void glGenerateMipmap(GLenum target) {
-    int face; Tex* t = target_tex(target, &face); if (!t) { fail(GL_INVALID_ENUM); return; } if (!level_of(t, face, 0, 0)->px) return;
+    int face; Tex* t = target_tex(target, &face); if (!t) { fail(GL_INVALID_ENUM); return; } if (!level_of(t, face, 0, 0)->px) return; all_there(level_of(t, face, 0, 0));
     fbo_leave(); int was = t->make_mips; t->make_mips = 1; for (face = 0; face < (target == GL_TEXTURE_CUBE_MAP ? 6 : 1); face++) mipmaps(t, face, 0); t->make_mips = was; fbo_enter();
 }
 /* The colours of a framebuffer object as a rectangle with a texture, so that the card copies them and nobody
@@ -151,8 +168,8 @@ static int blit_card(const int* from, const int* to) {
     int done = gpu_polygon(c, 4) == 2 && gpu; given.l = 0; ras.t[0] = 0; easy = easy_; memcpy(s.cmask, mask_, sizeof(mask_)); s.blend = old_.blend; s.alpha = old_.alpha; s.fog = old_.fog; s.depth = old_.depth; s.offset_fill = old_.offset; s.env[0] = old_.env; if (done) sdgl_quick++; return done;
 }
 /* Otherwise through memory: both pictures are read back if the card has them. */
-API void glBlitFramebuffer(GLint x0, GLint y0, GLint x1, GLint y1, GLint u0, GLint v0, GLint u1, GLint v1, GLbitfield mask, GLenum filter) {
-    (void)filter; int w = abs(x1 - x0), h = abs(y1 - y0), tw = abs(u1 - u0), th = abs(v1 - v0); if (!w || !h || !tw || !th) return;
+static void blit(GLint x0, GLint y0, GLint x1, GLint y1, GLint u0, GLint v0, GLint u1, GLint v1, GLbitfield mask) {
+    int w = abs(x1 - x0), h = abs(y1 - y0), tw = abs(u1 - u0), th = abs(v1 - v0); if (!w || !h || !tw || !th) return;
     int col = (mask & GL_COLOR_BUFFER_BIT) != 0, dep = (mask & GL_DEPTH_BUFFER_BIT) != 0; if (!col && !dep) return;
     if (col && !dep) { int from[4] = {x0, y0, x1, y1}, to[4] = {u0, v0, u1, v1}; if (blit_card(from, to)) return; }
     uint32_t* c = col ? calloc((size_t)w * (size_t)h, 4) : 0; float* d = dep ? calloc((size_t)w * (size_t)h, 4) : 0; Fbo* to_ = drawing; if ((col && !c) || (dep && !d)) { free(c); free(d); fail(GL_OUT_OF_MEMORY); return; }
@@ -165,6 +182,9 @@ API void glBlitFramebuffer(GLint x0, GLint y0, GLint x1, GLint y1, GLint u0, GLi
         size_t i = (size_t)b * (size_t)w + (size_t)a, o = (size_t)(dy + y) * (size_t)W + (size_t)(dx + x); if (c) fb[o] = opaque ? c[i] | 0xff000000u : c[i]; if (d) zb[o] = d[i]; }
     if (gpu) soft_ahead = 1;
     free(c); free(d);
+}
+API void glBlitFramebuffer(GLint x0, GLint y0, GLint x1, GLint y1, GLint u0, GLint v0, GLint u1, GLint v1, GLbitfield mask, GLenum filter) {
+    (void)filter; whole_only = 1; if (view < 1) { fbo_leave(); fbo_enter(); } blit(x0, y0, x1, y1, u0, v0, u1, v1, mask); whole_only = 0;
 }
 /* The names of GL_EXT_framebuffer_object. */
 #define SAME(type, name, args) API type name##EXT args __attribute__((alias(#name)))
