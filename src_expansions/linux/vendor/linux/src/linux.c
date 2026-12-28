@@ -47,6 +47,7 @@ static void lx_file_read(const struct Open* o, char* s, long n, long at), lx_fil
 #define LX_CALL { long lx; if (lx_call(n, a, b, c, d, e, f, &lx)) return lx; }
 #define LX_STATIC
 #include "posix.c"
+#include <stdlib.h>
 #include <sys/un.h>
 #include <sys/timerfd.h>
 
@@ -355,6 +356,7 @@ static char* const* without_container(const char* p, char* const* v) {
 }
 /* open("/proc/self/fd/N"), "/dev/fd/N": a file is opened once more, with a position of its own; the rest is shared. -1: another path. */
 static int fd_path(const char* p) {
+    if (!strcmp(p, "/dev/stdin")) return 0; if (!strcmp(p, "/dev/stdout")) return 1; if (!strcmp(p, "/dev/stderr")) return 2;
     if (!strncmp(p, "/dev/fd/", 8)) p += 8; else if (!strncmp(p, "/proc/self/fd/", 14)) p += 14;
     else { if (strncmp(p, "/proc/", 6)) return -1; int pid = 0; for (p += 6; *p >= '0' && *p <= '9' && pid < 100000000; p++) pid = pid * 10 + *p - '0'; if (pid != self_pid || strncmp(p, "/fd/", 4)) return -1; p += 4; }
     if (!*p) return -1; int n = 0; for (; *p; p++) { if (*p < '0' || *p > '9' || n > 100000) return -1; n = n * 10 + *p - '0'; } return n;
@@ -366,6 +368,24 @@ static long fd_again(int fd, int flags) {
     if (!(c = open_new(F_MEM, flags & (O_ACCMODE | O_NONBLOCK | O_APPEND)))) return -ENOMEM;
     memcpy(c->path, o->path, sizeof(c->path)); (void)__sync_fetch_and_add(&mem_of(c)->refs, 1); return fd_new(c, 0, !!(flags & O_CLOEXEC));
 }
+/* /proc/self/maps: the C library looks for the main thread's stack in it (pthread_getattr_np), which the
+   garbage collector of Unity's games needs. Pieces that programs asked for; all can be read and written. */
+struct Piece { unsigned long from, to; };
+static int piece_order(const void* a, const void* b) { unsigned long x = ((const struct Piece*)a)->from, y = ((const struct Piece*)b)->from; return x < y ? -1 : x > y; }
+static struct Open* list_memory(void) {
+    unsigned long stack_end = ((unsigned long)stack_top + 4095) & ~4095UL, stack_from = ((unsigned long)stack_top - STACK_SIZE + 4096) & ~4095UL; int n = 0, room = 16;
+    lock(); for (struct Region* r = S->regions.next; r; r = r->next) room++; unlock();
+    struct Piece* v = api->mem_alloc((usize)room * sizeof(*v)); char* text = api->mem_alloc((usize)room * 80); struct Open* o = 0;
+    if (v && text) {
+        lock(); for (struct Region* r = S->regions.next; r && n < room - 1; r = r->next) if (!r->dead && r->size) v[n++] = (struct Piece){(unsigned long)r->base & ~4095UL, ((unsigned long)r->base + r->size + 4095) & ~4095UL}; unlock();
+        v[n++] = (struct Piece){stack_from, stack_end}; qsort(v, (size_t)n, sizeof(*v), piece_order); char* q = text;
+        for (int i = 0; i < n; i++) {
+            int own = v[i].from == stack_from && v[i].to == stack_end; q = put_hex(q, v[i].from); q = put_text(q, "-"); q = put_hex(q, v[i].to); q = put_text(q, own ? " rw-p 00000000 00:00 0 [stack]\n" : " rwxp 00000000 00:00 0\n");
+        }
+        o = text_file(text, (size_t)(q - text));
+    }
+    if (v) api->mem_free(v); if (text) api->mem_free(text); return o;
+}
 /* Text files that Linux makes up (/proc). */
 static struct Open* made_up(const char* p) {
     char text[1024], *q = text, own_name[64]; if (!strcmp(p, "/proc") || !strcmp(p, "/proc/")) return list_programs(); if (strncmp(p, "/proc/", 6)) return 0;
@@ -374,6 +394,7 @@ static struct Open* made_up(const char* p) {
         int pid = 0; while (*p >= '0' && *p <= '9' && pid < 100000000) pid = pid * 10 + *p++ - '0'; if (*p != '/' || strlen(p) > 40) return 0;
         if (pid != self_pid) return other_program(pid, p + 1); strcpy(own_name, "self"); strcat(own_name, p); p = own_name;
     }
+    if (!strcmp(p, "self/maps")) return list_memory();
     struct SystemUsage u; memset(&u, 0, sizeof(u)); (void)api->system_usage(&u, sizeof(u));
     if (!strcmp(p, "meminfo")) { q = put_text(q, "MemTotal: "); q = put_number(q, u.heap_total / 1024); q = put_text(q, " kB\nMemFree: "); q = put_number(q, u.heap_free / 1024); q = put_text(q, " kB\nMemAvailable: "); q = put_number(q, u.heap_free / 1024); q = put_text(q, " kB\nBuffers: 0 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"); }
     else if (!strcmp(p, "uptime")) { q = put_number(q, now_ms() / 1000); q = put_text(q, ".00 0.00\n"); }
@@ -814,6 +835,23 @@ static long lx_reserve(size_t size) {
     size_t align = 4096; while (align < size && align < 1UL << 40) align <<= 1;      /* programs that need an alignment ask for one of their size */
     void* p = api->mem_reserve ? api->mem_reserve(size, align) : 0; return p ? (long)p : -ENOMEM;
 }
+/* Links in /proc and folders that are no links. 1: to is filled, 0: there and no link, -1: another path or not there.
+   realpath() asks for every part of a path; Unity looks for its own program this way. */
+static int proc_link(const char* p, char* to) {
+    if (!strcmp(p, "/proc") || !strcmp(p, "/proc/") || !strcmp(p, "/dev") || !strcmp(p, "/dev/") || !strcmp(p, "/proc/self/fd")) return 0;
+    if (strncmp(p, "/proc/", 6)) return -1;
+    if (!strcmp(p + 6, "self")) { *put_number(to, (unsigned long)self_pid) = 0; return 1; }
+    p += 6; if (!strncmp(p, "self/", 5)) p += 5;
+    else { int pid = 0; if (*p < '0' || *p > '9') return -1; while (*p >= '0' && *p <= '9' && pid < 100000000) pid = pid * 10 + *p++ - '0';
+        if (!*p) return pid == self_pid || live_known(pid) ? 0 : -1; if (pid != self_pid || *p++ != '/') return -1; }
+    if (!strcmp(p, "exe")) { strcpy(to, lx_outside(self_path)); return 1; }
+    if (!strcmp(p, "root")) { strcpy(to, "/"); return 1; }
+    if (!strcmp(p, "cwd")) return sys(SYS_getcwd, (long)to, 512, 0, 0, 0, 0) > 0 ? 1 : -1;
+    if (!strcmp(p, "fd")) return 0;
+    if (!strncmp(p, "fd/", 3) && p[3] >= '0' && p[3] <= '9') { int fd = 0; for (p += 3; *p >= '0' && *p <= '9' && fd < 100000; p++) fd = fd * 10 + *p - '0'; struct Open* o = *p ? 0 : at_fd(fd);
+        if (o && (o->type == F_FILE || o->type == F_DIR)) { strcpy(to, lx_outside(o->path)); return 1; } }
+    return -1;
+}
 static int lx_call(long n, long a, long b, long c, long d, long e, long f, long* r) {
     struct Open* o; (void)f;
     switch (n) {
@@ -926,7 +964,9 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
     case SYS_kill: if ((int)a <= 0 && (int)a != -1) { *r = group_kill(-(int)a, (int)b); return 1; } if ((int)a != self_pid && harmless((int)b) && b && (is_child((int)a) || live_known((int)a))) { *r = 0; return 1; }
         if ((int)b || (int)a <= 0 || (int)a == self_pid || !live_known((int)a)) return 0; *r = 0; return 1;
     case SYS_waitid: *r = lx_waitid((int)a, (int)b, (void*)c, (int)d); return 1;
-    case SYS_readlink: { char s[512]; if (!strcmp((char*)a, "/proc/self/exe")) strcpy(s, lx_outside(self_path)); else if (!link_of(AT_FDCWD, (char*)a, s)) { struct kstat k; *r = sys(SYS_stat, a, (long)&k, 0, 0, 0, 0); if (!*r) *r = -EINVAL; return 1; }
+    case SYS_readlink: { char s[512]; int kind = proc_link((char*)a, s); if (!kind) { *r = -EINVAL; return 1; }
+        if (kind < 0 && !strncmp((char*)a, "/proc/", 6)) { long fd = sys(SYS_open, a, O_RDONLY, 0, 0, 0, 0); if (fd >= 0) (void)sys(SYS_close, fd, 0, 0, 0, 0, 0); *r = fd >= 0 ? -EINVAL : -ENOENT; return 1; }
+        if (kind < 0 && !link_of(AT_FDCWD, (char*)a, s)) { struct kstat k; *r = sys(SYS_stat, a, (long)&k, 0, 0, 0, 0); if (!*r) *r = -EINVAL; return 1; }
         size_t l = strlen(s); if (l > (size_t)c) l = (size_t)c; memcpy((void*)b, s, l); *r = (long)l; return 1; }
     case SYS_getcwd: { char p[512]; if (api->cwd_get(p, sizeof(p))) { *r = -ENOENT; return 1; } const char* q = lx_outside(p); if (strlen(q) + 1 > (size_t)b) { *r = -ERANGE; return 1; } strcpy((char*)a, q); *r = (long)strlen(q) + 1; return 1; }
     case SYS_uname: { struct utsname* u = (void*)a; memset(u, 0, sizeof(*u)); strcpy(u->sysname, "Linux"); strcpy(u->nodename, "sdos"); strcpy(u->release, "6.1.0-sdos"); strcpy(u->version, SYSTEM_NAME); strcpy(u->machine, "x86_64"); *r = 0; return 1; }
@@ -1023,15 +1063,16 @@ static void wait_report(void) {
         put_text(q, "\n"); api->print(t);
     }
 }
-/* With -t: which functions ended a program that reports an error. */
-static void exit_report(const struct Regs* r) {
-    char t[900], *q = put_text(t, "LINUX: exit("); q = put_number(q, r->rdi & 255); q = put_text(q, ") called from"); const unsigned long* s = (const unsigned long*)r->rsp;
+/* With -t: which functions ended a program that reports an error, or aborted it. Only what stands behind a call. */
+static int after_call(unsigned long v) { const unsigned char* c = (void*)v; return c[-5] == 0xe8 || c[-6] == 0xff || c[-2] == 0xff || c[-3] == 0xff; }
+static void exit_report(const struct Regs* r, const char* what, unsigned long code) {
+    char t[900], *q = put_text(t, what); q = put_number(q, code); q = put_text(q, ") called from"); const unsigned long* s = (const unsigned long*)r->rsp;
     int n = 700; if ((char*)s < stack_top && (char*)s > stack_top - STACK_SIZE && stack_top - (char*)s < 5600) n = (int)((stack_top - (char*)s) / 8);
-    (void)lib_place(&q, r->rip); for (int i = 0; i < n; i++) if (lib_place(&q, s[i]) && q > t + 800) { put_text(q, "\n"); api->print(t); q = put_text(t, "LINUX: exit"); }
+    (void)lib_place(&q, r->rip); for (int i = 0; i < n; i++) if (s[i] > 0x100000 && !(s[i] >> 40)) { char* z = q; if (!lib_place(&q, s[i])) continue; if (!after_call(s[i])) { q = z; *q = 0; } if (q > t + 800) { put_text(q, "\n"); api->print(t); q = put_text(t, "LINUX: and"); } }
     put_text(q, "\n"); api->print(t);
 }
 __attribute__((used)) void lx_syscall(struct Regs* r) {
-    long n = (long)r->rax; if (n == SYS_exit_group && lx_trace && (r->rdi & 255) && !S->fork) exit_report(r); struct Wait* w = lx_trace >= 3 && lx_tls ? wait_slot() : 0;
+    long n = (long)r->rax; if (n == SYS_exit_group && lx_trace && (r->rdi & 255) && !S->fork) exit_report(r, "LINUX: exit(", r->rdi & 255); if (n == SYS_tgkill && lx_trace && (r->rdx == SIGABRT || r->rdx == SIGTRAP)) exit_report(r, "LINUX: signal(", r->rdx); struct Wait* w = lx_trace >= 3 && lx_tls ? wait_slot() : 0;
     if (w) { w->n = n; w->a = (long)r->rdi; w->b = (long)r->rsi; w->c = (long)r->rdx; w->ip = r->rip; w->sp = r->rsp; w->since = now_ms(); wait_report(); }
     if (n == SYS_vfork) { struct Regs v = *r; v.rdi = 0x4100 | SIGCHLD; v.rsi = 0; if (S->stop) park(); r->rax = (unsigned long)lx_clone(&v); }
     else if (n == SYS_clone) { if (S->stop) park(); r->rax = (unsigned long)lx_clone(r); }
