@@ -768,11 +768,7 @@ static int route_set_receive(NetRouteReceive callback, void* context) {
     if (!port_host_mode()) return NET_ROUTE_DOWN;
     if (!callback || !context) return NET_ROUTE_INVALID;
     if (route_receive || route_in_callback || route_context) return NET_ROUTE_BUSY;
-    for (unsigned i = 0; i < UDP_SOCKETS; i++) {
-        u16 p = udp_sockets[i].port;
-        if (p >= NET_ROUTE_NAT_PORT_FIRST && p <= NET_ROUTE_NAT_PORT_LAST)
-            return NET_ROUTE_BUSY;
-    }
+    if (udp_any(NET_ROUTE_NAT_PORT_FIRST, NET_ROUTE_NAT_PORT_LAST)) return NET_ROUTE_BUSY;
     route_context = context;
     __asm__ volatile("" ::: "memory");
     route_receive = callback;
@@ -845,7 +841,7 @@ static int route_host_packet(const u8* ip, unsigned length) {
         if (tcp_host_port(destination)) return 1;
     } else if (ip[9] == IP_PROTO_UDP) {
         if (destination == 68 || (destination >= 40000 && destination < 44096)) return 1;
-        if (udp_port_used(destination)) return 1;
+        if (udp_at_port(destination)) return 1;
     } else if (ip[9] == IP_PROTO_ICMP) {
         if (g_net.ping_waiting && read_be16(l4 + 4) == g_net.ping_id) return 1;
     }
@@ -1041,7 +1037,7 @@ void net_init(void) {
     tcp_reset();
     dns_invalidate();
     memory_set(arp_cache,0,sizeof(arp_cache));memory_set(arp_pending,0,sizeof(arp_pending));
-    for(int i=0;i<UDP_SOCKETS;i++)udp_sockets[i].port=0;
+    udp_reset();
 #ifdef SDOS_EXTERNAL_NIC
     memory_set(&g_net,0,sizeof(g_net));
     memory_set(dns_automatic_address,0,sizeof(dns_automatic_address));
@@ -1172,8 +1168,7 @@ static int port_set_mode(unsigned mode, NetRawReceive receive, void* context) {
         return 0;
     }
     if (tcp_any()) return NET_ROUTE_BUSY;
-    for (unsigned i=0; i<UDP_SOCKETS; i++)
-        if (udp_sockets[i].port) return NET_ROUTE_BUSY;
+    if (udp_any(1,65535)) return NET_ROUTE_BUSY;
 #ifdef SDOS_ETHERNET_RAW_FILTER
     if (ethernet_set_raw_mode(raw)) return NET_ROUTE_DOWN;
 #elif defined(SDOS_EXTERNAL_NIC)

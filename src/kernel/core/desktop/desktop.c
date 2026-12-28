@@ -19,6 +19,7 @@ struct Window {
     u8 *front,*back;
     u32* deep;               /* DESK_SURFACE32 */
     int want_w,want_h;       /* DESK_SURFACE_SIZE */
+    struct DeskLabel* label; /* DESK_LABEL */
     int width,height,x,y,sx,sy,w,h,sw,sh,resized,visible;
     int console,reader,parent,member,pid;
     char keys[128];unsigned read,write;
@@ -325,6 +326,7 @@ static void close_surface(int id) {
     if(w->front){bounds(w);kernel_api_mem_free(w->front);w->front=w->back=0;}
     if(w->deep){kernel_api_mem_free(w->deep);w->deep=0;deep_windows--;}
     w->want_w=w->want_h=0;
+    if(w->label){kernel_api_mem_free(w->label);w->label=0;tray_revision++;}
     w->visible=0;w->read=w->write=w->click_read=w->click_write=0;
     order_remove(w);
     desktop_debug[1]=order_count;
@@ -717,6 +719,17 @@ int desktop_control(u32 op,void* data,usize size){
         if(!data||size!=sizeof(desktop_debug))return -1;
         for(int i=0;i<10;i++)((u32*)data)[i]=desktop_debug[i];
         return 0;
+    }
+    if(op==DESK_LABEL){
+        struct Window* w=window_find(caller);const struct DeskLabel* in=data;
+        if(!active||!in||size!=sizeof(*in)||!w||!w->front||in->name[sizeof(in->name)-1])return -1;
+        if(!w->label&&!(w->label=kernel_api_mem_alloc(sizeof(*in))))return -1;
+        *w->label=*in;w->label->task=caller;tray_revision++;return 0;
+    }
+    if(op==DESK_LABEL_READ){
+        if(!active||!data||size!=sizeof(struct DeskLabel))return -1;
+        struct Window* w=window_find(*(int*)data);if(!w||!w->label)return -1;
+        *(struct DeskLabel*)data=*w->label;return 0;
     }
     if(op==DESK_SURFACE_SIZE){
         if(!active||!data||size!=sizeof(struct DeskRect))return -1;

@@ -120,13 +120,14 @@ static void paint_bar_modern(struct GuiCanvas* c,int index,int focus){
         const struct DeskWindow* app=&app_windows[i];
         if(local&&!desk_window_on(app,&b->monitor))continue;
         if(matched++<skip)continue;
-        int x=start+(shown_apps++)*bw,task=app->task;char label[24];u8 color;task_label(c->api,app->pid,label,&color);
+        int x=start+(shown_apps++)*bw,task=app->task;char label[24];u8 color;const u32* icon=task_label(c->api,app,label,&color);
         if(task==focus)gui_fill_rect_abs(c,x,r.y,bw,H,appearance.panel_light);
         else if(hovered(x,r.y,bw,H))gui_fill_rect_abs(c,x,r.y,bw,H,appearance.button);
         if(task==focus)gui_fill_rect_abs(c,x,r.y+H-2*s,bw,2*s,appearance.accent);
         else gui_fill_rect_abs(c,x+4*s,r.y+H-2*s,bw-8*s,2*s,appearance.accent);
         int textx=x+8*s;
-        if(config.app_style!=1){int is=24*s;app_badge(c,config.app_style==0?x+(bw-is)/2:x+12*s,r.y+(H-is)/2,is,color,label[0],s);textx=x+44*s;}
+        if(config.app_style!=1){int is=24*s,ix=config.app_style==0?x+(bw-is)/2:x+12*s,iy=r.y+(H-is)/2;
+            if(icon)app_icon(c,icon,ix,iy,is);else app_badge(c,ix,iy,is,color,label[0],s);textx=x+44*s;}
         if(config.app_style!=0){int max=(x+bw-textx-4*s)/(8*s);if(max<0)max=0;if(max<23)label[max]=0;text_s(c,textx,r.y+(H-8*s)/2,231,label,s);}
         add_hit(x,r.y,bw,H,H_APP,task,index);
     }

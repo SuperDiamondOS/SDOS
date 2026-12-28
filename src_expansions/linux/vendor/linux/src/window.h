@@ -24,7 +24,36 @@ static int win_max(int* w, int* h) {      /* the largest picture: programs ask f
     else gui_load_resolution(api, w, h);
     int full = *w; *w -= 2 * SIDE; *h -= TOP + BOTTOM; return full;
 }
-static void win_title(const char* s, size_t n) { if (n > sizeof(win.title) - 1) n = sizeof(win.title) - 1; memcpy(win.title, s, n); win.title[n] = 0; win.framed = 0; }
+/* The name and the icon for the taskbar. */
+static struct DeskLabel win_label;
+static void win_tell(void) { if (!win.open || !api->desktop_control) return; size_t n = strlen(win.title); if (n > sizeof(win_label.name) - 1) n = sizeof(win_label.name) - 1; memset(win_label.name, 0, sizeof(win_label.name)); memcpy(win_label.name, win.title, n); (void)api->desktop_control(DESK_LABEL, &win_label, sizeof(win_label)); }
+/* The title in UTF-8 as letters that the fonts of SDOS have; without one the name of the program's file. */
+static void win_title(const char* s, size_t n) {
+    char t[sizeof(win.title)]; size_t k = 0;
+    for (size_t i = 0; i < n && s[i] && k < sizeof(t) - 4;) {
+        u32 c = (u8)s[i++]; if (c >= 0xc0) { int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : 1; c &= 0x3fu >> more; while (more-- && i < n && ((u8)s[i] & 0xc0) == 0x80) c = c << 6 | ((u8)s[i++] & 63); }
+        if (c < 32) c = ' ';
+        if (c < 127) t[k++] = (char)c;
+        else if (c >= 0xc0 && c < 0x100) t[k++] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty"[c - 0xc0];
+        else if (c >= 0x2010 && c <= 0x2015) t[k++] = '-'; else if (c == 0x2018 || c == 0x2019) t[k++] = '\''; else if (c == 0x201c || c == 0x201d) t[k++] = '"';
+        else if (c == 0x2026) { memcpy(t + k, "...", 3); k += 3; } else if (c == 0xa0) t[k++] = ' '; else if (c != 0xa9 && c != 0xae && c != 0x2122 && c != 0x200b && c != 0xfeff) t[k++] = '?';
+    }
+    while (k && t[k - 1] == ' ') k--;
+    t[k] = 0; if (!k) { const char* b = strrchr(self_path, '/'); b = b ? b + 1 : self_path; for (; b[k] && k < sizeof(t) - 1; k++) t[k] = b[k]; t[k] = 0; if (!k) strcpy(t, "Linux"); }
+    if (strcmp(t, win.title)) { strcpy(win.title, t); win.framed = 0; win_tell(); }
+}
+/* A picture 0xAARRGGBB of any size, made 32x32; 0: none. */
+static void win_picture(const u8* px, u32 w, u32 h) {
+    enum { S = DESK_ICON_SIDE }; if (!px && !win_label.has_icon) return;
+    win_label.has_icon = px != 0;
+    for (u32 y = 0; px && y < S; y++) for (u32 x = 0; x < S; x++) {
+        u32 x0 = x * w / S, x1 = (x + 1) * w / S, y0 = y * h / S, y1 = (y + 1) * h / S; if (x1 <= x0) x1 = x0 + 1; if (y1 <= y0) y1 = y0 + 1;
+        unsigned long a = 0, c[3] = {0}, n = (unsigned long)(x1 - x0) * (y1 - y0);
+        for (u32 j = y0; j < y1; j++) for (u32 i = x0; i < x1; i++) { u32 p; memcpy(&p, px + ((size_t)j * w + i) * 4, 4); u32 q = p >> 24; a += q; for (int k = 0; k < 3; k++) c[k] += (unsigned long)q * (p >> 8 * k & 255); }
+        win_label.icon[y * S + x] = a ? (u32)(a / n) << 24 | (u32)(c[2] / a) << 16 | (u32)(c[1] / a) << 8 | (u32)(c[0] / a) : 0;
+    }
+    win_tell();
+}
 static void win_clamp(void) { gui_window_clamp_frame(&win.c, &win.f); if (win.f.x < 0) win.f.x = 0; if (win.f.y < 0) win.f.y = 0; }      /* the title stays on the screen */
 static void win_size(int w, int h) {
     win.w = w; win.h = h; win.framed = 0; if (!win.open) return;
@@ -37,11 +66,11 @@ static int win_open(int w, int h) {
     int vw = 640, vh = 480; gui_load_resolution(api, &vw, &vh); struct DeskRect all = {0}; if (api->desktop_control && !api->desktop_control(DESK_SURFACE_SIZE, &all, sizeof(all))) (void)api->desktop_control(DESK_SURFACE_SIZE, &all, sizeof(all));      /* asked, then wanted: as large as the desktop */
     gui_canvas_init(&win.c, api, vw, vh);
     if (!win.c.managed) { gui_canvas_close(&win.c); api->desktop_start(DESKTOP_DISCONNECT); win.linked = 0; return 0; }
-    if (!win.title[0]) strcpy(win.title, "Linux");
+    if (!win.title[0]) win_title("", 0);
     gui_window_init_centered(&win.f, &win.c, 6, 12, 96, 60, win.title, 16, 24); win.open = 1; win_size(w, h);
     win.f.x = (win.c.view_w - win.f.w) / 2; win.f.y = (win.c.view_h - win.f.h) / 2; win_clamp();
     struct DeskSurface32 s; win.exact = win.c.screen_w == win.c.view_w && win.c.screen_h == win.c.view_h && api->desktop_control && !api->desktop_control(DESK_SURFACE32, &s, sizeof(s)) && s.width == win.c.screen_w && s.height == win.c.screen_h ? s.pixels : 0;
-    win.buttons = 0; win.dragging = 0; win.last_x = win.last_y = -1; win.last_b = 0; return 1;
+    win.buttons = 0; win.dragging = 0; win.last_x = win.last_y = -1; win.last_b = 0; win_tell(); return 1;
 }
 static void win_close(void) {
     if (!win.linked) return;

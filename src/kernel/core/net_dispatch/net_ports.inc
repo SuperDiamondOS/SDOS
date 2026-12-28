@@ -246,9 +246,9 @@ static int net_restart(const char* path,int (*shutdown)(void),int start,char* st
     int wan=p->info.id==ethernet_wan;
     if(wan) {
         /* The driver forgets its sockets. TCP socket numbers are never used
-           twice; UDP ones are, so forget those here too. */
+           twice, UDP ones only after a long time: forget those here. */
         tcp_detach_listeners();
-        for(int i=0;i<8;i++)udp_handles[i].driver_socket=0;
+        for(unsigned i=0;i<UDP_HANDLE_HASH;i++)for(struct UdpHandle* u=udp_handles[i];u;u=u->next)u->driver_socket=0;
     }
     (void)shutdown();
     p->off=!start;

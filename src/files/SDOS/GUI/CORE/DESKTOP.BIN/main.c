@@ -52,7 +52,33 @@ static void add_hit(int x,int y,int w,int h,int kind,int value,int bar){
 static int bar_at(int x,int y){for(int i=0;i<bar_count;i++)if(gui_in_rect(x,y,bars[i].rect.x,bars[i].rect.y,bars[i].rect.w,bars[i].rect.h))return i;return -1;}
 static int hit_at(int x,int y){for(int i=hit_count-1;i>=0;i--)if(gui_in_rect(x,y,hits[i].r.x,hits[i].r.y,hits[i].r.w,hits[i].r.h))return i;return -1;}
 static void region(int x,int y,int w,int h){if(regions.count<DESK_REGION_MAX&&w>0&&h>0)regions.rects[regions.count++]=(struct DeskRect){x,y,w,h};}
-static void task_label(const struct KernelApi* a,int pid,char text[24],u8* color){
+/* The nearest colour of the palette: its cube of 6x6x6, or its greys. */
+static u8 palette_near(int r,int g,int b){
+    int high=r>g?r:g,low=r<g?r:g;if(b>high)high=b;if(b<low)low=b;
+    if(high-low<12&&high>=8&&high<=233)return (u8)(232+(high-3)/10);
+    int v[3]={r,g,b};for(int i=0;i<3;i++)v[i]=v[i]<48?0:v[i]<115?1:(v[i]-35)/40;
+    return (u8)(16+36*v[0]+6*v[1]+v[2]);
+}
+static void app_icon(struct GuiCanvas* c,const u32* icon,int x,int y,int size){
+    for(int yy=0;yy<size;yy++)for(int xx=0;xx<size;xx++){
+        int x0=xx*DESK_ICON_SIDE/size,y0=yy*DESK_ICON_SIDE/size,x1=(xx+1)*DESK_ICON_SIDE/size,y1=(yy+1)*DESK_ICON_SIDE/size;
+        if(x1<=x0)x1=x0+1;
+        if(y1<=y0)y1=y0+1;
+        int alpha=0,r=0,g=0,b=0;
+        for(int j=y0;j<y1;j++)for(int i=x0;i<x1;i++){u32 p=icon[j*DESK_ICON_SIDE+i];int q=(int)(p>>24);
+            alpha+=q;r+=q*(int)(p>>16&255);g+=q*(int)(p>>8&255);b+=q*(int)(p&255);}
+        if(alpha>=128*(x1-x0)*(y1-y0))gui_put_pixel_abs(c,x+xx,y+yy,palette_near(r/alpha,g/alpha,b/alpha));
+    }
+}
+/* Returns the window's own icon, valid until the next call, or 0. */
+static const u32* task_label(const struct KernelApi* a,const struct DeskWindow* window,char text[24],u8* color){
+    static struct DeskLabel own;own.task=window->task;int pid=window->pid;
+    if(!a->desktop_control(DESK_LABEL_READ,&own,sizeof(own))&&own.name[0]){
+        u32 sum=0;int n=0;for(;own.name[n];n++)sum=sum*31+(u8)own.name[n];
+        static const u8 colors[]={24,28,94,130,60,25,30,90};*color=colors[sum%8];
+        for(n=0;own.name[n]&&n<23;n++)text[n]=own.name[n];
+        text[n]=0;return own.has_icon?own.icon:0;
+    }
     struct ProcessInfo p;const char* name="Window";*color=67;
     for(usize i=0;a->proc_list(i,&p);i++)if(p.pid==pid){
         name=p.path;for(const char* s=p.path;*s;s++)if(*s=='/')name=s+1;
@@ -60,7 +86,7 @@ static void task_label(const struct KernelApi* a,int pid,char text[24],u8* color
         for(int j=0;j<ICON_COUNT;j++)if(icons[j].path&&desk_equal(p.path,icons[j].path)){*color=icons[j].color;name=icons[j].label;}
         break;
     }
-    int i=0;while(name[i]&&name[i]!='.'&&i<22){text[i]=name[i];i++;}text[i]=0;
+    int i=0;while(name[i]&&name[i]!='.'&&i<22){text[i]=name[i];i++;}text[i]=0;return 0;
 }
 static void close_popup(const struct KernelApi* a);
 #include "modern.h"
@@ -197,7 +223,7 @@ static void paint_bar(struct GuiCanvas* c,int index,int focus){
         if(local&&!desk_window_on(app,&b->monitor))continue;
         if(matched++<skip)continue;
         int i=shown_apps++,task=app->task;int x=vertical?r.x+4:start+i*step,y=vertical?start+i*step:r.y+4;
-        int w=vertical?r.w-8:step-4;char label[24];u8 color;task_label(c->api,app->pid,label,&color);
+        int w=vertical?r.w-8:step-4;char label[24];u8 color;const u32* icon=task_label(c->api,app,label,&color);
         if(flat_style()){
             /* Flat app buttons: focused one lighter with a full accent
                underline, the others with a short one; hover lightens. */
@@ -207,7 +233,7 @@ static void paint_bar(struct GuiCanvas* c,int index,int focus){
             else gui_fill_rect(c,x+4,y+24,w-8,2,appearance.accent);
         }else gui_fill_rect(c,x,y,w,26,task==focus?appearance.accent:appearance.button);
         int textx=x+5;
-        if(config.app_style!=1){gui_fill_rect(c,x+5,y+5,16,16,color);char initial[2]={label[0],0};gui_draw_text(c,x+9,y+9,231,initial);textx=x+26;}
+        if(config.app_style!=1){if(icon)app_icon(c,icon,x+5,y+5,16);else{gui_fill_rect(c,x+5,y+5,16,16,color);char initial[2]={label[0],0};gui_draw_text(c,x+9,y+9,231,initial);}textx=x+26;}
         if(config.app_style!=0){int max=(x+w-textx-3)/8;if(max<0)max=0;if(max<23)label[max]=0;gui_draw_text(c,textx,y+9,231,label);}
         add_hit(x,y,w,26,H_APP,task,index);
     }

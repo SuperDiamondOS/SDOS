@@ -19,6 +19,8 @@
 #define DESK_PRESENT32 26U
 #define DESK_SURFACE_SIZE 27U
 #define DESK_COUNTERS 28U /* u32[10], for tests: [2] pictures shown by windows, [3] screen updates */
+#define DESK_LABEL 29U /* the caller's window gets a name and an icon (a DeskLabel; task is not used) */
+#define DESK_LABEL_READ 30U /* those of the window of DeskLabel.task; -1: it has none */
 #define TRAY_PUT 16U
 #define TRAY_REMOVE 17U
 #define TRAY_LIST 18U
@@ -36,6 +38,11 @@
 struct DeskRect {int x,y,w,h;};
 struct DeskRegions {u32 count;struct DeskRect rects[DESK_REGION_MAX];};
 struct DeskWindow {int task,pid,x,y,w,h;};
+/* What the taskbar shows for a window instead of its program's file name. The
+   icon has pixels 0xAARRGGBB. DESK_TRAY_REVISION changes with every label too;
+   a label lasts as long as the window. */
+#define DESK_ICON_SIDE 32
+struct DeskLabel {int task;u32 has_icon;char name[56];u32 icon[DESK_ICON_SIDE*DESK_ICON_SIDE];};
 /* WINDOW reads an app window by full task id. WINDOW_LIST takes a task-id
    cursor in DeskWindow.task (start at 0), returning the next visible app at or
    after it; resume at returned task+1. Both return 0 on success, -1 if absent.

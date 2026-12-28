@@ -222,11 +222,29 @@ static void focus_on(struct XWin* w) {
     u8 b[32] = {10, 3}; if (X.focus) { w32(b, 4, X.focus->r.id); x_send(X.focus, M_FOCUS, b); }
     X.focus = w; b[0] = 9; if (w) { w32(b, 4, w->r.id); x_send(w, M_FOCUS, b); }
 }
+/* What the program says about its main window: the title (the newer property first, else the
+   name of its class) and the best of its pictures, which is the smallest from 32x32 on. */
+enum { WM_NAME = 39, WM_CLASS = 67 };
+static void name_shown(void) {
+    struct XProp* t = property(X.shown, atom("_NET_WM_NAME", 12, 1)); if (!t || !t->size) t = property(X.shown, WM_NAME);
+    if (t && t->size) { win_title((char*)t->data, t->size); return; }
+    t = property(X.shown, WM_CLASS); size_t at = 0; if (t) { while (at < t->size && t->data[at]) at++; at++; }
+    if (t && at < t->size) win_title((char*)t->data + at, t->size - at); else win_title("", 0);
+}
+static void picture_shown(void) {
+    struct XProp* t = property(X.shown, atom("_NET_WM_ICON", 12, 1)); const u8* best = 0; u32 bw = 0, bh = 0;
+    if (t && t->format == 32) for (size_t i = 0; i + 8 <= t->size;) {
+        u32 w = r32(t->data, i), h = r32(t->data, i + 4); if (!w || !h || w > 4096 || h > 4096 || (size_t)w * h > (t->size - i - 8) / 4) break;
+        if (!best || (bw < 32 ? w > bw : w >= 32 && w < bw)) { best = t->data + i + 8; bw = w; bh = h; }
+        i += 8 + (size_t)w * h * 4;
+    }
+    win_picture(best, bw, bh);
+}
 /* The main window: the first one with a frame of its own. Its title is the window's. */
 static void choose_shown(void) {
     struct XWin* was = X.shown; X.shown = 0; for (struct XWin* s = X.root.child; s; s = s->above) if (s->mapped && !s->override && !s->input_only && (!X.shown || s == was)) X.shown = s;
     if (!X.shown) for (struct XWin* s = X.root.child; s; s = s->above) if (s->mapped && !s->input_only && s->w >= X.w && s->h >= X.h) X.shown = s;      /* without a frame, but the whole screen: a game's */
-    if (X.shown != was) { struct XProp* t = X.shown ? property(X.shown, 39 /* WM_NAME */) : 0; if (t) win_title((char*)t->data, t->size); focus_on(X.shown); }
+    if (X.shown != was) { if (X.shown) { name_shown(); picture_shown(); } focus_on(X.shown); }
 }
 static void move_pointer(int x, int y, u32 changed);
 static void map_win(struct XWin* w) {
@@ -330,6 +348,7 @@ static void button(int number, int down) {
     if (!down && X.grab.implicit && !(X.state & 0x1f00)) memset(&X.grab, 0, sizeof(X.grab));
 }
 static int x11_on(void) { return X.shown != 0; }
+static int Y_shown(void);      /* wayland.h has a window */
 static void x11_event(const struct WinEvent* e) {
     if (!x11_on()) return;
     if (e->type == WE_POINTER) {
@@ -352,7 +371,13 @@ static void x11_event(const struct WinEvent* e) {
     }
 }
 static void x11_show(void) {
-    if (!X.px || !X.shown) return;
+    static unsigned long hidden; if (!X.px) return;
+    if (!X.shown) {      /* the program hid or destroyed its last window: so do we, unless the next one comes at once */
+        unsigned long now = now_ms(); if (!win.open || Y_shown()) { hidden = 0; return; }
+        if (!hidden) hidden = now; else if (now - hidden >= 250) { hidden = 0; display_note("window closed, process", (unsigned long)api->proc_getpid(), 0); win_close(); }
+        return;
+    }
+    hidden = 0;
     struct Rect v = {X.w, X.h, 0, 0};
     for (struct XWin* s = X.root.child; s; s = s->above) if (s->mapped && !s->input_only) { struct Rect r = cut(s->override ? outer(s) : inner(s), (struct Rect){0, 0, X.w, X.h}); if (empty(r)) continue; if (r.x0 < v.x0) v.x0 = r.x0; if (r.y0 < v.y0) v.y0 = r.y0; if (r.x1 > v.x1) v.x1 = r.x1; if (r.y1 > v.y1) v.y1 = r.y1; }
     if (empty(v)) return;
@@ -433,7 +458,7 @@ static void change_property(struct XWin* w, int mode, u32 name, u32 type, int fo
     struct XProp *old = property(w, name), *p; size_t keep_n = old && mode ? old->size : 0; p = api->mem_alloc(sizeof(*p) + keep_n + n); if (!p) return;
     p->name = name; p->type = type; p->format = format; p->size = keep_n + n; if (keep_n) memcpy(p->data + (mode == 1 ? n : 0), old->data, keep_n);
     memcpy(p->data + (mode == 2 ? keep_n : 0), data, n); for (struct XProp** q = &w->props; *q; q = &(*q)->next) if (*q == old) { *q = old->next; api->mem_free(old); break; }
-    p->next = w->props; w->props = p; if (name == 39 && w == X.shown) win_title((char*)p->data, p->size);
+    p->next = w->props; w->props = p; if (w == X.shown) { if (name == WM_NAME || name == WM_CLASS || name == atom("_NET_WM_NAME", 12, 1)) name_shown(); else if (name == atom("_NET_WM_ICON", 12, 1)) picture_shown(); }
     u8 b[32] = {28}; w32(b, 4, w->r.id); w32(b, 8, name); w32(b, 12, (u32)now_ms()); x_send(w, M_PROPERTY, b);
 }
 /* Pixels of an image in the protocol's form <-> one u32 each. */

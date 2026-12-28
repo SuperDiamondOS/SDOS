@@ -94,6 +94,7 @@ static void wdraw(const struct WSurf* s) {     /* children in the order they wer
     const struct WSurf* list[64]; int n = 0; for (const struct WSurf* t = Y.all; t && n < 64; t = t->next) if (t->parent == s && t->role != W_TOPLEVEL) list[n++] = t;
     while (n--) wdraw(list[n]);
 }
+static int Y_shown(void) { return Y.shown != 0; }
 static void wl_frame(unsigned long now) {
     struct WSurf* s = Y.shown; if (!s) { if (Y.px && Y.dirty && !X.shown && win.open) { Y.dirty = 0; win_close(); } return; }
     if (Y.dirty) {

@@ -43,7 +43,9 @@ static void tcp_detach_listeners(void);
 static struct TcpHandle* tcp_handles[TCP_HANDLE_HASH];
 static u32 transport_clock(void){return task_ticks()*10U;}
 static u32 owner_generation(int id){u32 cpu=0,total=0,generation=0;task_usage(id,&cpu,&total,&generation);return generation;}
-static struct {int owner,driver_socket,shared;u32 handle;} udp_handles[8];
+/* One heap record per open UDP socket, found the same way. */
+#define UDP_HANDLE_HASH 64U
+static struct UdpHandle {struct UdpHandle* next;int owner,driver_socket,shared;u32 handle;} *udp_handles[UDP_HANDLE_HASH];
 static struct WifiScanResult scan_result;
 static struct NetRouteApi g_route,previous_route;
 #include "hotspot_service.inc"
@@ -479,6 +481,11 @@ int net_tcp_close(void) {
     struct TcpHandle* t=tcp_selected();return t?tcp_drop(t):NET_TRANSPORT_OWNER;
 }
 
+static void udp_drop(struct UdpHandle* u) {
+    struct UdpHandle** p=&udp_handles[u->handle%UDP_HANDLE_HASH];while(*p&&*p!=u)p=&(*p)->next;
+    if(*p)*p=u->next;
+    udp_count--;kernel_api_mem_free(u);
+}
 static u32 new_handle(void) {
     if(++handle_generation==0)++handle_generation;
     return handle_generation;
@@ -553,24 +560,22 @@ int net_transport(u32 operation,void* request,usize size) {
         if(!udp_count)prefer_wired();
         if(!g_driver_bound||!g_udp_driver.udp_open||!g_udp_driver.udp_send||!g_udp_driver.udp_recv||!g_udp_driver.udp_close)
             return NET_TRANSPORT_UNSUPPORTED;
-        int index=-1;
-        for(int i=0;i<8;i++)if(!udp_handles[i].handle){index=i;break;}
-        if(index<0)return NET_TRANSPORT_LIMIT;
+        struct UdpHandle* u=kernel_api_mem_alloc(sizeof(*u));if(!u)return NET_TRANSPORT_LIMIT;
         int socket=g_udp_driver.udp_open(&r->port);
-        if(socket<=0)return socket?socket:NET_TRANSPORT_IO;
-        udp_handles[index].handle=new_handle();udp_handles[index].owner=task_current();
-        udp_handles[index].driver_socket=socket;udp_handles[index].shared=0;r->handle=udp_handles[index].handle;udp_count++;return 0;
+        if(socket<=0){kernel_api_mem_free(u);return socket?socket:NET_TRANSPORT_IO;}
+        *u=(struct UdpHandle){.owner=task_current(),.driver_socket=socket,.handle=new_handle()};
+        struct UdpHandle** slot=&udp_handles[u->handle%UDP_HANDLE_HASH];u->next=*slot;*slot=u;
+        r->handle=u->handle;udp_count++;return 0;
     }
     /* SHARE with a port set names a UDP socket. */
     if((operation<NET_UDP_SEND||operation>NET_UDP_CLOSE)&&operation!=NET_TCP_SHARE)return NET_TRANSPORT_INVALID;
-    int index=-1;
-    for(int i=0;i<8;i++)if(r->handle&&udp_handles[i].handle==r->handle&&(udp_handles[i].owner==task_current()||
-        (udp_handles[i].shared&&udp_handles[i].owner==kernel_api_process_task(task_current())))){index=i;break;}
-    if(index<0)return NET_TRANSPORT_OWNER;
-    if(operation==NET_TCP_SHARE){udp_handles[index].owner=kernel_api_process_task(task_current());udp_handles[index].shared=1;return 0;}
-    int socket=udp_handles[index].driver_socket;
+    struct UdpHandle* u=r->handle?udp_handles[r->handle%UDP_HANDLE_HASH]:0;
+    while(u&&u->handle!=r->handle)u=u->next;
+    if(!u||(u->owner!=task_current()&&!(u->shared&&u->owner==kernel_api_process_task(task_current()))))return NET_TRANSPORT_OWNER;
+    if(operation==NET_TCP_SHARE){u->owner=kernel_api_process_task(task_current());u->shared=1;return 0;}
+    int socket=u->driver_socket;
     if(operation==NET_UDP_CLOSE) {
-        int rc=g_udp_driver.udp_close(socket);udp_handles[index].handle=0;udp_count--;prefer_wired();return rc;
+        int rc=g_udp_driver.udp_close(socket);udp_drop(u);prefer_wired();return rc;
     }
     if(operation==NET_UDP_RECV) {
         if(!r->data)return NET_TRANSPORT_INVALID;
@@ -591,10 +596,11 @@ void net_transport_release_owner(int task_id) {
     /* Called before a task's libraries/buffers are released, including kill. */
     if(tcp_active||tcp_listeners)for(unsigned i=0;i<TCP_HANDLE_HASH;i++)
         for(struct TcpHandle *t=tcp_handles[i],*next;t;t=next){next=t->next;if(t->owner==task_id)tcp_drop(t);}
-    for(int i=0;i<8;i++)if(udp_handles[i].handle&&udp_handles[i].owner==task_id) {
-        if(g_udp_driver.udp_close)g_udp_driver.udp_close(udp_handles[i].driver_socket);
-        udp_handles[i].handle=0;udp_count--;
-    }
+    if(udp_count)for(unsigned i=0;i<UDP_HANDLE_HASH;i++)
+        for(struct UdpHandle *u=udp_handles[i],*next;u;u=next){next=u->next;if(u->owner==task_id){
+            if(g_udp_driver.udp_close)g_udp_driver.udp_close(u->driver_socket);
+            udp_drop(u);
+        }}
     hotspot_virtual_release_owner(task_id);
     prefer_wired();
 }
