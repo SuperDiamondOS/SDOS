@@ -346,9 +346,10 @@ static struct Open* os_release(const char* p) {
     return text_file(text, (size_t)(q - text));
 }
 /* Steam starts games in a container of its own (pressure-vessel), made of parts of the Linux kernel that are
-   not here. What the container is for is there without it: the tree has the libraries. "ENTRY ... -- PROGRAM": */
+   not here. What the container is for is there without it: the tree has the libraries. "ENTRY ... -- PROGRAM".
+   Steam itself runs in one too and asks a program outside to start games: "steam-runtime-launch-client OPTIONS -- PROGRAM". */
 static char* const* without_container(const char* p, char* const* v) {
-    const char* base = p ? strrchr(p, '/') : 0; if (!base || !v || (strcmp(base, "/_v2-entry-point") && strncmp(base, "/scout-on-soldier-entry-point", 29))) return 0;
+    const char* base = p ? strrchr(p, '/') : 0; if (!base || !v || (strcmp(base, "/_v2-entry-point") && strcmp(base, "/steam-runtime-launch-client") && strncmp(base, "/scout-on-soldier-entry-point", 29))) return 0;
     for (int i = 1; v[i]; i++) if (!strcmp(v[i], "--")) return v[i + 1] ? v + i + 1 : 0;
     return 0;
 }
@@ -898,7 +899,8 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
     case SYS_link: case SYS_linkat: *r = -EPERM; return 1;     /* FAT32 has no second names; programs then use another way */
     case SYS_getdents64: if (!(o = at_fd((int)a)) || o->type != F_MEM) return 0; *r = list_records(o, (char*)b, (size_t)c); return 1;
     case SYS_execve: if (lx_trace && a) { char t[400], *q = put_text(t, "LINUX: starts "); strncpy(q, (char*)a, 300); q[300] = 0; q += strlen(q); put_text(q, "\n"); api->print(t); }
-        { char* const* v = without_container((char*)a, (void*)b); if (v) { *r = sys(SYS_execve, (long)v[0], (long)v, c, 0, 0, 0); return 1; } }
+        { char* const* v = without_container((char*)a, (void*)b); if (v) {
+            if (lx_trace) { char t[700], *q = put_text(t, "LINUX: without the container:"); for (int i = 0; v[i] && q + strlen(v[i]) < t + 690; i++) { q = put_text(q, " "); q = put_text(q, v[i]); } put_text(q, "\n"); api->print(t); } *r = sys(SYS_execve, (long)v[0], (long)v, c, 0, 0, 0); return 1; } }
         live_add(); return 0;           /* the new program asks for its parent */
     case SYS_setpgid: *r = group_set((int)a, (int)b); return 1;
     case SYS_setsid: *r = session_new(); return 1;
