@@ -853,6 +853,8 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if (c) memset((void*)c, 0, 8);
         *r = 0; return 1;
     case SYS_statfs: case SYS_fstatfs: { struct { long type, block, blocks, free, avail, files, left; int id[2]; long name, fragment, flags, spare[4]; }* s = (void*)b; memset(s, 0, sizeof(*s)); s->type = n == SYS_statfs && a && !strncmp((char*)a, "/dev/shm", 8) ? 0x01021994 /* tmpfs */ : 0x4d44; s->block = s->fragment = 4096; s->blocks = 1 << 20; s->free = s->avail = 1 << 18; s->files = s->left = 1 << 20; s->name = 255; *r = 0; return 1; }
+    case 436: { unsigned first = (unsigned)a, last = (unsigned)b; if (first > last || (c & ~6L)) { *r = -EINVAL; return 1; }      /* close_range */
+        for (unsigned i = first; i <= last && i < FDS; i++) if (fds[i].open) { if (c & 4) fds[i].cloexec = 1; else (void)sys(SYS_close, i, 0, 0, 0, 0, 0); } *r = 0; return 1; }
     case SYS_memfd_create: *r = fd_new(mem_open(), 0, b & 1); return 1;
     case SYS_ftruncate: if (!(o = at_fd((int)a)) || o->type != F_MEM) return 0; *r = b < 0 ? -EINVAL : mem_resize(mem_of(o), (size_t)b); return 1;
     case SYS_fallocate: if (!(o = at_fd((int)a))) { *r = -EBADF; return 1; }

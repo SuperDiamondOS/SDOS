@@ -7,7 +7,7 @@
    Games made with Unity get a small window, one thread for drawing and their log on the terminal,
    as the processor draws; /etc/game-args replaces these arguments when it is there.
 
-   Built with the host's compiler: gcc -O2 -o reaper reaper.c */
+   Built with the host's compiler: gcc -O2 -static-pie -o reaper reaper.c (Steam's folder has older libraries) */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>

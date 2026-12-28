@@ -863,7 +863,7 @@ static void unlock(void) { __sync_lock_release(&S->lock); }
 #ifndef SDOS_LINUX
 static void* self(void) { void* p; __asm__("mov %%fs:0,%0" : "=r"(p)); return p; }
 #else
-static int lx_tls; static void* self(void) { void* p = 0; if (lx_tls) __asm__("mov %%fs:0,%0" : "=r"(p)); return p; }
+static int lx_tls; static void* self(void) { void* p = 0; if (lx_tls) __asm__ volatile("mov %%fs:0,%0" : "=r"(p)); return p; }       /* volatile: never before the question */
 #endif
 static struct Thread* current(void) { void* tls = self(); struct Thread* t; lock(); for (t = threads; t && t->tls != tls; t = t->next); unlock(); return t; }
 /* fork() copies the memory of a program and puts it back later, so its other
