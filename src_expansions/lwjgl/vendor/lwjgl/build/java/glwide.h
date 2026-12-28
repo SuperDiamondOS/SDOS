@@ -251,6 +251,10 @@ static void extra_element(int i, Extra* x) {
 
 /* ---- textures of all kinds --------------------------------------------------- */
 static float byte_to[256];
+#ifndef SDGL_EXACT
+#define SDGL_EXACT 0
+#endif
+extern int sdgl_exact;
 static int wrap_any(int i, int n, GLenum m) { if (m == GL_REPEAT) { i %= n; return i < 0 ? i + n : i; } if (m == GL_MIRRORED_REPEAT) { int k = 2 * n; i %= k; if (i < 0) i += k; return i < n ? i : k - 1 - i; } if (m == GL_CLAMP_TO_BORDER) return i < 0 || i >= n ? -1 : i; return i < 0 ? 0 : i >= n ? n - 1 : i; }
 static void texel_at(const Tex* t, const Level* l, int x, int y, int z, float ref, float k, float* o) {
     if (k == 0) return;
@@ -312,10 +316,17 @@ static void buffer_texels(const Tex* t, int size, int bits, const __m128* at, __
 /* Four places of one level, repeated or clamped; o: 0 to 255, a pixel in each. */
 static void four_texels(const Tex* t, const Level* e, const float* u, const float* v, int linear, __m128* o) {
     const __m128i none = _mm_setzero_si128();
-    for (int k = 0; k < 4; k++) { float x = fabsf(u[k]) < 1e5f ? u[k] * (float)e->w : 0, y = fabsf(v[k]) < 1e5f ? v[k] * (float)e->h : 0; if (linear) { x -= .5f; y -= .5f; } int i = (int)x, j = (int)y; i -= (float)i > x; j -= (float)j > y;
+    __m128 X = _mm_loadu_ps(u), Y = _mm_loadu_ps(v); const __m128 plain = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff)), far_ = _mm_set1_ps(1e5f), off = _mm_set1_ps(linear ? .5f : 0);
+    X = _mm_sub_ps(_mm_and_ps(_mm_mul_ps(X, _mm_set1_ps((float)e->w)), _mm_cmplt_ps(_mm_and_ps(X, plain), far_)), off); Y = _mm_sub_ps(_mm_and_ps(_mm_mul_ps(Y, _mm_set1_ps((float)e->h)), _mm_cmplt_ps(_mm_and_ps(Y, plain), far_)), off);
+    __m128i I = _mm_cvttps_epi32(X), J = _mm_cvttps_epi32(Y); I = _mm_add_epi32(I, _mm_castps_si128(_mm_cmpgt_ps(_mm_cvtepi32_ps(I), X))); J = _mm_add_epi32(J, _mm_castps_si128(_mm_cmpgt_ps(_mm_cvtepi32_ps(J), Y)));
+    int is[4], js[4]; float xs[4], ys[4]; _mm_storeu_si128((__m128i*)is, I); _mm_storeu_si128((__m128i*)js, J); _mm_storeu_ps(xs, _mm_sub_ps(X, _mm_cvtepi32_ps(I))); _mm_storeu_ps(ys, _mm_sub_ps(Y, _mm_cvtepi32_ps(J)));
+    for (int k = 0; k < 4; k++) { int i = is[k], j = js[k];
         const uint32_t* r0 = e->px + wrap(j, e->h, t->wt) * e->w; int i0 = wrap(i, e->w, t->ws); if (!linear) { o[k] = UNPACK(r0[i0]); continue; }
         const uint32_t* r1 = e->px + wrap(j + 1, e->h, t->wt) * e->w; int i1 = wrap(i + 1, e->w, t->ws); if (r0[i0] == r0[i1] && r0[i0] == r1[i0] && r0[i0] == r1[i1]) { o[k] = UNPACK(r0[i0]); continue; }
-        __m128 fx = _mm_set1_ps(x - (float)i), fy = _mm_set1_ps(y - (float)j), p = UNPACK(r0[i0]), q = UNPACK(r1[i0]); p = _mm_add_ps(p, _mm_mul_ps(_mm_sub_ps(UNPACK(r0[i1]), p), fx)); q = _mm_add_ps(q, _mm_mul_ps(_mm_sub_ps(UNPACK(r1[i1]), q), fx)); o[k] = _mm_add_ps(p, _mm_mul_ps(_mm_sub_ps(q, p), fy)); }
+        int part_ = (int)(xs[k] * 16384 + .5f); const __m128i m = _mm_set1_epi32((16384 - part_) | part_ << 16);      /* two texels of a row at once, exact to 1/64 */
+#define ROW(r) _mm_cvtepi32_ps(_mm_madd_epi16(_mm_unpacklo_epi8(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)(r)[i0]), _mm_cvtsi32_si128((int)(r)[i1])), none), m))
+        __m128 p = ROW(r0), q = ROW(r1); o[k] = _mm_mul_ps(_mm_add_ps(p, _mm_mul_ps(_mm_sub_ps(q, p), _mm_set1_ps(ys[k]))), _mm_set1_ps(1 / 16384.f)); }
+#undef ROW
 }
 /* What sample_quad() does, for a usual texture of two dimensions in a fragment shader. 0: it is not one. */
 static int usual_texture(const Tex* t, const __m128* at, __m128* out) {
@@ -335,9 +346,6 @@ static int usual_texture(const Tex* t, const __m128* at, __m128* out) {
 done:
     _MM_TRANSPOSE4_PS(r[0], r[1], r[2], r[3]); for (int k = 0; k < 4; k++) out[k] = _mm_mul_ps(r[k], _mm_set1_ps(1 / 255.f)); return 1;
 }
-#ifndef SDGL_EXACT
-#define SDGL_EXACT 0
-#endif
 int sdgl_exact = SDGL_EXACT;      /* for tests: 1 takes the way without these two */
 static void shader_texture(void* fragment, int unit, int mode, const __m128* at, __m128* out) {
     if (mode == 2 && fragment && !sdgl_exact && usual_texture(bound_tex(unit, 2), at, out)) return;
@@ -571,29 +579,61 @@ static void pixel(int x, int y, float z, float* c) {
 }
 static int facing;      /* front: 1 */
 /* How the pixels of this draw get into the picture. 0: pixel() does it; 1: as they are; else added to the old ones times
-   1 - alpha, and 2: as they are, 3: times their alpha; 4: 3 but the alpha itself as it is. */
-static int way_out(void) {
-    if (sdgl_exact || s.alpha || s.stencil || s.logic || s.nodraw || !writes(0) || !writes(1) || !writes(2) || !writes(3)) return 0; if (!s.blend) return 1;
-    if (s.beq[0] != GL_FUNC_ADD || s.beq[1] != GL_FUNC_ADD || s.bdst != GL_ONE_MINUS_SRC_ALPHA || s.bdsta != GL_ONE_MINUS_SRC_ALPHA) return 0;
-    return s.bsrc == GL_ONE && s.bsrca == GL_ONE ? 2 : s.bsrc == GL_SRC_ALPHA && s.bsrca == GL_SRC_ALPHA ? 3 : s.bsrc == GL_SRC_ALPHA && s.bsrca == GL_ONE ? 4 : 0;
+   1 - alpha, and 2: as they are, 3: times their alpha; 4: 3 but the alpha itself as it is; 5: by any other two factors.
+   out_mask: the bits of a pixel that change. sten_on: 0 no stencil, or one that lets all pass and changes nothing,
+   1 it only decides, 2 it changes too. */
+static int out_way, sten_on; static uint32_t out_mask;
+static int plain_factor(GLenum f) { return f == GL_ZERO || f == GL_ONE || (f >= GL_SRC_COLOR && f <= GL_ONE_MINUS_DST_COLOR); }      /* 0x300 to 0x307 */
+static void ways_out(void) {
+    out_way = 0; out_mask = 0; sten_on = 0; for (int k = 0; k < 4; k++) if (writes(k)) out_mask |= 0xffu << 8 * k; if (s.nodraw) out_mask = 0;
+    if (s.stencil) for (int i = 0; i < 2; i++) { const Sten* q = &s.sten[i]; int keep = !(q->wmask & 255) || (q->fail == GL_KEEP && q->zfail == GL_KEEP && q->zpass == GL_KEEP), n = !keep ? 2 : q->func != GL_ALWAYS; if (n > sten_on) sten_on = n; }
+    if (sdgl_exact) { sten_on = s.stencil ? 2 : 0; return; } if (s.alpha || s.logic) return; if (!s.blend) { out_way = 1; return; }
+    if (s.beq[0] != GL_FUNC_ADD || s.beq[1] != GL_FUNC_ADD) return;
+    if (s.bdst == GL_ONE_MINUS_SRC_ALPHA && s.bdsta == GL_ONE_MINUS_SRC_ALPHA) out_way = s.bsrc == GL_ONE && s.bsrca == GL_ONE ? 2 : s.bsrc == GL_SRC_ALPHA && s.bsrca == GL_SRC_ALPHA ? 3 : s.bsrc == GL_SRC_ALPHA && s.bsrca == GL_ONE ? 4 : 0;
+    if (!out_way && plain_factor(s.bsrc) && plain_factor(s.bdst) && plain_factor(s.bsrca) && plain_factor(s.bdsta)) out_way = 5;
 }
-static int out_way;
-static void pixels_out(int x, int y, int in, const float* z, const __m128* c) {
-    const __m128 nil = _mm_setzero_ps(), one = _mm_set1_ps(1), full = _mm_set1_ps(255), half = _mm_set1_ps(.5f); const __m128i none = _mm_setzero_si128();
-    for (int i = 0; i < 4; i++) if (in >> i & 1) {
-        size_t at_ = (size_t)(y + (i >> 1)) * (size_t)W + (size_t)(x + (i & 1)); if (s.depth) { if (!compare(s.dfunc, z[i], zb[at_])) continue; if (s.dmask) zb[at_] = z[i]; } samples++;
-        __m128 p = _mm_min_ps(_mm_max_ps(c[i], nil), one);
-        if (out_way > 1) {
-            __m128 a = _mm_shuffle_ps(p, p, 0xff); float al = _mm_cvtss_f32(a); if (al < 1) {
-                if (al == 0 && (out_way > 2 || !_mm_movemask_ps(_mm_cmpneq_ps(p, nil)))) continue;
-                if (out_way > 2) { __m128 q = _mm_mul_ps(p, a); p = out_way == 4 ? _mm_shuffle_ps(q, _mm_shuffle_ps(q, p, 0xfa), 0x84) : q; }
-                __m128 d = _mm_div_ps(UNPACK(fb[at_]), full); p = _mm_min_ps(_mm_add_ps(p, _mm_mul_ps(d, _mm_sub_ps(one, a))), one); } }
-        __m128i v = _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(p, full), half)); v = _mm_packs_epi32(v, v); fb[at_] = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(v, v)); (void)none;
+/* by_factor: x times the factor f for channel k; c, d: the new and the old colors. */
+static __m128 by_factor(__m128 x, GLenum f, const __m128* c, const __m128* d, int k) {
+    const __m128 one = _mm_set1_ps(1); __m128 v;
+    switch (f) { case GL_ZERO: return _mm_setzero_ps(); case GL_ONE: return x; case GL_SRC_COLOR: case GL_ONE_MINUS_SRC_COLOR: v = c[k]; break; case GL_DST_COLOR: case GL_ONE_MINUS_DST_COLOR: v = d[k]; break; case GL_SRC_ALPHA: case GL_ONE_MINUS_SRC_ALPHA: v = c[3]; break; default: v = d[3]; }
+    return _mm_mul_ps(x, f == GL_ONE_MINUS_SRC_COLOR || f == GL_ONE_MINUS_DST_COLOR || f == GL_ONE_MINUS_SRC_ALPHA || f == GL_ONE_MINUS_DST_ALPHA ? _mm_sub_ps(one, v) : v);
+}
+static int bits_of[16] = {0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4};
+/* Four pixels at once. c: red, green, blue, alpha of each. */
+static void pixels_out(int x, int y, int in, const float* z, const __m128* from) {
+    const __m128 nil = _mm_setzero_ps(), one = _mm_set1_ps(1), full = _mm_set1_ps(255), half = _mm_set1_ps(.5f); size_t at_ = (size_t)y * (size_t)W + (size_t)x;
+    if (s.depth || sten_on) for (int i = 0; i < 4; i++) if (in >> i & 1) {
+        size_t a = at_ + (size_t)(i >> 1) * (size_t)W + (size_t)(i & 1); int deep = !s.depth || compare(s.dfunc, z[i], zb[a]);
+        if (sten_on && sb) { const Sten* q = &s.sten[w.back]; unsigned char v = sb[a]; int good = compare(q->func, (float)((GLuint)q->ref & q->mask & 255), (float)(v & q->mask & 255));
+            if (sten_on > 1) { unsigned char n = stencil_op(!good ? q->fail : !deep ? q->zfail : q->zpass, v, q->ref); sb[a] = (unsigned char)((n & q->wmask) | (v & ~q->wmask)); } if (!good) deep = 0; }
+        if (!deep) in &= ~(1 << i); else if (s.depth && s.dmask) zb[a] = z[i];
     }
+    samples += (unsigned)bits_of[in]; if (!in || !out_mask) return;
+    __m128 c[4]; for (int k = 0; k < 4; k++) c[k] = _mm_min_ps(_mm_max_ps(from[k], nil), one);
+    __m128i old_ = _mm_setzero_si128(); uint32_t* r0 = fb + at_; uint32_t p[4] = {0};
+    if (out_way > 1 || out_mask != 0xffffffffu) {
+        if (out_way > 1 && out_way < 5) { __m128 any = out_way == 2 ? _mm_or_ps(_mm_or_ps(c[0], c[1]), _mm_or_ps(c[2], c[3])) : c[3]; if (!_mm_movemask_ps(_mm_cmpneq_ps(any, nil))) return; }
+        if (in == 15) old_ = _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)r0), _mm_loadl_epi64((const __m128i*)(r0 + W)));
+        else { for (int i = 0; i < 4; i++) if (in >> i & 1) p[i] = r0[(size_t)(i >> 1) * (size_t)W + (size_t)(i & 1)]; old_ = _mm_loadu_si128((const __m128i*)p); }
+    }
+    if (out_way > 1) {
+        const __m128i low = _mm_set1_epi32(255); const __m128 a = c[3], rest = _mm_sub_ps(one, a);
+        __m128 d[4] = {_mm_cvtepi32_ps(_mm_and_si128(old_, low)), _mm_cvtepi32_ps(_mm_and_si128(_mm_srli_epi32(old_, 8), low)), _mm_cvtepi32_ps(_mm_and_si128(_mm_srli_epi32(old_, 16), low)), _mm_cvtepi32_ps(_mm_srli_epi32(old_, 24))};
+        const __m128 part_ = _mm_set1_ps(1 / 255.f); for (int k = 0; k < 4; k++) d[k] = _mm_mul_ps(d[k], part_);
+        if (out_way < 5) for (int k = 0; k < 4; k++) { __m128 v = out_way == 2 || (out_way == 4 && k == 3) ? c[k] : _mm_mul_ps(c[k], a); c[k] = _mm_min_ps(_mm_add_ps(v, _mm_mul_ps(d[k], rest)), one); }
+        else { __m128 n[4]; for (int k = 0; k < 4; k++) n[k] = _mm_min_ps(_mm_add_ps(by_factor(c[k], k == 3 ? s.bsrca : s.bsrc, c, d, k), by_factor(d[k], k == 3 ? s.bdsta : s.bdst, c, d, k)), one); memcpy(c, n, sizeof(n)); }
+    }
+#define BYTE_OF(k) _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(c[k], full), half))
+    __m128i v = _mm_or_si128(_mm_or_si128(BYTE_OF(0), _mm_slli_epi32(BYTE_OF(1), 8)), _mm_or_si128(_mm_slli_epi32(BYTE_OF(2), 16), _mm_slli_epi32(BYTE_OF(3), 24)));
+#undef BYTE_OF
+    if (out_mask != 0xffffffffu) { __m128i m = _mm_set1_epi32((int)out_mask); v = _mm_or_si128(_mm_and_si128(v, m), _mm_andnot_si128(m, old_)); }
+    if (in == 15) { _mm_storel_epi64((__m128i*)r0, v); _mm_storel_epi64((__m128i*)(r0 + W), _mm_unpackhi_epi64(v, v)); return; }
+    _mm_storeu_si128((__m128i*)p, v); for (int i = 0; i < 4; i++) if (in >> i & 1) r0[(size_t)(i >> 1) * (size_t)W + (size_t)(i & 1)] = p[i];
 }
 static void quad(int x, int y, int cover, float* z, __m128 iw, const __m128* V) {
     __m128 c[4]; int in = cover, own = program && program->code[1];
-    if (s.depth && !s.stencil && !(own && program->fragdepth >= 0)) { for (int i = 0; i < 4; i++) if (in >> i & 1 && !compare(s.dfunc, z[i], zb[(size_t)(y + (i >> 1)) * (size_t)W + (size_t)(x + (i & 1))])) in &= ~(1 << i); if (!in) return; }
+    if (sten_on == 1 && sb) { const Sten* q = &s.sten[w.back]; float ref = (float)((GLuint)q->ref & q->mask & 255); for (int i = 0; i < 4; i++) if (in >> i & 1 && !compare(q->func, ref, (float)(sb[(size_t)(y + (i >> 1)) * (size_t)W + (size_t)(x + (i & 1))] & q->mask & 255))) in &= ~(1 << i); if (!in) return; }
+    if (s.depth && !sten_on && !(own && program->fragdepth >= 0)) { for (int i = 0; i < 4; i++) if (in >> i & 1 && !compare(s.dfunc, z[i], zb[(size_t)(y + (i >> 1)) * (size_t)W + (size_t)(x + (i & 1))])) in &= ~(1 << i); if (!in) return; }
     if (own) {
         __m128* r = program->regs[1];
         for (int i = 0; i < program->ins; i++) { __m128* d = r + program->in[i].reg; int slot = program->in[i].slot;
@@ -608,7 +648,7 @@ static void quad(int x, int y, int cover, float* z, __m128 iw, const __m128* V) 
         if (s.colorsum || (s.light && s.sepspec)) for (int k = 0; k < 3; k++) c[k] = clamp_ps(_mm_add_ps(c[k], V[V_FS + k]));
         if (s.fog) { __m128 f = fog_factor(V[V_FOG]); for (int k = 0; k < 3; k++) c[k] = lerp(_mm_set1_ps(s.fogc[k]), c[k], f); }
     }
-    float o[4][4]; __m128 a = c[0], b = c[1], g = c[2], d = c[3]; _MM_TRANSPOSE4_PS(a, b, g, d); if (out_way) { const __m128 q[4] = {a, b, g, d}; pixels_out(x, y, in, z, q); return; } _mm_storeu_ps(o[0], a); _mm_storeu_ps(o[1], b); _mm_storeu_ps(o[2], g); _mm_storeu_ps(o[3], d);
+    if (out_way) { pixels_out(x, y, in, z, c); return; } float o[4][4]; __m128 a = c[0], b = c[1], g = c[2], d = c[3]; _MM_TRANSPOSE4_PS(a, b, g, d); _mm_storeu_ps(o[0], a); _mm_storeu_ps(o[1], b); _mm_storeu_ps(o[2], g); _mm_storeu_ps(o[3], d);
     for (int i = 0; i < 4; i++) if (in >> i & 1) pixel(x + (i & 1), y + (i >> 1), z[i], o[i]);
 }
 
@@ -622,8 +662,12 @@ static void wide_triangle(const WS* p, const WS* q, const WS* r) {
     int n = w.n + 1; float ia = 1.f / area, ex = q->x - p->x, ey = q->y - p->y, fx = r->x - p->x, fy = r->y - p->y, dx[1 + V_ALL], dy[1 + V_ALL];
     for (int k = 0; k < n; k++) { float a = q->a[k] - p->a[k], b = r->a[k] - p->a[k]; dx[k] = (a * fy - b * ey) * ia; dy[k] = (b * ex - a * fx) * ia; }
     float za = q->z - p->z, zq = r->z - p->z, zx = (za * fy - zq * ey) * ia, zy = (zq * ex - za * fx) * ia, zo = 0; if (s.offset_fill) { float m = fabsf(zx) > fabsf(zy) ? fabsf(zx) : fabsf(zy); zo = m * s.factor + s.units * (1.f / 16777216.f); }
-    __m128 V[V_ALL];
+    __m128 V[V_ALL], P0[1 + V_ALL], PX[1 + V_ALL], PY[1 + V_ALL], PQ[1 + V_ALL]; int need_z = s.depth || !program || !program->code[1] || sdgl_exact; if (!need_z) for (int k = 0; k < program->ins; k++) if (program->in[k].slot < 0) need_z = 1;
+    for (int k = 0; k < n; k++) { P0[k] = _mm_set1_ps(p->a[k]); PX[k] = _mm_set1_ps(dx[k]); PY[k] = _mm_set1_ps(dy[k]); PQ[k] = _mm_setr_ps(0, dx[k], dy[k], dx[k] + dy[k]); }
+    /* flat: seen straight on, as everything in two dimensions is; what is the same in all corners is worked out here. */
+    int flat = dx[0] == 0 && dy[0] == 0, many = 0, vary[1 + V_ALL]; const __m128 w0 = _mm_div_ps(_mm_set1_ps(1), P0[0]); for (int k = 1; k < n; k++) if (flat && dx[k] == 0 && dy[k] == 0) V[w.act[k - 1]] = _mm_mul_ps(P0[k], w0); else vary[many++] = k;
     for (int y = y0 & ~1; y < y1; y += 2) {
+        const __m128 oy = _mm_set1_ps((float)y + .5f - p->y);
         int64_t L[2], R[2]; float zr[2] = {0};
         for (int j = 0; j < 2; j++) {
             int64_t left = ras.x0, right = ras.x1 - 1, cy = ((int64_t)(y + j) << 8) + 128; if (y + j < y0 || y + j >= y1) right = left - 1;
@@ -636,11 +680,12 @@ static void wide_triangle(const WS* p, const WS* q, const WS* r) {
         }
         int64_t from = R[0] < L[0] ? L[1] : R[1] < L[1] ? L[0] : L[0] < L[1] ? L[0] : L[1], to_ = R[0] < L[0] ? R[1] : R[1] < L[1] ? R[0] : R[0] > R[1] ? R[0] : R[1]; if ((R[0] < L[0] && R[1] < L[1]) || from > to_) continue;
         for (int x = (int)from & ~1; x <= to_; x += 2) {
-            int cover = 0; float z[4]; for (int i = 0; i < 4; i++) { int j = i >> 1, px = x + (i & 1); if (px >= L[j] && px <= R[j]) { cover |= 1 << i; z[i] = zr[j]; zr[j] += zx; } else z[i] = p->z + zx * ((float)px + .5f - p->x) + zy * ((float)(y + j) + .5f - p->y) + zo; }
+            int cover = 0; float z[4]; if (need_z) { for (int i = 0; i < 4; i++) { int j = i >> 1, px = x + (i & 1); if (px >= L[j] && px <= R[j]) { cover |= 1 << i; z[i] = zr[j]; zr[j] += zx; } else z[i] = p->z + zx * ((float)px + .5f - p->x) + zy * ((float)(y + j) + .5f - p->y) + zo; } }
+            else { cover = (x >= L[0] && x <= R[0]) | (x + 1 >= L[0] && x + 1 <= R[0]) << 1 | (x >= L[1] && x <= R[1]) << 2 | (x + 1 >= L[1] && x + 1 <= R[1]) << 3; _mm_storeu_ps(z, _mm_setzero_ps()); }
             if (!cover) continue;
-            float ox = (float)x + .5f - p->x, oy = (float)y + .5f - p->y;
-#define PLANE(k) _mm_add_ps(_mm_set1_ps(p->a[k] + dx[k] * ox + dy[k] * oy), _mm_setr_ps(0, dx[k], dy[k], dx[k] + dy[k]))
-            __m128 iw = PLANE(0), ww = _mm_div_ps(_mm_set1_ps(1), iw); for (int k = 1; k < n; k++) V[w.act[k - 1]] = _mm_mul_ps(PLANE(k), ww);
+            const __m128 ox = _mm_set1_ps((float)x + .5f - p->x);
+#define PLANE(k) _mm_add_ps(_mm_add_ps(_mm_add_ps(P0[k], _mm_mul_ps(PX[k], ox)), _mm_mul_ps(PY[k], oy)), PQ[k])
+            __m128 iw = flat ? P0[0] : PLANE(0), ww = flat ? w0 : _mm_div_ps(_mm_set1_ps(1), iw); for (int i = 0; i < many; i++) { int k = vary[i]; V[w.act[k - 1]] = _mm_mul_ps(PLANE(k), ww); }
             quad(x, y, cover, z, iw, V);
         }
     }
@@ -718,15 +763,27 @@ struct SdglSlow { unsigned id, vs, fs, n, w, h, blend, corners; uint64_t t; } sd
     unsigned id = program ? program->id : 0; int k = 0; while (k < 15 && sdgl_slows[k].n && (sdgl_slows[k].id != id || sdgl_slows[k].w != (unsigned)W)) k++; struct SdglSlow* e = &sdgl_slows[k]; e->id = id; e->n++; e->w = (unsigned)W; e->h = (unsigned)H; e->corners = (unsigned)count; e->t += __builtin_ia32_rdtsc() - *t;
     e->blend = s.blend ? s.bsrc << 16 | s.bdst : 0; e->vs = program && program->part[0] && program->part[0]->text ? (unsigned)strlen(program->part[0]->text) : 0; e->fs = program && program->part[1] && program->part[1]->text ? (unsigned)strlen(program->part[1]->text) : 0; }
 #endif
+/* What each kind of draw costs, for SDOS_GL_STATS of glx.c. */
+int sdgl_costs_on; static struct Cost { unsigned id, key, w, h, tw, th, filter, draws, corners; uint64_t t, px; } costs[64];
+static void cost_add(uint64_t t, uint64_t px, int n) {
+    const Tex* x = cur[0]; unsigned id = program ? program->id : 0, key = (unsigned)(out_way | sten_on << 4 | (s.depth ? 256 : 0) | (out_mask == 0xffffffffu ? 0 : 512)), tw = x && LOW(x)->px ? (unsigned)LOW(x)->w : 0; int k = 0;
+    while (k < 63 && costs[k].draws && (costs[k].id != id || costs[k].key != key || costs[k].w != (unsigned)W || costs[k].tw != tw)) k++; struct Cost* c = &costs[k]; c->id = id; c->key = key; c->w = (unsigned)W; c->h = (unsigned)H; c->tw = tw; c->th = tw ? (unsigned)LOW(x)->h : 0; c->filter = x ? (unsigned)x->min : 0; c->draws++; c->corners += (unsigned)n; c->t += __builtin_ia32_rdtsc() - t; c->px += px;
+}
+void sdgl_costs(int pictures) {
+    static uint64_t last; uint64_t now = __builtin_ia32_rdtsc(), all = 0; for (int i = 0; i < 64; i++) all += costs[i].t; fprintf(stderr, "GLCOST %d pictures, %.1f M cycles each, drawing %.1f\n", pictures, (double)(now - last) / 1e6 / pictures, (double)all / 1e6 / pictures); last = now;
+    for (int r = 0; r < 14; r++) { int b = 0; for (int i = 1; i < 64; i++) if (costs[i].t > costs[b].t) b = i; struct Cost* c = &costs[b]; if (!c->t) break; const Program* p = programs; while (p && p->id != c->id) p = p->next;
+        fprintf(stderr, "GLCOST %5.1f%% %6.2f M, %5.1f draws, %6u corners, %8.0f pixels, %5.0f cycles a pixel; program %u (%d) way %u stencil %u%s%s into %ux%d texture %ux%u %x\n", 100. * (double)c->t / (double)(all ? all : 1), (double)c->t / 1e6 / pictures, (double)c->draws / pictures, c->corners / (unsigned)pictures, (double)c->px / pictures, c->px ? (double)c->t / (double)c->px : 0, c->id, p && p->part[1] && p->part[1]->text ? (int)strlen(p->part[1]->text) : 0, c->key & 15, c->key >> 4 & 15, c->key & 256 ? " depth" : "", c->key & 512 ? " mask" : "", c->w, c->h, c->tw, c->th, c->filter); c->t = 0; }
+    memset(costs, 0, sizeof(costs));
+}
 static void wide_draw(GLenum mode, const Vert* v, const Extra* x, int n) {
-    sdgl_wide++;
+    sdgl_wide++; uint64_t cost_t = sdgl_costs_on ? __builtin_ia32_rdtsc() : 0, cost_px = samples;
 #ifdef SDGL_TIMES
     uint64_t begun_ __attribute__((cleanup(slow_end))) = __builtin_ia32_rdtsc();
 #endif
     static WV* o; static Extra* own; static int room_, own_room; if (!fb) return; if (no_target) { fail(GL_INVALID_FRAMEBUFFER_OPERATION); return; }
     if (n > room_) { WV* q = realloc(o, (size_t)n * sizeof(WV)); if (!q) { fail(GL_OUT_OF_MEMORY); return; } o = q; room_ = n; }
     if (!x) { if (n > own_room) { Extra* q = realloc(own, (size_t)n * sizeof(Extra)); if (!q) { fail(GL_OUT_OF_MEMORY); return; } own = q; own_room = n; } for (int i = 0; i < n; i++) { fill_extra(&own[i]); for (int u = 0; u < VU; u++) { own[i].tc[u][0] = v[i].t[u][0]; own[i].tc[u][1] = v[i].t[u][1]; own[i].tc[u][2] = 0; own[i].tc[u][3] = 1; } } x = own; }
-    raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return; wide_start(); w.back = 0; facing = 1; out_way = way_out();
+    raster_state(); if (ras.x0 >= ras.x1 || ras.y0 >= ras.y1) return; wide_start(); w.back = 0; facing = 1; ways_out();
     if (program && program->code[0]) for (int i = 0; i < n; i += 4) program_vertices(v + i, x + i, o + i, n - i); else for (int i = 0; i < n; i++) fixed_vertex(&v[i], &x[i], &o[i]);
     if (!part_begin(mode, o, n) && !soft_ready()) return;
 #define P3(a, b, c) do { const WV* q_[] = {&o[a], &o[b], &o[c]}; wide_polygon(q_, 3); } while (0)
@@ -739,7 +796,7 @@ static void wide_draw(GLenum mode, const Vert* v, const Extra* x, int n) {
     case GL_TRIANGLE_FAN: case GL_POLYGON: for (int i = 1; i + 1 < n; i++) P3(0, i, i + 1); break; case GL_QUAD_STRIP: for (int i = 0; i + 3 < n; i += 2) P4(i, i + 1, i + 3, i + 2); break;
     default: fail(GL_INVALID_ENUM);
     }
-    part_end();
+    part_end(); if (sdgl_costs_on) cost_add(cost_t, samples - cost_px, n);
 }
 
 /* ---- state that only this way of drawing knows ------------------------------------------- */

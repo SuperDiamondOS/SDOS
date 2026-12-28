@@ -14,7 +14,7 @@ struct Open; struct Saved; struct kstat;
 static void* lx_share(void* p); struct Shared; static int world_has(const struct Shared* s);
 static struct World* W;                          /* what a program shares with those it starts */
 static char lx_own[512];                         /* this program: starts others */
-static void lx_path(char* path);
+static void lx_path(char* path), lx_from(char* folder); static unsigned long lx_device(const char* path); static int lx_apart(const char* a, const char* b);
 static int lx_native(const char* path), lx_ready(struct Open* o, int write);
 static struct Saved* lx_keep(struct Saved* m); static unsigned long area_back(int shared); static void area_done(int shared, unsigned long top), lx_leave(int status);
 static void lx_drop(struct Open* o), lx_stat(struct Open* o, struct kstat* k), lx_service(void);
@@ -28,6 +28,9 @@ static void lx_file_read(const struct Open* o, char* s, long n, long at), lx_fil
 #define LX_GONE(p) lx_file_gone(p)
 #define LX_MOVED(from, to) lx_file_moved(from, to)
 #define LX_PATH(p) lx_path(p)
+#define LX_FROM(p) lx_from(p)
+#define LX_DEVICE(p) lx_device(p)
+#define LX_APART(a, b) lx_apart(a, b)
 #define LX_NATIVE(p) lx_native(p)
 #define LX_LOADER(p) (lx_native(p) ? (p) : lx_own)
 #define LX_SHELL 0
@@ -111,8 +114,10 @@ static int there(const char* p) { return api->fs_is_file(p) || api->fs_is_dir(p)
 static int lx_native(const char* p) { return !strncasecmp(p, "/SDOS/", 6); }
 /* "/etc/fstab" is /LINUX/etc/fstab if that exists, else the file of SDOS with this
    name, else (a new file) again below /LINUX if its folder is there. */
+static const char* host_path(const char* p);
 static void lx_path(char* p) {
-    char t[512]; if (!strncmp(p, "/dev/", 5) || lx_native(p) || !strcmp(p, "/etc/resolv.conf")) return;
+    char t[512]; const char* host = host_path(p); if (host) { strcpy(t, host); strcpy(p, t); return; }
+    if (!strncmp(p, "/dev/", 5) || lx_native(p) || !strcmp(p, "/etc/resolv.conf")) return;
     if (!strcmp(p, "/proc/self/exe")) { strcpy(p, self_path); return; }
     if (!strncmp(p, lx_root, lx_root_size) && (!p[lx_root_size] || p[lx_root_size] == '/')) return;
     if (strlen(p) + lx_root_size >= 500) return;
@@ -123,7 +128,7 @@ static void lx_path(char* p) {
     }
     strcpy(p, t);
 }
-static const char* lx_outside(const char* p) { return !strncmp(p, lx_root, lx_root_size) && (!p[lx_root_size] || p[lx_root_size] == '/') ? p[lx_root_size] ? p + lx_root_size : "/" : p; }
+static const char* lx_link(const char* p) { return !strncmp(p, lx_root, lx_root_size) && (!p[lx_root_size] || p[lx_root_size] == '/') ? p[lx_root_size] ? p + lx_root_size : "/" : p; }
 
 /* ---- shared memory (memfd_create) and timers ------------------------------ */
 struct Mem { int refs, folder; volatile int lock; char *raw, *base; size_t size, room; struct Shared *by, *raw_by; };     /* by: who may free it */
@@ -143,6 +148,7 @@ struct World { unsigned long memory_told;
     char fifos[8][120], fifo_read[8];                                                         /* mknod() */
     struct { int pid, group, session; } groups[128];                                          /* setpgid(), setsid() */
     struct Sound* sounds[32]; int mixers[16]; volatile int sound_lock, sound_by, sound_state; u32 sound_queued; unsigned long sound_last, sound_tried, sound_start, sound_sent;      /* sound.h; state: 1 driver, 2 none */
+    struct Volume* volumes; int volume_count, host; unsigned volume_next; volatile int volumes_lock; unsigned long volumes_when;                      /* host.h */
     volatile int front;                                                                       /* the process whose window gets the keys, see keys_follow() */
 };
 static void w_lock(void) { while (__sync_lock_test_and_set(&W->lock, 1)) api->yield(); }
@@ -325,6 +331,7 @@ static struct Open* list_links(void) {
 }
 static int live_known(int pid); static int group_of(int pid, int* session);
 static struct Open* text_file(const char* text, size_t n) { struct Open* o = mem_open(); off_t at = 0; if (o) (void)mem_io(mem_of(o), (char*)text, n, &at, 1); return o; }
+#include "host.h"
 /* The folder /proc: its records as getdents64() gives them. */
 static struct Open* list_programs(void) {
     static const char* const others[] = {".", "..", "self", "cpuinfo", "filesystems", "meminfo", "mounts", "uptime", "version"};
@@ -414,13 +421,12 @@ static struct Open* made_up(const char* p) {
         int pid = 0; while (*p >= '0' && *p <= '9' && pid < 100000000) pid = pid * 10 + *p++ - '0'; if (*p != '/' || strlen(p) > 40) return 0;
         if (pid != self_pid) return other_program(pid, p + 1); strcpy(own_name, "self"); strcat(own_name, p); p = own_name;
     }
-    if (!strcmp(p, "self/maps")) return list_memory();
+    if (!strcmp(p, "self/maps")) return list_memory(); if (!strcmp(p, "mounts") || !strcmp(p, "self/mounts")) return list_mounts(0); if (!strcmp(p, "self/mountinfo")) return list_mounts(1);
     struct SystemUsage u; memset(&u, 0, sizeof(u)); (void)api->system_usage(&u, sizeof(u));
     if (!strcmp(p, "meminfo")) { q = put_text(q, "MemTotal: "); q = put_number(q, u.heap_total / 1024); q = put_text(q, " kB\nMemFree: "); q = put_number(q, u.heap_free / 1024); q = put_text(q, " kB\nMemAvailable: "); q = put_number(q, u.heap_free / 1024); q = put_text(q, " kB\nBuffers: 0 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"); }
     else if (!strcmp(p, "uptime")) { q = put_number(q, now_ms() / 1000); q = put_text(q, ".00 0.00\n"); }
     else if (!strcmp(p, "version")) q = put_text(q, "Linux version 6.1.0-sdos (" SYSTEM_NAME ")\n");
     else if (!strcmp(p, "cpuinfo")) q = put_text(q, "processor\t: 0\nvendor_id\t: SDOS\nmodel name\t: x86_64 processor\ncpu cores\t: 1\n\n");
-    else if (!strcmp(p, "mounts") || !strcmp(p, "self/mounts")) q = put_text(q, "sdos / vfat rw 0 0\n");
     else if (!strcmp(p, "self/cmdline")) { for (char* const* v = lx_argv; v && *v && q + strlen(*v) + 2 < text + sizeof(text); v++) q = put_text(q, *v) + 1; }
     else if (!strcmp(p, "self/comm")) { const char* name = strrchr(self_path, '/'); name = name ? name + 1 : self_path; strncpy(q, name, 15); q[15] = 0; q += strlen(q); q = put_text(q, "\n"); }
     else if (!strcmp(p, "filesystems")) q = put_text(q, "nodev\tproc\nnodev\ttmpfs\n\tvfat\n");
@@ -838,11 +844,11 @@ static int link_of(int dir, const char* name, char* to) {
     char p[512], s[512]; if (!name || !name[0] || absolute(dir, name, p)) return 0;
     if (c_on() && c_plain(p)) return 0;
     if (api->fs_readlink(p, s, sizeof(s)) < 0) { if (c_on()) c_no_link(p); return 0; }
-    strcpy(to, lx_outside(s)); return 1;
+    strcpy(to, lx_link(s)); return 1;
 }
 static int link_stat(int dir, const char* name, struct kstat* k) {
     char p[512], to[512]; if (!link_of(dir, name, to) || absolute(dir, name, p)) return 0; unsigned long h = 5381; for (const char* q = p; *q; q++) h = h * 33 + (unsigned char)*q;
-    memset(k, 0, sizeof(*k)); k->st_mode = S_IFLNK | 0777; k->st_nlink = 1; k->st_ino = h | 1; k->st_dev = 1; k->st_blksize = 4096; k->st_size = (off_t)strlen(to); return 1;
+    memset(k, 0, sizeof(*k)); k->st_mode = S_IFLNK | 0777; k->st_nlink = 1; k->st_ino = h | 1; k->st_dev = lx_device(p); k->st_blksize = 4096; k->st_size = (off_t)strlen(to); return 1;
 }
 static long lx_waitid(int type, int id, int* info, int options) {
     for (;;) {
@@ -864,7 +870,7 @@ static long lx_statx(int dir, const char* name, int flags, struct statx* x) {
     struct kstat k; long rc = (flags & AT_SYMLINK_NOFOLLOW) && link_stat(dir, name, &k) ? 0 : sys(SYS_newfstatat, dir, (long)name, (long)&k, flags & AT_EMPTY_PATH, 0, 0); if (rc) return rc;
     memset(x, 0, sizeof(*x)); x->stx_mask = 0x7ff; x->stx_blksize = (uint32_t)k.st_blksize; x->stx_nlink = (uint32_t)k.st_nlink; x->stx_mode = (uint16_t)k.st_mode; x->stx_ino = k.st_ino;
     x->stx_size = (uint64_t)k.st_size; x->stx_blocks = (uint64_t)k.st_blocks; x->stx_atime.tv_sec = k.st_atime_sec; x->stx_ctime.tv_sec = k.st_ctime_sec; x->stx_mtime.tv_sec = k.st_mtime_sec;
-    x->stx_rdev_major = (uint32_t)(k.st_rdev >> 8 & 255); x->stx_rdev_minor = (uint32_t)(k.st_rdev & 255); x->stx_dev_minor = 1; return 0;
+    x->stx_rdev_major = (uint32_t)(k.st_rdev >> 8 & 255); x->stx_rdev_minor = (uint32_t)(k.st_rdev & 255); x->stx_dev_minor = (uint32_t)(k.st_dev & 255); return 0;
 }
 /* The data segment: 16 MiB in one piece. A C library that wants more goes on with mmap(). */
 #define BRK_SIZE (16UL << 20)
@@ -923,12 +929,12 @@ static int proc_link(const char* p, char* to) {
     p += 6; if (!strncmp(p, "self/", 5)) p += 5;
     else { int pid = 0; if (*p < '0' || *p > '9') return -1; while (*p >= '0' && *p <= '9' && pid < 100000000) pid = pid * 10 + *p++ - '0';
         if (!*p) return pid == self_pid || live_known(pid) ? 0 : -1; if (pid != self_pid || *p++ != '/') return -1; }
-    if (!strcmp(p, "exe")) { strcpy(to, lx_outside(self_path)); return 1; }
+    if (!strcmp(p, "exe")) { (void)lx_outside(self_path, to); return 1; }
     if (!strcmp(p, "root")) { strcpy(to, "/"); return 1; }
     if (!strcmp(p, "cwd")) return sys(SYS_getcwd, (long)to, 512, 0, 0, 0, 0) > 0 ? 1 : -1;
     if (!strcmp(p, "fd")) return 0;
     if (!strncmp(p, "fd/", 3) && p[3] >= '0' && p[3] <= '9') { int fd = 0; for (p += 3; *p >= '0' && *p <= '9' && fd < 100000; p++) fd = fd * 10 + *p - '0'; struct Open* o = *p ? 0 : at_fd(fd);
-        if (o && (o->type == F_FILE || o->type == F_DIR)) { strcpy(to, lx_outside(o->path)); return 1; } }
+        if (o && (o->type == F_FILE || o->type == F_DIR)) { (void)lx_outside(o->path, to); return 1; } }
     return -1;
 }
 static int lx_call(long n, long a, long b, long c, long d, long e, long f, long* r) {
@@ -970,7 +976,8 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
     case SYS_tkill: return own_send((int)a, (int)b, r);
     case SYS_tgkill: return (int)a == self_pid ? own_send((int)b, (int)c, r) : 0;
     case SYS_rt_sigsuspend: *r = own_suspend((const unsigned long*)a); return 1;
-    case SYS_statfs: case SYS_fstatfs: { struct { long type, block, blocks, free, avail, files, left; int id[2]; long name, fragment, flags, spare[4]; }* s = (void*)b; memset(s, 0, sizeof(*s)); s->type = n == SYS_statfs && a && !strncmp((char*)a, "/dev/shm", 8) ? 0x01021994 /* tmpfs */ : 0x4d44; s->block = s->fragment = 4096; s->blocks = 1 << 20; s->free = s->avail = 1 << 18; s->files = s->left = 1 << 20; s->name = 255; *r = 0; return 1; }
+    case SYS_statfs: case SYS_fstatfs: { char p[512]; if (n == SYS_statfs) { if (a && !strncmp((char*)a, "/dev/shm", 8)) strcpy(p, "/dev/shm"); else { if ((*r = absolute(AT_FDCWD, (char*)a, p))) return 1; if (strncmp((char*)a, "/proc", 5) && !device(p) && !there(p)) { *r = -ENOENT; return 1; } } }
+        else { if (!(o = at_fd((int)a))) { *r = -EBADF; return 1; } strcpy(p, o->type == F_FILE || o->type == F_DIR ? o->path : lx_root); } *r = lx_statfs(p, (void*)b); return 1; }
     case 436: { unsigned first = (unsigned)a, last = (unsigned)b; if (first > last || (c & ~6L)) { *r = -EINVAL; return 1; }      /* close_range */
         for (unsigned i = first; i <= last && i < FDS; i++) if (fds[i].open) { if (c & 4) fds[i].cloexec = 1; else (void)sys(SYS_close, i, 0, 0, 0, 0, 0); } *r = 0; return 1; }
     case SYS_memfd_create: *r = fd_new(mem_open(), 0, b & 1); return 1;
@@ -1014,6 +1021,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if (pipe) { if ((flags & O_ACCMODE) != O_WRONLY) W->fifo_read[pipe - 1] = 1; *r = sys(SYS_eventfd2, 0, flags & (O_NONBLOCK | O_CLOEXEC), 0, 0, 0, 0); return 1; }
         if (p && (!strcmp(p, "/dev/shm") || !strcmp(p, "/dev/shm/"))) { *r = sys(SYS_openat, AT_FDCWD, (long)"/run/shm", flags, 0, 0, 0); return 1; }     /* its list of names: empty */
         if (p && (flags & O_ACCMODE) == O_RDONLY && (!strcmp(p, "/etc/os-release") || !strcmp(p, "/usr/lib/os-release"))) { if ((o = os_release(p))) o->flags = O_RDONLY | (flags & O_NONBLOCK); *r = fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }
+        if (p && !strcmp(p, "/etc/mtab") && (flags & O_ACCMODE) == O_RDONLY) { *r = fd_new(list_mounts(0), 0, !!(flags & O_CLOEXEC)); return 1; }
         if (p && !strcmp(p, "/dev/dsp")) { *r = sound_open(flags); return 1; }
         if (shm_folder(p)) { int rc = shm_open_name(p, flags, &o); *r = rc ? rc : fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }
         if (!p || strncmp(p, "/proc", 5) || !(o = made_up(p))) return 0; o->flags = O_RDONLY | (flags & O_NONBLOCK); *r = fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }     /* Chromium checks that it cannot write */
@@ -1050,7 +1058,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if (kind < 0 && !strncmp((char*)a, "/proc/", 6)) { long fd = sys(SYS_open, a, O_RDONLY, 0, 0, 0, 0); if (fd >= 0) (void)sys(SYS_close, fd, 0, 0, 0, 0, 0); *r = fd >= 0 ? -EINVAL : -ENOENT; return 1; }
         if (kind < 0 && !link_of(AT_FDCWD, (char*)a, s)) { struct kstat k; *r = sys(SYS_stat, a, (long)&k, 0, 0, 0, 0); if (!*r) *r = -EINVAL; return 1; }
         size_t l = strlen(s); if (l > (size_t)c) l = (size_t)c; memcpy((void*)b, s, l); *r = (long)l; return 1; }
-    case SYS_getcwd: { char p[512]; if (api->cwd_get(p, sizeof(p))) { *r = -ENOENT; return 1; } const char* q = lx_outside(p); if (strlen(q) + 1 > (size_t)b) { *r = -ERANGE; return 1; } strcpy((char*)a, q); *r = (long)strlen(q) + 1; return 1; }
+    case SYS_getcwd: { char p[512]; if (api->cwd_get(p, sizeof(p))) { *r = -ENOENT; return 1; } char out[512]; const char* q = lx_outside(p, out); if (strlen(q) + 1 > (size_t)b) { *r = -ERANGE; return 1; } strcpy((char*)a, q); *r = (long)strlen(q) + 1; return 1; }
     case SYS_uname: { struct utsname* u = (void*)a; memset(u, 0, sizeof(*u)); strcpy(u->sysname, "Linux"); strcpy(u->nodename, "sdos"); strcpy(u->release, "6.1.0-sdos"); strcpy(u->version, SYSTEM_NAME); strcpy(u->machine, "x86_64"); *r = 0; return 1; }
     case SYS_getrlimit: if (a != RLIMIT_STACK) return 0; ((struct rlimit*)b)->rlim_cur = ((struct rlimit*)b)->rlim_max = 1UL << 20; *r = 0; return 1;     /* the size of thread stacks */
     case SYS_futex: *r = lx_futex((int*)a, (int)b, (int)c, (void*)d, (int)f); return 1;
@@ -1298,28 +1306,28 @@ void app_main(const struct KernelApi* given) {
     if (!strncmp(line, "@sdx:", 5)) {
         uintptr_t x = 0; for (char* q = line + 5; *q; q++) x = x << 4 | (uintptr_t)(*q <= '9' ? *q - '0' : *q - 'a' + 10);
         struct Exec* given_exec = (void*)x; if (given_exec->magic != EXEC_MAGIC) return;
-        s->exec = given_exec; W = given_exec->world; lx_trace = W->trace; (void)set_root(W->root); mf_start(); self_pid = given_exec->pid; strcpy(path, given_exec->path); argv = given_exec->argv; envp = given_exec->envp; for (argc = 0; argv[argc]; argc++);
+        s->exec = given_exec; W = given_exec->world; lx_trace = W->trace; lx_host = W->host; (void)set_root(W->root); mf_start(); self_pid = given_exec->pid; strcpy(path, given_exec->path); argv = given_exec->argv; envp = given_exec->envp; for (argc = 0; argv[argc]; argc++);
         for (int i = 0; i < EXEC_FDS; i++) if (given_exec->fd[i].from) fds[i].open = &given_exec->fd[i].open;
     } else {
         argc = split(line, words, 126); words[argc] = 0; char** first = words; const char* mem[4]; int mems = 0, vars = 0; while (env[vars]) vars++; const int own_vars = vars;
-        while (argc && first[0][0] == '-') {
+        lx_host = 1; while (argc && first[0][0] == '-') {
             if (!strcmp(first[0], "-r") && argc > 1) { if (set_root(first[1])) { say("not a folder: ", first[1], ""); return; } first++; argc--; } else if (!strcmp(first[0], "-m") && argc > 1 && first[1][0] == '/' && first[1][1] && strlen(first[1]) < 200 && mems < 4) { mem[mems++] = first[1]; first++; argc--; } else if (!strcmp(first[0], "-e") && argc > 1 && strchr(first[1], '=') && vars < own_vars + 8) {      /* a variable, in place of one of ours */
                 size_t n = (size_t)(strchr(first[1], '=') - first[1]) + 1; int i = 0; while (i < vars && strncmp(env[i], first[1], n)) i++; env[i] = first[1]; if (i == vars) vars++; first++; argc--;
-            } else if (!strcmp(first[0], "-t")) lx_trace = 1; else if (!strcmp(first[0], "-T")) lx_trace = 2; else if (!strcmp(first[0], "-f")) lx_trace = 3; else if (!strcmp(first[0], "-w")) lx_trace = 4; else { argc = 0; break; }
+            } else if (!strcmp(first[0], "--no-host-volumes")) lx_host = 0; else if (!strcmp(first[0], "-t")) lx_trace = 1; else if (!strcmp(first[0], "-T")) lx_trace = 2; else if (!strcmp(first[0], "-f")) lx_trace = 3; else if (!strcmp(first[0], "-w")) lx_trace = 4; else { argc = 0; break; }
             first++; argc--;
         }
         if (!argc) {
-            api->print("Runs programs made for Linux (x86_64).\n  LINUX PROGRAM [ARGUMENTS]     -t: show system calls that are missing, -T: all\n                                -w: threads that wait for more than 4 s\n                                -r FOLDER: use it in place of LINUX\n                                -m /FOLDER: keep its files in memory only, for caches\n                                -e NAME=VALUE: a variable for the program\nPROGRAM is a path or a name in ");
+            api->print("Runs programs made for Linux (x86_64).\n  LINUX PROGRAM [ARGUMENTS]     -t: show system calls that are missing, -T: all\n                                -w: threads that wait for more than 4 s\n                                -r FOLDER: use it in place of LINUX\n                                -m /FOLDER: keep its files in memory only, for caches\n                                -e NAME=VALUE: a variable for the program\n                                --no-host-volumes: without /mnt/host, the drives of SDOS\nPROGRAM is a path or a name in ");
             api->print(lx_root); api->print("/usr/bin. Libraries belong into the same tree\n("); api->print(lx_root); api->print("/lib64/ld-linux-x86-64.so.2 and so on). Windows: X11 and Wayland.\n"); return;
         }
         if (!(W = api->mem_alloc(sizeof(*W)))) { api->print("Not enough memory.\n"); return; }
-        memset(W, 0, sizeof(*W)); W->first = api->proc_getpid(); W->trace = lx_trace; strcpy(W->root, lx_root); for (int i = 0; i < mems; i++) { char* to = W->mem_at[i]; strcpy(to, lx_root); strcat(to, mem[i]); for (size_t n = strlen(to); n && to[n - 1] == '/';) to[--n] = 0; } mf_start(); argv = first; if (find_program(argv[0], path)) { say("not found: ", argv[0], ""); return; }
+        memset(W, 0, sizeof(*W)); if (!(W->volumes = api->mem_alloc(16 * sizeof(struct Volume)))) { api->print("Not enough memory.\n"); return; } W->host = lx_host; W->first = api->proc_getpid(); W->trace = lx_trace; strcpy(W->root, lx_root); for (int i = 0; i < mems; i++) { char* to = W->mem_at[i]; strcpy(to, lx_root); strcat(to, mem[i]); for (size_t n = strlen(to); n && to[n - 1] == '/';) to[--n] = 0; } mf_start(); argv = first; if (find_program(argv[0], path)) { say("not found: ", argv[0], ""); return; }
         struct Open* t = open_new(F_TTY, O_RDWR); if (!t) return;
         t->refs = 3; for (int i = 0; i < 3; i++) fds[i].open = t;
     }
     if (!api->thread_set_syscall_handler || api->thread_set_tls(0) || api->thread_set_fault_handler(__sdos_fault) || api->thread_set_syscall_handler(lx_entry)) { api->print("LINUX needs a newer SDOS kernel.\n"); return; }
-    strcpy(self_path, path); lx_argv = argv; live_add(); world_join(); static const char* const folders[] = {"/tmp", "/root", "/run", "/run/shm", "/run/user", "/run/user/0", "/var", "/etc", "/usr", "/usr/bin", "/usr/share", "/usr/share/X11", "/usr/share/X11/xkb"};
-    if (api->fs_is_dir(lx_root)) for (unsigned i = 0; i < sizeof(folders) / sizeof(*folders); i++) { char t[300]; strcpy(t, lx_root); strcat(t, folders[i]); if (!api->fs_is_dir(t)) (void)api->fs_mkdir(t); }
+    strcpy(self_path, path); lx_argv = argv; live_add(); world_join(); static const char* const folders[] = {"/tmp", "/root", "/run", "/run/shm", "/run/user", "/run/user/0", "/var", "/etc", "/usr", "/usr/bin", "/usr/share", "/usr/share/X11", "/usr/share/X11/xkb", "/mnt", "/mnt/host"};
+    if (api->fs_is_dir(lx_root)) for (unsigned i = 0; i < sizeof(folders) / sizeof(*folders) - (lx_host ? 0 : 2); i++) { char t[300]; strcpy(t, lx_root); strcat(t, folders[i]); if (!api->fs_is_dir(t)) (void)api->fs_mkdir(t); }
     stack_top = (char*)(((uintptr_t)stack + STACK_SIZE) & ~15UL);
     struct Image program, loader; unsigned long start_at = 0; int bad = load(path, &program);
     if (!bad) {
@@ -1338,8 +1346,8 @@ void app_main(const struct KernelApi* given) {
         *q++ = argc; for (int i = 0; i < argc; i++) *q++ = (long)argv[i];
         *q++ = 0; for (int i = 0; i < nenv; i++) *q++ = (long)envp[i];
         *q++ = 0;
-        const long aux[] = {AT_PHDR, (long)program.headers, AT_PHENT, sizeof(Elf64_Phdr), AT_PHNUM, program.count, AT_PAGESZ, 4096, AT_BASE, (long)loader.bias, AT_FLAGS, 0, AT_ENTRY, (long)program.entry,
-                            AT_UID, 0, AT_EUID, 0, AT_GID, 0, AT_EGID, 0, AT_SECURE, 0, AT_RANDOM, (long)seed, AT_EXECFN, (long)lx_outside(path), AT_PLATFORM, (long)"x86_64", AT_HWCAP, (long)d, AT_CLKTCK, 100, AT_NULL, 0};
+        static char outside[600]; const long aux[] = {AT_PHDR, (long)program.headers, AT_PHENT, sizeof(Elf64_Phdr), AT_PHNUM, program.count, AT_PAGESZ, 4096, AT_BASE, (long)loader.bias, AT_FLAGS, 0, AT_ENTRY, (long)program.entry,
+                            AT_UID, 0, AT_EUID, 0, AT_GID, 0, AT_EGID, 0, AT_SECURE, 0, AT_RANDOM, (long)seed, AT_EXECFN, (long)lx_outside(path, outside), AT_PLATFORM, (long)"x86_64", AT_HWCAP, (long)d, AT_CLKTCK, 100, AT_NULL, 0};
         memcpy(q, aux, sizeof(aux)); unsigned long go[2] = {start_at, (unsigned long)top};
         if (!__sdos_save(&s->leave)) lx_begin(go);
     }

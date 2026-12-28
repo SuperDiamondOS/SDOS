@@ -141,6 +141,7 @@ API void glXSwapBuffers(Display* d, XID to) {
         if (i) { i->data = 0; XFree(i); }
         XSync(d, 0);      /* not a queue of pictures nobody has seen yet */
     }
+    { extern int sdgl_costs_on; extern void sdgl_costs(int); if (!count && getenv("SDOS_GL_STATS")) sdgl_costs_on = 1; if (sdgl_costs_on && count % 50 == 49) sdgl_costs(50); }
     if (!(count++ % 100)) { unsigned m[4] = {0};
 #ifdef SDGL_COLD
         void sdgl_memory(unsigned*); if (log_on()) sdgl_memory(m);

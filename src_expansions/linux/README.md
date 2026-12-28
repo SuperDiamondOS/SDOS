@@ -13,11 +13,21 @@ LINUX -w PROGRAM      shows what threads wait for when that takes more than 4 s,
 LINUX -r FOLDER PROGRAM      uses another folder in place of LINUX
 LINUX -m /FOLDER PROGRAM     keeps the files of that folder in memory until the program ends
 LINUX -e NAME=VALUE PROGRAM  gives the program a variable (up to eight)
+LINUX --no-host-volumes PROGRAM  leaves out /mnt/host
 ```
 
 `-m` is for caches (up to four folders, 256 MB together). Browsers create, rename and delete cache files all the
 time, and a USB stick can take a second for each step. The folder starts empty; files on the drive in the
 same folder are hidden, not changed. A program cannot make it its current folder.
+
+## The drives of SDOS: /mnt/host
+
+`/mnt/host` is the root folder of SDOS, so `/mnt/host/mnt/NAME` is the drive that SDOS has at `/mnt/NAME`.
+Each volume is one of its own to the program: `/proc/mounts` and `/etc/mtab` list them, and `df` shows the space of
+each. `/` has the size and free space of the volume that the folder LINUX (or `-r`) is on. To install
+Steam games on another drive, add a library folder below `/mnt/host/mnt/NAME`. Moving a file to another volume
+copies it, as on Linux. With `--no-host-volumes` the folder is not there; that is no protection, because a path
+that is missing in the folder LINUX is still looked up on SDOS.
 
 ## The folder LINUX
 
@@ -33,6 +43,9 @@ program and its libraries there from any x86_64 Linux distribution, in the same 
 
 The matching files of a whole small distribution work too. A path that does not exist
 there is looked up on SDOS itself, so programs can open `/home` and other drives.
+
+Titles of X11 windows need `usr/share/X11/locale` (`C`, `en_US.UTF-8`, `locale.dir`, `locale.alias`, `compose.dir`)
+from the distribution: without it many programs send no title at all.
 
 These files for that folder can be built here, with any Linux gcc:
 

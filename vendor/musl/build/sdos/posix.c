@@ -56,6 +56,9 @@
    defines these before; for programs built on this library they are nothing. */
 #ifndef SDOS_LINUX
 #define LX_PATH(p) (void)0
+#define LX_FROM(p) (void)0                 /* the folder that a relative name starts from */
+#define LX_DEVICE(p) ((void)(p), 1)                    /* the number of the volume it is on */
+#define LX_APART(a, b) 0                  /* on different volumes */
 #define LX_NATIVE(p) 1
 #define LX_LOADER(p) (p)
 #define LX_SHELL 1
@@ -375,7 +378,7 @@ static int absolute(int dir, const char* path, char* out) {
     if (*path != '/') {
         if (dir == AT_FDCWD) { if (api->cwd_get(whole, 512)) return -ENOENT; }
         else { struct Open* o = at_fd(dir); if (!o) return -EBADF; if (o->type != F_DIR) return -ENOTDIR; strcpy(whole, o->path); }
-        n = strlen(whole); whole[n++] = '/';
+        LX_FROM(whole); n = strlen(whole); whole[n++] = '/';
     }
     if (n + strlen(path) >= sizeof(whole)) return -ENAMETOOLONG;
     strcpy(whole + n, path);
@@ -406,9 +409,9 @@ static int device(const char* p) {
            !strcmp(p, "/dev/zero") ? F_ZERO : !strcmp(p, "/dev/urandom") || !strcmp(p, "/dev/random") ? F_RANDOM : 0;
 }
 static void stat_fill(struct kstat* k, int type, const char* path, off_t size) {
-    memset(k, 0, sizeof(*k)); unsigned long h = 1469598103934665603UL;
+    memset(k, 0, sizeof(*k)); unsigned long h = 1469598103934665603UL; const char* whole = path;
     for (; *path; path++) h = (h ^ (unsigned char)(*path >= 'a' && *path <= 'z' ? *path - 32 : *path)) * 1099511628211UL;
-    k->st_ino = h | 1; k->st_dev = 1; k->st_nlink = 1; k->st_blksize = 4096; k->st_size = size; k->st_blocks = (size + 511) / 512;
+    k->st_ino = h | 1; k->st_dev = LX_DEVICE(whole); k->st_nlink = 1; k->st_blksize = 4096; k->st_size = size; k->st_blocks = (size + 511) / 512;
     k->st_mode = type == F_DIR ? S_IFDIR | 0755 : type == F_FILE ? S_IFREG | 0755 : type == F_PIPE ? S_IFIFO | 0600 : type == F_SOCKET ? S_IFSOCK | 0600 : S_IFCHR | 0666;
     if (type == F_TTY || type == F_NULL) { k->st_rdev = (unsigned)type + 1024; k->st_ino = (unsigned)type; }
     k->st_uid = k->st_gid = 0; LX_MODE(k);
@@ -1286,6 +1289,7 @@ static long do_ioctl(int fd, unsigned long op, void* p) {
 }
 static long rename_held(const char* from, const char* to) {
     c_drop(from, 1); c_drop(to, 0); if (!api->fs_is_file(from) && !api->fs_is_dir(from)) return -ENOENT;
+    if (LX_APART(from, to)) return -EXDEV;      /* the program copies then */
     if (api->fs_is_file(to) && strcasecmp(from, to) && api->fs_delete_file(to)) return -EACCES;
     return api->fs_rename(from, to) ? -EACCES : 0;
 }
