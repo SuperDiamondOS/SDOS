@@ -339,6 +339,7 @@ static void x11_event(const struct WinEvent* e) {
         int code = key_code(e->scan) + 8; if (code == 8) return;
         static const u8 mods[][2] = {{50, 1}, {62, 1}, {37, 4}, {105, 4}, {64, 8}, {108, 8}, {133, 64}, {134, 64}}; u32 bit = 0; for (unsigned i = 0; i < 8; i++) if (mods[i][0] == code) bit = mods[i][1];
         struct XWin* f = X.focus ? X.focus : X.shown; struct XWin* to = X.under && inside(X.under, f) ? X.under : f;
+        if (e->down) { u32 first = 0; for (struct XWin* s = to; s && !first; s = s == f ? 0 : s->parent) if (wanted(s, 0) & M_KEY_DOWN) first = s->r.id; display_note("a key, to window", first, f ? f->r.id : 0); }      /* not which one */
         deliver_input(to, f, e->down ? 2 : 3, code, X.state, e->down ? M_KEY_DOWN : M_KEY_UP, 1);
         if (e->down) X.keys[code >> 3] |= (u8)(1 << (code & 7)); else X.keys[code >> 3] &= (u8)~(1 << (code & 7));
         if (bit) X.state = e->down ? X.state | bit : X.state & ~bit;

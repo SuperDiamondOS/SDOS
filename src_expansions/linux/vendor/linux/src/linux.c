@@ -52,7 +52,7 @@ static void lx_file_read(const struct Open* o, char* s, long n, long at), lx_fil
 
 /* Nothing here may use errno, stdio or other thread-local data of the C library:
    the thread pointer belongs to the Linux program. */
-enum { F_MEM = 100, F_TIMER };
+enum { F_MEM = 100, F_TIMER, F_SIGNAL };
 #define FIXED_LOW 0x400000UL                     /* unused by SDOS: programs that cannot be moved */
 #define FIXED_HIGH 0x7ff000UL
 static char lx_root[256] = "/LINUX"; static size_t lx_root_size = 6;
@@ -121,6 +121,7 @@ struct World {
     unsigned short port;                                                        /* the next one for bind() without a number */
     volatile int mem_lock; char mem_at[4][300]; struct MNode* mem_files; size_t mem_used;       /* memfolder.h */
     char fifos[8][120], fifo_read[8];                                                         /* mknod() */
+    struct { int pid, group, session; } groups[128];                                          /* setpgid(), setsid() */
 };
 static void w_lock(void) { while (__sync_lock_test_and_set(&W->lock, 1)) api->yield(); }
 static void w_unlock(void) { __sync_lock_release(&W->lock); }
@@ -276,6 +277,17 @@ static void lx_file_moved(const char* from, const char* to) {
     if (filemaps_used) { fm_lock(); for (int i = 0; i < 256; i++) if (filemaps[i].at && !strcasecmp(filemaps[i].path, from)) strcpy(filemaps[i].path, to); fm_unlock(); }
 }
 static struct Timer* timer_of(struct Open* o) { return (struct Timer*)(void*)o->path; }
+/* signalfd(): blocked signals are read like a file. */
+static unsigned long signals_due(const struct Open* o) { unsigned long mask; memcpy(&mask, o->path, 8); return mask & *(volatile unsigned long*)&pending; }
+static long signals_read(struct Open* o, char* to, size_t room) {
+    size_t used = 0; unsigned long due;
+    while (used + 128 <= room && (due = signals_due(o))) {
+        int signal = __builtin_ctzl(due) + 1, info[32] = {signal}; if (!(__sync_fetch_and_and(&pending, ~(1UL << (signal - 1))) & 1UL << (signal - 1))) continue;
+        info[3] = self_pid; if (signal == SIGCHLD) { lock(); for (struct Child* c = S->children; c; c = c->next) if (c->depth == S->depth && !c->run && !c->busy) { info[2] = (c->status & 127) ? 2 : 1; info[3] = c->pid; info[10] = (c->status & 127) ? c->status & 127 : c->status >> 8 & 255; break; } unlock(); }
+        memcpy(to + used, info, 128); used += 128;
+    }
+    return (long)used;
+}
 static int timer_due(struct Open* o) { struct Timer* t = timer_of(o); return t->next && now_ms() >= t->next; }
 /* PID PARENT FD LOCAL REMOTE of the TCP sockets between the programs of this tree; - as REMOTE: listens. For lsof. */
 static struct Open* list_links(void) {
@@ -289,7 +301,7 @@ static struct Open* list_links(void) {
     }
     return o;
 }
-static int live_known(int pid);
+static int live_known(int pid); static int group_of(int pid, int* session);
 static struct Open* text_file(const char* text, size_t n) { struct Open* o = mem_open(); off_t at = 0; if (o) (void)mem_io(mem_of(o), (char*)text, n, &at, 1); return o; }
 /* The folder /proc: its records as getdents64() gives them. */
 static struct Open* list_programs(void) {
@@ -319,10 +331,25 @@ static struct Open* other_program(int pid, const char* what) {
         q = put_text(q, "Name:\t"); q = put_text(q, name); q = put_text(q, "\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t"); q = put_number(q, (unsigned long)pid); q = put_text(q, "\nNgid:\t0\nPid:\t"); q = put_number(q, (unsigned long)pid);
         q = put_text(q, "\nPPid:\t"); q = put_number(q, (unsigned long)up); q = put_text(q, "\nTracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t1024\n");
     } else if (!strcmp(what, "stat")) {
-        q = put_number(q, (unsigned long)pid); q = put_text(q, " ("); q = put_text(q, name); q = put_text(q, ") S "); q = put_number(q, (unsigned long)up); q = put_text(q, " "); q = put_number(q, (unsigned long)pid); q = put_text(q, " "); q = put_number(q, (unsigned long)pid);
+        q = put_number(q, (unsigned long)pid); q = put_text(q, " ("); q = put_text(q, name); q = put_text(q, ") S "); q = put_number(q, (unsigned long)up); int in, group = group_of(pid, &in); q = put_text(q, " "); q = put_number(q, (unsigned long)group); q = put_text(q, " "); q = put_number(q, (unsigned long)in);
         q = put_text(q, " 0 -1"); for (int i = 9; i <= 52; i++) q = put_text(q, i == 18 ? " 20" : i == 20 || i == 22 ? " 1" : " 0"); q = put_text(q, "\n");
     } else return 0;
     return text_file(text, (size_t)(q - text));
+}
+/* The name of the system: the tree's own file with ours in it. The rest stays, programs look there for what their libraries are. */
+#define SYSTEM_NAME "SDOS Linux Translation Layer"
+static struct Open* os_release(const char* p) {
+    char old[1500], text[1800], path[512], *q = text; usize got = 0; if (absolute(AT_FDCWD, p, path) || api->fs_read_area(path, 0, old, sizeof(old) - 1, &got)) got = 0; old[got] = 0;
+    q = put_text(q, "PRETTY_NAME=\"" SYSTEM_NAME "\"\nNAME=\"" SYSTEM_NAME "\"\n"); if (!got) q = put_text(q, "ID=sdos\n");
+    for (char* s = old; *s;) { char* e = strchr(s, '\n'); size_t n = e ? (size_t)(e - s) + 1 : strlen(s); if (strncmp(s, "PRETTY_NAME=", 12) && strncmp(s, "NAME=", 5)) { memcpy(q, s, n); q += n; } s += n; }
+    return text_file(text, (size_t)(q - text));
+}
+/* Steam starts games in a container of its own (pressure-vessel), made of parts of the Linux kernel that are
+   not here. What the container is for is there without it: the tree has the libraries. "ENTRY ... -- PROGRAM": */
+static char* const* without_container(const char* p, char* const* v) {
+    const char* base = p ? strrchr(p, '/') : 0; if (!base || !v || (strcmp(base, "/_v2-entry-point") && strncmp(base, "/scout-on-soldier-entry-point", 29))) return 0;
+    for (int i = 1; v[i]; i++) if (!strcmp(v[i], "--")) return v[i + 1] ? v + i + 1 : 0;
+    return 0;
 }
 /* Text files that Linux makes up (/proc). */
 static struct Open* made_up(const char* p) {
@@ -335,7 +362,7 @@ static struct Open* made_up(const char* p) {
     struct SystemUsage u; memset(&u, 0, sizeof(u)); (void)api->system_usage(&u, sizeof(u));
     if (!strcmp(p, "meminfo")) { q = put_text(q, "MemTotal: "); q = put_number(q, u.heap_total / 1024); q = put_text(q, " kB\nMemFree: "); q = put_number(q, u.heap_free / 1024); q = put_text(q, " kB\nMemAvailable: "); q = put_number(q, u.heap_free / 1024); q = put_text(q, " kB\nBuffers: 0 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"); }
     else if (!strcmp(p, "uptime")) { q = put_number(q, now_ms() / 1000); q = put_text(q, ".00 0.00\n"); }
-    else if (!strcmp(p, "version")) q = put_text(q, "Linux version 6.1.0-sdos (SDOS)\n");
+    else if (!strcmp(p, "version")) q = put_text(q, "Linux version 6.1.0-sdos (" SYSTEM_NAME ")\n");
     else if (!strcmp(p, "cpuinfo")) q = put_text(q, "processor\t: 0\nvendor_id\t: SDOS\nmodel name\t: x86_64 processor\ncpu cores\t: 1\n\n");
     else if (!strcmp(p, "mounts") || !strcmp(p, "self/mounts")) q = put_text(q, "sdos / vfat rw 0 0\n");
     else if (!strcmp(p, "self/cmdline")) { for (char* const* v = lx_argv; v && *v && q + strlen(*v) + 2 < text + sizeof(text); v++) q = put_text(q, *v) + 1; }
@@ -350,7 +377,7 @@ static struct Open* made_up(const char* p) {
             q = put_text(q, " kB\nVmRSS:\t"); q = put_number(q, used / 1024); q = put_text(q, " kB\nVmSwap:\t0 kB\nThreads:\t"); q = put_number(q, n); q = put_text(q, "\nNoNewPrivs:\t0\nSeccomp:\t0\nCpus_allowed:\t1\nCpus_allowed_list:\t0\n");
         } else if (p[9]) { q = put_number(q, used / 4096); q = put_text(q, " "); q = put_number(q, used / 4096); q = put_text(q, " 0 0 0 0 0\n"); }
         else {
-            q = put_number(q, (unsigned long)self_pid); q = put_text(q, " ("); q = put_text(q, own); q = put_text(q, ") R "); q = put_number(q, (unsigned long)parent_pid); q = put_text(q, " "); q = put_number(q, (unsigned long)self_pid); q = put_text(q, " "); q = put_number(q, (unsigned long)self_pid); q = put_text(q, " 0 -1 0 0 0 0 0 ");
+            q = put_number(q, (unsigned long)self_pid); q = put_text(q, " ("); q = put_text(q, own); q = put_text(q, ") R "); q = put_number(q, (unsigned long)parent_pid); int in, group = group_of(self_pid, &in); q = put_text(q, " "); q = put_number(q, (unsigned long)group); q = put_text(q, " "); q = put_number(q, (unsigned long)in); q = put_text(q, " 0 -1 0 0 0 0 0 ");
             q = put_number(q, now_ms() / 10); q = put_text(q, " 0 0 0 20 0 "); q = put_number(q, n); q = put_text(q, " 0 1 "); q = put_number(q, used); q = put_text(q, " "); q = put_number(q, used / 4096); q = put_text(q, " 18446744073709551615 0 0 "); q = put_number(q, (unsigned long)stack_top);
             for (int i = 0; i < 24; i++) q = put_text(q, " 0"); q = put_text(q, "\n");
         }
@@ -360,7 +387,7 @@ static struct Open* made_up(const char* p) {
     return o;
 }
 
-static int lx_ready(struct Open* o, int write) { return o->type == F_MEM ? 1 : o->type == F_TIMER ? !write && timer_due(o) : -1; }
+static int lx_ready(struct Open* o, int write) { return o->type == F_MEM ? 1 : o->type == F_TIMER ? !write && timer_due(o) : o->type == F_SIGNAL ? !write && signals_due(o) : -1; }
 static void unix_gone(const struct Open* o);
 static void lx_drop(struct Open* o) { if (o->type == F_MEM) mem_drop(mem_of(o)); if (o->type == F_SOCKET) unix_gone(o); }
 static void lx_stat(struct Open* o, struct kstat* k) {
@@ -663,7 +690,7 @@ static void live_add(void) {
         const char* name = strrchr(self_path, '/'); name = name ? name + 1 : self_path; strncpy(W->live[i].name, name, 15); W->live[i].name[15] = 0; int n = 0;
         for (char* const* v = lx_argv; v && *v; v++) { size_t k = strlen(*v) + 1; if (n + k > sizeof(W->live[i].line)) break; memcpy(W->live[i].line + n, *v, k); n += (int)k; } W->live[i].line_size = n;
     }
-    w_unlock();
+    w_unlock(); (void)group_of(self_pid, 0);
 }
 /* A child whose exec failed is no program of its own. */
 static void live_drop(void) { w_lock(); for (int i = 0; i < 64; i++) if (W->live[i].pid == self_pid && W->live[i].real == (unsigned)api->proc_getpid()) { W->live[i].pid = 0; W->live[i].up = 0; } w_unlock(); }
@@ -671,6 +698,41 @@ static int live_known(int pid) {
     unsigned real = 0; int found = 0; for (int i = 0; i < 64 && !found; i++) if (W->live[i].pid == pid) { real = W->live[i].real; found = 1; } if (!found) return 0;
     if (!real) return 0; struct ProcessInfo* pi = api->mem_alloc(sizeof(*pi)); if (!pi) return 1; int yes = 0; for (usize i = 0; !yes && api->proc_list(i, pi) > 0; i++) yes = (unsigned)pi->pid == real;
     api->mem_free(pi); if (!yes) { w_lock(); for (int i = 0; i < 64; i++) if (W->live[i].pid == pid && W->live[i].real == real) { W->live[i].pid = 0; W->live[i].up = 0; } w_unlock(); } return yes;
+}
+/* Process groups. A program without a record has the group of the one that started it; the first
+   is a group of its own in the session 1, like a program that a shell started. */
+static int group_at(int pid) { for (int i = 0; i < 128; i++) if (W->groups[i].pid == pid) return i; return -1; }      /* with w_lock() */
+static int group_of(int pid, int* session) {
+    for (int round = 0; round < 2; round++) {
+        w_lock(); int i = group_at(pid), up;
+        if (i < 0 && pid == self_pid && (i = group_at(0)) >= 0) {
+            up = parent_pid > 1 ? group_at(parent_pid) : -1; W->groups[i].group = up < 0 ? pid : W->groups[up].group; W->groups[i].session = up < 0 ? 1 : W->groups[up].session; W->groups[i].pid = pid;
+        }
+        int g = i < 0 ? 0 : W->groups[i].group; if (session) *session = i < 0 ? 0 : W->groups[i].session; w_unlock(); if (g || pid != self_pid) return g;
+        for (i = 0; i < 128; i++) { int old = W->groups[i].pid; if (old && old != parent_pid && !live_known(old)) { w_lock(); if (W->groups[i].pid == old) W->groups[i].pid = 0; w_unlock(); } }     /* full: those that ended */
+    }
+    if (session) *session = 1; return pid;
+}
+static int is_child(int pid) { int yes = 0; lock(); for (struct Child* c = S->children; c; c = c->next) if (c->pid == pid && c->depth == S->depth) yes = 1; unlock(); return yes; }
+static long group_set(int pid, int group) {
+    if (group < 0 || pid < 0) return -EINVAL; int own, his, rc = 0; (void)group_of(self_pid, &own); if (!pid) pid = self_pid; if (!group) group = pid;
+    if (pid != self_pid && !is_child(pid)) return -ESRCH; if (!group_of(pid, &his)) return -ESRCH; if (his != own || his == pid) return -EPERM;
+    w_lock(); int i = group_at(pid), found = group == pid; for (int k = 0; k < 128 && !found; k++) found = W->groups[k].pid && W->groups[k].group == group && W->groups[k].session == own;
+    if (i < 0) rc = -ESRCH; else if (!found) rc = -EPERM; else W->groups[i].group = group; w_unlock(); return rc;
+}
+static long session_new(void) {
+    (void)group_of(self_pid, 0); w_lock(); int i = group_at(self_pid), leads = 0; for (int k = 0; k < 128; k++) if (W->groups[k].pid && W->groups[k].group == self_pid) leads = 1;
+    if (i >= 0 && !leads) W->groups[i].group = W->groups[i].session = self_pid; w_unlock(); return leads ? -EPERM : self_pid;
+}
+static int harmless(int signal) { return !signal || signal == SIGCHLD || signal == SIGCONT || signal == SIGURG || signal == SIGWINCH; }      /* what a program ignores unless it asks */
+static long group_kill(int group, int signal) {
+    int own = group_of(self_pid, 0), me = 0; long rc = -ESRCH; if (signal < 0 || signal > 64) return -EINVAL; if (!group) group = own;
+    for (int i = 0; i < 128; i++) {
+        w_lock(); int pid = W->groups[i].group == group ? W->groups[i].pid : 0; w_unlock(); if (!pid) continue; if (pid == self_pid) { me = 1; continue; }
+        if (!live_known(pid)) continue; if (harmless(signal)) { rc = 0; continue; } long one = end_child(pid, signal); if (!one) rc = 0; else if (rc == -ESRCH) rc = -EPERM;
+    }
+    if (me) rc = signal ? sys(SYS_tkill, self_pid, signal, 0, 0, 0, 0) : 0;        /* last: it may end us */
+    return rc;
 }
 static const char fifo_mark[] = "SDOS named pipe\n";
 static int fifo_known(const char* p) { for (int i = 0; i < 8; i++) if (W->fifos[i][0] && !strcmp(W->fifos[i], p)) return i + 1; return 0; }
@@ -785,12 +847,17 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if (!(o = at_fd((int)a))) return 0;
         if (o->type == F_MEM) { off_t at = d; *r = mem_io(mem_of(o), (char*)b, (size_t)c, n == SYS_read || n == SYS_write ? o->at : &at, n == SYS_write || n == SYS_pwrite64); return 1; }
         if (is_message(o) && (n == SYS_read || n == SYS_write)) { struct iovec v = {(void*)b, (size_t)c}; struct msghdr m = {.msg_iov = &v, .msg_iovlen = 1}; *r = n == SYS_write ? message_send(o, &m, 0) : message_receive(o, &m, 0); return 1; }
+        if (o->type == F_SIGNAL) { if (n != SYS_read || c < 128) { *r = -EINVAL; return 1; } do { if ((*r = await(o, 0, -1))) return 1; } while (!(*r = signals_read(o, (char*)b, (size_t)c))); return 1; }
         if (o->type != F_TIMER) return 0;
         if (n != SYS_read || c < 8) { *r = -EINVAL; return 1; }
         if ((*r = await(o, 0, -1))) return 1;
         struct Timer* t = timer_of(o); unsigned long count = 1, now = now_ms(); if (t->every) { count += (now - t->next) / t->every; t->next += count * t->every; } else t->next = 0;
         memcpy((void*)b, &count, 8); *r = 8; return 1; }
     case SYS_lseek: if (!(o = at_fd((int)a)) || o->type != F_MEM) return 0; { off_t to = b + (c == SEEK_CUR ? *o->at : c == SEEK_END ? (off_t)mem_of(o)->size : 0); *r = to < 0 ? -EINVAL : (*o->at = to); return 1; }
+    case SYS_signalfd: case SYS_signalfd4: { if (c != 8 || !b) { *r = -EINVAL; return 1; } unsigned long mask = *(unsigned long*)b & ~(1UL << (SIGKILL - 1) | 1UL << (SIGSTOP - 1)); int flags = n == SYS_signalfd4 ? (int)d : 0;
+        if ((int)a >= 0) { if (!(o = at_fd((int)a)) || o->type != F_SIGNAL) { *r = o ? -EINVAL : -EBADF; return 1; } memcpy(o->path, &mask, 8); *r = (int)a; return 1; }
+        if ((o = open_new(F_SIGNAL, O_RDWR | (flags & O_NONBLOCK)))) memcpy(o->path, &mask, 8); *r = fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }
+    case SYS_ioprio_set: case SYS_ioprio_get: *r = 0; return 1;
     case SYS_timerfd_create: if ((o = open_new(F_TIMER, O_RDWR | (b & TFD_NONBLOCK ? O_NONBLOCK : 0)))) { o->pos = a; } *r = fd_new(o, 0, !!(b & TFD_CLOEXEC)); return 1;
     case SYS_timerfd_settime: case SYS_timerfd_gettime: {
         if (!(o = at_fd((int)a)) || o->type != F_TIMER) { *r = -EINVAL; return 1; }
@@ -809,6 +876,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if (send && p && (pipe ? !W->fifo_read[pipe - 1] : strncmp(p, "/proc/", 6) && strncmp(p, "/dev/", 5) && fifo_file(p))) { *r = -ENXIO; return 1; }
         if (pipe) { if ((flags & O_ACCMODE) != O_WRONLY) W->fifo_read[pipe - 1] = 1; *r = sys(SYS_eventfd2, 0, flags & (O_NONBLOCK | O_CLOEXEC), 0, 0, 0, 0); return 1; }
         if (p && (!strcmp(p, "/dev/shm") || !strcmp(p, "/dev/shm/"))) { *r = sys(SYS_openat, AT_FDCWD, (long)"/run/shm", flags, 0, 0, 0); return 1; }     /* its list of names: empty */
+        if (p && (flags & O_ACCMODE) == O_RDONLY && (!strcmp(p, "/etc/os-release") || !strcmp(p, "/usr/lib/os-release"))) { if ((o = os_release(p))) o->flags = O_RDONLY | (flags & O_NONBLOCK); *r = fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }
         if (shm_folder(p)) { int rc = shm_open_name(p, flags, &o); *r = rc ? rc : fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }
         if (!p || strncmp(p, "/proc", 5) || !(o = made_up(p))) return 0; o->flags = O_RDONLY | (flags & O_NONBLOCK); *r = fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }     /* Chromium checks that it cannot write */
     case SYS_unlink: case SYS_unlinkat: { const char* p = (char*)(n == SYS_unlink ? a : b); if (!shm_folder(p)) return 0; *r = shm_unlink_name(p); return 1; }
@@ -828,13 +896,21 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
     case SYS_utime: case SYS_utimes: case SYS_futimesat: *r = 0; return 1;     /* times stay as they are */
     case SYS_link: case SYS_linkat: *r = -EPERM; return 1;     /* FAT32 has no second names; programs then use another way */
     case SYS_getdents64: if (!(o = at_fd((int)a)) || o->type != F_MEM) return 0; *r = list_records(o, (char*)b, (size_t)c); return 1;
-    case SYS_execve: live_add(); return 0;           /* the new program asks for its parent */
-    case SYS_kill: if ((int)b || (int)a <= 0 || (int)a == self_pid || !live_known((int)a)) return 0; *r = 0; return 1;
+    case SYS_execve: if (lx_trace && a) { char t[400], *q = put_text(t, "LINUX: starts "); strncpy(q, (char*)a, 300); q[300] = 0; q += strlen(q); put_text(q, "\n"); api->print(t); }
+        { char* const* v = without_container((char*)a, (void*)b); if (v) { *r = sys(SYS_execve, (long)v[0], (long)v, c, 0, 0, 0); return 1; } }
+        live_add(); return 0;           /* the new program asks for its parent */
+    case SYS_setpgid: *r = group_set((int)a, (int)b); return 1;
+    case SYS_setsid: *r = session_new(); return 1;
+    case SYS_getpgrp: *r = group_of(self_pid, 0); return 1;
+    case SYS_getpgid: case SYS_getsid: { int s, g = group_of(a ? (int)a : self_pid, &s); *r = !g ? -ESRCH : n == SYS_getsid ? s : g; return 1; }
+    case SYS_ioctl: if (b != TIOCGPGRP || !(o = at_fd((int)a)) || o->type != F_TTY) return 0; *(int*)c = group_of(self_pid, 0); *r = 0; return 1;     /* who asks is in front */
+    case SYS_kill: if ((int)a <= 0 && (int)a != -1) { *r = group_kill(-(int)a, (int)b); return 1; } if ((int)a != self_pid && harmless((int)b) && b && (is_child((int)a) || live_known((int)a))) { *r = 0; return 1; }
+        if ((int)b || (int)a <= 0 || (int)a == self_pid || !live_known((int)a)) return 0; *r = 0; return 1;
     case SYS_waitid: *r = lx_waitid((int)a, (int)b, (void*)c, (int)d); return 1;
     case SYS_readlink: { char s[512]; if (!strcmp((char*)a, "/proc/self/exe")) strcpy(s, lx_outside(self_path)); else if (!link_of(AT_FDCWD, (char*)a, s)) { struct kstat k; *r = sys(SYS_stat, a, (long)&k, 0, 0, 0, 0); if (!*r) *r = -EINVAL; return 1; }
         size_t l = strlen(s); if (l > (size_t)c) l = (size_t)c; memcpy((void*)b, s, l); *r = (long)l; return 1; }
     case SYS_getcwd: { char p[512]; if (api->cwd_get(p, sizeof(p))) { *r = -ENOENT; return 1; } const char* q = lx_outside(p); if (strlen(q) + 1 > (size_t)b) { *r = -ERANGE; return 1; } strcpy((char*)a, q); *r = (long)strlen(q) + 1; return 1; }
-    case SYS_uname: { struct utsname* u = (void*)a; memset(u, 0, sizeof(*u)); strcpy(u->sysname, "Linux"); strcpy(u->nodename, "sdos"); strcpy(u->release, "6.1.0-sdos"); strcpy(u->version, "SDOS"); strcpy(u->machine, "x86_64"); *r = 0; return 1; }
+    case SYS_uname: { struct utsname* u = (void*)a; memset(u, 0, sizeof(*u)); strcpy(u->sysname, "Linux"); strcpy(u->nodename, "sdos"); strcpy(u->release, "6.1.0-sdos"); strcpy(u->version, SYSTEM_NAME); strcpy(u->machine, "x86_64"); *r = 0; return 1; }
     case SYS_getrlimit: if (a != RLIMIT_STACK) return 0; ((struct rlimit*)b)->rlim_cur = ((struct rlimit*)b)->rlim_max = 1UL << 20; *r = 0; return 1;     /* the size of thread stacks */
     case SYS_futex: *r = lx_futex((int*)a, (int)b, (int)c, (void*)d, (int)f); return 1;
     case SYS_fcntl: if (b < 1031 || b > 1034) return 0; *r = at_fd((int)a) ? 0 : -EBADF; return 1;       /* seals, pipe size */
