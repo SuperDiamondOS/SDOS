@@ -6,6 +6,8 @@
 #include "users.h"
 #include "fat32.h"
 #include "net_dispatch.h"
+#include "ipc.h"
+#include "sdosappbox_api.h"
 
 #define STACK_BYTES (256U*1024U)
 struct Capture {char* data;usize capacity,length;};
@@ -37,7 +39,7 @@ static void process_entry(void) {
     task_app_leave();
     arm_input_release(p->info.pid);
     desktop_release(id);
-    net_transport_release_owner(id);
+    net_transport_release_owner(id);ipc_release_owner(id);
     kernel_api_lib_release_owner(p->info.pid);
     kernel_api_mem_release_owner(p->info.pid);
     kernel_api_mem_free(p->image);p->image=0;
@@ -73,7 +75,7 @@ static int reserve_process(void) {
 }
 int arm_spawn(const char* path,const char* args,int background) {
     if(task_termination_requested(task_current())||next_pid==0x7fffffff)return -1;
-    if(!path||!fat32_is_file(path)||desktop_start(DESKTOP_EXIT_PENDING)>0)return -1;
+    if(!path||!fat32_is_file(path)||desktop_start(DESKTOP_EXIT_PENDING)>0||!users_run_allowed(path,0))return -1;
     int id=reserve_process();if(id<0)return -1;
     struct ArmProcess* p=process_at(id);
     kernel_api_mem_free(p->stack);*p=(struct ArmProcess){0};p->reserved=1;
@@ -88,6 +90,8 @@ int arm_spawn(const char* path,const char* args,int background) {
        or term_exec_capture would wait for it until text mode returns. */
     int detached=0;
     {const char* wm="/SDOS/GUI/CORE/WM.BIN";usize i=0;while(path[i]&&path[i]==wm[i])i++;if(!path[i]&&!wm[i])detached=1;}
+    {const char *s=APPBOX_SERVICE,*o=APPBOX_DETACHED;usize i=0,j=0;while(path[i]&&path[i]==s[i])i++;while(args&&args[j]&&args[j]==o[j])j++;
+     if(!path[i]&&!s[i]&&args&&!args[j]&&!o[j]){detached=1;desktop_release(id);}}
     if(detached)p->info.ppid=0;
     p->capture=detached?0:process_at(task_current())->capture;
     if(task_create(id,p->stack,STACK_BYTES,process_entry))goto failed;
@@ -112,6 +116,20 @@ int users_spawn_as(const char* path,const char* args,u32 uid) {
     task_kernel_leave();
     return pid;
 }
+/* on: a task whose console and screen it uses instead of those of the caller. */
+static int spawn_user(const char* path,const char* args,u32 uid,int on) {
+    task_kernel_enter();
+    int pid=arm_spawn(path,args,1),id=pid>0?find(pid):-1,bad=id<0;
+    if(!bad) {
+        if(on>=0){desktop_release(id);bad=desktop_inherit(id,on);process_at(id)->capture=process_at(on)->capture;}
+        if(task_set_uid(id,uid))bad=1;
+        if(bad)(void)arm_kill(pid);
+    }
+    task_kernel_leave();
+    return bad?-1:pid;
+}
+int users_spawn_app(const char* path,const char* args,u32 auid) {return spawn_user(path,args,auid,-1);}
+int users_spawn_on(const char* path,const char* args,u32 uid,int on) {return spawn_user(path,args,uid,on);}
 int arm_run(const char* path,const char* args) {
     int pid=arm_spawn(path,args,0),id=find(pid);
     if(id<0)return -1;
@@ -162,7 +180,7 @@ int task_terminate_ready(int id) {
 }
 void task_terminate_cleanup(int id) {
     int pid=process_at(id)->info.pid;
-    desktop_release(id);arm_input_release(pid);net_transport_release_owner(id);kernel_api_lib_release_owner(pid);
+    desktop_release(id);arm_input_release(pid);net_transport_release_owner(id);ipc_release_owner(id);kernel_api_lib_release_owner(pid);
     kernel_api_mem_release_owner(pid);
     kernel_api_mem_free(process_at(id)->image);process_at(id)->image=0;
     if(id!=task_current()){kernel_api_mem_free(process_at(id)->stack);process_at(id)->stack=0;}

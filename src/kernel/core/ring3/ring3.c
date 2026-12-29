@@ -141,6 +141,7 @@ static int ring3_lib_open(const char* path) {
         kernel_api_lib_close(handle);
         handle = -7;
     }
+    handle = kernel_api_lib_checked(path, handle);
     task_kernel_leave();
     return handle;
 }

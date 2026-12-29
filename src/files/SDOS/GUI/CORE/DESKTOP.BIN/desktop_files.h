@@ -1,9 +1,25 @@
 #include "fs_metadata.h"
 #include "storage_api.h"
-struct DesktopFile {char name[256],path[512],command[1024],icon[512];int directory,shortcut;usize size;struct BrowserBitmap bitmap;int icon_tried;};
+#include "ipc_api.h"
+#include "sdosappbox_api.h"
+struct DesktopFile {char name[256],path[512],command[1024],icon[512],app[64],key[32];int directory,shortcut;usize size;struct BrowserBitmap bitmap;int icon_tried;};
 static struct DesktopFile* desktop_files;
 static int desktop_count,desktop_page,desktop_page_size=1;
 static const char* desktop_notice="";
+/* Icons without files: the apps of SDOSAppBox tell its service about them. */
+static struct AppBoxCall desktop_call;
+static u32 desktop_app_state;static int desktop_app_service;
+static int desktop_app_ask(const struct KernelApi* a,u32 index){
+    appbox_message(&desktop_call,APPBOX_ICON_LIST,"");desktop_call.m.index=index;
+    return appbox_call(a,&desktop_call,300);
+}
+/* 1: other icons than those shown. Does not wait long: the service may be busy. */
+static int desktop_apps_changed(const struct KernelApi* a){
+    int rc=desktop_app_ask(a,0xffffffffU);
+    if(rc==APPBOX_NO_SERVICE){int gone=desktop_app_service;desktop_app_service=0;return gone;}
+    if(rc!=APPBOX_NOT_FOUND)return 0;
+    return !desktop_app_service||desktop_call.m.number!=desktop_app_state;
+}
 static int suffix_ci(const char* text,const char* suffix){
     int n=0,k=0;while(text[n])n++;while(suffix[k])k++;if(n<k)return 0;
     for(int i=0;i<k;i++)if((text[n-k+i]|32)!=(suffix[i]|32))return 0;
@@ -37,6 +53,18 @@ static void desktop_files_free(const struct KernelApi* a){
 static void desktop_file_icon(const struct KernelApi* a,struct DesktopFile* f);
 /* Explicit refresh only: the ABI has no cheap directory change notification.
    Boolean fs_list_dir cannot distinguish an I/O failure from an empty folder. */
+static struct DesktopFile* desktop_file_add(const struct KernelApi* a,struct DesktopFile** list,usize* capacity,int* n){
+    if((usize)*n==*capacity){
+        usize next=*capacity?*capacity*2:16;
+        if(next<*capacity||next>2147483647U||next>(usize)-1/sizeof(**list))return 0;
+        struct DesktopFile* data=a->mem_alloc(next*sizeof(*data));
+        if(!data)return 0;
+        for(int i=0;i<*n;i++)data[i]=(*list)[i];
+        if(*list)a->mem_free(*list);
+        *list=data;*capacity=next;
+    }
+    struct DesktopFile* f=&(*list)[(*n)++];*f=(struct DesktopFile){0};return f;
+}
 static int desktop_files_refresh(const struct KernelApi* a){
     struct DesktopFile* fresh=0;usize capacity=0;int n=0;
     const char* error="Desktop read failed; keeping icons. Press R to retry.";
@@ -50,16 +78,8 @@ static int desktop_files_refresh(const struct KernelApi* a){
         struct FsDirEntry e=request.entry;
         if(!e.name[0]||e.name[sizeof(e.name)-1]||index==0xFFFFFFFFU)goto failed;
         if(desk_equal(e.name,".")||desk_equal(e.name,".."))continue;
-        if((usize)n==capacity){
-            usize next=capacity?capacity*2:16;
-            if(next<capacity||next>2147483647U||next>(usize)-1/sizeof(*fresh))goto failed;
-            struct DesktopFile* data=a->mem_alloc(next*sizeof(*data));
-            if(!data){error="Desktop: not enough memory. Press R to retry.";goto failed;}
-            for(int i=0;i<n;i++)data[i]=fresh[i];
-            if(fresh)a->mem_free(fresh);
-            fresh=data;capacity=next;
-        }
-        struct DesktopFile* f=&fresh[n++];*f=(struct DesktopFile){0};
+        struct DesktopFile* f=desktop_file_add(a,&fresh,&capacity,&n);
+        if(!f){error="Desktop: not enough memory. Press R to retry.";goto failed;}
         desk_copy(f->name,e.name,sizeof(f->name));f->directory=e.is_directory;f->size=e.size;
         desk_copy(f->path,SDOS_DESKTOP "/",sizeof(f->path));usize k=sizeof(SDOS_DESKTOP);desk_copy(f->path+k,e.name,sizeof(f->path)-k);
         f->shortcut=!f->directory&&suffix_ci(f->name,".shortcut");
@@ -68,6 +88,18 @@ static int desktop_files_refresh(const struct KernelApi* a){
             data[got]=0;if(shortcut_parse(data,f))f->command[0]=0;
         }
     }
+    int asked;
+    for(u32 index=0;!(asked=desktop_app_ask(a,index));index++){
+        struct DesktopFile* f=desktop_file_add(a,&fresh,&capacity,&n);
+        if(!f){error="Desktop: not enough memory. Press R to retry.";goto failed;}
+        const struct AppBoxMessage* m=&desktop_call.m;f->shortcut=1;
+        desk_copy(f->name,m->name,sizeof(f->name));desk_copy(f->icon,m->icon,sizeof(f->icon));
+        desk_copy(f->app,m->id,sizeof(f->app));desk_copy(f->key,m->key,sizeof(f->key));
+        /* Not a path: only tells them apart. */
+        desk_copy(f->path,m->id,sizeof(f->path));int k=0;while(f->path[k])k++;f->path[k++]='\n';desk_copy(f->path+k,m->key,sizeof(f->path)-k);
+    }
+    if(asked==APPBOX_BUSY||asked==APPBOX_FAILED){error="SDOSAppBox is busy; keeping icons. Press R to retry.";goto failed;}
+    desktop_app_service=asked==APPBOX_NOT_FOUND;desktop_app_state=desktop_call.m.number;
     for(int i=1;i<n;i++){struct DesktopFile item=fresh[i];int j=i;
         while(j){const char* x=fresh[j-1].name;const char* y=item.name;while(*x&&*x==*y){x++;y++;}if((u8)*x<=(u8)*y)break;fresh[j]=fresh[j-1];j--;}
         fresh[j]=item;}
@@ -130,6 +162,15 @@ static int desktop_command(const struct KernelApi* a,const char* command){
 static int desktop_file_open(const struct KernelApi* a,int index){
     if(index<0||index>=desktop_count)return -1;
     struct DesktopFile* f=&desktop_files[index];
+    if(f->app[0]){
+        appbox_message(&desktop_call,APPBOX_OPEN,f->app);desk_copy(desktop_call.m.key,f->key,sizeof(desktop_call.m.key));
+        if(appbox_call(a,&desktop_call,20000))return -1;
+        if(!(desktop_call.m.flags&APPBOX_TERMINAL))return appbox_run(a,&desktop_call,f->app,f->key,"");
+        /* Only names that the service has checked: the app must not write commands for this terminal. */
+        char command[160];const char* parts[]={"-c APPBOX OPEN ",f->app," ",f->key};int k=0;
+        for(int i=0;i<4;i++)for(const char* s=parts[i];*s&&k+1<(int)sizeof(command);s++)command[k++]=*s;
+        command[k]=0;return a->proc_spawn("/SDOS/GUI/CORE/GUI_TERM.BIN",command,1);
+    }
     if(f->shortcut)return f->command[0]?desktop_command(a,f->command):-1;
     if(f->directory)return a->proc_spawn("/SDOS/GUI/APPS/FILES.BIN",f->path,1);
     if(!suffix_ci(f->path,".bin"))return a->proc_spawn("/SDOS/GUI/APPS/OPEN.BIN",f->path,1);

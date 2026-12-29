@@ -1234,10 +1234,16 @@ static int read_part(const char* path, unsigned long at, char* to, size_t n) {
     return 0;
 }
 static int* fixed_owner(void) { return (int*)FIXED_HIGH; }        /* magic, process */
+/* In the AppOS mode SDOS only runs programs in certain folders. Linux programs are no way around that. */
+static int may_run(const char* path) {
+    static struct UserAppModeRequest r; memset(&r, 0, sizeof(r)); r.size = sizeof(r); if (strlen(path) >= sizeof(r.path)) return 0; strcpy(r.path, path);
+    return !api->user_control || api->user_control(USER_APP_MODE, (const struct UserRequest*)&r, (struct UserInfo*)&r, sizeof(r)) || !r.on || r.allowed;
+}
 static int load(const char* path, struct Image* m) {
     static char head[4096]; usize got = 0; const Elf64_Ehdr* h = (void*)head; memset(head, 0, sizeof(head));
     if (api->fs_read_area(path, 0, head, sizeof(head), &got) || got < sizeof(*h) || memcmp(head, "\177ELF", 4)) { say("not a Linux program: ", path, ""); return -1; }
     if (head[4] != 2 || h->e_machine != EM_X86_64) { say(path, " is for another processor; only x86_64 programs run here", ""); return -1; }
+    if (!may_run(path)) { say(path, " may not run: SDOS is in the AppOS mode", ""); return -1; }
     if ((h->e_type != ET_DYN && h->e_type != ET_EXEC) || h->e_phentsize != sizeof(Elf64_Phdr) || h->e_phoff + h->e_phnum * sizeof(Elf64_Phdr) > got) { say("damaged program: ", path, ""); return -1; }
     const Elf64_Phdr* p = (void*)(head + h->e_phoff); unsigned long low = ~0UL, high = 0; m->loader[0] = 0; m->headers = 0; m->count = h->e_phnum;
     for (int i = 0; i < h->e_phnum; i++) {

@@ -95,11 +95,13 @@ static void status(const struct KernelApi* a, int self) {
     if (!found) a->print("SVCMNGR: no running manager.\n");
 }
 
-static int start_service(const struct KernelApi* a, const char* folder) {
-    char path[384] = EZBOOT_SERVICES "/";
+static int start_service(const struct KernelApi* a, const char* root, const char* folder) {
+    char path[384];
     char raw[2048], binary[256], run_as[32], args[256];
-    usize n = sizeof(EZBOOT_SERVICES);
+    usize n = text_length(root) + 1;
     if (!folder_valid(folder)) return -1;
+    ez_copy(path, root, sizeof(path));
+    path[n - 1] = '/';
     usize folder_size = text_length(folder);
     if (n + folder_size + sizeof("/service.json") > sizeof(path)) return -1;
     ez_copy(path + n, folder, sizeof(path) - n);
@@ -139,22 +141,27 @@ static int start_service(const struct KernelApi* a, const char* folder) {
     return 0;
 }
 
+static void start_folder(const struct KernelApi* a, const char* root) {
+    struct FsDirEntry entry = {0};
+    /* This API returns 1 for an entry, 0 for end/failure (not a status code). */
+    for (usize i = 0; a->fs_list_dir(root, i, &entry) > 0; i++) {
+        if (!entry.is_directory || ez_equal(entry.name, ".") ||
+            ez_equal(entry.name, "..")) continue;
+        if (start_service(a, root, entry.name)) {
+            a->print("Service failed: "); a->print(entry.name);
+            a->print(" (check service.json, account and BIN_PATH)\n");
+        }
+    }
+}
+
 static void start_all(const struct KernelApi* a) {
+    if (a->fs_is_dir(EZBOOT_SYSTEM_SERVICES)) start_folder(a, EZBOOT_SYSTEM_SERVICES);
     if (!a->fs_is_dir(EZBOOT_SERVICES)) {
         if (!a->fs_mkdir || a->fs_mkdir(EZBOOT_SERVICES))
             a->print("SVCMNGR: service directory unavailable.\n");
         return;
     }
-    struct FsDirEntry entry = {0};
-    /* This API returns 1 for an entry, 0 for end/failure (not a status code). */
-    for (usize i = 0; a->fs_list_dir(EZBOOT_SERVICES, i, &entry) > 0; i++) {
-        if (!entry.is_directory || ez_equal(entry.name, ".") ||
-            ez_equal(entry.name, "..")) continue;
-        if (start_service(a, entry.name)) {
-            a->print("Service failed: "); a->print(entry.name);
-            a->print(" (check service.json, account and BIN_PATH)\n");
-        }
-    }
+    start_folder(a, EZBOOT_SERVICES);
 }
 
 void app_main(const struct KernelApi* a) {

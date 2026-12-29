@@ -15,7 +15,8 @@
 #define META_DIR "/__sdos_vol__"
 #define LEGACY_DIR "/sdos_vol"
 #define DIRECTORY_MAX 1024U
-struct Rule { u32 id; u8 kind; signed char read,write; };
+struct Rule { u32 id; u8 kind; signed char right[3]; };   /* read, write, ring0 */
+static const char* const right_names[3]={"read","write","ring0"};
 /* What one file says, while it is read. */
 struct Parsed {
     char path[PATH_CAP],target[PATH_CAP];
@@ -44,6 +45,7 @@ static struct Cache cache[FS_MAX_MOUNTS];
 void volume_mount_changed(usize index){if(index<FS_MAX_MOUNTS)cache[index].loaded=0;}
 static int initialized,virtual_permissions=1;
 extern int users_in_recovery(void) __attribute__((weak));
+extern int users_app_link(const char* path) __attribute__((weak));
 static int recovery(void){return users_in_recovery&&users_in_recovery();}
 static usize len(const char* s){usize n=0;while(s[n])n++;return n;}
 static char lower(char c){return c>='A'&&c<='Z'?c+32:c;}
@@ -130,9 +132,9 @@ static void string(struct Json* j,char* out,usize cap){usize n=0;if(!take(j,'"')
 static int tri(struct Json* j){ws(j);const char* word=*j->p=='t'?"true":*j->p=='f'?"false":"null";int value=*word=='t'?1:*word=='f'?0:-1;
     while(*word){if(*j->p!=*word){j->error=1;return -1;}j->p++;word++;}return value;}
 static int id_number(const char* s,u32* out){u32 n=0;if(!*s)return -1;while(*s){u32 d=(u8)*s++-'0';if(d>9||n>(0xffffffffU-d)/10U)return -1;n=n*10+d;}*out=n;return 0;}
-static void rights(struct Json* j,struct Rule* r){int seen=0;r->read=r->write=-1;take(j,'{');while(!peek(j,'}')&&!j->error){
-    if(seen)take(j,',');char key[16];string(j,key,sizeof(key));take(j,':');int bit=equal(key,"read")?1:equal(key,"write")?2:0;
-    if(!bit||(seen&bit)){j->error=1;break;}seen|=bit;int v=tri(j);if(bit==1)r->read=(signed char)v;else r->write=(signed char)v;
+static void rights(struct Json* j,struct Rule* r){int seen=0;r->right[0]=r->right[1]=r->right[2]=-1;take(j,'{');while(!peek(j,'}')&&!j->error){
+    if(seen)take(j,',');char key[16];string(j,key,sizeof(key));take(j,':');int which=0;while(which<3&&!equal(key,right_names[which]))which++;
+    if(which==3||(seen&(1<<which))){j->error=1;break;}seen|=1<<which;r->right[which]=(signed char)tri(j);
 }take(j,'}');}
 static void rule(struct Json* j,struct Parsed* r,u8 kind,u32 id){
     if(r->rule_count>=RULE_MAX){j->error=1;return;}
@@ -232,26 +234,44 @@ done:
 int volume_virtual_permissions(void){return virtual_permissions;}
 int volume_is_metadata(const char* path){usize v;const char* p;return fs_dispatch_metadata(path)||(!fat32_path_volume(path,&v,&p)&&(prefix(p,META_DIR)||prefix(p,LEGACY_DIR)));}
 void volume_note_write(const char* path){usize v;const char* p;if(!fat32_path_volume(path,&v,&p)&&(prefix(p,META_DIR)||prefix(p,LEGACY_DIR)))cache[v].loaded=0;}
-static int decision(const struct Record* r,u32 uid,u32 groups,int write){
+#define NOBODY 0xffffffffU       /* no user has this number */
+static int decision(const struct Record* r,u32 uid,u32 groups,int which){
     int everyone=-1,group_value=-1,group_seen=0;
-    for(usize i=0;i<r->rule_count;i++){const struct Rule* q=&r->rules[i];int value=write?q->write:q->read;
-        if(q->kind==1&&q->id==uid)return value;
+    for(usize i=0;i<r->rule_count;i++){const struct Rule* q=&r->rules[i];int value=q->right[which];
+        if(q->kind==1&&q->id==uid&&uid!=NOBODY)return value;
         if(q->kind==0)everyone=value;
         if(q->kind==2&&q->id<32&&(groups&(1U<<q->id))){group_seen=1;if(!value)group_value=0;else if(value>0&&group_value<0)group_value=1;}
     }return group_seen?group_value:everyone;
 }
+/* The most-specific non-null decision overrides inherited permissions. */
+static int inherited(usize v,const char* local,u32 uid,u32 groups,int which,int result){
+    usize longest=0;
+    for(struct Record* r=cache[v].records;r;r=r->next)if(equal(local,r->path)||(r->directory&&(equal(r->path,"/")||prefix(local,r->path)))){
+        int d=decision(r,uid,groups,which);usize n=len(r->path);if(d>=0&&n>=longest){longest=n;result=d;}
+    }return result;
+}
 int volume_check(const char* path,u32 uid,u32 groups,int write){
     if(volume_is_metadata(path))return -1;
     if(groups&1U)return 0;usize v;const char* local;if(fat32_path_volume(path,&v,&local)||load(v))return -1;
-    int result=0;usize longest=0;
-    /* The most-specific non-null decision overrides inherited permissions. */
-    for(struct Record* r=cache[v].records;r;r=r->next)if(equal(local,r->path)||(r->directory&&(equal(r->path,"/")||prefix(local,r->path)))){
-        int d=decision(r,uid,groups,write);usize n=len(r->path);if(d>=0&&n>=longest){longest=n;result=d;}
-    }return result?0:-1;
+    return inherited(v,local,uid,groups,write?1:0,0)?0:-1;
 }
-int volume_resolve(const char* path,char* out,usize cap,int follow_last){
+int volume_ring0(const char* path,u32 uid,u32 groups){
+    usize v;const char* local;if(fs_dispatch_path(path))return 1;
+    return !fat32_path_volume(path,&v,&local)&&!load(v)&&inherited(v,local,uid,groups,2,1);
+}
+int volume_group_right(const char* path,u32 groups,int write){
+    usize v;const char* local;int result=0;usize longest=0;
+    if(!groups||fs_dispatch_path(path)||volume_is_metadata(path)||fat32_path_volume(path,&v,&local)||load(v))return 0;
+    for(struct Record* r=cache[v].records;r;r=r->next)if(equal(local,r->path)||(r->directory&&(equal(r->path,"/")||prefix(local,r->path)))){
+        int d=-1;usize n=len(r->path);
+        for(usize i=0;i<r->rule_count;i++){const struct Rule* q=&r->rules[i];int value=q->right[write?1:0];
+            if(q->kind==2&&q->id<32&&(groups&(1U<<q->id))&&value>=0&&(d<0||!value))d=value;}
+        if(d>=0&&n>=longest){longest=n;result=d;}
+    }return result;
+}
+static int resolve(const char* path,char* out,usize cap,int follow_last,int system){
     char work[PATH_CAP],canonical[PATH_CAP];if(copy(work,path,sizeof(work)))return -1;
-    u32 uid=0,groups=0;int identified=users_identity(&uid,&groups);
+    u32 uid=0,groups=0;int identified=!system&&users_identity(&uid,&groups);
     for(usize hop=0;hop<LINK_HOPS;hop++){
         if(fs_dispatch_path(work))return copy(out,work,cap);
         if(identified&&!(groups&1U)){
@@ -265,7 +285,7 @@ int volume_resolve(const char* path,char* out,usize cap,int follow_last){
         const struct Record* found=link_on(&cache[v],local,follow_last);
         if(!found)return copy(out,canonical,cap);
         usize shortest=found->path_length;
-        if(identified&&volume_check(canonical,uid,groups,0))return -1;
+        if(identified){int app=users_app_link?users_app_link(canonical):1;if(app<0||(app&&volume_check(canonical,uid,groups,0)))return -1;}
         char next[PATH_CAP];
         if(found->target[0]=='/'){if(copy(next,found->target,sizeof(next)))return -1;}
         else {
@@ -277,6 +297,8 @@ int volume_resolve(const char* path,char* out,usize cap,int follow_last){
         if(users_normalize_path(next,work,sizeof(work)))return -1;
     }return -1;
 }
+int volume_resolve(const char* path,char* out,usize cap,int follow_last){return resolve(path,out,cap,follow_last,0);}
+int volume_resolve_system(const char* path,char* out,usize cap){return resolve(path,out,cap,1,1);}
 static int ensure_metadata(usize v){char root[PATH_CAP],path[PATH_CAP];int legacy;if(metadata_root(v,root,&legacy))return -1;
     const char* dirs[]={"","/perms","/links"};
     for(usize i=0;i<3;i++)if(join(path,root,dirs[i])||raw_mkdir(path))return -1;
@@ -354,6 +376,83 @@ int volume_protect_home_path(const char* home,u32 uid){
     copy(text+len(text),"\",\"everyone\":{\"read\":false,\"write\":false},\"uid\":{\"",sizeof(text)-len(text));
     copy(text+len(text),id,sizeof(text)-len(text));copy(text+len(text),"\":{\"read\":true,\"write\":true}}}\n",sizeof(text)-len(text));
     return raw_write(path,text);
+}
+/* ---- changing rules ---- */
+static int rule_place(const char* path,usize* v,const char** local,char* resolved){
+    char normal[PATH_CAP];if(recovery()||users_normalize_path(path,normal,sizeof(normal))||volume_resolve(normal,resolved,PATH_CAP,1)||
+       volume_is_metadata(resolved)||fs_dispatch_path(resolved)||fat32_path_volume(resolved,v,local))return USER_INVALID;
+    return load(*v)?USER_IO_ERROR:0;
+}
+int volume_rule_get(struct UserPermissionRequest* q){
+    char resolved[PATH_CAP];usize v;const char* local;int rc=rule_place(q->path,&v,&local,resolved);if(rc)return rc;
+    const struct Record* r=rule_find(&cache[v],local);if(!r||q->index>=r->rule_count)return USER_NOT_FOUND;
+    const struct Rule* p=&r->rules[q->index];
+    q->kind=p->kind;q->id=p->id;q->read=p->right[0];q->write=p->right[1];q->ring0=p->right[2];return 0;
+}
+struct Text { char* p; usize n; int error; };
+static void add(struct Text* t,const char* s){while(*s){if(t->n+1>=JSON_CAP){t->error=1;return;}t->p[t->n++]=*s++;}t->p[t->n]=0;}
+static void add_rights(struct Text* t,const struct Rule* q){
+    int any=0;add(t,"{");
+    for(int i=0;i<3;i++)if(q->right[i]>=0){if(any++)add(t,",");add(t,"\"");add(t,right_names[i]);add(t,q->right[i]?"\":true":"\":false");}
+    add(t,"}");
+}
+int volume_rule_set(const struct UserPermissionRequest* q){
+    char resolved[PATH_CAP],root[PATH_CAP],base[PATH_CAP],file[PATH_CAP];usize v;const char* local;
+    int rc=rule_place(q->path,&v,&local,resolved);if(rc)return rc;
+    if(!normalize_local(local)||q->kind>2||(q->kind==2&&q->id>=16)||(q->kind==1&&q->id==NOBODY))return USER_INVALID;
+    struct Rule fresh={.id=q->kind?q->id:0,.kind=(u8)q->kind,.right={(signed char)(q->read<0?-1:q->read!=0),(signed char)(q->write<0?-1:q->write!=0),(signed char)(q->ring0<0?-1:q->ring0!=0)}};
+    int says=fresh.right[0]>=0||fresh.right[1]>=0||fresh.right[2]>=0,legacy;
+    u32 errors=fat32_read_errors();int directory=raw_dir(resolved);
+    users_fs_internal(1);int is_file=fat32_is_file(resolved);users_fs_internal(-1);
+    if(errors!=fat32_read_errors())return USER_IO_ERROR;
+    if(!directory&&!is_file)return USER_NOT_FOUND;
+    if(ensure_metadata(v)||metadata_root(v,root,&legacy))return USER_IO_ERROR;
+    struct Record* old=rule_find(&cache[v],local);
+    if(old&&old->directory!=directory)return USER_INVALID;      /* a rule left from something else of this name */
+    if(old)copy(file,old->source,sizeof(file));
+    else if(legacy)return USER_INVALID;
+    else {
+        if(join(base,root,"/perms")||join(file,base,equal(local,"/")?"":local))return USER_INVALID;
+        if(copy(file+len(file),directory?"/.json":".json",sizeof(file)-len(file)))return USER_INVALID;
+        if(cache[v].count>=RECORD_MAX||!says)return says?USER_LIMIT:USER_NOT_FOUND;
+        usize needed=0;
+        for(int make=0;make<2;make++)for(usize i=len(base)+1;file[i];i++)if(file[i]=='/'){
+            file[i]=0;int failed=0;
+            if(make)failed=raw_mkdir(file);else {errors=fat32_read_errors();if(!raw_dir(file))needed++;failed=errors!=fat32_read_errors();}
+            file[i]='/';if(failed)return USER_IO_ERROR;
+            if(needed>DIRECTORY_MAX-cache[v].directories)return USER_LIMIT;
+        }
+        if(load(v))return USER_IO_ERROR;
+    }
+    old=rule_find(&cache[v],local);
+    char* text=kernel_api_mem_alloc(JSON_CAP);if(!text)return USER_LIMIT;
+    struct Text t={text,0,0};usize count=0;int found=0;
+    add(&t,"{\"path\":\"");add(&t,local);add(&t,"\"");
+    static const char* const kinds[3]={",\"everyone\":",",\"uid\":{",",\"gid\":{"};
+    for(int kind=0;kind<3;kind++){
+        int any=0;
+        for(usize i=0;i<=(old?old->rule_count:0);i++){
+            const struct Rule* p=old&&i<old->rule_count?&old->rules[i]:0;
+            if(p?p->kind!=kind:(int)q->kind!=kind||found)continue;
+            if(p&&p->kind==fresh.kind&&p->id==fresh.id)found=1,p=0;
+            if(!p&&!says)continue;
+            if(!p)p=&fresh;
+            count++;
+            if(!any++)add(&t,kinds[kind]);else add(&t,",");
+            if(kind){char id[12];number(id,p->id);add(&t,"\"");add(&t,id);add(&t,"\":");}
+            add_rights(&t,p);
+        }
+        if(kind&&any)add(&t,"}");
+    }
+    add(&t,"}\n");
+    /* One file that cannot be read back would lock the whole volume. */
+    struct Parsed* check=kernel_api_mem_alloc(sizeof(*check));
+    int bad=!check||parse(text,check,0,0);if(check)kernel_api_mem_free(check);
+    if(count>RULE_MAX||t.error||bad)rc=USER_LIMIT;
+    else if(!count&&!equal(local,"/")){
+        users_fs_internal(1);rc=fat32_delete_file(file)?USER_IO_ERROR:0;users_fs_internal(-1);volume_note_write(file);
+    }else rc=raw_write(file,text)?USER_IO_ERROR:0;
+    kernel_api_mem_free(text);return rc;
 }
 int volume_next_uid(u32 first,u32* out){
     char resolved[PATH_CAP],root[PATH_CAP],path[PATH_CAP],id[12];

@@ -365,6 +365,20 @@ static void hold_supervisor(const struct KernelApi* a, const char* message) {
 
 #include "data_security.h"
 
+/* "mode": "appos" in the configuration: until the next start of SDOS only the programs of SDOS, those that
+   an administrator put into the system folders and the apps of SDOSAppBox run (USER_APP_MODE). */
+static void app_mode(const struct KernelApi* a) {
+    char json[1024], value[16];
+    if (!a->fs_is_file(EZBOOT_CONFIG)) return;
+    int rc = read_text(a, EZBOOT_CONFIG, json, sizeof(json)) ? -1 : ez_json_string(json, "mode", value, sizeof(value));
+    if (!rc || (rc == 1 && ez_equal(value, "normal"))) return;
+    struct UserAppModeRequest request = {.size = sizeof(request), .on = 1};
+    /* A mistake in the file must not quietly turn the protection off. */
+    if (rc < 0 || !ez_equal(value, "appos")) a->print("EZBOOT: " EZBOOT_CONFIG " is damaged or has an unknown mode: using AppOS.\n");
+    if (a->user_control(USER_APP_MODE, (const struct UserRequest*)&request, (struct UserInfo*)&request, sizeof(request)) || request.on != 1)
+        hold_supervisor(a, "EZBOOT: the AppOS mode could not be turned on.\n");
+}
+
 void app_main(const struct KernelApi* a) {
     if (!a || !a->print || !a->yield) return;
     if (!a->user_control || !a->proc_list || !a->proc_spawn || !a->proc_kill ||
@@ -388,6 +402,7 @@ void app_main(const struct KernelApi* a) {
     /* Full data-key conversion is a boot barrier: no services/account writes
        or login until the engine confirms a writable, completed reset. */
     data_security(a);
+    app_mode(a);
     ez_services(a);
     int manager_pid = service_manager(a, a->proc_getpid());
     for (;;) {

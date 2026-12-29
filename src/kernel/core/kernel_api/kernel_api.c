@@ -16,6 +16,8 @@
 #include "modules.h"
 #include "soft_restart.h"
 #include "driver_manager.h"
+#include "ipc.h"
+#include "sdosappbox_api.h"
 #include "users.h"
 #include "volume.h"
 #include "desktop.h"
@@ -998,6 +1000,11 @@ static int api_mem_release(void* address,usize size,u32 mode){
 #endif
 }
 static int api_env_control(u32 operation,void* request,usize size);
+extern int kernel_api_lib_flags(int handle);
+int kernel_api_lib_checked(const char* path,int handle){
+    if(handle<=0||users_run_allowed(path,!(kernel_api_lib_flags(handle)&KLIB_FLAG_RING3)))return handle;
+    kernel_api_lib_close(handle);return -8;
+}
 static void env_drop(struct EnvBlock* e);
 static int find_process_slot_by_pid(int pid);
 static int api_mem_window(void){
@@ -2089,7 +2096,8 @@ static const struct KernelApi g_kernel_api = {
     api_mem_present,
     api_fs_lazy_writes,
     api_mem_window,
-    api_env_control
+    api_env_control,
+    ipc_control
 };
 #include "api_gates.h"
 #include "shutdown_screen.h"
@@ -2926,6 +2934,10 @@ static int launch_binary_internal(const char* path, const char* args, int reload
         }
     }
 
+    if(!users_run_allowed(path,0)) {
+        terminal_print("Not allowed to run ");terminal_print(path);terminal_print(".\n");
+        return -1;
+    }
     if(!paging_prepare_context(target_page_context))return -1;
     string_copy(previous_cmdline, g_current_cmdline, sizeof(previous_cmdline));
     string_copy(g_current_cmdline, args, sizeof(g_current_cmdline));
@@ -2964,6 +2976,19 @@ static int launch_binary_internal(const char* path, const char* args, int reload
     int ring3=ring3_flat_image((const void*)entry);
     int bsod=ring3_flat_image_bsod((const void*)entry);
 #endif
+    if(!ring3&&!users_run_allowed(path,1)) {
+        terminal_print("Not allowed to run ");terminal_print(path);terminal_print(": it is ring 0 code.\n");
+#ifdef SDOS_X86_64
+        free64(image.allocation);
+#else
+        kernel_api_mem_free(app_allocation);
+#endif
+        if(target_slot>=0)process_at(target_slot)->image=0;
+        string_copy(g_current_cmdline, previous_cmdline, sizeof(g_current_cmdline));
+        g_current_pid = previous_pid;
+        paging_switch_context(previous_page_context);
+        return -1;
+    }
     int first_thread=g_next_pid;
 #ifdef SDOS_X86_64
     usize image_base=(usize)image.base,image_size=image.size;int relocatable=1;
@@ -3042,7 +3067,7 @@ static void process_entry(void) {
     desktop_release(id);
     task_set_data(id,TASK_DATA_CAPTURE,0);
     pty_release_owner(id);
-    net_transport_release_owner(id);
+    net_transport_release_owner(id);ipc_release_owner(id);
     usb_api_release_owner(id);
     kernel_api_lib_release_owner(id);
     kernel_api_mem_release_owner(p->pid);
@@ -3098,7 +3123,7 @@ static void thread_task(void) {
     }
     task_set_data(id,TASK_DATA_CAPTURE,0);
     pty_release_owner(id);
-    net_transport_release_owner(id);
+    net_transport_release_owner(id);ipc_release_owner(id);
     usb_api_release_owner(id);
     kernel_api_lib_release_owner(id);
     desktop_release(id);
@@ -3222,8 +3247,10 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     guarded_stack_free(p->stack);
     p->stack=stack;p->image=0;p->thread_owner=0;
     p->pid=g_next_pid;
-    int detached=strings_equal(path,"/SDOS/GUI/CORE/WM.BIN");
-    if(detached&&remote_refused("The desktop")){desktop_release(slot+1);guarded_stack_free(p->stack);p->stack=0;p->used=0;return -1;}
+    int service=strings_equal(path,APPBOX_SERVICE)&&args&&strings_equal(args,APPBOX_DETACHED);
+    int detached=service||strings_equal(path,"/SDOS/GUI/CORE/WM.BIN");
+    if(service)desktop_release(slot+1);
+    if(detached&&!service&&remote_refused("The desktop")){desktop_release(slot+1);guarded_stack_free(p->stack);p->stack=0;p->used=0;return -1;}
     p->parent_pid=detached?0:g_current_pid;
     p->page_context=slot+1;p->state=PROC_STATE_READY;p->exit_code=0;p->is_background=1;
     string_copy(p->path,path,sizeof(p->path));
@@ -3268,6 +3295,28 @@ int users_spawn_as(const char* path,const char* args,u32 uid) {
     return pid;
 }
 
+/* As another user, with the variables of the system and that user's home as current folder.
+   on: a task whose console and screen it uses instead of those of the caller; -1: the caller's. */
+static int spawn_user(const char* path,const char* args,u32 uid,int on) {
+    task_kernel_enter();
+    int pid=kernel_api_proc_spawn(path,args,1),slot=pid>0?find_process_slot_by_pid(pid):-1;
+    int bad=slot<0;
+    if(!bad) {
+        struct KernelProcess* p=process_at(slot);
+        p->cwd[0]=0;env_drop(p->env);p->env=0;
+        if(on>=0) {
+            desktop_release(slot+1);bad=desktop_inherit(slot+1,on);
+            pty_inherit(slot+1,on);task_set_data(slot+1,TASK_DATA_CAPTURE,capture_at(on));
+        }
+        if(task_set_uid(slot+1,uid))bad=1;
+        if(bad)(void)kernel_api_proc_kill(pid);
+    }
+    task_kernel_leave();
+    return bad?-1:pid;
+}
+int users_spawn_app(const char* path,const char* args,u32 auid) {return spawn_user(path,args,auid,-1);}
+int users_spawn_on(const char* path,const char* args,u32 uid,int on) {return spawn_user(path,args,uid,on);}
+
 int kernel_api_proc_kill(int pid) {
     int slot=find_process_slot_by_pid(pid),capacity=PROCESS_CAPACITY;
     if(slot<0)return -1;
@@ -3306,7 +3355,7 @@ void task_terminate_cleanup(int id) {
     if(g_keyboard_owner==pid)reset_keyboard_parser_state();
     task_set_data(slot+1,TASK_DATA_CAPTURE,0);
     pty_release_owner(slot+1);
-    net_transport_release_owner(slot+1);
+    net_transport_release_owner(slot+1);ipc_release_owner(slot+1);
     usb_api_release_owner(slot+1);
     kernel_api_lib_release_owner(slot+1);
     kernel_api_mem_release_owner(pid);

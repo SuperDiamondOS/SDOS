@@ -6,6 +6,7 @@
 #define EZBOOT_FLAG EZBOOT_DIRECTORY "/oobe_completed.bool"
 #define EZBOOT_CONFIG EZBOOT_DIRECTORY "/config.json"
 #define EZBOOT_SERVICES "/home/_system/services"
+#define EZBOOT_SYSTEM_SERVICES "/SDOS/EZBOOT/SERVICES"   /* those that come with SDOS */
 int ez_json_string(const char* json,const char* key,char* out,usize cap);
 int ez_equal(const char*,const char*);
 void ez_copy(char*,const char*,usize);

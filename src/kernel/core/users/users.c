@@ -33,7 +33,9 @@ static int uid_index(u32 uid){for(int i=0;i<ACCOUNT_MAX;i++)if(*db.users[i].name
 static int named(const char* name){for(int i=0;i<ACCOUNT_MAX;i++)if(eq(db.users[i].name,name)&&*name)return i;return -1;}
 static int group(const char* name){for(int i=0;i<GROUP_MAX;i++)if(eq(db.groups[i],name)&&*name)return i;return -1;}
 static int admin(void){int i=uid_index(task_uid(task_current()));return ready&&i>=0&&(db.users[i].groups&1);}
-int users_identity(u32* uid,u32* groups){int i=uid_index(task_uid(task_current()));if(!ready||i<0)return 0;*uid=db.users[i].uid;*groups=db.users[i].groups;return 1;}
+static struct AppUser* app_current(void);
+static int app_identity(u32* uid,u32* groups);
+int users_identity(u32* uid,u32* groups){int i=uid_index(task_uid(task_current()));if(!ready)return 0;if(i<0)return app_identity(uid,groups);*uid=db.users[i].uid;*groups=db.users[i].groups;return 1;}
 int users_in_recovery(void){return recovery_mode;}
 int users_enter_recovery(void){
     if(ready||busy||task_current()!=0)return -1;
@@ -45,9 +47,9 @@ int users_enter_recovery(void){
     storage_ready=0;ready=1;recovery_mode=1;init_failure=0;
     return 0;
 }
-int users_can_control(int id){return task_live(id)&&(admin()||task_uid(id)==task_uid(task_current()));}
+int users_can_control(int id){u32 uid=task_uid(task_current());return task_live(id)&&(admin()||task_uid(id)==uid||users_owner(task_uid(id))==uid);}
 static void home(const char* name,char out[64]){copy(out,"/home/");copy(out+6,name);}
-int users_uid_exists(u32 uid){return ready&&uid_index(uid)>=0;}
+int users_uid_exists(u32 uid){return ready&&(uid_index(uid)>=0||users_owner(uid)!=uid);}
 /* A server's thread signs in for one connection only, and a remote shell never
    changes the user of the server that started it. */
 extern int kernel_api_process_task(int task) __attribute__((weak));
@@ -59,6 +61,8 @@ static int login_parent(void){
     return parent;
 }
 __attribute__((weak)) int users_spawn_as(const char* path,const char* args,u32 uid){(void)path;(void)args;(void)uid;return -1;}
+__attribute__((weak)) int users_spawn_app(const char* path,const char* args,u32 uid){(void)path;(void)args;(void)uid;return -1;}
+__attribute__((weak)) int users_spawn_on(const char* path,const char* args,u32 uid,int on){(void)path;(void)args;(void)uid;(void)on;return -1;}
 static void info(int i,struct UserInfo* out){
     clear(out,sizeof(*out));out->uid=db.users[i].uid;out->superadmin=(db.users[i].groups&1)!=0;out->locked=db.users[i].locked;
     copy(out->name,db.users[i].name);copy(out->home,db.users[i].home);
@@ -68,6 +72,8 @@ static int prefix(const char* path,const char* name){
     while(*name){char c=*path++,d=*name++;if(c>='A'&&c<='Z')c+=32;if(d>='A'&&d<='Z')d+=32;if(c!=d)return 0;}return !*path||*path=='/';
 }
 __attribute__((weak)) int kernel_api_cwd_get(char* out,usize size);
+#include "auid.h"
+static int app_identity(u32* uid,u32* groups){struct AppUser* a=app_current();if(!a)return 0;*uid=a->auid;*groups=a->groups;return 1;}
 int users_normalize_path(const char* path,char* out,usize cap){
     if(!path||!out||cap<2)return -1;
     char expanded[1024];usize n=0;
@@ -76,8 +82,8 @@ int users_normalize_path(const char* path,char* out,usize cap){
         if(kernel_api_cwd_get(expanded,sizeof(expanded)))return -1;
         n=length(expanded);if(n>1){if(n+1>=sizeof(expanded))return -1;expanded[n++]='/';}
     }else if(*path=='~'){
-        int i=uid_index(task_uid(task_current()));if(!ready||i<0||(path[1]&&path[1]!='/'))return -1;
-        copy(expanded,db.users[i].home);n=length(expanded);path++;
+        int i=uid_index(task_uid(task_current()));struct AppUser* app=app_current();if(!ready||(i<0&&!app)||(path[1]&&path[1]!='/'))return -1;
+        copy(expanded,app?app->home:db.users[i].home);n=length(expanded);path++;
     }
     while(*path){if(n+1>=sizeof(expanded))return -1;expanded[n++]=*path++;}expanded[n]=0;
     if(expanded[0]!='/')return -1;
@@ -109,10 +115,13 @@ int users_fs_prepare_mode(const char* path,char* out,usize cap,int write,int fol
     if(volume_is_metadata(out))return -1;
     if(write&&fat32_path_readonly(out))return STORAGE_MEDIA_READ_ONLY;
     u32 storage_uid=0,storage_groups=0;users_identity(&storage_uid,&storage_groups);
+    int app=users_app_access(out,write);if(app<0)return -1;
+    /* What an app may touch, it touches for its owner. */
+    if(!app){storage_uid=users_owner(storage_uid);int o=uid_index(storage_uid);storage_groups=o<0?0:db.users[o].groups;}
     int storage_access=fs_dispatch_access(out,storage_uid,storage_groups,write);
     if(storage_access<=0)return storage_access;
     if(write)volume_note_write(out);
-    if(!ready||admin())return 0;
+    if(!ready||!app||admin())return 0;
     usize mount;const char* p;if(fat32_path_volume(out,&mount,&p))return -1;
     if(volume_virtual_permissions()&&write&&prefix(p,"/sdos"))return -1;
     if(volume_virtual_permissions()){
@@ -240,7 +249,7 @@ static int create_account(const char* name,const char* path,int service){
     if(fat32_is_dir(path)||fat32_is_file(path))return USER_EXISTS;
     int i;for(i=0;i<ACCOUNT_MAX&&*db.users[i].name;i++){}if(i==ACCOUNT_MAX)return USER_LIMIT;
     u32 uid;if(volume_next_uid(db.next_uid,&uid)||uid<db.next_uid)return USER_IO_ERROR;
-    if(uid==0xffffffffU)return USER_LIMIT;
+    if(uid>=USER_APP_LAST)return USER_LIMIT;
     if(create_home(path)||volume_protect_home_path(path,uid))return USER_IO_ERROR;
     db.users[i]=(struct Account){.uid=uid,.locked=1,.service=(u32)service,.groups=service?0:1U<<login};
     copy(db.users[i].name,name);copy(db.users[i].home,path);db.next_uid=uid+1;return 0;
@@ -361,7 +370,7 @@ static int setup_plan(struct SetupTransaction* t){
         u32 errors=fat32_read_errors();
         if(!fat32_is_dir(t->scratch[0])||errors!=fat32_read_errors())return USER_IO_ERROR;
         u32 uid;if(volume_next_uid(t->next.next_uid,&uid)||uid<t->next.next_uid)return USER_IO_ERROR;
-        if(uid==0xffffffffU)return USER_LIMIT;
+        if(uid>=USER_APP_LAST)return USER_LIMIT;
         account->uid=uid;account->groups=1U<<login;account->locked=1;
         copy(account->name,r->accounts[n].username);t->next.next_uid=uid+1;
         const char* dirs[]={"","/desktop","/.AppData","/.AppData/SDOS","/.AppData/SDOS/settings","/.AppData/SDOS/browser"};
@@ -486,6 +495,11 @@ int users_init(void){
 int users_control(u32 op,const struct UserRequest* request,struct UserInfo* out,usize size){
     if(!ready)return USER_IO_ERROR;
     if(recovery_mode&&op!=USER_CURRENT&&op!=USER_LIST&&op!=USER_PROCESS&&op!=USER_GROUP_LIST)return USER_IO_ERROR;
+    if(app_current()&&op!=USER_CURRENT&&op!=USER_PROCESS&&op!=USER_GROUP_LIST&&op!=USER_APP_LIST&&op!=USER_APP_MODE)return USER_DENIED;
+    if(op>=USER_APP_CREATE&&op<=USER_APP_MODE){
+        if(op==USER_APP_MODE||op==USER_APP_LIST)return app_control(op,request,out,size);
+        if(busy)return USER_BUSY;busy=1;int rc=app_control(op,request,out,size);busy=0;return rc;
+    }
     if(op==USER_SETUP_BATCH){if(busy)return USER_BUSY;busy=1;int rc=setup_batch((const struct UserSetupBatch*)request);busy=0;return rc;}
     if(op==USER_SETUP){if(busy)return USER_BUSY;busy=1;int rc=setup((const struct UserSetupRequest*)request);busy=0;return rc;}
     if(op==USER_RUN_AS){
@@ -500,10 +514,11 @@ int users_control(u32 op,const struct UserRequest* request,struct UserInfo* out,
     if(!terminated(r.name,32)||!terminated(r.group,32)||!terminated(r.password,128))return USER_INVALID;
     if(op==USER_CURRENT||op==USER_LIST||op==USER_PROCESS||op==USER_GROUP_LIST){
         if(!out||size<sizeof(*out))return USER_INVALID;
-        int i=uid_index(task_uid(task_current()));
+        int i=uid_index(task_uid(task_current()));struct AppUser* app=op==USER_CURRENT?app_current():0;
         if(op==USER_LIST){i=-1;for(int k=0;k<ACCOUNT_MAX;k++)if(*db.users[k].name&&r.index--==0){i=k;break;}}
-        if(op==USER_PROCESS){int t=users_task_for_pid(r.pid);i=t<0?-1:uid_index(task_uid(t));}
+        if(op==USER_PROCESS){int t=users_task_for_pid(r.pid);i=t<0?-1:uid_index(task_uid(t));if(t>=0)app=app_user(task_uid(t));}
         if(op==USER_GROUP_LIST){if(r.index>=GROUP_MAX||!*db.groups[r.index])return USER_NOT_FOUND;clear(out,sizeof(*out));out->uid=r.index;copy(out->name,db.groups[r.index]);return 0;}
+        if(app){app_info(app,out);return 0;}
         if(i<0)return USER_NOT_FOUND;info(i,out);return 0;
     }
     if(busy)return USER_BUSY;busy=1;int rc=USER_DENIED,is_admin=admin(),i=named(r.name);
@@ -540,7 +555,8 @@ int users_control(u32 op,const struct UserRequest* request,struct UserInfo* out,
         }
     }else if(op==USER_DELETE){
         if(i<0){rc=USER_NOT_FOUND;goto done;}if(db.users[i].uid<2)goto done;
-        for(int t=0;t<task_capacity();t++)if(task_live(t)&&task_uid(t)==db.users[i].uid){rc=USER_BUSY;goto done;}clear(&db.users[i],sizeof(db.users[i]));
+        for(int t=0;t<task_capacity();t++)if(task_live(t)&&task_uid(t)==db.users[i].uid){rc=USER_BUSY;goto done;}
+        if(app_owner_leaves(db.users[i].uid)){rc=USER_BUSY;goto done;}clear(&db.users[i],sizeof(db.users[i]));
     }else if(op==USER_RESETPASSWD){
         rc=set_password(i,r.password);if(rc)goto done;
     }else if(op==USER_GROUP_ADD||op==USER_GROUP_REMOVE){
@@ -548,7 +564,7 @@ int users_control(u32 op,const struct UserRequest* request,struct UserInfo* out,
         if(*r.name){if(i<0||g<0){rc=USER_NOT_FOUND;goto done;}if(db.users[i].service)goto done;if(op==USER_GROUP_REMOVE&&g==0&&db.users[i].uid<2)goto done;
             if(op==USER_GROUP_ADD)db.users[i].groups|=1U<<g;else db.users[i].groups&=~(1U<<g);
         }else if(op==USER_GROUP_ADD){if(g>=0){rc=USER_EXISTS;goto done;}for(g=1;g<GROUP_MAX&&(db.used_groups&(1U<<g));g++){}if(g==GROUP_MAX){rc=USER_LIMIT;goto done;}db.used_groups|=1U<<g;copy(db.groups[g],r.group);}
-        else {if(g<0){rc=USER_NOT_FOUND;goto done;}if(g==0||eq(r.group,"canlogin"))goto done;db.groups[g][0]=0;for(int k=0;k<ACCOUNT_MAX;k++)db.users[k].groups&=~(1U<<g);}
+        else {if(g<0){rc=USER_NOT_FOUND;goto done;}if(g==0||eq(r.group,"canlogin"))goto done;db.groups[g][0]=0;for(int k=0;k<ACCOUNT_MAX;k++)db.users[k].groups&=~(1U<<g);app_groups_forget(1U<<g);}
     }else {rc=USER_INVALID;goto done;}
     rc=save()?USER_IO_ERROR:0;
 done:

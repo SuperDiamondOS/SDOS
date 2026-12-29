@@ -22,16 +22,17 @@ for ret, name, args in entries:
         call = "kernel_api_user_alloc(size)"
     elif name == "mem_realloc":
         call = "kernel_api_user_realloc(pointer, size)"
+    waits = name in ("yield", "thread_wait", "ipc_control")
     named = f'"{name}"'
     if name == "desktop_start":
         # WM.BIN asks these in every round. They only read numbers: like desktop_control they do not wait
         # for a storage call of another program, or the screen stands still while a game saves.
         named = '(enabled==DESKTOP_STATUS||enabled==DESKTOP_EXIT_PENDING||enabled==DESKTOP_CLIENTS)?"desktop_control":"desktop_start"'
     output += [f"static {ret} api_gate_{name}({args}) {{", f'    task_kernel_enter_named({named});']
-    if name in ("yield", "thread_wait"):
+    if waits:
         output += ["    task_termination_point(1);"]
     output += [f"    {call};" if ret == "void" else f"    {ret} result = {call};"]
-    if name in ("yield", "thread_wait"):
+    if waits:
         output += ["    task_termination_point(0);"]
     output += ["    task_kernel_leave();"]
     if ret != "void":
@@ -40,7 +41,7 @@ for ret, name, args in entries:
     names += [name]
 if len(entries) != body.count(";"):
     raise SystemExit("Unsupported KernelApi declaration; no unguarded entries allowed")
-output.insert(1, '#ifdef SDOS_ARM32\n#define SDOS_OPEN_OWNED(path) g_kernel_api.lib_open(path)\n#else\n#define SDOS_OPEN_OWNED(path) kernel_api_lib_open_owned(path, task_current())\n#endif')
+output.insert(1, '#ifdef SDOS_ARM32\n#define SDOS_OPEN_OWNED(path) kernel_api_lib_checked(path, g_kernel_api.lib_open(path))\n#else\n#define SDOS_OPEN_OWNED(path) kernel_api_lib_checked(path, kernel_api_lib_open_owned(path, task_current()))\n#endif')
 output += ['#ifdef SDOS_ARM32', 'static struct KernelApi g_user_api;', 'static void init_api_gates(void) {',
            '    static int initialized; if(initialized)return; initialized=1;', '    g_user_api=g_kernel_api;']
 output += [f'    if(g_kernel_api.{name})g_user_api.{name}=api_gate_{name};' for name in names]

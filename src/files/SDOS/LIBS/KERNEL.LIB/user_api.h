@@ -437,6 +437,8 @@ struct KernelApi {
     /* Environment variables such as PATH, for this program and those it starts: env_api.h.
        NULL on arm32. */
     int (*env_control)(u32 operation,void* request,usize size);
+    /* Programs call each other through ports with names: ipc_api.h. */
+    int (*ipc_control)(u32 operation,void* message,usize size);
 };
 #define MEM_RELEASE_MEMORY 0U
 #define MEM_RELEASE_ADDRESSES 1U

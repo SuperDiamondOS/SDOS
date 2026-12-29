@@ -384,7 +384,12 @@ void app_main(const struct KernelApi* a){
     if(rc<0||a->desktop_start(DESKTOP_SHELL)){a->desktop_start(DESKTOP_DISCONNECT);return;}
     int revision=a->desktop_control(DESK_REVISION,0,0);
     struct GuiCanvas c;gui_canvas_init(&c,a,640,480);desk_load(a,&config);assets_load(a,&config,1);status_init(a);
-    sdos_ensure_home(a);desktop_files_refresh(a);
+    sdos_ensure_home(a);
+    /* Without EZBOOT nobody has started the service for apps yet. */
+    struct UserInfo self;
+    if(desktop_app_ask(a,0xffffffffU)==APPBOX_NO_SERVICE&&a->ipc_control&&a->fs_is_file(APPBOX_SERVICE)&&
+       !a->user_control(USER_CURRENT,0,&self,sizeof(self))&&self.superadmin)appbox_start(a);
+    desktop_files_refresh(a);
     popup_pixels=a->mem_alloc(TRAY_POPUP_W*TRAY_POPUP_H);
     int dirty=1,previous=0,last_focus=-1,tray_rev=-1,mouse_x=-1,mouse_y=-1;
     u32 poll=0,second=~0U,battery_time=0;
@@ -394,7 +399,8 @@ void app_main(const struct KernelApi* a){
         if(desktop_settings_refresh(a,&revision,0)){refresh_layout(a);close_popup(a);dirty=1;}
         if(now/1000!=second){second=now/1000;int read_battery=now-battery_time>=30000;
             if(read_battery)battery_time=now;
-            status_update(a,read_battery);dirty=1;}
+            status_update(a,read_battery);dirty=1;
+            if(second%2==0&&desktop_apps_changed(a)&&desktop_files_refresh(a))selected=-1;}
         int rev=a->desktop_control(DESK_TRAY_REVISION,0,0);if(tray_rev!=rev&&drag_item<0){tray_rev=rev;refresh_tray(a);dirty=1;}
         if(dirty||now-poll>=250){
             poll=now;if(refresh_layout(a)){gui_canvas_init(&c,a,640,480);dirty=1;}

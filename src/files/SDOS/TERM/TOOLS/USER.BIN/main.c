@@ -14,6 +14,15 @@ void app_main(const struct KernelApi* a){
     if(arg(&p,command,sizeof(command)))goto help;
     if(!*command||equal(command,"INFO")){if(!a->user_control(USER_CURRENT,0,&u,sizeof(u))){show(a,&u);a->print("Home: ");a->print(u.home);a->print("\n");}return;}
     if(equal(command,"LIST")){for(r.index=0;!a->user_control(USER_LIST,&r,&u,sizeof(u));r.index++)show(a,&u);return;}
+    if(equal(command,"APPS")){
+        struct UserAppRequest q={.size=sizeof(q)};u32 index=0;
+        for(;q.index=index,!a->user_control(USER_APP_LIST,(const struct UserRequest*)&q,(struct UserInfo*)&q,sizeof(q));index++){
+            a->print(q.name);a->print(" AUID=");number(a,q.auid);a->print(" owner=");number(a,q.owner);a->print(" home=");a->print(q.home);a->print("\n");
+            for(int i=0;i<USER_APP_GRANTS;i++)if(*q.grants[i].path){a->print(q.grants[i].write?"  read+write ":"  read       ");a->print(q.grants[i].path);a->print("\n");}
+        }
+        if(!index)a->print("No app users now.\n");
+        return;
+    }
     if(equal(command,"HOME")){
         if(arg(&p,home.user.name,sizeof(home.user.name))||!*home.user.name||arg(&p,home.home,sizeof(home.home))||!*home.home)goto help;
         op=USER_SET_HOME;
@@ -22,6 +31,15 @@ void app_main(const struct KernelApi* a){
         if(equal(action,"LIST")){for(r.index=0;r.index<16;r.index++)if(!a->user_control(USER_GROUP_LIST,&r,&u,sizeof(u))){a->print(u.name);a->print(" GUID=");number(a,u.uid);a->print("\n");}return;}
         op=equal(action,"ADD")?USER_GROUP_ADD:equal(action,"REMOVE")?USER_GROUP_REMOVE:0;
         if(!op||arg(&p,r.group,sizeof(r.group))||!*r.group||arg(&p,r.name,sizeof(r.name)))goto help;
+        if(*r.name>='0'&&*r.name<='9'){          /* an app user, by its number */
+            struct UserAppRequest q={.size=sizeof(q)};const char* s=r.name;
+            while(*s>='0'&&*s<='9')q.auid=q.auid*10+(u32)(*s++-'0');
+            if(q.auid>=USER_APP_LAST&&!*s){
+                for(int i=0;i<32;i++)q.group[i]=r.group[i];
+                int rc=a->user_control(op==USER_GROUP_ADD?USER_APP_GROUP_ADD:USER_APP_GROUP_REMOVE,(const struct UserRequest*)&q,(struct UserInfo*)&q,sizeof(q));
+                a->print(!rc?"OK\n":rc==USER_DENIED?"Permission denied\n":rc==USER_NOT_FOUND?"Not found\n":"Operation failed\n");return;
+            }
+        }
     }else {
         op=equal(command,"LOGIN")?USER_LOGIN:equal(command,"RESETPASSWD")?USER_RESETPASSWD:equal(command,"CREATE")?USER_CREATE:equal(command,"DELETE")?USER_DELETE:0;
         if(!op||arg(&p,r.name,sizeof(r.name))||!*r.name)goto help;
@@ -37,5 +55,5 @@ void app_main(const struct KernelApi* a){
     if(!rc&&op==USER_DELETE)a->print("Home files retained; no user data deleted.\n");
     if(!rc&&op==USER_SET_HOME)a->print("Home changed. Existing files are not moved.\n");
     return;
-help:a->print("USER INFO | LIST | LOGIN username [password]\nUSER CREATE username | DELETE username\nUSER RESETPASSWD username new_password\nUSER HOME username /new/home/path (admin; does not move files)\nUSER GROUP LIST | ADD group [username] | REMOVE group [username]\ncanlogin controls login-screen eligibility. Quote passwords containing spaces.\nNew accounts have no password login until set.\n");
+help:a->print("USER INFO | LIST | LOGIN username [password]\nUSER CREATE username | DELETE username\nUSER RESETPASSWD username new_password\nUSER HOME username /new/home/path (admin; does not move files)\nUSER GROUP LIST | ADD group [username] | REMOVE group [username]\nUSER APPS (app users that exist now); USER GROUP also takes their AUID instead of a username\ncanlogin controls login-screen eligibility. Quote passwords containing spaces.\nNew accounts have no password login until set.\n");
 }

@@ -31,6 +31,7 @@ static int clipboard_control(u32 op,void* data,usize size) {
     if(op==DESK_CLIPBOARD_CLEAR ? (data!=0||size!=0) :
        (!data||size!=sizeof(struct ClipboardData)))return CLIPBOARD_INVALID;
     if(!users_identity(&uid,&groups))return CLIPBOARD_DENIED;
+    uid=users_owner(uid);                   /* apps share the clipboard of their person */
     struct ClipboardSlot* slot=0;
     struct ClipboardSlot* empty=0;
     for(int i=0;i<CLIPBOARD_USERS;i++) {

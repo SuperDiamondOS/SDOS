@@ -5,6 +5,9 @@
 #include "user_api.h"
 struct KernelExtApi;
 int kernel_api_lib_open_owned(const char* path, int owner);
+/* For a library a program has just opened: closes it again and returns -8 if a permission or the
+   AppOS mode (users_run_allowed) does not let that program use it. */
+int kernel_api_lib_checked(const char* path, int handle);
 void kernel_api_lib_release_owner(int owner);
 /* i686/arm32: loads a relocatable ELF app into its own heap allocation. */
 int kernel_api_load_app_image_at(const char* path, void** allocation, user_entry_t* entry,

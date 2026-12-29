@@ -9,6 +9,7 @@
 #include "monitors.h"
 #include "task.h"
 #include "users.h"
+#include "ipc.h"
 #include "volume.h"
 #include "process.h"
 #include "app_cpu.h"
@@ -313,6 +314,11 @@ static int fs_read(const char* path,void* data,usize max,usize* got) {
 }
 static int lib_open(const char* path){return kernel_api_lib_open_owned(path,arm_pid());}
 static int run(const char* path){return arm_run(path,"");}
+/* No rings on arm32. */
+int kernel_api_lib_checked(const char* path,int handle){
+    if(handle<=0||users_run_allowed(path,0))return handle;
+    kernel_api_lib_close(handle);return -8;
+}
 static void cooperate(void){
     if(!media_wait_mask()){net_poll();kernel_api_audio_poll();flush_video();desktop_pump();}
     task_yield();
@@ -443,7 +449,7 @@ const struct KernelApi arm_api={
     .system_usage=kernel_api_system_usage,.proc_usage=kernel_api_proc_usage,
     .monitor_control=monitor_control,.desktop_control=desktop_control,.user_control=users_control,
     .fs_symlink=volume_symlink,.fs_readlink=volume_readlink,.net_transport=net_transport,
-    .storage_control=storage_control
+    .storage_control=storage_control,.ipc_control=ipc_control
 };
 #define g_kernel_api arm_api
 #include "api_gates.h"

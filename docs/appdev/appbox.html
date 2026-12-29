@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS App Development - Apps for SDOSAppBox</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>App development</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="quickstart.html">Hello world</a></li>
+<li><a href="project.html">Project layout and build.conf</a></li>
+<li><a href="api.html">KernelApi reference</a></li>
+<li><a href="rings.html">Ring 3 and ring 0 apps</a></li>
+<li><a href="storage.html">Files and storage</a></li>
+<li><a href="gui.html">GUI apps</a></li>
+<li><a href="libraries.html">Libraries and networking</a></li>
+<li><a class="current" href="appbox.html">Apps for SDOSAppBox</a></li>
+<li><a href="compilers.html">Compilers</a></li>
+<li><a href="debugging.html">Debugging and crash reports</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>Apps for SDOSAppBox</h1>
+
+<p>SDOSAppBox installs a program from a <code>.zip</code> file and runs it as an <b>app user</b>: a user
+number of its own that belongs to the person who starts it. The app can read its program folder, read and
+write its own data folder, and nothing else in people's homes. Every person has their own list of apps and
+their own versions; the files of one version are on the drive only once.</p>
+
+<h2>Making an app</h2>
+<p>Put your program and its files into a <code>.zip</code> together with <code>APPBOX.INI</code> at the top:</p>
+<pre><code>ID=org.example.notes
+NAME=Notes
+VERSION=1.2
+MAIN=bin/NOTES.BIN
+ICON=notes.png</code></pre>
+<table>
+<tr><th>Key</th><th>Meaning</th></tr>
+<tr><td><code>ID</code></td><td>Needed. What makes it the same app in another version: 1 to 48 of <code>a-z 0-9 . - _</code>, starting with a letter.</td></tr>
+<tr><td><code>MAIN</code></td><td>Needed. The program, as a path in the <code>.zip</code>. <code>MAIN_X86_64</code>, <code>MAIN_I686</code> and <code>MAIN_ARM32</code> replace it on one kind of computer, so one <code>.zip</code> can serve all.</td></tr>
+<tr><td><code>NAME</code>, <code>VERSION</code></td><td>What people see. Without them the ID and <code>1</code>.</td></tr>
+<tr><td><code>ARGS</code></td><td>Command line for a start without other arguments.</td></tr>
+<tr><td><code>ICON</code></td><td>A PNG or JPG in the <code>.zip</code>. <code>none</code>: no icon on the desktop.</td></tr>
+<tr><td><code>TERMINAL</code></td><td><code>1</code>: the app reads and writes text. From the desktop it opens in a terminal window.</td></tr>
+<tr><td><code>PERMISSIONS</code></td><td>Groups whose rights the app would like, separated by commas. It gets those that its person is in; never <code>superadmin</code>.</td></tr>
+</table>
+<p>The files can be stored or deflated. Encrypted files, zip64 and names that lead out of the folder are refused.
+The program must be a <a href="rings.html">ring 3</a> program: ring 0 code of an app does not start.</p>
+
+<h2>Installing and running</h2>
+<pre><code>APPBOX INSTALL /home/alice/NOTES.ZIP
+APPBOX LIST
+APPBOX RUN org.example.notes
+APPBOX REMOVE org.example.notes</code></pre>
+<p>Before something is installed, the person who asked sees a question with the name, version, size and wanted
+groups: a window on the desktop, or text when no desktop runs. <code>NOPROMPT</code> leaves it out, but only for
+superadmin and members of the group <code>sdosappbox_app_admin</code>. They can also install for others with
+<code>FOR user</code>. Another version replaces the old one and keeps the data.</p>
+<div class="warn"><b>The ID is not proof of who made an app.</b> Apps are not signed. A <code>.zip</code> with the ID of an
+app that you have replaces it and gets its data, so the question says when it replaces something. The files
+of a version are kept under a checksum of the <code>.zip</code>, so another person's file with the same ID and
+version never becomes yours.</div>
+
+<h2>What the app sees</h2>
+<ul>
+<li><code>~</code> is its data folder, <code>~/sdosappboxappdata/ID</code> in the home of its person. It stays when the app is removed.</li>
+<li>Its program folder is <code>/data/sdosappbox/apps/ID/VERSION-CHECKSUM</code>, read-only.</li>
+<li>It can read <code>/SDOS</code> and so use all libraries there.</li>
+<li><code>USER_CURRENT</code> returns a name such as <code>app-org-example-notes</code> and a number from 4294967294 downwards. The number is new after a restart; do not store it.</li>
+<li>The clipboard is that of its person.</li>
+<li>A permission rule for a group that the app is in gives it more; see <a href="../internals/appusers.html">App users and permissions</a>.</li>
+</ul>
+
+<h2 id="icons">Icons without files</h2>
+<p>Every app has an icon on the desktop with the key <code>main</code>. While it runs, an app can change that one
+and add up to 32 of its own. The desktop shows them within about two seconds, without files in the desktop folder.</p>
+<pre><code>#include "user_api.h"
+#include "ipc_api.h"
+#include "sdosappbox_api.h"
+
+static struct AppBoxCall call;
+
+void app_main(const struct KernelApi* k) {
+    appbox_message(&amp;call, APPBOX_ICON_SET, "");
+    appbox_text(call.m.key,  "today",        sizeof(call.m.key));
+    appbox_text(call.m.name, "Notes: today", sizeof(call.m.name));
+    appbox_text(call.m.args, "--today",      sizeof(call.m.args));   /* the command line when it is opened */
+    appbox_text(call.m.icon, "~/today.png",  sizeof(call.m.icon));   /* or a file of the program folder, or "" */
+    if (appbox_call(k, &amp;call, 5000)) k-&gt;print("no icon\n");
+}</code></pre>
+<p>Keys have only <code>a-z 0-9 - _</code>. <code>APPBOX_ICON_REMOVE</code> with the key takes one away.</p>
+
+<h2>Calling the service yourself</h2>
+<p>All operations are in <code>sdosappbox_api.h</code>: one <code>struct AppBoxMessage</code> sent to the
+<a href="api.html#ipc">IPC port</a> <code>sdos.appbox</code> and back. To install: <code>APPBOX_BEGIN</code> with the size of the
+<code>.zip</code>, <code>APPBOX_DATA</code> with its bytes in pieces, then <code>APPBOX_INSTALL</code>, which returns when the person has
+answered and the app is there. The caller sends the bytes instead of a path so that the service never reads a
+file that the caller may not. An app may ask for installations too; it is always the person who answers.</p>
+
+<p class="sources">Source: <code>src/files/SDOS/LIBS/KERNEL.LIB/sdosappbox_api.h</code>,
+<code>src/files/SDOS/SDOSAPPBOX/SERVICE.BIN</code>, <code>src/files/SDOS/SDOSAPPBOX/PROMPT.BIN</code>,
+<code>src/files/SDOS/TERM/TOOLS/APPBOX.BIN</code>. Test program: <code>src/files/SDOS/TERM/TEST/APPTEST.BIN</code>.</p>
+</div>
+</div>
+</body>
+</html>

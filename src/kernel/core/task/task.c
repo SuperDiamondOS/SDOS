@@ -97,7 +97,7 @@ struct SlowCall task_slow_calls[SLOW_CALLS]; volatile u32 task_slow_count;
 static int same_name(const char* a,const char* b) {while(*a&&*a==*b){a++;b++;}return *a==*b;}
 static void note_slow_call(const struct Task* task,const char* name) {
     u32 whole=millis-task->call_begun;
-    if(whole<SLOW_CALL_MS||same_name(name,"thread_wait")||same_name(name,"yield"))return;
+    if(whole<SLOW_CALL_MS||same_name(name,"thread_wait")||same_name(name,"yield")||same_name(name,"ipc_control"))return;
     task_slow_calls[task_slow_count%SLOW_CALLS]=(struct SlowCall){name,(u32)current,millis,whole,task->call_admitted-task->call_begun};
     task_slow_count++;
 }
@@ -448,7 +448,7 @@ static int storage_free(const char* name) {
         "rtc_get_time","cwd_get","net_transport","net_poll","proc_list","system_usage","mem_give",
         "mem_reserve","mem_release","mem_alias","mem_present","mem_window",
         /* Waits by itself when it has to write. */
-        "fs_lazy_writes","env_control"};
+        "fs_lazy_writes","env_control","ipc_control"};
     for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
         const char* a=names[i];const char* b=name;
         while(*a&&*a==*b){a++;b++;}

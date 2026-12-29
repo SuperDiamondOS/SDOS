@@ -1,5 +1,5 @@
 {
-  "common_kernel": ["core/boot/kernel_boot.c", "core/disk/disk.c", "core/disk/drivers.c", "core/disk/fs_dispatch.c", "core/encryption/provider.c", "core/fat32/fat32.c", "core/volume/volume.c", "core/terminal/terminal.c", "core/textdisp/textdisp.c", "core/task/task.c", "core/media_wait/media_wait.c", "core/users/users.c", "core/users/password.c", "core/modules/modules.c", "core/boot/data_module.c"],
+  "common_kernel": ["core/boot/kernel_boot.c", "core/disk/disk.c", "core/disk/drivers.c", "core/disk/fs_dispatch.c", "core/encryption/provider.c", "core/fat32/fat32.c", "core/volume/volume.c", "core/terminal/terminal.c", "core/textdisp/textdisp.c", "core/task/task.c", "core/media_wait/media_wait.c", "core/users/users.c", "core/users/password.c", "core/ipc/ipc.c", "core/modules/modules.c", "core/boot/data_module.c"],
   "kernel_modules": {
     "DESKTOP": {"sources": ["core/desktop/desktop.c", "core/monitors/monitors.c"],
       "missing": {"desktop_start": -1, "desktop_control": -1, "desktop_surface": -1, "desktop_console_read": -1, "desktop_console_attach": -1, "desktop_can_terminate": 1, "monitor_control": -1}},
