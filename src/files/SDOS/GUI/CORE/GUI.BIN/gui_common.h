@@ -5,6 +5,7 @@
 #include "mouse_cursor.h"
 #include "../../../LIBS/GRAPHICS/FONT/font.h"
 #include "desktop_color.h"
+#include "desktop_api.h"
 
 #define GUI_SCREEN_W 320
 #define GUI_SCREEN_H 200
@@ -43,7 +44,7 @@ struct GuiCanvas {
     int managed;
     int region_count,region_x,region_y,region_w,region_h;
     int clip_enabled,clip_x,clip_y,clip_w,clip_h;
-    int text_aa;   /* smooth glyph edges (1:1 backbuffer canvases only) */
+    int text_aa;   /* smooth edges (1:1 backbuffer canvases only): the setting of the desktop */
 };
 
 /* One pinned library/cache per translation unit, shared by at most 16 live
@@ -421,46 +422,90 @@ static inline void gui_draw_char(struct GuiCanvas* c, int x, int y, u8 color, u3
     }
 }
 
-/* Screen-pixel text at an integer scale, for 1:1 canvases on high-resolution
-   displays. Scale 1 is gui_draw_char (anti-aliased when text_aa is set).
-   Larger scales first enlarge the 8x8 glyph to 16x16 with the scale2x/EPX
-   rule (smooth diagonals), then sample that mask to 8*scale pixels. */
-static inline void gui_draw_char_scaled(struct GuiCanvas* c, int x, int y, u8 color, u32 ch, int scale) {
-    if (scale <= 1) { gui_draw_char(c, x, y, color, ch); return; }
+/* One scale2x/EPX step: doubles a mask of n x n bytes; the inner corners of
+   diagonal steps are filled, so that they become smooth. */
+static inline void gui_mask_double(const u8* in, int n, u8* out) {
+    #define GUI_MASK_AT(cx, cy) ((cx) >= 0 && (cx) < n && (cy) >= 0 && (cy) < n ? in[(cy) * n + (cx)] : 0)
+    for (int row = 0; row < n; row++) for (int col = 0; col < n; col++) {
+        u8 p = in[row * n + col], up = GUI_MASK_AT(col, row - 1), right = GUI_MASK_AT(col + 1, row);
+        u8 left = GUI_MASK_AT(col - 1, row), down = GUI_MASK_AT(col, row + 1);
+        u8* to = out + row * 2 * n * 2 + col * 2;
+        to[0] = left == up && left != down && up != right ? up : p;
+        to[1] = up == right && up != left && right != down ? right : p;
+        to[n * 2] = down == left && down != right && left != up ? left : p;
+        to[n * 2 + 1] = right == down && right != up && down != left ? down : p;
+    }
+    #undef GUI_MASK_AT
+}
+/* A pixel that is covered alpha/255: blended with anti-aliasing, else there or not. */
+static inline void gui_cover_pixel(struct GuiCanvas* c, int x, int y, u8 color, int alpha) {
+    if (alpha <= 0 || x < 0 || y < 0 || x >= c->screen_w || y >= c->screen_h) return;
+    if (alpha < 255) {
+        u8 under = c->use_backbuffer ? c->fb[(usize)y * (usize)c->screen_w + (usize)x] : 255;
+        /* 255 marks compositor glass: its real color is unknown here. */
+        if (c->text_aa && under != 255) color = desk_blend(color, under, alpha);
+        else if (alpha < 128) return;
+    }
+    gui_put_pixel_abs(c, x, y, color);
+}
+/* A mask of 8x8 or 16x16 bytes (1: set) drawn size x size screen pixels large. */
+static inline void gui_draw_mask(struct GuiCanvas* c, const u8* mask, int n, int x, int y, int size, u8 color) {
+    u8 first[32 * 32], second[32 * 32];
+    if (size < 1) return;
+    while (n < 32) { u8* to = mask == first ? second : first; gui_mask_double(mask, n, to); mask = to; n *= 2; }
+    #define GUI_MASK_AT(cx, cy) ((cx) >= 0 && (cx) < 32 && (cy) >= 0 && (cy) < 32 && mask[(cy) * 32 + (cx)] ? 256 : 0)
+    if (size > 32) for (int py = 0; py < size; py++) for (int px = 0; px < size; px++) {
+        /* Larger than the mask: where a surface through the middles of its pixels is above
+           one half. That makes straight lines out of the steps. */
+        int fx = (2 * px + 1) * 4096 / size + 128, fy = (2 * py + 1) * 4096 / size + 128, i = (fx >> 8) - 1, j = (fy >> 8) - 1;
+        fx &= 255; fy &= 255;
+        int upper = GUI_MASK_AT(i, j) * (256 - fx) + GUI_MASK_AT(i + 1, j) * fx;
+        int lower = GUI_MASK_AT(i, j + 1) * (256 - fx) + GUI_MASK_AT(i + 1, j + 1) * fx;
+        int value = (upper / 256 * (256 - fy) + lower / 256 * fy) / 256;
+        gui_cover_pixel(c, x + px, y + py, color, gui_max_int(0, gui_min_int(255, 128 + (value - 128) * size / 32)));
+    }
+    #undef GUI_MASK_AT
+    if (size > 32) return;
+    for (int py = 0; py < size; py++) for (int px = 0; px < size; px++) {
+        /* The part of the mask below this pixel, in units of 1/size of a mask pixel. */
+        int left = px * 32, top = py * 32, sum = 0;
+        for (int j = top / size; j < 32 && j * size < top + 32; j++) {
+            int high = gui_min_int((j + 1) * size, top + 32) - gui_max_int(j * size, top);
+            for (int i = left / size; i < 32 && i * size < left + 32; i++)
+                if (mask[j * 32 + i]) sum += high * (gui_min_int((i + 1) * size, left + 32) - gui_max_int(i * size, left));
+        }
+        gui_cover_pixel(c, x + px, y + py, color, sum * 255 / 1024);
+    }
+}
+/* Text of any size in screen pixels, for 1:1 canvases. */
+static inline void gui_draw_char_px(struct GuiCanvas* c, int x, int y, u8 color, u32 ch, int size) {
+    if (size <= 8) { gui_draw_char(c, x, y, color, ch); return; }
     if (!c || !c->api || sdos_font_ignorable(ch)) return;
     usize font_size = 0U;
     const u8* font = c->api->font_get_data ? (const u8*)c->api->font_get_data(FONT_KIND_GUI, &font_size) : 0;
     struct SdosFontMask scratch;
     const struct SdosFontMask* glyph = sdos_font_mask(c->font, ch, font, (unsigned)font_size, 8, &scratch);
-    u8 big[16][16];
-    #define GUI_EPX_BIT(cx, cy) ((cx) >= 0 && (cx) < 8 && (cy) >= 0 && (cy) < 8 && (glyph->rows[cy] & (1U << (cx))))
-    for (int row = 0; row < 8; row++) for (int col = 0; col < 8; col++) {
-        int p = GUI_EPX_BIT(col, row) ? 1 : 0;
-        int a = GUI_EPX_BIT(col, row - 1) ? 1 : 0, b = GUI_EPX_BIT(col + 1, row) ? 1 : 0;
-        int d = GUI_EPX_BIT(col - 1, row) ? 1 : 0, e = GUI_EPX_BIT(col, row + 1) ? 1 : 0;
-        big[row*2][col*2]     = (d == a && d != e && a != b) ? (u8)a : (u8)p;
-        big[row*2][col*2+1]   = (a == b && a != d && b != e) ? (u8)b : (u8)p;
-        big[row*2+1][col*2]   = (e == d && e != b && d != a) ? (u8)d : (u8)p;
-        big[row*2+1][col*2+1] = (b == e && b != a && e != d) ? (u8)e : (u8)p;
-    }
-    #undef GUI_EPX_BIT
-    int size = 8 * scale;
-    for (int py = 0; py < size; py++) for (int px = 0; px < size; px++)
-        if (big[py * 16 / size][px * 16 / size]) gui_put_pixel_abs(c, x + px, y + py, color);
+    u8 mask[64];
+    for (int i = 0; i < 64; i++) mask[i] = glyph->rows[i / 8] & (1U << (i % 8)) ? 1 : 0;
+    gui_draw_mask(c, mask, 8, x, y, size, color);
 }
-static inline void gui_draw_text_scaled(struct GuiCanvas* c, int x, int y, u8 color, const char* text, int scale) {
+static inline void gui_draw_text_px(struct GuiCanvas* c, int x, int y, u8 color, const char* text, int size) {
     if (!text) return;
-    if (scale < 1) scale = 1;
+    if (size < 8) size = 8;
     int cx = x;
     const char* end = text;
     while (*end) end++;
     while (text < end) {
         u32 ch = sdos_utf8_next(&text, end);
         if (sdos_font_ignorable(ch)) continue;
-        if (ch == '\n') { cx = x; y += 9 * scale; continue; }
-        gui_draw_char_scaled(c, cx, y, color, ch, scale);
-        cx += 8 * scale;
+        if (ch == '\n') { cx = x; y += size + size / 8; continue; }
+        gui_draw_char_px(c, cx, y, color, ch, size);
+        cx += size;
     }
+}
+/* The same at an integer scale, for high-resolution displays. */
+static inline void gui_draw_text_scaled(struct GuiCanvas* c, int x, int y, u8 color, const char* text, int scale) {
+    gui_draw_text_px(c, x, y, color, text, 8 * scale);
 }
 
 static inline void gui_draw_text(struct GuiCanvas* c, int x, int y, u8 color, const char* text) {
@@ -482,6 +527,10 @@ static inline void gui_draw_text(struct GuiCanvas* c, int x, int y, u8 color, co
     }
 }
 
+/* The anti-aliasing setting of the desktop. */
+static inline int gui_smooth(const struct KernelApi* api) {
+    return api->desktop_control && api->desktop_control(DESK_SMOOTH, 0, 0) == 1;
+}
 static inline void gui_note_window(struct GuiCanvas* c,int x,int y,int w,int h) {
     c->region_count++;c->region_x=gui_map_x(c,x);c->region_y=gui_map_y(c,y);
     c->region_w=gui_map_x(c,w);c->region_h=gui_map_y(c,h);
@@ -675,7 +724,8 @@ static inline void gui_present(struct GuiCanvas* c) {
     if(c->managed){
         if(c->region_count==1)c->api->window_region(c->region_x,c->region_y,c->region_w,c->region_h);
         else c->api->window_region(0,0,c->screen_w,c->screen_h);
-        c->region_count=0;c->api->window_present(c->fb,c->screen_w);return;
+        c->region_count=0;c->api->window_present(c->fb,c->screen_w);
+        c->text_aa=gui_smooth(c->api);return;
     }
     c->region_count=0;
     if (!gui_clip_bounds(c, &x0, &y0, &x1, &y1)) return;
@@ -788,7 +838,7 @@ static inline void gui_canvas_init(struct GuiCanvas* c, const struct KernelApi* 
     if(api->window_surface && api->window_surface(&surface)==0) {
         c->fb=surface.back;c->current_fb=surface.front;
         c->screen_w=c->view_w=surface.width;c->screen_h=c->view_h=surface.height;
-        c->managed=c->use_backbuffer=1;
+        c->managed=c->use_backbuffer=1;c->text_aa=gui_smooth(api);
     }
 }
 

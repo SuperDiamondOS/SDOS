@@ -164,9 +164,9 @@ string values, under 2047 bytes.</p>
 <code>desk_load()</code> reads <code>/SDOS/CONFIG/DESKTOP.CFG</code> instead (no such file ships).
 <b>Read and written by:</b> the desktop shell (DESKTOP.BIN) and Settings (Desktop settings), through
 <code>desk_load()</code> and <code>desk_save()</code> in <code>desktop_config.h</code>. A save notifies the desktop with <code>DESK_CHANGED</code>.</p>
-<p>A binary <code>struct DesktopConfig</code> with magic <code>0x44534B32</code>, version 2, its own size
+<p>A binary <code>struct DesktopConfig</code> with magic <code>0x44534B32</code>, version 3, its own size
 and an FNV-1a checksum. A file that fails any check is ignored and the defaults are used;
-deleting the file restores the defaults. Version 1 files are upgraded on load.</p>
+deleting the file restores the defaults. Files of versions 1 and 2 are upgraded on load.</p>
 <table>
 <tr><th>Field</th><th>Values</th><th>Default</th></tr>
 <tr><td><code>all_displays</code></td><td>1 = taskbar on every display, 0 = one primary display (<code>primary_key</code>)</td><td>1</td></tr>
@@ -178,7 +178,10 @@ deleting the file restores the defaults. Version 1 files are upgraded on load.</
 <tr><td><code>desktop_theme</code></td><td>path of a desktop theme library; empty = built-in style</td><td><code>/SDOS/THEMES/DESKTOP/MODERN.LIB</code></td></tr>
 <tr><td><code>wallpaper</code></td><td>absolute path of a PNG or JPEG; empty = theme background</td><td>empty</td></tr>
 <tr><td><code>wallpaper_mode</code></td><td>0 Fit, 1 Fill / crop, 2 Stretch</td><td>0</td></tr>
-<tr><td><code>text_aa</code></td><td>1 smooth (anti-aliased) desktop text, 0 sharp</td><td>1</td></tr>
+<tr><td><code>text_aa</code></td><td>anti-aliasing of text, icons, wallpaper and enlarged windows: 1 on, 0 off</td><td>1</td></tr>
+<tr><td><code>icon_size</code></td><td>desktop icons: 0 small (32 pixels), 1 medium (80), 2 large (128)</td><td>1</td></tr>
+<tr><td><code>free_icons</code></td><td>1 = desktop icons stay exactly where they are dropped, 0 = on a grid</td><td>0</td></tr>
+<tr><td><code>hide_icons</code></td><td>1 = no desktop icons</td><td>0</td></tr>
 </table>
 <p>The installed themes are <code>AERO.LIB</code>, <code>NORMAL.LIB</code> and <code>MODERN.LIB</code> in both
 <code>/SDOS/THEMES/WM</code> and <code>/SDOS/THEMES/DESKTOP</code>. See

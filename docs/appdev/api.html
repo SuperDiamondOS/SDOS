@@ -162,7 +162,7 @@ relative to the current folder. Details and permissions are on
 <p>How to use these is on <a href="gui.html">GUI apps</a>.</p>
 <table>
 <tr><th>Member</th><th>Signature</th><th>Description</th></tr>
-<tr><td><code>desktop_start</code></td><td class="sig"><code>int (int op)</code></td><td><code>DESKTOP_CONNECT</code>, <code>DESKTOP_DISCONNECT</code>, <code>DESKTOP_EXIT_PENDING</code>, <code>DESKTOP_REQUEST_TEXT</code>, <code>DESKTOP_STATUS</code>, <code>DESKTOP_CLIENTS</code>, <code>DESKTOP_WINDOW_COUNT</code>, <code>DESKTOP_FOCUSED_TASK</code> and others used by the window manager and shell.</td></tr>
+<tr><td><code>desktop_start</code></td><td class="sig"><code>int (int op)</code></td><td><code>DESKTOP_CONNECT</code>, <code>DESKTOP_DISCONNECT</code>, <code>DESKTOP_EXIT_PENDING</code>, <code>DESKTOP_REQUEST_TEXT</code>, <code>DESKTOP_REQUEST_LOGIN</code>, <code>DESKTOP_STATUS</code>, <code>DESKTOP_CLIENTS</code>, <code>DESKTOP_WINDOW_COUNT</code>, <code>DESKTOP_FOCUSED_TASK</code> and others used by the window manager and shell.</td></tr>
 <tr><td><code>window_surface</code></td><td class="sig"><code>int (struct GuiSurface* out)</code></td><td>Your window's 8-bit back and front buffers and their size (520&times;380 for normal apps). Created on the first call.</td></tr>
 <tr><td><code>window_region</code></td><td class="sig"><code>void (int x, int y, int w, int h)</code></td><td>Which rectangle of the surface is the window.</td></tr>
 <tr><td><code>window_present</code></td><td class="sig"><code>void (const u8* pixels, int stride)</code></td><td>Show a new frame, then yield.</td></tr>

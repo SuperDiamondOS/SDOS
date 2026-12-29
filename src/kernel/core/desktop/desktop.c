@@ -56,6 +56,7 @@ static u8* glass_base;
 static usize glass_capacity;
 static u8 half_blend[256][256];
 static int blend_ready;
+static int smooth=1;                /* DESK_SMOOTH */
 static void prepare_blend(void){if(!blend_ready){for(int i=0;i<256;i++)for(int j=0;j<256;j++)half_blend[i][j]=desk_blend(i,j,128);blend_ready=1;}}
 static u8 blend(u8 fg,u8 bg,u32 style){int alpha=(style>>8)&255;return alpha==128?half_blend[fg][bg]:desk_blend(fg,bg,alpha?alpha:255);}
 static int glass_at(int x,int y){for(u32 i=0;i<glass.count;i++){struct DeskRect* r=&glass.rects[i];if(x>=r->x&&y>=r->y&&x<r->x+r->w&&y<r->y+r->h)return (int)i;}return -1;}
@@ -196,8 +197,14 @@ static void compose(void) {
         int step=w->sw/w->w,remainder=w->sw%w->w;
         int start=(left-w->x)*w->sw;
         int title_h=max(12,16*w->h/w->sh),focused=id==focus;
+        /* A window that is not shown in its own size: each pixel is the middle of the four
+           below its quarters. Full colour pictures are left as they are, games need the time. */
+        int soft=smooth&&!w->deep&&(w->w!=w->sw||w->h!=w->sh);
+        if(soft)prepare_blend();
         for(int y=top;y<bottom;y++) {
             int src_y=w->sy+(y-w->y)*w->sh/w->h;
+            usize below=soft&&y-w->y>=title_h?(usize)(w->sy+((y-w->y)*2+1)*w->sh/(2*w->h)-src_y)*w->width:0;
+            int soft_row=soft&&y-w->y>=title_h;
             int src_x=w->sx+start/w->w,fraction=start%w->w;
             const u32* deep_row=w->deep&&canvas&&step==1&&!remainder?w->deep+(usize)src_y*w->width:0;
             u8* frame_row=frame+(usize)y*width;u32* canvas_row=canvas?canvas+(usize)y*width:0;
@@ -208,6 +215,10 @@ static void compose(void) {
                     if(x>=right)break;
                 }
                 u8 pixel=w->front[src_y*w->width+src_x];
+                if(soft_row){
+                    const u8* p=w->front+(usize)src_y*w->width+src_x;int next=(2*fraction+w->sw)/(2*w->w);
+                    if(next||below)pixel=half_blend[half_blend[p[0]][p[next]]][half_blend[p[below]][p[below+next]]];
+                }
                 u32 exact=w->deep?w->deep[src_y*w->width+src_x]:0;
                 if(exact>>24==255U)pixel=nearest(exact);
                 else exact=0;
@@ -405,10 +416,11 @@ int desktop_start(int enabled) {
         if(manager_pid<=0){manager_pid=0;w->member=was_member;if(fresh)desktop_release(id);return -1;}
         return 1;
     }
-    if(enabled==DESKTOP_EXIT_PENDING)return active && exit_pending;
-    if(enabled==DESKTOP_REQUEST_TEXT) {
+    if(enabled==DESKTOP_EXIT_PENDING)return active?exit_pending:0;
+    if(enabled==DESKTOP_REQUEST_TEXT||enabled==DESKTOP_REQUEST_LOGIN) {
         struct Window* w=window_find(id);if(!active||!w||!w->member)return -1;
-        exit_pending=1;return 0;
+        if(!exit_pending)exit_pending=enabled==DESKTOP_REQUEST_LOGIN?DESKTOP_EXIT_LOGIN:1;
+        return 0;
     }
     if(!enabled) {
         if(!active || task_current()!=owner)return -1;
@@ -769,6 +781,12 @@ int desktop_control(u32 op,void* data,usize size){
         desktop_debug[2]++;return 0;
     }
     if(op==DESK_FOCUSED)return active&&caller==focus;
+    if(op==DESK_SMOOTH){
+        if(!data)return smooth;
+        if(size!=sizeof(int)||!active||(caller!=shell&&caller!=owner))return -1;
+        if(smooth!=!!*(int*)data){smooth=!smooth;invalidate(0,0,width,height);}
+        return 0;
+    }
     if(op==DESK_WINDOW_FOCUS){
         if(!active||!data||size!=sizeof(int))return -1;
         int id=*(int*)data;struct Window* w=window_find(id);

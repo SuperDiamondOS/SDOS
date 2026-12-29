@@ -5,6 +5,7 @@ static const int modes[][2]={{320,200},{640,480},{800,600},{1024,768},{1280,720}
 static void number(char* out,int n){char s[12];int i=0,j=0;if(n<0){out[j++]='-';n=-n;}do{s[i++]=(char)('0'+n%10);n/=10;}while(n);while(i)out[j++]=s[--i];out[j]=0;}
 static void value(struct GuiCanvas* c,int x,int y,int n){char text[16];number(text,n);gui_draw_text(c,x,y,231,text);}
 static void button(struct GuiCanvas* c,int x,int y,int w,const char* label,u8 color){gui_fill_rect(c,x,y,w,20,color);gui_draw_text(c,x+6,y+6,231,label);}
+static void close_box(struct GuiCanvas* c){gui_fill_rect(c,c->view_w-18,2,16,12,124);gui_draw_text(c,c->view_w-14,4,231,"X");}
 static int hit(int x,int y,int bx,int by,int bw){return gui_in_rect(x,y,bx,by,bw,20);}
 #include "appearance.h"
 static void layout_size(const struct MonitorLayout* l,int* w,int* h){
@@ -53,7 +54,7 @@ static const char* layout_error(int rc) {
 }
 static void draw(struct GuiCanvas* c,const struct MonitorLayout* l,int selected,int phase,int seconds,const char* status){
     gui_clear(c,232);gui_draw_window(c,0,0,c->view_w,c->view_h,"SETTINGS - Displays");
-    button(c,c->view_w-18,2,16,"X",124);
+    close_box(c);
     struct MonitorPlacement p=l->outputs[selected];struct MonitorInfo info={.id=p.id};
     c->api->monitor_control(MONITOR_INFO,&info,sizeof(info));
     button(c,12,26,24,"<",24);button(c,c->view_w-36,26,24,">",24);
@@ -178,11 +179,15 @@ void app_main(const struct KernelApi* api){
     int rc;do{rc=api->desktop_start(DESKTOP_CONNECT);if(rc>0)gui_idle(api);}while(rc>0);
     if(rc<0)return;
     struct GuiCanvas c;gui_canvas_init(&c,api,520,380);
-    int dirty=1,previous=0;
+    int dirty=1,previous=0,choice=0;
+    /* The desktop opens a category directly: "personalization" or "display". */
+    const char* wanted=api->get_command_line?api->get_command_line():"";
+    if(*wanted=='p')choice=1;
+    if(*wanted=='d')choice=2;
     while(api->desktop_start(DESKTOP_EXIT_PENDING)<=0){
-        if(dirty){
+        if(dirty&&!choice){
             gui_clear(&c,232);gui_draw_window(&c,0,0,c.view_w,c.view_h,"SETTINGS");
-            button(&c,c.view_w-18,2,16,"X",124);
+            close_box(&c);
             gui_draw_text(&c,24,54,231,"Make SDOS yours");
             button(&c,24,90,c.view_w-48,"1  Personalization",34);
             gui_draw_text(&c,36,124,245,"Taskbars, clock, tray icons, themes, wallpaper");
@@ -191,7 +196,7 @@ void app_main(const struct KernelApi* api){
             gui_draw_text(&c,24,c.view_h-40,245,"Choose a category. Escape closes Settings.");
             gui_present(&c);dirty=0;
         }
-        int choice=0,close=0;char key=api->read_char_nonblock();
+        int close=0;char key=api->read_char_nonblock();
         if(key=='1')choice=1;
         if(key=='2')choice=2;
         if(key==27)close=1;
@@ -205,7 +210,7 @@ void app_main(const struct KernelApi* api){
         }
         if(close)break;
         if(choice){if(choice==1)desktop_settings(api,&c);else display_settings(api);
-            gui_canvas_init(&c,api,520,380);dirty=1;previous=MOUSE_BTN_LEFT;}
+            gui_canvas_init(&c,api,520,380);dirty=1;previous=MOUSE_BTN_LEFT;choice=0;}
         gui_idle(api);
     }
     gui_canvas_close(&c);

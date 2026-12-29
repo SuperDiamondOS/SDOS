@@ -22,6 +22,7 @@
 #define DESK_LABEL 29U /* the caller's window gets a name and an icon (a DeskLabel; task is not used) */
 #define DESK_LABEL_READ 30U /* those of the window of DeskLabel.task; -1: it has none */
 #define DESK_FOCUSED 31U /* 1 while the caller's window has the focus, else 0; takes no data */
+#define DESK_SMOOTH 32U /* the anti-aliasing setting: returns 0 or 1 without data; the desktop sets it with an int */
 #define TRAY_PUT 16U
 #define TRAY_REMOVE 17U
 #define TRAY_LIST 18U

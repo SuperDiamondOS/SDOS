@@ -2,9 +2,10 @@
 #include "storage_api.h"
 #include "ipc_api.h"
 #include "sdosappbox_api.h"
-struct DesktopFile {char name[256],path[512],command[1024],icon[512],app[64],key[32];int directory,shortcut;usize size;struct BrowserBitmap bitmap;int icon_tried,cell,kept;};      /* cell, kept: desktop_places.h */
+struct DesktopFile {char name[256],path[512],command[1024],icon[512],app[64],key[32];int directory,shortcut;usize size;struct BrowserBitmap bitmap;int icon_tried,cell,kept,free,x,y;};      /* from cell on: desktop_places.h */
 static struct DesktopFile* desktop_files;
 static int desktop_count,desktop_page;
+static int icon_picture=80,icon_loaded=80,icon_smooth=1;     /* pixels of a picture: as shown, as read */
 static const char* desktop_notice="";
 /* Icons without files: the apps of SDOSAppBox tell its service about them. */
 static struct AppBoxCall desktop_call;
@@ -128,10 +129,11 @@ static void desktop_file_icon(const struct KernelApi* a,struct DesktopFile* f){
         const char* lib=data[0]==137?"/SDOS/LIBS/MEDIA/IMAGE/PNG.LIB":data[0]==255?"/SDOS/LIBS/MEDIA/IMAGE/JPG.LIB":0;
         int h=lib?a->lib_open(lib):0;
         if(h>0){int (*decode)(const struct KernelApi*,const u8*,usize,u32,u32,struct BrowserBitmap*)=(void*)a->lib_get_export(h,"image_decode_scaled");
-            if(!decode||decode(a,data,size,32,32,&f->bitmap)||!f->bitmap.pixels||!f->bitmap.width||!f->bitmap.height){
+            if(!decode||decode(a,data,size,(u32)icon_picture,(u32)icon_picture,&f->bitmap)||!f->bitmap.pixels||!f->bitmap.width||!f->bitmap.height){
                 if(f->bitmap.pixels)a->mem_free(f->bitmap.pixels);
                 if(f->bitmap.alpha)a->mem_free(f->bitmap.alpha);
                 f->bitmap=(struct BrowserBitmap){0};}
+            else if(icon_smooth)bitmap_enlarge(a,&f->bitmap,icon_picture);
             a->lib_close(h);}
     }a->mem_free(data);
 }

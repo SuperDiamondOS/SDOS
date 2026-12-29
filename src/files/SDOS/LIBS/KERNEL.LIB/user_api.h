@@ -61,7 +61,7 @@ typedef unsigned int usize;
 #define DESKTOP_STATUS 3
 /* CONNECT returns 1 while WM.BIN starts, 0 when connected, -1 on failure. */
 #define DESKTOP_CONNECT 4
-/* DISCONNECT releases this client. WM persists until REQUEST_TEXT. */
+/* DISCONNECT releases this client. WM persists until REQUEST_TEXT or REQUEST_LOGIN. */
 #define DESKTOP_DISCONNECT 5
 #define DESKTOP_CLIENTS 6
 #define DESKTOP_SHELL 7
@@ -72,6 +72,10 @@ typedef unsigned int usize;
 #define DESKTOP_WINDOW_PID_BASE 0x3000
 #define DESKTOP_FOCUSED_TASK 10
 #define DESKTOP_REQUEST_TEXT -1
+/* The same, but a session that began at the graphical login ends too, instead of
+   going on in a terminal: DESKTOP_EXIT_PENDING returns DESKTOP_EXIT_LOGIN. */
+#define DESKTOP_REQUEST_LOGIN -2
+#define DESKTOP_EXIT_LOGIN 2
 
 struct FsMountInfo {
     char mount_path[FS_MOUNT_PATH_MAX];

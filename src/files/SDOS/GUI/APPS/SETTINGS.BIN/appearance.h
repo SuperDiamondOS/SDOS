@@ -13,7 +13,7 @@ static void desktop_settings(const struct KernelApi* a,struct GuiCanvas* c){
         struct DeskMonitorConfig* m=desk_monitor(&cfg,l.count?l.outputs[monitor].key:0);
         if(dirty){
             gui_clear(c,232);gui_draw_window(c,0,0,c->view_w,c->view_h,"SETTINGS - Personalization");
-            button(c,c->view_w-18,2,16,"X",124);
+            close_box(c);
             button(c,12,26,150,"Taskbar + clock",page==0?34:24);button(c,170,26,150,"Tray icons",page==1?34:24);button(c,328,26,164,"Themes + wallpaper",page==2?34:24);
             if(page==0){
                 button(c,12,58,216,"Selected monitor",24);value(c,240,64,monitor);
@@ -47,7 +47,9 @@ static void desktop_settings(const struct KernelApi* a,struct GuiCanvas* c){
                 button(c,400,184,92,"Browse...",24);
                 button(c,12,220,120,"No wallpaper",24);button(c,140,220,120,"Built-in waves",24);
                 static const char* modes[]={"Fit","Fill / crop","Stretch"};button(c,268,220,224,modes[cfg.wallpaper_mode],24);
-                button(c,12,250,300,cfg.text_aa?"Desktop text: smooth (anti-aliased)":"Desktop text: sharp",24);
+                static const char* sizes[]={"Icons: small","Icons: medium","Icons: large"};
+                button(c,12,250,156,cfg.text_aa?"Anti-aliasing: on":"Anti-aliasing: off",24);button(c,176,250,140,sizes[cfg.icon_size],24);
+                button(c,324,250,168,cfg.free_icons?"Icons: anywhere":"Icons: on a grid",24);
                 gui_draw_text(c,12,284,245,"Theme folders: /SDOS/THEMES/{WM,DESKTOP}");
             }
             gui_draw_text(c,12,306,231,message);
@@ -93,7 +95,9 @@ static void desktop_settings(const struct KernelApi* a,struct GuiCanvas* c){
                     else if(hit(x,y,12,220,120)){cfg.wallpaper[0]=0;editing=0;}
                     else if(hit(x,y,140,220,120)){desk_copy(cfg.wallpaper,"@waves",256);editing=0;}
                     else if(hit(x,y,268,220,224))cfg.wallpaper_mode=(cfg.wallpaper_mode+1)%3;
-                    else if(hit(x,y,12,250,300))cfg.text_aa=!cfg.text_aa;
+                    else if(hit(x,y,12,250,156))cfg.text_aa=!cfg.text_aa;
+                    else if(hit(x,y,176,250,140))cfg.icon_size=(cfg.icon_size+1)%3;
+                    else if(hit(x,y,324,250,168))cfg.free_icons=!cfg.free_icons;
                 }dirty=1;
             }previous=mouse.buttons;
         }

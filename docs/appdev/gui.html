@@ -99,6 +99,8 @@ full-screen drawing.</p>
 <tr><td><code>gui_clear</code>, <code>gui_fill_rect</code>, <code>gui_put_pixel_abs</code>, <code>gui_fill_rect_abs</code></td><td>Fill and plot, in view or absolute coordinates.</td></tr>
 <tr><td><code>gui_draw_text</code>, <code>gui_draw_char</code></td><td>UTF-8 text: 8 pixels per character, 9-pixel lines.</td></tr>
 <tr><td><code>gui_draw_text_scaled(c, x, y, color, text, scale)</code>, <code>gui_draw_char_scaled</code></td><td>The same text drawn 1, 2, 3... times larger, for high-resolution screens.</td></tr>
+<tr><td><code>gui_draw_text_px(c, x, y, color, text, size)</code>, <code>gui_draw_char_px</code></td><td>The same text with characters of any size in pixels.</td></tr>
+<tr><td><code>gui_smooth(api)</code></td><td>1 when the user has anti-aliasing on. Canvases follow the setting by themselves: text is then drawn with soft edges.</td></tr>
 <tr><td><code>gui_draw_window</code>, <code>gui_window_draw_standard(c, x, y, w, h, title, body, title_color)</code></td><td>The standard window frame: title bar and a red close box.</td></tr>
 <tr><td><code>gui_window_hit_title</code>, <code>gui_window_hit_close</code>, <code>gui_in_rect</code></td><td>Hit tests.</td></tr>
 <tr><td><code>gui_clip_rect</code>, <code>gui_clip_reset</code></td><td>Clipping.</td></tr>
@@ -160,6 +162,7 @@ fills a <code>struct DesktopTheme</code> (<code>theme_api.h</code>, ABI 2;
 <tr><td><code>TRAY_PUT</code>, <code>TRAY_REMOVE</code>, <code>TRAY_EVENT</code>, <code>TRAY_POPUP</code></td><td>A 16&times;16 tray icon, its click/open events, and a popup you draw (up to 288&times;192). Removed when your process exits. Example: <code>GUI/TEST/TRAYTEST.BIN</code>.</td></tr>
 <tr><td><code>DESK_VOLUME</code></td><td>-1 reads, 0..100 sets the master volume.</td></tr>
 <tr><td><code>DESK_CLIPBOARD_SET</code>, <code>_GET</code>, <code>_CLEAR</code></td><td>Text and file clipboard (<code>clipboard_api.h</code>).</td></tr>
+<tr><td><code>DESK_SMOOTH</code></td><td>Without data: returns the anti-aliasing setting, 0 or 1. Only the desktop can set it.</td></tr>
 <tr><td><code>DESK_CAPTURE</code></td><td>Screen capture (<code>screen_capture.h</code>).</td></tr>
 <tr><td><code>DESK_POINTER_LOCK</code>, <code>DESK_POINTER_READ</code></td><td>For games: hide and hold the pointer while your window is in front, and read how far the mouse moved (<code>struct DeskPointer</code>).</td></tr>
 <tr><td><code>DESK_SURFACE_SIZE</code></td><td>After <code>desktop_start(DESKTOP_CONNECT)</code> and before the first <code>window_surface</code>: the size of your surface (<code>struct DeskRect</code>, <code>w</code> and <code>h</code>; at most the desktop, otherwise it is 520&times;380). With <code>w</code> = 0 it returns the size of the desktop.</td></tr>

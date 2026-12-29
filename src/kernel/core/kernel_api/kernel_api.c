@@ -2221,7 +2221,8 @@ void kernel_api_power_suspend(void) {
         if (poll_input_once() != 0) {
             break;
         }
-        __asm__ volatile ("pause");
+        /* Sleep until the next interrupt, at the latest the timer's. */
+        __asm__ volatile ("sti; hlt");
     }
 
     terminal_print("System resumed.\n");

@@ -15,15 +15,18 @@ struct DesktopConfig {
     u32 tray_count;struct DeskTrayPreference trays[DESK_TRAY_MAX];
     char wm_theme[128],desktop_theme[128],wallpaper[256];
     int wallpaper_mode;
-    int text_aa;          /* version 2: smooth (anti-aliased) desktop text */
+    int text_aa;          /* version 2: smooth (anti-aliased) edges everywhere: text, icons, pictures, resized windows */
+    int icon_size,free_icons,hide_icons;   /* version 3: ICONS_...; icons stand anywhere, not on the grid; no icons */
 };
-/* Version 1 files end before text_aa; desk_load upgrades them. */
+enum {ICONS_SMALL,ICONS_MEDIUM,ICONS_LARGE};
+/* Older files end before the fields of the next version; desk_load upgrades them. */
 #define DESKTOP_CONFIG_V1_SIZE __builtin_offsetof(struct DesktopConfig,text_aa)
+#define DESKTOP_CONFIG_V2_SIZE __builtin_offsetof(struct DesktopConfig,icon_size)
 static inline int desk_equal(const char* a,const char* b){while(*a&&*a==*b){a++;b++;}return *a==*b;}
 static inline void desk_copy(char* d,const char* s,usize n){if(!n)return;usize i=0;while(s[i]&&i+1<n){d[i]=s[i];i++;}d[i]=0;}
 static inline void desk_defaults(struct DesktopConfig* c){
-    *c=(struct DesktopConfig){0};c->magic=DESKTOP_CONFIG_MAGIC;c->version=2;c->size=sizeof(*c);
-    c->all_displays=1;c->app_style=2;c->text_aa=1;
+    *c=(struct DesktopConfig){0};c->magic=DESKTOP_CONFIG_MAGIC;c->version=3;c->size=sizeof(*c);
+    c->all_displays=1;c->app_style=2;c->text_aa=1;c->icon_size=ICONS_MEDIUM;
     /* New installs start with the Modern (Windows 10 style) themes. */
     desk_copy(c->wm_theme,"/SDOS/THEMES/WM/MODERN.LIB",sizeof(c->wm_theme));
     desk_copy(c->desktop_theme,"/SDOS/THEMES/DESKTOP/MODERN.LIB",sizeof(c->desktop_theme));
@@ -35,10 +38,11 @@ static inline u32 desk_checksum_n(const struct DesktopConfig* c,usize size){
 }
 static inline u32 desk_checksum(const struct DesktopConfig* c){return desk_checksum_n(c,sizeof(*c));}
 static inline int desk_valid(const struct DesktopConfig* c){
-    if(c->magic!=DESKTOP_CONFIG_MAGIC||c->version!=2||c->size!=sizeof(*c)||c->checksum!=desk_checksum(c))return 0;
+    if(c->magic!=DESKTOP_CONFIG_MAGIC||c->version!=3||c->size!=sizeof(*c)||c->checksum!=desk_checksum(c))return 0;
     if(c->all_displays<0||c->all_displays>1||c->app_style<0||c->app_style>2||c->tray_count>DESK_TRAY_MAX||
        c->clock_seconds<0||c->clock_seconds>1||c->clock_12hour<0||c->clock_12hour>1||c->clock_date<0||c->clock_date>1||
-       c->wallpaper_mode<0||c->wallpaper_mode>2||c->text_aa<0||c->text_aa>1)return 0;
+       c->wallpaper_mode<0||c->wallpaper_mode>2||c->text_aa<0||c->text_aa>1||
+       c->icon_size<0||c->icon_size>ICONS_LARGE||c->free_icons<0||c->free_icons>1||c->hide_icons<0||c->hide_icons>1)return 0;
     if(c->wm_theme[127]||c->desktop_theme[127]||c->wallpaper[255])return 0;
     for(int i=0;i<MONITOR_MAX;i++)if(c->monitors[i].edge<0||c->monitors[i].edge>3||c->monitors[i].local_apps<0||c->monitors[i].local_apps>1)return 0;
     for(u32 i=0;i<c->tray_count;i++)if(c->trays[i].key[47]||c->trays[i].hidden<0||c->trays[i].hidden>1)return 0;
@@ -50,10 +54,13 @@ static inline int desk_load(const struct KernelApi* a,struct DesktopConfig* c){
     const char* path=DESKTOP_CONFIG_PATH;
     if(a->fs_is_file&&!a->fs_is_file(path))path="/SDOS/CONFIG/DESKTOP.CFG";
     if(a->fs_read_file(path,c,sizeof(*c),&n)){desk_defaults(c);return -1;}
-    if(n==DESKTOP_CONFIG_V1_SIZE&&c->version==1&&c->size==DESKTOP_CONFIG_V1_SIZE&&c->checksum==desk_checksum_n(c,DESKTOP_CONFIG_V1_SIZE)){
-        c->version=2;c->size=sizeof(*c);c->text_aa=1;c->checksum=desk_checksum(c);   /* keep v1 settings */
+    if((n==DESKTOP_CONFIG_V1_SIZE&&c->version==1)||(n==DESKTOP_CONFIG_V2_SIZE&&c->version==2)){
+        if(c->size!=n||c->checksum!=desk_checksum_n(c,n)){desk_defaults(c);return -1;}
+        if(c->version==1)c->text_aa=1;
+        c->version=3;c->size=sizeof(*c);c->icon_size=ICONS_MEDIUM;c->free_icons=c->hide_icons=0;c->checksum=desk_checksum(c);n=sizeof(*c);
     }
-    if(n!=sizeof(*c)||!desk_valid(c)){if(n!=DESKTOP_CONFIG_V1_SIZE||!desk_valid(c)){desk_defaults(c);return -1;}}return 0;
+    if(n!=sizeof(*c)||!desk_valid(c)){desk_defaults(c);return -1;}
+    return 0;
 }
 static inline int desk_save(const struct KernelApi* a,struct DesktopConfig* c){
     c->checksum=desk_checksum(c);if(!desk_valid(c))return -1;

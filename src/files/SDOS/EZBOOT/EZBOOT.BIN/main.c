@@ -222,8 +222,10 @@ static void session(const struct KernelApi* a, int gui, u32 uid) {
                 while (a->desktop_start(DESKTOP_STATUS) > 0 &&
                        a->desktop_start(DESKTOP_EXIT_PENDING) == 0 && alive(a, pid))
                     a->yield();
-                text = a->desktop_start(DESKTOP_EXIT_PENDING) > 0 ||
-                       a->desktop_start(DESKTOP_STATUS) <= 0;
+                /* "Exit" in the start menu goes back to the login, "Text mode" to a terminal. */
+                int pending = a->desktop_start(DESKTOP_EXIT_PENDING);
+                text = pending != DESKTOP_EXIT_LOGIN &&
+                       (pending > 0 || a->desktop_start(DESKTOP_STATUS) <= 0);
             } else {
                 text = 1;
             }

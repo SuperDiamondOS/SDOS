@@ -8,9 +8,6 @@ static char search_text[32];
 static int search_len;
 
 /* 16x16 one-bit art, bit 15 = leftmost pixel. */
-static const u16 sdos_logo[16]={      /* SDOS mark: rounded frame, bold S */
-    0x0000,0x3FFC,0x6006,0x4FF2,0x5C3A,0x5C02,0x4FC2,0x43F2,
-    0x403A,0x403A,0x5C3A,0x4FF2,0x6006,0x3FFC,0x0000,0x0000};
 static const u16 glyph_search[16]={
     0x0000,0x07C0,0x0820,0x1010,0x2008,0x2008,0x2008,0x2008,
     0x1010,0x0830,0x07F8,0x001C,0x000E,0x0007,0x0002,0x0000};
@@ -22,9 +19,15 @@ static const u16 glyph_gear[16]={
     0,0x0180,0x1998,0x1FF8,0x0E70,0x0C30,0x7818,0x781E,0x781E,0x1818,0x0C30,0x0E70,0x1FF8,0x1998,0x0180,0};
 static const u16 glyph_power[16]={
     0,0x0180,0x0180,0x0D90,0x1998,0x318C,0x2184,0x6006,0x6006,0x6006,0x300C,0x1818,0x0FF0,0x03C0,0,0};
+static const u16 glyph_exit[16]={      /* a door with an arrow out of it */
+    0,0x7F00,0x4100,0x4100,0x4110,0x4018,0x400C,0x47FE,0x47FE,0x400C,0x4018,0x4110,0x4100,0x4100,0x7F00,0};
 static const u16 glyph_terminal[16]={
     0,0x7FFE,0x4002,0x5002,0x4802,0x4402,0x4802,0x5002,0x4002,0x41F2,0x4002,0x4002,0x7FFE,0,0,0};
 static void art(struct GuiCanvas* c,const u16 bits[16],int x,int y,int s,u8 color){
+    if(c->text_aa){
+        u8 mask[256];for(int i=0;i<256;i++)mask[i]=(bits[i/16]>>(15-i%16))&1;
+        gui_draw_mask(c,mask,16,x,y,16*s,color);return;
+    }
     for(int yy=0;yy<16;yy++)for(int xx=0;xx<16;xx++)if(bits[yy]&(0x8000>>xx))
         gui_fill_rect_abs(c,x+xx*s,y+yy*s,s,s,color);
 }
@@ -32,7 +35,7 @@ static void text_s(struct GuiCanvas* c,int x,int y,u8 color,const char* t,int s)
 static int text_len(const char* t){int n=0;while(t[n])n++;return n;}
 /* A rounded app square with its initial, size px wide. */
 static void app_badge(struct GuiCanvas* c,int x,int y,int size,u8 color,char initial,int s){
-    gui_fill_rect_abs(c,x+1,y,size-2,size,color);gui_fill_rect_abs(c,x,y+1,size,size-2,color);
+    round_rect(c,x,y,size,size,gui_max_int(size/8,1),color);
     char t[2]={initial,0};int ts=size>=24*s?s+(size>=48*s?1:0):s;
     text_s(c,x+(size-8*ts)/2,y+(size-8*ts)/2,231,t,ts);
 }
@@ -64,11 +67,11 @@ static void paint_bar_modern(struct GuiCanvas* c,int index,int focus){
     paint_panel(c,r.x,r.y,r.w,r.h);region(r.x,r.y,r.w,r.h);
     add_hit(r.x,r.y,r.w,r.h,H_BAR,0,index);
     for(int i=0;i<DESK_TRAY_MAX;i++)tray_shown[index][i]=0;
-    /* Start button: the SDOS mark, accent blue while hovered or open. */
+    /* Start button: the star, brighter while hovered or open. */
     int open=popup==-1&&popup_bar==index,hot=hovered(r.x,r.y,48*s,H);
     if(open)gui_fill_rect_abs(c,r.x,r.y,48*s,H,appearance.panel_light);
     else if(hot)gui_fill_rect_abs(c,r.x,r.y,48*s,H,appearance.button);
-    art(c,sdos_logo,r.x+16*s,r.y+(H-16*s)/2,s,hot||open?39:231);
+    start_icon(c,r.x+12*s,r.y+(H-24*s)/2,24*s,hot||open);
     add_hit(r.x,r.y,48*s,H,H_START,0,index);
     /* Search box. */
     int sw=gui_min_int(240*s,r.w/5),sx=r.x+48*s,sy=r.y+4*s,sh=H-8*s;
@@ -134,21 +137,16 @@ static void paint_bar_modern(struct GuiCanvas* c,int index,int focus){
     if(room&&total>room){int x=start+room*bw;text_s(c,x+4*s,r.y+(H-8*s)/2,231,">",s);add_hit(x,r.y,16*s,H,H_PAGE,0,index);}
 }
 
+struct MenuItem;static void menu_row(struct GuiCanvas* c,int x,int y,int w,int h,int s,const struct MenuItem* item);
+static void paint_power_menu(struct GuiCanvas* c,int x,int bottom,int s);static int power_open;
+static const int rail_actions[2];
 static int start_menu_w(int s){return (48+236+2*104+20)*s;}
 static int start_menu_h(int s){return 600*s;}   /* 11 apps + 8 letter headers */
-static void paint_start_modern(struct GuiCanvas* c,struct DeskRect p){
-    int s=ui_scale(&bars[popup_bar].monitor);
+static void paint_start_apps(struct GuiCanvas* c,struct DeskRect p,int s){
     gui_fill_rect_abs(c,p.x,p.y,p.w,p.h,234);
     /* Left rail: menu glyph on top; files, settings and power at the bottom. */
     int rail=48*s;gui_fill_rect_abs(c,p.x,p.y,rail,p.h,233);
     art(c,glyph_menu,p.x+16*s,p.y+14*s,s,231);
-    static const struct {const u16* art;int app;} rail_items[]={{glyph_terminal,0},{glyph_folder,1},{glyph_gear,6},{glyph_power,8}};
-    for(int i=0;i<4;i++){
-        int y=p.y+p.h-(4-i)*44*s;
-        if(hovered(p.x,y,rail,44*s))gui_fill_rect_abs(c,p.x,y,rail,44*s,236);
-        art(c,rail_items[i].art,p.x+16*s,y+14*s,s,231);
-        add_hit(p.x,y,rail,44*s,H_LAUNCH,rail_items[i].app,popup_bar);
-    }
     /* App list: alphabetical with letter headers, or search results. */
     int lx=p.x+rail+8*s,lw=228*s,y=p.y+12*s,order[ICON_COUNT];int n=sorted_apps(order);char last=0;
     if(search_len){text_s(c,lx+8*s,y,245,"Best match",s);y+=24*s;}
@@ -176,6 +174,21 @@ static void paint_start_modern(struct GuiCanvas* c,struct DeskRect p){
         char t[2]={icons[i].label[0],0};text_s(c,x+50*s-8*s,yy+30*s,231,t,2*s);
         char label[13];desk_copy(label,icons[i].label,sizeof(label));text_s(c,x+6*s,yy+86*s,231,label,s);
         add_hit(x,yy,100*s,100*s,H_LAUNCH,i,popup_bar);
+    }
+}
+static void paint_start_modern(struct GuiCanvas* c,struct DeskRect p){
+    int s=ui_scale(&bars[popup_bar].monitor),rail=48*s;paint_start_apps(c,p,s);
+    /* On the rail: programs, and at the bottom Power and Exit. */
+    static const struct {const u16* art;const char* label;int app;} rail_items[]={
+        {glyph_terminal,"Terminal",0},{glyph_folder,"Files",1},{glyph_gear,"Settings",6},{glyph_power,"Power",-1},{glyph_exit,"Exit",-2}};
+    for(int i=0;i<5;i++){
+        int y=p.y+p.h-(5-i)*44*s,app=rail_items[i].app,hot=hovered(p.x,y,rail,44*s);
+        if(hot||(app==-1&&power_open))gui_fill_rect_abs(c,p.x,y,rail,44*s,236);
+        art(c,rail_items[i].art,p.x+16*s,y+14*s,s,231);
+        add_hit(p.x,y,rail,44*s,app<0?H_MENU:H_LAUNCH,app<0?rail_actions[-app-1]:app,popup_bar);
+        if(app==-1&&power_open)paint_power_menu(c,p.x+rail,y+44*s,s);
+        else if(hot){int w=text_len(rail_items[i].label)*8*s+16*s;
+            gui_fill_rect_abs(c,p.x+rail,y+10*s,w,24*s,240);text_s(c,p.x+rail+8*s,y+18*s,231,rail_items[i].label,s);}
     }
 }
 /* Generated wallpaper: deep blue background with a bright diagonal light

@@ -76,10 +76,14 @@ static void paint_wallpaper(struct GuiCanvas* c,const struct DesktopConfig* cfg,
     }
     if(dw<1)dw=1;
     if(dh<1)dh=1;
-    int ox=(m->width-dw)/2,oy=(m->height-dh)/2;
+    int ox=(m->width-dw)/2,oy=(m->height-dh)/2,smooth=c->text_aa&&!wallpaper.alpha&&(dw!=sw||dh!=sh);
+    if(smooth)mix_prepare();
     for(int y=0;y<m->height;y++)for(int x=0;x<m->width;x++){
         int xx=x-ox,yy=y-oy;if(xx<0||yy<0||xx>=dw||yy>=dh)continue;
         usize p=(usize)(yy*sh/dh)*sw+xx*sw/dw;
+        if(smooth){       /* this and half a pixel further, both ways */
+            usize row=(usize)((2*yy+1)*sh/(2*dh))*sw,column=(usize)((2*xx+1)*sw/(2*dw));const u8* q=wallpaper.pixels;
+            gui_put_pixel_abs(c,m->x+x,m->y+y,mix_table[mix_table[q[p]][q[p-xx*sw/dw+column]]][mix_table[q[row+xx*sw/dw]][q[row+column]]]);continue;}
         if(!wallpaper.alpha||wallpaper.alpha[p]>=128)gui_put_pixel_abs(c,m->x+x,m->y+y,wallpaper.pixels[p]);
     }
 }
