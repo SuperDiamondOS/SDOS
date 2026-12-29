@@ -58,6 +58,8 @@ Expansions such as Python, Java and support for Linux programs are distributed s
 purpose can get around them. Do not run programs on it that you do not trust, and do not keep secrets on it.
 What is open is listed in `docs/appdev/rings.html`.
 
+Found a vulnerability? Please report it privately, as [SECURITY.md](SECURITY.md) says.
+
 If you write the image to a USB stick or a disk, everything on that disk is erased. Try it in QEMU first.
 
 ## License
