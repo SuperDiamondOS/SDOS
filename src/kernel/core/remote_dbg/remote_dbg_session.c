@@ -76,6 +76,18 @@ static int cmd_screen(void){
     for(u32 y=0;y<rows;y++){for(u32 x=0;x<cols;x++){char c=(char)(f.cells[y*f.columns+x]&255);text[n++]=(u8)c>=32&&(u8)c<127?c:' ';}text[n++]='\n';}
     return send_block("TXT",text,n);
 }
+/* In large pieces: each send waits until the other side has acknowledged it, for one row up to 50 ms. */
+static int send_rows(const u8* rows,usize row,usize stride,usize count){
+    if(row==stride)return send_raw(rows,row*count);
+    usize fit=65536/row;u8* block=fit>1?api->mem_alloc(fit*row):0;int bad=0;
+    for(usize y=0;y<count&&!bad;){
+        usize n=block?(count-y<fit?count-y:fit):1;
+        if(block)for(usize i=0;i<n;i++)for(usize j=0;j<row;j++)block[i*row+j]=rows[(y+i)*stride+j];
+        bad=send_raw(block?block:rows+y*stride,n*row);y+=n;
+    }
+    if(block)api->mem_free(block);
+    return bad;
+}
 static int cmd_shot(void){
     /* Graphics mode: the last 8-bit canvas presented to the monitors. */
     const u8* pixels=0;int stride=0,w=0,h=0;   /* monitors_extent only raises w and h */
@@ -87,8 +99,7 @@ static int cmd_shot(void){
         append_u(line,sizeof(line),(u32)w,10);append(line,sizeof(line)," ");append_u(line,sizeof(line),(u32)h,10);
         append(line,sizeof(line)," ");append_u(line,sizeof(line),768U+(u32)(w*h),10);append(line,sizeof(line),"\n");
         if(send_line(line)||send_raw(palette,768))return -1;
-        for(int y=0;y<h;y++)if(send_raw(pixels+(usize)y*(usize)stride,(usize)w))return -1;
-        return 0;
+        return send_rows(pixels,(usize)w,(usize)stride,(usize)h);
     }
     /* Text console drawn into the boot framebuffer (32 bpp). */
     struct TextDisplayFrame f;terminal_text_frame(&f,0);
@@ -99,8 +110,7 @@ static int cmd_shot(void){
     for(int i=0;i<3;i++){append(line,sizeof(line)," ");append_u(line,sizeof(line),shifts[i],10);}
     append(line,sizeof(line)," ");append_u(line,sizeof(line),f.width*f.height*4,10);append(line,sizeof(line),"\n");
     if(send_line(line))return -1;
-    for(u32 y=0;y<f.height;y++)if(send_raw((const void*)(f.framebuffer+(usize)y*f.pitch),f.width*4))return -1;
-    return 0;
+    return send_rows((const u8*)f.framebuffer,(usize)f.width*4,f.pitch,f.height);
 }
 /* Copies memory whose page has RAM (or a device) behind it; what a program frees meanwhile
    must not end the debugger with a page fault. n stays inside one page. */
