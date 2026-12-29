@@ -610,6 +610,7 @@ struct KernelProcess {
     int used;
     int pid;
     int parent_pid;
+    int mem_group;    /* programs that share memory given with mem_give: the pid of the first; children too */
     int page_context;
     int state;
     int exit_code;
@@ -944,7 +945,13 @@ static int remote_power(void){
 }
 static void power_off(void);
 extern int disk_lazy(int on) __attribute__((weak));
-static int api_fs_lazy_writes(int on){return disk_lazy?disk_lazy(on!=0):-1;}
+extern int fat32_data_hold(int on) __attribute__((weak));
+extern void task_storage_eager(int on) __attribute__((weak));
+static int api_fs_lazy_writes(int on){
+    if(task_storage_eager)task_storage_eager(on==2);
+    int held=fat32_data_hold&&(on==2||!on)?fat32_data_hold(on):0,rc=disk_lazy?disk_lazy(on!=0):-1;
+    return !on&&held?-1:rc;
+}
 static void api_shutdown(void){if(!remote_power()){power_off();kernel_api_power_shutdown();}}
 static void api_reboot(void){if(!remote_power()){(void)api_fs_lazy_writes(0);driver_shutdown_all();kernel_api_power_reboot();}}
 static int api_thread_set_tls(void* base){
@@ -3246,7 +3253,7 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     if(desktop_inherit(slot+1,task_current())){desktop_release(slot+1);guarded_stack_free(stack);p->used=0;return -1;}
     guarded_stack_free(p->stack);
     p->stack=stack;p->image=0;p->thread_owner=0;
-    p->pid=g_next_pid;
+    p->pid=g_next_pid;p->mem_group=0;
     int service=strings_equal(path,APPBOX_SERVICE)&&args&&strings_equal(args,APPBOX_DETACHED);
     int detached=service||strings_equal(path,"/SDOS/GUI/CORE/WM.BIN");
     if(service)desktop_release(slot+1);
@@ -3258,6 +3265,7 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     string_copy(p->cwd,parent_cwd&&!detached?parent_cwd:"",sizeof(p->cwd));
     struct KernelProcess* starter=current_process_record();
     env_drop(p->env);p->env=starter&&!detached?starter->env:0;env_keep(p->env);
+    if(starter&&!detached)p->mem_group=starter->mem_group;
     /* Detached WM.BIN outlives the capturing command; it must neither write
        into its buffer nor keep term_exec_capture waiting. */
     task_set_data(slot+1,TASK_DATA_CAPTURE,detached?0:capture_at(task_current()));
@@ -3510,13 +3518,33 @@ static int kernel_api_mem_give(void* memory,int pid) {
     int slot=find_process_slot_by_pid(pid);
     if(!b||!b->used||g_current_pid<=0||b->owner_pid!=g_current_pid||slot<0||process_at(slot)->thread_owner)return -1;
     for(usize i=0;i<g_blocked_count;i++)if(g_blocked[i].block==b)return -1;
-    b->owner_pid=pid;
+    struct KernelProcess* to=process_at(slot);
+    if(!to->mem_group)to->mem_group=pid;
+    b->owner_pid=pid;b->group=to->mem_group;
     return 0;
 }
 
+/* Other programs still use memory that was given to one that ends (or crashed): the next one of
+   the group gets it. Freed under them, the heap would reuse it, even for page tables. */
+static void given_inherit(int pid) {
+    int slot=find_process_slot_by_pid(pid),group=0,heir=0;
+    if(slot>=0&&!process_at(slot)->thread_owner)group=process_at(slot)->mem_group;
+    else for(int i=0;i<PROCESS_CAPACITY;i++) {   /* a terminated one is no longer "used" */
+        struct KernelProcess* p=process_at(i);
+        if(p&&!p->used&&p->pid==pid&&!p->thread_owner)group=p->mem_group;
+    }
+    if(!group)return;
+    for(int i=0;i<PROCESS_CAPACITY&&!heir;i++) {
+        struct KernelProcess* p=process_at(i);
+        if(p&&p->used&&!p->thread_owner&&p->pid!=pid&&p->mem_group==group&&!task_termination_requested(i+1))heir=p->pid;
+    }
+    if(!heir)return;
+    for(unsigned h=0;h<HEAP_COUNT;h++)for(struct HeapBlock* b=heap_at(h)->first;b;b=b->next)
+        if(b->used&&b->owner_pid==pid&&b->group==group)b->owner_pid=heir;
+}
 void kernel_api_mem_release_owner(int pid) {
     if(pid<=0)return;
-    heaps_init();
+    heaps_init();given_inherit(pid);
     for(usize i=g_blocked_count;i--;)if(g_blocked[i].block->owner_pid==pid)blocked_remove(i);
 #ifdef SDOS_X86_64
     paging_reserve_release_owner(pid);
@@ -3600,7 +3628,7 @@ void* kernel_api_mem_realloc(void* pointer, usize size) {
         /* Its heap is full: move the block to another one. */
         struct HeapBlock* b=heap_find_pointer(h,pointer);
         if(b&&b->used&&(r=h==&g_kheap?low_alloc(&g_uheap,size):kernel_api_user_mem_alloc(size))!=0) {
-            ((struct HeapBlock*)r-1)->owner_pid=b->owner_pid;
+            ((struct HeapBlock*)r-1)->owner_pid=b->owner_pid;((struct HeapBlock*)r-1)->group=b->group;
             memory_copy(r,pointer,b->size<size?b->size:size);
             heap_free_core(h,pointer);
         }

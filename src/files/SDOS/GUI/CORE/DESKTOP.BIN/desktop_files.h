@@ -2,9 +2,9 @@
 #include "storage_api.h"
 #include "ipc_api.h"
 #include "sdosappbox_api.h"
-struct DesktopFile {char name[256],path[512],command[1024],icon[512],app[64],key[32];int directory,shortcut;usize size;struct BrowserBitmap bitmap;int icon_tried;};
+struct DesktopFile {char name[256],path[512],command[1024],icon[512],app[64],key[32];int directory,shortcut;usize size;struct BrowserBitmap bitmap;int icon_tried,cell,kept;};      /* cell, kept: desktop_places.h */
 static struct DesktopFile* desktop_files;
-static int desktop_count,desktop_page,desktop_page_size=1;
+static int desktop_count,desktop_page;
 static const char* desktop_notice="";
 /* Icons without files: the apps of SDOSAppBox tell its service about them. */
 static struct AppBoxCall desktop_call;
@@ -113,7 +113,6 @@ static int desktop_files_refresh(const struct KernelApi* a){
         }
     }
     desktop_files_free(a);desktop_files=fresh;desktop_count=n;desktop_notice="";
-    if(desktop_page*desktop_page_size>=n)desktop_page=0;
     return 1;
 failed:
     desktop_files_discard(a,fresh,n);desktop_notice=error;return 0;

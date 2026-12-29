@@ -7,7 +7,8 @@
 #define ZIP_INPUT 262144U      /* each read finds the file and the place in it again */
 typedef int (*zip_read_t)(void* user, u32 offset, void* data, u32 size);      /* 0: all of it read */
 typedef int (*zip_write_t)(void* user, const void* data, u32 size);           /* 0: go on */
-struct ZipHuffman { u16 count[16], symbol[288]; };
+#define ZIP_FAST 9U
+struct ZipHuffman { u16 count[16], symbol[288], fast[1U << ZIP_FAST]; };      /* fast: codes of up to 9 bits, symbol | length << 12 */
 struct Zip {
     zip_read_t read; void* user;
     u32 size, at, end, left;                 /* the list of files: next entry, its end, entries left */
@@ -111,10 +112,20 @@ static int zip_huffman(struct ZipHuffman* h, const u8* lengths, u32 n) {
     at[1] = 0;
     for (u32 i = 1; i < 15; i++) at[i + 1] = (u16)(at[i] + h->count[i]);
     for (u32 i = 0; i < n; i++) if (lengths[i]) h->symbol[at[lengths[i]]++] = (u16)i;
+    for (u32 i = 0; i < 1U << ZIP_FAST; i++) h->fast[i] = 0;
+    u32 code = 0, index = 0;
+    for (u32 bits = 1; bits <= ZIP_FAST; bits++, code <<= 1) for (u32 i = 0; i < h->count[bits]; i++, code++, index++) {
+        u32 turned = 0;                                  /* codes start with their highest bit */
+        for (u32 b = 0; b < bits; b++) turned |= (code >> b & 1) << (bits - 1 - b);
+        for (; turned < 1U << ZIP_FAST; turned += 1U << bits) h->fast[turned] = (u16)(h->symbol[index] | bits << 12);
+    }
     return 0;
 }
 static int zip_symbol(struct Zip* z, const struct ZipHuffman* h) {
     int code = 0, first = 0, index = 0;
+    while (z->bit_count < ZIP_FAST && (z->in_pos < z->in_count || z->in_left) && !z->failed) { z->bits |= (u32)zip_byte(z) << z->bit_count; z->bit_count += 8; }
+    u32 known = h->fast[z->bits & ((1U << ZIP_FAST) - 1)], size = known >> 12;
+    if (size && size <= z->bit_count) { z->bits >>= size; z->bit_count -= size; return (int)(known & 0xfffU); }
     for (u32 i = 1; i < 16; i++) {
         code |= (int)zip_bits(z, 1);
         if (z->failed) return -1;
@@ -185,7 +196,7 @@ static int zip_extract(struct Zip* z, const struct ZipEntry* e, zip_write_t writ
         last = zip_bits(z, 1);
         u32 type = zip_bits(z, 2);
         if (type == 0) {
-            z->bits = z->bit_count = 0;
+            z->bits >>= z->bit_count & 7; z->bit_count &= ~7U;       /* goes on at a whole byte; some may be read already */
             u32 n = zip_bits(z, 16), inverse = zip_bits(z, 16);
             if ((n ^ inverse) != 0xffffU) z->failed = 1;
             while (n-- && !z->failed) zip_put(z, zip_byte(z));

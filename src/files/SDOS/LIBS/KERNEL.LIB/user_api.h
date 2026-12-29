@@ -416,8 +416,10 @@ struct KernelApi {
        before they are released. 0 or -1. */
     int (*mem_alias)(void* address,void* memory,usize size);
     /* Memory of this process (from mem_alloc) belongs to the process pid from now on
-       and is freed when that one ends; everybody can use it as before. 0, or -1: not
-       ours, no such process, or pages of it are blocked. NULL on arm32. */
+       and everybody can use it as before. When that one ends, one of the programs that it
+       has started since then (or that these have started) gets the memory; it is freed
+       when none of them runs any more. 0, or -1: not ours, no such process, or pages of
+       it are blocked. NULL on arm32. */
     int (*mem_give)(void* memory,int pid);
     /* Do pages of a reservation have memory behind them (1) or not yet (0)? *run gets
        the number of bytes from address on, at most size, for which the answer is the
@@ -427,6 +429,7 @@ struct KernelApi {
        memory for up to half a minute before they go to the drive together, which is much faster on
        USB sticks. Everybody sees them at once, but losing power loses them: call it again
        every second or so only while that is all right. 0: writes everything now and ends it.
+       2: like 1, and new files on /data (SDFS) are also written several at a time.
        0, or -1: not possible, or a write failed. */
     int (*fs_lazy_writes)(int on);
     /* x86_64: from now on this process has memory of its own at 0x400000-0x7fffff, zeroed,

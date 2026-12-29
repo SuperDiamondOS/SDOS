@@ -155,7 +155,7 @@ struct World { unsigned long memory_told;
 static void w_lock(void) { while (__sync_lock_test_and_set(&W->lock, 1)) api->yield(); }
 static void w_unlock(void) { __sync_lock_release(&W->lock); }
 /* Memory that other programs may use: it must not go when this one ends. */
-static void* lx_share(void* p) { if (p && W && api->mem_give) (void)api->mem_give(p, W->first); return p; }
+static void* lx_share(void* p) { if (p && W && api->mem_give && api->mem_give(p, W->first)) (void)api->mem_give(p, api->proc_getpid()); return p; }
 static int world_has(const struct Shared* s) { if (!W || !api->mem_give) return 1; for (int i = 0; i < 64; i++) if (W->owners[i].s == s) return 1; return 0; }
 static int may_free(const struct Shared* by) { return api->mem_give || by == S; }
 struct Timer { unsigned long next, every; };
@@ -840,6 +840,25 @@ static long fifo_make(const char* p, mode_t mode) {
     struct kstat k; if (!sys(SYS_newfstatat, AT_FDCWD, (long)p, (long)&k, 0, 0, 0)) set_mode(k.st_ino, mode);
     w_lock(); if (!fifo_known(p)) for (int i = 0; i < 8; i++) if (!W->fifos[i][0]) { strcpy(W->fifos[i], p); W->fifo_read[i] = 0; break; } w_unlock(); return fd < 0 ? fd : 0;
 }
+/* A program outside this start cannot write to our named pipes. What it puts into the file /tmp/.sdos-pipe
+   (written under another name first) goes into the pipe that was opened last for reading. Steam gets its
+   -applaunch from a second STEAM like this. */
+#define HANDED "/tmp/.sdos-pipe"
+static int handed_fd = -1;
+/* The reading end. An empty pipe that nobody writes to ends (0) and does not say EAGAIN: Steam uses what it has
+   read only after that 0. Our own writing end is not a writer that a program may see. */
+static int is_handed(const struct Open* o) { return o->path[0] == 'P' && !o->path[1]; }
+static long handed_open(int flags) {
+    int two[2]; long rc = sys(SYS_pipe2, (long)two, flags & (O_NONBLOCK | O_CLOEXEC), 0, 0, 0, 0); if (rc) return rc;
+    if (handed_fd >= 0) (void)sys(SYS_close, handed_fd, 0, 0, 0, 0, 0);
+    handed_fd = two[1]; (void)sys(SYS_fcntl, two[1], F_SETFD, FD_CLOEXEC, 0, 0, 0); struct Open* o = at_fd(two[0]); if (o) strcpy(o->path, "P"); return two[0];
+}
+static void handed_look(void) {
+    static unsigned long looked; unsigned long now = now_ms(); char s[1024]; if (handed_fd < 0 || now - looked < 700) return;
+    looked = now; long fd = sys(SYS_openat, AT_FDCWD, (long)HANDED, O_RDONLY | O_CLOEXEC, 0, 0, 0); if (fd < 0) return;
+    long n = sys(SYS_read, fd, (long)s, sizeof(s), 0, 0, 0); (void)sys(SYS_close, fd, 0, 0, 0, 0, 0); (void)sys(SYS_unlink, (long)HANDED, 0, 0, 0, 0, 0);
+    if (n > 0) (void)sys(SYS_write, handed_fd, (long)s, n, 0, 0, 0);
+}
 /* What a symbolic link stands for, as Linux programs see it; 0: it is none. */
 static int link_of(int dir, const char* name, char* to) {
     char p[512], s[512]; if (!name || !name[0] || absolute(dir, name, p)) return 0;
@@ -988,6 +1007,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         if (o->type != F_MEM) { *r = -EOPNOTSUPP; return 1; } *r = (size_t)(c + d) > mem_of(o)->size ? mem_resize(mem_of(o), (size_t)(c + d)) : 0; return 1;
     case SYS_read: case SYS_write: case SYS_pread64: case SYS_pwrite64: {
         if (!(o = at_fd((int)a))) return 0;
+        if (n == SYS_read && is_handed(o) && (o->flags & O_NONBLOCK)) { o->path[0] = 0; *r = sys(SYS_read, a, b, c, 0, 0, 0); o->path[0] = 'P'; if (*r == -EAGAIN) *r = 0; return 1; }      /* sys() comes here again: now for a plain pipe */
         if (o->type == F_SOUND) { *r = n == SYS_write ? sound_write(o, (const char*)b, (size_t)c) : -EINVAL; return 1; }
         if (o->type == F_MEM) { off_t at = d; *r = mem_io(mem_of(o), (char*)b, (size_t)c, n == SYS_read || n == SYS_write ? o->at : &at, n == SYS_write || n == SYS_pwrite64); return 1; }
         if (is_message(o) && (n == SYS_read || n == SYS_write)) { struct iovec v = {(void*)b, (size_t)c}; struct msghdr m = {.msg_iov = &v, .msg_iovlen = 1}; *r = n == SYS_write ? message_send(o, &m, 0) : message_receive(o, &m, 0); return 1; }
@@ -1019,7 +1039,7 @@ static int lx_call(long n, long a, long b, long c, long d, long e, long f, long*
         int known = p ? fd_path(p) : -1; if (known >= 0) { *r = fd_again(known, flags); return 1; }
         int pipe = p ? fifo_known(p) : 0, send = (flags & (O_ACCMODE | O_NONBLOCK)) == (O_WRONLY | O_NONBLOCK);
         if (send && p && (pipe ? !W->fifo_read[pipe - 1] : strncmp(p, "/proc/", 6) && strncmp(p, "/dev/", 5) && fifo_file(p))) { *r = -ENXIO; return 1; }
-        if (pipe) { if ((flags & O_ACCMODE) != O_WRONLY) W->fifo_read[pipe - 1] = 1; *r = sys(SYS_eventfd2, 0, flags & (O_NONBLOCK | O_CLOEXEC), 0, 0, 0, 0); return 1; }
+        if (pipe) { if ((flags & O_ACCMODE) != O_WRONLY) W->fifo_read[pipe - 1] = 1; *r = (flags & O_ACCMODE) == O_WRONLY ? sys(SYS_eventfd2, 0, flags & (O_NONBLOCK | O_CLOEXEC), 0, 0, 0, 0) : handed_open(flags); return 1; }
         if (p && (!strcmp(p, "/dev/shm") || !strcmp(p, "/dev/shm/"))) { *r = sys(SYS_openat, AT_FDCWD, (long)"/run/shm", flags, 0, 0, 0); return 1; }     /* its list of names: empty */
         if (p && (flags & O_ACCMODE) == O_RDONLY && (!strcmp(p, "/etc/os-release") || !strcmp(p, "/usr/lib/os-release"))) { if ((o = os_release(p))) o->flags = O_RDONLY | (flags & O_NONBLOCK); *r = fd_new(o, 0, !!(flags & O_CLOEXEC)); return 1; }
         if (p && !strcmp(p, "/etc/mtab") && (flags & O_ACCMODE) == O_RDONLY) { *r = fd_new(list_mounts(0), 0, !!(flags & O_CLOEXEC)); return 1; }
@@ -1219,13 +1239,31 @@ static void lazy_ask(int on) { static unsigned last; unsigned now = (unsigned)no
 static void quit_look(void) {
     static unsigned long looked; unsigned long now = now_ms(); if (now - looked < 500) return;
     looked = now;
+    /* The first program crashed: nobody else would notice the end, and Linux too ends all when that one goes. */
+    static unsigned long first_seen; if (self_pid != W->first && W->quit != 2 && now - first_seen > 2000) {
+        first_seen = now; struct ProcessInfo* p = api->mem_alloc(sizeof(*p)); int there = !p; for (usize i = 0; !there && api->proc_list(i, p) > 0; i++) there = p->pid == W->first;
+        api->mem_free(p); if (!there) { W->forced = 1; W->quit_at = now; W->quit = 2; }
+    }
     if (W->quit == 2) { if (now - W->quit_at > (W->forced ? 10000 : 30000)) leave(SIGKILL); return; }
     if (self_pid != W->first || (!W->forced && (!W->closed || now - W->empty_at < 5000))) return;
     if (!W->forced) for (int i = 0; i < 64; i++) if (W->live[i].window && live_known(W->live[i].pid)) return;
     W->quit_at = now; W->quit = 2; if (lx_trace) api->print("LINUX: the last window was closed, ending the programs\n");
     (void)__sync_fetch_and_or(&pending, 1UL << (SIGTERM - 1));
 }
-static void lx_service(void) { if (W->quit && !S->fork && !current()) quit_look(); if (!S->fork) lazy_ask(1); if (lx_trace == 4 && !S->fork) wait_report(); if (display_on && !S->fork && !current()) display_pump(); }
+/* All shared memory, W too, belongs to the first program and is freed with it: it must be the last one to go.
+   Otherwise the others go on writing to memory that SDOS has given to somebody else. With LINUX -q what is
+   still there after 10 s ends itself in quit_look(), and after 15 s it is ended from here. */
+static void others_wait(void) {
+    unsigned long from = now_ms(); if (W->quit && W->quit != 2) { W->forced = 1; W->quit_at = from; W->quit = 2; }
+    for (int said = 0;;) {
+        world_clean(); int more = 0, end = W->quit && now_ms() - from > 15000;
+        for (int i = 0; i < 64; i++) if (W->owners[i].s && W->owners[i].s != S) { more++; if (end) (void)api->proc_kill((int)W->owners[i].real); }
+        if (!more) return;
+        if (!said && !W->quit && now_ms() - from > 2000) { said = 1; api->print("LINUX: programs started from here still run, waiting for them (Ctrl+C ends them)\n"); }
+        (void)api->thread_wait(0, 0, 100);
+    }
+}
+static void lx_service(void) { if (W->quit && !S->fork && !current()) quit_look(); if (!S->fork && !current()) handed_look(); if (!S->fork) lazy_ask(1); if (lx_trace == 4 && !S->fork) wait_report(); if (display_on && !S->fork && !current()) display_pump(); }
 
 /* ---- loading ------------------------------------------------------------------- */
 struct Image { char* bias; unsigned long entry, headers; int count; char loader[256]; };
@@ -1341,7 +1379,7 @@ void app_main(const struct KernelApi* given) {
             api->print(lx_root); api->print("/usr/bin. Libraries belong into the same tree\n("); api->print(lx_root); api->print("/lib64/ld-linux-x86-64.so.2 and so on). Windows: X11 and Wayland.\n"); return;
         }
         if (!(W = api->mem_alloc(sizeof(*W)))) { api->print("Not enough memory.\n"); return; }
-        memset(W, 0, sizeof(*W)); if (!(W->volumes = api->mem_alloc(16 * sizeof(struct Volume)))) { api->print("Not enough memory.\n"); return; } W->host = lx_host; W->quit = quit; W->first = api->proc_getpid(); W->trace = lx_trace; strcpy(W->root, lx_root); for (int i = 0; i < mems; i++) { char* to = W->mem_at[i]; strcpy(to, lx_root); strcat(to, mem[i]); for (size_t n = strlen(to); n && to[n - 1] == '/';) to[--n] = 0; } mf_start(); argv = first; if (find_program(argv[0], path)) { say("not found: ", argv[0], ""); return; }
+        memset(W, 0, sizeof(*W)); if (!(W->volumes = api->mem_alloc(16 * sizeof(struct Volume)))) { api->print("Not enough memory.\n"); return; } W->host = lx_host; W->quit = quit; W->first = api->proc_getpid(); (void)lx_share(W); (void)lx_share(W->volumes); W->trace = lx_trace; strcpy(W->root, lx_root); for (int i = 0; i < mems; i++) { char* to = W->mem_at[i]; strcpy(to, lx_root); strcat(to, mem[i]); for (size_t n = strlen(to); n && to[n - 1] == '/';) to[--n] = 0; } mf_start(); argv = first; if (find_program(argv[0], path)) { say("not found: ", argv[0], ""); return; }
         struct Open* t = open_new(F_TTY, O_RDWR); if (!t) return;
         t->refs = 3; for (int i = 0; i < 3; i++) fds[i].open = t;
     }
@@ -1379,6 +1417,7 @@ void app_main(const struct KernelApi* given) {
         if (!asked && now_ms() - from > 500 && api->desktop_start(DESKTOP_WINDOW_COUNT) <= 0) { asked = 1; if (!api->desktop_start(DESKTOP_CONNECT)) api->desktop_start(DESKTOP_REQUEST_TEXT); api->desktop_start(DESKTOP_DISCONNECT); }
         (void)api->thread_wait(0, 0, 50);
     }
+    if (self_pid == W->first) others_wait();
     world_leave(); int more = 0; for (int i = 0; i < 64; i++) more |= W->owners[i].s != 0;
     if (!more) lazy_ask(0);
     if (fixed_owner()[0] == 0x4c584658 && fixed_owner()[1] == api->proc_getpid()) fixed_owner()[0] = 0;

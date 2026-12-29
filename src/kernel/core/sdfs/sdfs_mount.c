@@ -20,10 +20,14 @@ extern int disk_flush_supported(u32) __attribute__((weak));
 extern int disk_flush_unavailable(u32) __attribute__((weak));
 extern int disk_flush(u32) __attribute__((weak));
 extern int kernel_api_rtc_get_time(struct RtcDateTime*) __attribute__((weak));
+extern u32 task_millis(void) __attribute__((weak));
 
 struct ListCache;
-/* stamp: bumped before every namespace/attribute mutation through this backend. */
-struct MountedSdfs { struct Sdfs* fs; u32 disk,lba,sectors,generation,stamp; const char* io_error; struct SdfsReadCache* cache; void* encrypted; struct ListCache* list; int read_only,no_flush; void (*print)(const char*); };
+/* stamp: bumped before every namespace/attribute mutation through this backend.
+   names: bumped when a name may have come, gone or changed. */
+struct KnownPath { char asked[256],real[256]; u32 names,used; };
+#define KNOWN_PATHS 8U
+struct MountedSdfs { struct Sdfs* fs; u32 disk,lba,sectors,generation,stamp; const char* io_error; struct SdfsReadCache* cache; void* encrypted; struct ListCache* list; int read_only,no_flush; void (*print)(const char*); u32 names,known_clock; int held; u32 held_since,held_asked; struct KnownPath known[KNOWN_PATHS]; };
 static void list_free(struct MountedSdfs* m);
 static struct MountedSdfs* boot_data;
 const char* sdfs_mount_io_error(void){return boot_data?boot_data->io_error:0;}
@@ -66,8 +70,25 @@ static int cache_live(void* p){return live(p);}
    call; it stays failed (and closed) while the device keeps failing. */
 static void recover(struct MountedSdfs* m){
     if(!m->io_error||!live(m))return;
-    m->io_error=0;m->stamp++;
+    m->io_error=0;m->stamp++;m->names++;
     (void)sdfs_recover(m->fs);
+}
+/* Changes are kept for at most HOLD_MS, and only while somebody asks for it every HOLD_ASK_MS. */
+enum { HOLD_MS=30000, HOLD_ASK_MS=10000 };
+static u32 clock_ms(void){return task_millis?task_millis():0;}
+static int hold(void* p,int on){
+    struct MountedSdfs* m=p;u32 now=clock_ms();
+    if(!on&&!m->held)return STORAGE_OK;
+    if(!live(m))return STORAGE_IO;
+    if(on&&(!task_millis||m->read_only))return STORAGE_UNSUPPORTED;
+    m->held_asked=now;
+    if(on&&m->held&&now-m->held_since<HOLD_MS)return STORAGE_OK;
+    int rc=sdfs_hold(m->fs,on);
+    if(rc==SDFS_BUSY)return STORAGE_BUSY;
+    m->held=on&&!rc;m->held_since=now;return result(rc);
+}
+static void hold_check(struct MountedSdfs* m){
+    if(m->held&&clock_ms()-m->held_asked>HOLD_ASK_MS)(void)hold(m,0);
 }
 static void backend_read_only(void* p,int enabled){((struct MountedSdfs*)p)->read_only=!!enabled;}
 static int io_read(void* p,sdfs_u64 sector,sdfs_u32 count,void* out){
@@ -134,7 +155,12 @@ static int canonical(void* p,const char* path,char* out,usize cap){
     struct MountedSdfs* m=p;
     if(!path||*path!='/'||!out||cap<2)return STORAGE_INVALID;
     if(!live(m))return STORAGE_IO;
-    recover(m);
+    recover(m);hold_check(m);
+    /* Programs use the same few paths again and again; looking one up reads its folders. */
+    const char* asked=path;struct KnownPath* oldest=&m->known[0];
+    for(u32 i=0;i<KNOWN_PATHS;i++){struct KnownPath* known=&m->known[i];
+        if(known->used&&known->names==m->names&&equal(known->asked,path)){known->used=++m->known_clock;return copy(out,known->real,cap)?STORAGE_LIMIT:STORAGE_OK;}
+        if(known->used<oldest->used)oldest=known;}
     char work[1024]="/";usize used=1;int missing=0;
     while(*path){
         while(*path=='/')path++;
@@ -162,6 +188,9 @@ static int canonical(void* p,const char* path,char* out,usize cap){
         work[used]=0;
     }
     if(copy(out,work,cap))return STORAGE_LIMIT;
+    if(length(asked)<sizeof(oldest->asked)&&length(work)<sizeof(oldest->real)){
+        copy(oldest->asked,asked,sizeof(oldest->asked));copy(oldest->real,work,sizeof(oldest->real));
+        oldest->names=m->names;oldest->used=++m->known_clock;}
     return STORAGE_OK;
 }
 /* The engine accepts any component length, but FsDirEntry holds at most
@@ -228,14 +257,23 @@ static int decode_time(const u8 raw[8],struct FsTimestamp* t){
 static int timestamp(struct MountedSdfs* m,const char* path,const char* name,const struct FsTimestamp* t){
     u8 raw[8];encode_time(raw,t);return set_attribute(m,path,name,raw,sizeof(raw));
 }
-static int touch(struct MountedSdfs* m,const char* path,u32 type,int created){
+/* A new file or folder with its attributes and times, in one step of the engine. */
+static int make_new(struct MountedSdfs* m,const char* path,u32 type){
+    struct RtcDateTime rtc;struct FsTimestamp t={0};u8 flags[4],time[8];m->names++;
+    put32(flags,type==SDFS_DIRECTORY?16U:32U);
+    struct SdfsAttr list[4]={{"sdos.attributes",flags,sizeof(flags)},{"ctime",time,sizeof(time)},{"atime",time,sizeof(time)},{"mtime",time,sizeof(time)}};
+    if(kernel_api_rtc_get_time&&!kernel_api_rtc_get_time(&rtc))
+        t=(struct FsTimestamp){(u16)(2000+rtc.year),rtc.month,rtc.day,rtc.hour,rtc.minute,rtc.second,0};
+    int timed=valid_time(&t);encode_time(time,&t);
+    return result(sdfs_create_attrs(m->fs,path,type==SDFS_DIRECTORY,list,timed?4U:1U));
+}
+static int touch(struct MountedSdfs* m,const char* path,u32 type){
     struct RtcDateTime rtc;u32 flags=0;int rc=attributes(m,path,type,&flags);if(rc)return rc;
     if(type==SDFS_FILE)flags|=32U;
     u8 raw[4];put32(raw,flags);rc=set_attribute(m,path,"sdos.attributes",raw,sizeof(raw));if(rc)return rc;
     if(!kernel_api_rtc_get_time||kernel_api_rtc_get_time(&rtc))return STORAGE_OK;
     struct FsTimestamp t={(u16)(2000+rtc.year),rtc.month,rtc.day,rtc.hour,rtc.minute,rtc.second,0};
     if(!valid_time(&t))return STORAGE_OK;
-    if(created){rc=timestamp(m,path,"ctime",&t);if(rc)return rc;rc=timestamp(m,path,"atime",&t);if(rc)return rc;}
     return timestamp(m,path,"mtime",&t);
 }
 static int writable_file(struct MountedSdfs* m,const char* path,u32 type){
@@ -245,31 +283,30 @@ static int write_file(void* p,const char* path,const void* data,usize count,int 
     if(((struct MountedSdfs*)p)->read_only)return STORAGE_MEDIA_READ_ONLY;
     struct MountedSdfs* m=p;m->stamp++;char local[1024];int rc=canonical(p,path,local,sizeof(local));if(rc)return rc;
     struct SdfsStat st;rc=sdfs_stat(m->fs,local,&st);int created=rc==SDFS_NOT_FOUND;
-    if(created){if(!new_name_ok(local))return STORAGE_LIMIT;rc=sdfs_create(m->fs,local);if(rc)return result(rc);st=(struct SdfsStat){0,0,SDFS_FILE};}
+    if(created){if(!new_name_ok(local))return STORAGE_LIMIT;rc=make_new(m,local,SDFS_FILE);if(rc)return rc;st=(struct SdfsStat){0,0,SDFS_FILE};}
     else if(rc)return result(rc);
     if(st.type!=SDFS_FILE)return STORAGE_INVALID;
     rc=writable_file(m,local,st.type);if(rc)return rc;
     if((sdfs_u64)count>~(sdfs_u64)0-(append?st.size:0))return STORAGE_LIMIT;
     sdfs_size written=0;
-    rc=append?sdfs_append(m->fs,local,data,count,&written):sdfs_write(m->fs,local,0,data,count,&written);
+    if(append||!st.size)rc=sdfs_append(m->fs,local,data,count,&written);
+    else {rc=sdfs_replace(m->fs,local,data,count);written=count;}
     if(rc)return result(rc);
     if(written!=count)return STORAGE_IO;
-    if(!append){rc=sdfs_resize(m->fs,local,count);if(rc)return result(rc);}
-    return created||count||(!append&&st.size)?touch(m,local,st.type,created):STORAGE_OK;
+    return !created&&(count||(!append&&st.size))?touch(m,local,st.type):STORAGE_OK;
 }
 static int create_file(void* p,const char* path,int directory){
     if(((struct MountedSdfs*)p)->read_only)return STORAGE_MEDIA_READ_ONLY;
     struct MountedSdfs* m=p;m->stamp++;char local[1024];int rc=canonical(p,path,local,sizeof(local));if(rc)return rc;
     if(!new_name_ok(local))return STORAGE_LIMIT;
-    rc=directory?sdfs_mkdir(m->fs,local):sdfs_create(m->fs,local);
-    if(rc)return result(rc);
-    return touch(m,local,directory?SDFS_DIRECTORY:SDFS_FILE,1);
+    return make_new(m,local,directory?SDFS_DIRECTORY:SDFS_FILE);
 }
 static int remove_file(void* p,const char* path,int directory){
     if(((struct MountedSdfs*)p)->read_only)return STORAGE_MEDIA_READ_ONLY;
     struct MountedSdfs* m=p;m->stamp++;char local[1024];int rc=canonical(p,path,local,sizeof(local));if(rc)return rc;
     struct SdfsStat st;rc=sdfs_stat(m->fs,local,&st);if(rc)return result(rc);
     rc=writable_file(m,local,st.type);if(rc)return rc;
+    m->names++;
     return result(directory?sdfs_rmdir(m->fs,local):sdfs_delete(m->fs,local));
 }
 static int rename_file(void* p,const char* from,const char* to){
@@ -288,6 +325,7 @@ static int rename_file(void* p,const char* from,const char* to){
         if(same)for(usize i=0;i<n-k;i++)b[k+i]=to[start+i];
     }
     if(!new_name_ok(b))return STORAGE_LIMIT;
+    m->names++;
     return result(sdfs_rename(m->fs,a,b));
 }
 /* Index-based listing over a singly linked directory. The VFS asks for raw
@@ -422,7 +460,7 @@ static int space_file(void* p,struct StorageSpaceRequest* r){
 }
 static const struct FsMountedBackend backend={
     "SDFS",stat_file,canonical,list_file,read_file,write_file,create_file,
-    remove_file,rename_file,metadata_file,space_file,close_mount
+    remove_file,rename_file,metadata_file,space_file,close_mount,hold
 };
 static int fail(void (*print)(const char*),const char* reason,int code){
     if(print){print("SDFS /data: ");print(reason);print("\n");}return code;

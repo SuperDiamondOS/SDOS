@@ -19,6 +19,7 @@ struct HeapBlock {
     int used;
     usize size;
     int owner_pid;
+    int group;                         /* KernelApi.mem_give: who inherits it, 0: nobody */
     struct HeapBlock* next;
     struct HeapBlock* prev;
 } __attribute__((aligned(16)));
@@ -195,6 +196,7 @@ static void* heap_alloc_core(struct Heap* h, usize size) {
     heap_bin_remove(h, block);
     block->used = 1;
     block->owner_pid = -1;
+    block->group = 0;
     heap_split_block(h, block, wanted);
     return block + 1;
 }
@@ -237,6 +239,7 @@ static void* heap_realloc_core(struct Heap* h, void* pointer, usize size) {
         return 0;
     }
     ((struct HeapBlock*)replacement - 1)->owner_pid = block->owner_pid;
+    ((struct HeapBlock*)replacement - 1)->group = block->group;
     usize copy_size = block->size < size ? block->size : size;
     HEAP_COPY(replacement, pointer, copy_size);
     heap_free_core(h, pointer);

@@ -24,6 +24,7 @@ struct FsMountedBackend {
     int (*metadata)(void*,const char*,struct FsMetadata*,u32,int);
     int (*space)(void*,struct StorageSpaceRequest*);
     void (*close)(void*);
+    int (*hold)(void*,int);     /* may be 0: see fat32_data_hold */
 };
 struct FsDataBackendMount {
     u32 disk_id,partition_start_lba,sectors,disk_signature,volume_id,flags;
@@ -35,6 +36,9 @@ struct FsDataBackendMount {
 /* Registers only /data on the selected FAT32 system disk. No BOOT2 dependency
  * on any backend implementation: the full kernel explicitly registers it. */
 int fat32_register_data_backend(const struct FsDataBackendMount* mount);
+/* on: /data may keep finished changes in memory for up to half a minute and write them together, if it
+ * can; ask again at least every 10 s. 0: writes them now. 0, or STORAGE_*. */
+int fat32_data_hold(int on);
 const char* fat32_mount_filesystem(usize index);
 void fat32_disk_changed(u32 disk);
 #define FAT32_REQUIRED_SYS 1U

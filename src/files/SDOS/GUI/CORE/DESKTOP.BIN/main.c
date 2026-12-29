@@ -3,6 +3,7 @@
 #include "assets.h"
 #include "status.h"
 #include "desktop_files.h"
+#include "desktop_places.h"
 
 static const struct {const char* label;const char* path;u8 color;} icons[]={
     {"Terminal","/SDOS/GUI/CORE/GUI_TERM.BIN",24},{"Files","/SDOS/GUI/APPS/FILES.BIN",178},
@@ -43,6 +44,7 @@ static u32 hover_since;
 static u8* popup_pixels;
 static int unlocked,drag_bar=-1,context_x,context_y;
 static int tray_shown[MONITOR_MAX][DESK_TRAY_MAX];
+static struct DeskRect grid;      /* its corner and the size of a cell */
 static int draw_mouse_x=-1,draw_mouse_y=-1;   /* pointer during draw(), for hover highlights */
 static int flat_style(void){return (appearance.style&THEME_STYLE_FLAT)!=0;}
 static int hovered(int x,int y,int w,int h){return gui_in_rect(draw_mouse_x,draw_mouse_y,x,y,w,h);}
@@ -307,6 +309,30 @@ static void paint_popup(struct GuiCanvas* c){
         }
     }
 }
+static void paint_icon(struct GuiCanvas* c,const struct DesktopFile* f,int ix,int iy,int k){
+    gui_fill_rect_abs(c,ix+28*k,iy+6*k,36*k,34*k,245);gui_fill_rect_abs(c,ix+30*k,iy+8*k,32*k,30*k,f->directory?178:f->shortcut?24:60);
+    if(f->bitmap.pixels&&f->bitmap.width&&f->bitmap.height){
+        int n=32*k;
+        for(int yy=0;yy<n;yy++)for(int xx=0;xx<n;xx++){
+            usize p=(usize)(yy*f->bitmap.height/n)*f->bitmap.width+xx*f->bitmap.width/n;
+            if(!f->bitmap.alpha||f->bitmap.alpha[p]>=128)gui_put_pixel_abs(c,ix+30*k+xx,iy+7*k+yy,f->bitmap.pixels[p]);}
+    }
+    char label[23];const char* name=f->name;
+    if(name[0]>='0'&&name[0]<='9'&&name[1]>='0'&&name[1]<='9'&&name[2]==' ')name+=3;
+    desk_copy(label,name,sizeof(label));int len=0;while(label[len])len++;
+    if(f->shortcut&&suffix_ci(label,".shortcut")){len-=9;label[len]=0;}
+    char line[12];desk_copy(line,label,12);
+    int lw=(len>11?11:len)*8*k;   /* centred like desktop systems */
+    gui_draw_text_scaled(c,modern()?ix+(96*k-lw)/2:ix+4,iy+48*k,231,line,k);
+    if(len>11){int rest=len-11;if(rest>11)rest=11;
+        gui_draw_text_scaled(c,modern()?ix+(96*k-rest*8*k)/2:ix+4,iy+58*k+(k>1?2*k:0),231,label+11,k);}
+}
+/* The cell on this page below a point, or -1. */
+static int cell_at(int x,int y){
+    if(x<grid.x||y<grid.y||!grid.w||!grid.h)return -1;
+    int column=(x-grid.x)/grid.w,row=(y-grid.y)/grid.h;
+    return column<grid_columns&&row<grid_rows?desktop_page*grid_columns*grid_rows+row*grid_columns+column:-1;
+}
 static void draw(struct GuiCanvas* c,int focus,int mouse_x,int mouse_y,u32 now){
     c->text_aa=config.text_aa;draw_mouse_x=mouse_x;draw_mouse_y=mouse_y;
     gui_clear(c,appearance.background);hit_count=0;regions.count=0;
@@ -324,40 +350,28 @@ static void draw(struct GuiCanvas* c,int focus,int mouse_x,int mouse_y,u32 now){
         if(pref->edge==BAR_LEFT)x+=112;if(pref->edge==BAR_TOP)y+=horizontal_bar;
         int bottom=m.y+m.height-(pref->edge==BAR_BOTTOM?horizontal_bar:0)-(modern()?8*k:30);
         int usable=m.width-(pref->edge>=BAR_LEFT?112:0),columns=(usable-24*k)/(100*k);if(columns<1)columns=1;
-        int rows=(bottom-32*k-y)/(82*k);if(rows<1)rows=1;desktop_page_size=rows*columns;
-        if(desktop_page*desktop_page_size>=desktop_count)desktop_page=0;
+        int rows=(bottom-32*k-y)/(82*k);if(rows<1)rows=1;
+        places_layout(columns,rows);grid=(struct DeskRect){x,y,100*k,82*k};
+        int page_size=rows*columns,target=icon_moved&&icon_drag>=0?cell_at(mouse_x,mouse_y):-1;
         if(!modern())gui_draw_text(c,x,y-24,231,"SDOS DESKTOP");
-        for(int slot=0;slot<desktop_page_size&&desktop_page*desktop_page_size+slot<desktop_count;slot++){
-            int i=desktop_page*desktop_page_size+slot;struct DesktopFile* f=&desktop_files[i];
+        if(target>=0){int slot=target%page_size;gui_fill_rect_abs(c,x+slot%columns*100*k,y+slot/columns*82*k,96*k,76*k,modern()?26:appearance.accent);}
+        for(int i=0;i<desktop_count;i++){
+            struct DesktopFile* f=&desktop_files[i];int slot=f->cell-desktop_page*page_size;
+            if(slot<0||slot>=page_size||(icon_moved&&i==icon_drag))continue;
             int ix=x+slot%columns*100*k,iy=y+slot/columns*82*k;
-            if(iy+76*k>bottom)break;
             if(i==selected)gui_fill_rect_abs(c,ix,iy,96*k,76*k,modern()?26:appearance.accent);
             else if(modern()&&hovered(ix,iy,96*k,76*k))gui_fill_rect_abs(c,ix,iy,96*k,76*k,25);
-            gui_fill_rect_abs(c,ix+28*k,iy+6*k,36*k,34*k,245);gui_fill_rect_abs(c,ix+30*k,iy+8*k,32*k,30*k,f->directory?178:f->shortcut?24:60);
-            if(f->bitmap.pixels&&f->bitmap.width&&f->bitmap.height){
-                int n=32*k;
-                for(int yy=0;yy<n;yy++)for(int xx=0;xx<n;xx++){
-                    usize p=(usize)(yy*f->bitmap.height/n)*f->bitmap.width+xx*f->bitmap.width/n;
-                    if(!f->bitmap.alpha||f->bitmap.alpha[p]>=128)gui_put_pixel_abs(c,ix+30*k+xx,iy+7*k+yy,f->bitmap.pixels[p]);}
-            }
-            char label[23];const char* name=f->name;
-            if(name[0]>='0'&&name[0]<='9'&&name[1]>='0'&&name[1]<='9'&&name[2]==' ')name+=3;
-            desk_copy(label,name,sizeof(label));int len=0;while(label[len])len++;
-            if(f->shortcut&&suffix_ci(label,".shortcut")){len-=9;label[len]=0;}
-            char line[12];desk_copy(line,label,12);
-            int lw=(len>11?11:len)*8*k;   /* centred like desktop systems */
-            gui_draw_text_scaled(c,modern()?ix+(96*k-lw)/2:ix+4,iy+48*k,231,line,k);
-            if(len>11){int rest=len-11;if(rest>11)rest=11;
-                gui_draw_text_scaled(c,modern()?ix+(96*k-rest*8*k)/2:ix+4,iy+58*k+(k>1?2*k:0),231,label+11,k);}
+            paint_icon(c,f,ix,iy,k);
             add_hit(ix,iy,96*k,76*k,H_ICON,i,0);
         }
-        if(desktop_count>desktop_page_size){
+        if(grid_pages>1){
             int bx=x+usable-192*k,by=bottom-28*k;
             gui_fill_rect_abs(c,bx,by,168*k,20*k,24);
             gui_draw_text_scaled(c,bx+6*k,by+6*k,231,"Previous      Next",k);
             add_hit(bx,by,84*k,20*k,H_DESKTOP_PAGE,-1,0);
             add_hit(bx+84*k,by,84*k,20*k,H_DESKTOP_PAGE,1,0);}
         gui_draw_text_scaled(c,x,bottom-10*k,245,desktop_notice[0]?desktop_notice:asset_notice,k);
+        if(icon_moved&&icon_drag>=0&&icon_drag<desktop_count&&mouse_x>=0)paint_icon(c,&desktop_files[icon_drag],mouse_x-icon_x,mouse_y-icon_y,k);
     }
     struct DeskGlass glass={0};glass.style=appearance.chrome;glass.background=c->fb;glass.stride=c->screen_w;
     if(appearance.chrome.enabled>>8)for(int i=0;i<bar_count;i++)glass.rects[glass.count++]=bars[i].rect;
@@ -389,7 +403,7 @@ void app_main(const struct KernelApi* a){
     struct UserInfo self;
     if(desktop_app_ask(a,0xffffffffU)==APPBOX_NO_SERVICE&&a->ipc_control&&a->fs_is_file(APPBOX_SERVICE)&&
        !a->user_control(USER_CURRENT,0,&self,sizeof(self))&&self.superadmin)appbox_start(a);
-    desktop_files_refresh(a);
+    places_load(a);desktop_files_refresh(a);
     popup_pixels=a->mem_alloc(TRAY_POPUP_W*TRAY_POPUP_H);
     int dirty=1,previous=0,last_focus=-1,tray_rev=-1,mouse_x=-1,mouse_y=-1;
     u32 poll=0,second=~0U,battery_time=0;
@@ -400,7 +414,7 @@ void app_main(const struct KernelApi* a){
         if(now/1000!=second){second=now/1000;int read_battery=now-battery_time>=30000;
             if(read_battery)battery_time=now;
             status_update(a,read_battery);dirty=1;
-            if(second%2==0&&desktop_apps_changed(a)&&desktop_files_refresh(a))selected=-1;}
+            if(second%2==0&&icon_drag<0&&desktop_apps_changed(a)&&desktop_files_refresh(a))selected=-1;}
         int rev=a->desktop_control(DESK_TRAY_REVISION,0,0);if(tray_rev!=rev&&drag_item<0){tray_rev=rev;refresh_tray(a);dirty=1;}
         if(dirty||now-poll>=250){
             poll=now;if(refresh_layout(a)){gui_canvas_init(&c,a,640,480);dirty=1;}
@@ -421,6 +435,7 @@ void app_main(const struct KernelApi* a){
             if(key=='r'||key=='R'){
                 if(desktop_settings_refresh(a,&revision,1))refresh_layout(a);
                 if(desktop_files_refresh(a))selected=-1;
+                icon_drag=-1;icon_moved=0;
                 dirty=1;
             }
         }
@@ -444,8 +459,8 @@ void app_main(const struct KernelApi* a){
                     dirty=1;
                 }else if(h>=0){
                     struct Hit hit=hits[h];popup_bar=hit.bar;
-                    if(hit.kind==H_ICON){file_launch=hit.value;close_popup(a);}
-                    if(hit.kind==H_DESKTOP_PAGE){desktop_page+=hit.value;if(desktop_page<0)desktop_page=0;close_popup(a);}
+                    if(hit.kind==H_ICON){icon_drag=hit.value;icon_moved=0;icon_x=m.x-hit.r.x;icon_y=m.y-hit.r.y;drag_x=m.x;drag_y=m.y;selected=hit.value;close_popup(a);}
+                    if(hit.kind==H_DESKTOP_PAGE){desktop_page+=hit.value;if(desktop_page<0)desktop_page=0;if(desktop_page>=grid_pages)desktop_page=grid_pages-1;close_popup(a);}
                     if(hit.kind==H_APP){focus_window(a,hit.value);close_popup(a);}
                     if(hit.kind==H_START){int old=popup;close_popup(a);popup=old==-1?0:-1;}
                     if(hit.kind==H_SEARCH){if(popup!=-1){close_popup(a);popup=-1;}}
@@ -468,6 +483,22 @@ void app_main(const struct KernelApi* a){
                 refresh_layout(a);dirty=1;
             }
             if(released&&drag_bar>=0){drag_bar=-1;desk_save(a,&config);dirty=1;}
+            /* An icon opens when the button goes up, unless it was moved in between. */
+            if(icon_drag>=0&&m.x>=0&&((m.buttons&1)||released)){
+                if(gui_abs_int(m.x-drag_x)>5||gui_abs_int(m.y-drag_y)>5)icon_moved=1;
+                if(icon_moved)dirty=1;
+            }
+            if(icon_drag>=0&&!(m.buttons&1)){
+                if(m.x<0||icon_drag>=desktop_count){}          /* another window took the mouse */
+                else if(!icon_moved)file_launch=icon_drag;
+                else{
+                    int cell=h>=0&&hits[h].kind==H_DESKTOP_PAGE?desktop_page+hits[h].value:-1;
+                    if(cell>=0&&cell<grid_pages){cell=first_free(cell);if(cell>=0)desktop_page=cell/(grid_columns*grid_rows);}
+                    else cell=bar_at(m.x,m.y)<0?cell_at(m.x,m.y):-1;
+                    place_icon(a,icon_drag,cell);
+                }
+                icon_drag=-1;icon_moved=0;dirty=1;
+            }
             if(((m.buttons&1)||released)&&drag_item>=0&&(gui_abs_int(m.x-drag_x)>5||gui_abs_int(m.y-drag_y)>5)){
                 dragged=1;dirty=1;
                 if(h>=0&&hits[h].kind==H_OVERFLOW){if(popup!=-2)close_popup(a);popup=-2;popup_bar=hits[h].bar;}
@@ -486,10 +517,13 @@ void app_main(const struct KernelApi* a){
             previous=m.buttons;
         }
         if(launch>=0){selected=launch;dirty=1;if(!icons[launch].path){a->desktop_start(DESKTOP_REQUEST_TEXT);break;}a->proc_spawn(icons[launch].path,"",1);}
+        /* One click opens an icon; the second one of a double click must not open it again. */
+        if(file_launch>=0){static int opened=-1;static u32 opened_at;int twice=file_launch==opened&&now-opened_at<600;opened=file_launch;opened_at=now;if(twice)file_launch=-1;}
         if(file_launch>=0){selected=file_launch;dirty=1;if(desktop_file_open(a,file_launch)<0)asset_notice="Could not open desktop item. Check shortcut command.";}
         if(connect_pending){network_message="Connecting...";dirty=1;}
         if(scan_pending){network_message="Scanning for Wi-Fi networks...";dirty=1;}
         if(dirty){draw(&c,last_focus,mouse_x,mouse_y,now);dirty=0;}
+        if(places_changed){places_changed=0;if(places_save(a)){desktop_notice="The new place could not be saved.";dirty=1;}}
         if(scan_pending||connect_pending)gui_idle(a);
         if(scan_pending){
             scan_pending=0;net_page=0;networks=(struct WifiNetworkList){0};
@@ -512,6 +546,7 @@ void app_main(const struct KernelApi* a){
     }
     close_popup(a);if(theme_handle)a->lib_close(theme_handle);if(battery_handle>0)a->lib_close(battery_handle);
     desktop_files_free(a);
+    if(places)a->mem_free(places);
     free_windows(a);
     if(wallpaper.pixels)a->mem_free(wallpaper.pixels);
     if(wallpaper.alpha)a->mem_free(wallpaper.alpha);

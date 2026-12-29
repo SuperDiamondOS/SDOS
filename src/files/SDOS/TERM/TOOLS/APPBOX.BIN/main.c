@@ -69,7 +69,7 @@ void app_main(const struct KernelApi* api) {
     } else if ((equal(command, "RUN") || equal(command, "OPEN")) && word(&s, id, sizeof(id))) {
         int icon = equal(command, "OPEN"); if (icon && !word(&s, next, sizeof(next))) goto help;
         while (*s == ' ') s++;
-        int pid = appbox_run(k, call, id, icon ? next : "main", icon ? "" : s); if (pid < 0) { (void)told(pid); return; }
+        int pid = appbox_run(k, call, id, icon ? next : "main", icon ? "" : s); if (pid < 0) { (void)told(pid); if (icon) { k->print("Press a key to close this.\n"); (void)k->read_char(); } return; }
         if (!(call->m.flags & APPBOX_TERMINAL)) return;
         for (int found = 1; found;) {                    /* it uses this terminal until it ends */
             struct ProcessInfo p; found = 0;

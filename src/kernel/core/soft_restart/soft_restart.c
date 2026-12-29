@@ -250,6 +250,7 @@ static void clear_high(Wide base,Wide end){
 
 extern int disk_lazy(int on) __attribute__((weak));
 void soft_restart_run(void){
+    (void)fat32_data_hold(0);
     if(disk_lazy)(void)disk_lazy(0);
     for(usize i=0;i<disk_get_count();i++)(void)disk_flush(disk_get_id(i));
     __asm__ volatile("cli");

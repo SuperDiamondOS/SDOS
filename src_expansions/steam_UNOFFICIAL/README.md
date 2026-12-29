@@ -43,10 +43,22 @@ needs `LINUX.BIN` of the expansion `linux`, too.
 APPBOX INSTALL /mnt/NAME/STEAMAPP.ZIP
 ```
 
-The app asks for `INTERNET`, `ACCESS_ALL_FILES` and `AUDIO`. If a volume has a folder `STEAM` already, it offers to use
-that one. Else it asks for the address of your PC and gets the client, as above. The client goes to `STEAM` in the
-data folder of the app (`~/sdosappboxappdata/org.sdos.steam`) if there are 2 GB free, else to `SteamApp` on the drive with the
-most space; `folder.txt` in the data folder says where. `APPBOX REMOVE org.sdos.steam` leaves both folders.
+The app asks for `INTERNET`, `ACCESS_ALL_FILES` and `AUDIO`, and then where Steam should go. That needs 2 GB free. The
+choices are the data folder of the app (`~/sdosappboxappdata/org.sdos.steam/STEAM`, the default if it has room), folders that
+have Steam already, other drives with room, or a folder that you type. If Steam is not there yet, it asks for the
+address of your PC and gets the client, as above. `folder.txt` in the data folder says where Steam is. To choose again:
+
+```
+APPBOX RUN org.sdos.steam FOLDER
+```
+
+`APPBOX REMOVE org.sdos.steam` leaves the data folder and Steam's folder.
+
+**Icons.** The app's icon on the desktop is a drawn one until Steam is there; then the app uses the picture that comes with
+Valve's client on your drive. Every completely installed game gets an icon of its own, which starts it with
+`-applaunch`. The icons follow what you install and remove while Steam runs. If Steam is open already, a click on its icon brings
+its window to the front, and a click on a game hands that game to it.
+
 Without `ACCESS_ALL_FILES` Steam only has its own folder. As an app it cannot change SDOS or read its passwords.
 
 **Drives.** Steam only offers folders from its own list when it installs a game. Each start of `STEAM`

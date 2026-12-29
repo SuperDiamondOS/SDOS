@@ -117,7 +117,8 @@ void app_main(const struct KernelApi* k) {
 after <b>Deny</b> nobody is asked again. A window closed with Esc means no until the app is started again after a restart of SDOS.
 <code>appbox_permission</code> only looks. A program that is no app has the permissions of its user, so the same code works there.
 The other functions of <code>/SDOS/LIBS/SDOSAPPBOX.LIB</code> are <code>appbox_is_app</code>, <code>appbox_icon_set</code> and
-<code>appbox_icon_remove</code>.</p>
+<code>appbox_icon_remove</code>. <code>appbox.h</code> has short helpers for the last two that open the library for you:
+<code>appbox_set_icon(k, key, name, picture, arguments)</code> and <code>appbox_remove_icon(k, key)</code>.</p>
 <p>The person can change every answer. It counts at once, also for an app that runs:</p>
 <pre><code>APPBOX PERMISSIONS org.example.notes
 APPBOX ALLOW org.example.notes AUDIO
@@ -130,7 +131,7 @@ On other drives it may do all that its person may.</p>
 
 <h2 id="icons">Icons without files</h2>
 <p>Every app has an icon on the desktop with the key <code>main</code>. While it runs, an app can change that one
-and add up to 32 of its own. The desktop shows them within about two seconds, without files in the desktop folder.</p>
+and add up to 255 of its own, for example one for each game. The desktop shows them within about two seconds, without files in the desktop folder.</p>
 <pre><code>#include "user_api.h"
 #include "ipc_api.h"
 #include "sdosappbox_api.h"

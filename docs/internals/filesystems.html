@@ -97,14 +97,26 @@ volume is SDFS, FAT32 forwards <code>/data</code> paths to it through
 
 <h3>Journal</h3>
 <pre>
-1. write page images to journal blocks 2+i      (up to 32)
+0. write newly allocated pages to their places
+1. write images of changed pages to journal blocks 2+i      (up to 32)
 2. flush barrier
 3. write commit header "SDJCOM1" with ids and CRCs
 4. flush barrier
-5. write pages to their home locations
+5. write the changed pages to their home locations
 6. flush barrier
 7. mark journal "SDJCLEAN"
 </pre>
+<p>A page that was free before needs no journal: nothing refers to it until step 3. Only a transaction that
+also frees pages sends all of them through the journal. Long writes (<code>direct_write</code>) put their data next to
+each other on the drive, up to 256 MB in one transaction, and neighbouring pages always go with one request, because a
+USB stick takes about as long for 4 KiB as for 32 KiB.</p>
+<p>While a program that makes many files asks for it with <code>fs_lazy_writes(2)</code>, finished steps share
+one transaction (<code>sdfs_hold</code>): up to 384 pages in memory, of which at most 32 changed ones go through the journal, for
+at most half a minute. After a power cut the last steps are missing, never one in the middle.</p>
+<p>Many sticks also need up to a second when a write goes back to another block of some MiB. Appending changes
+the last page of the file, so a program writes a large file fastest with few, large calls.
+<code>fs_write_file</code> on an existing file (<code>sdfs_replace</code>) leaves the old or the new content after a power
+loss.</p>
 <p>A journaled volume is only mounted if the disk supports a flush barrier. Without a
 journal the kernel mounts the volume and prints a warning.</p>
 

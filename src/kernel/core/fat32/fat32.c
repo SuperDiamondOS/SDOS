@@ -1737,6 +1737,12 @@ const char* fat32_mount_filesystem(usize index){
     if(index>=g_mount_count)return 0;
     return g_mounts[index].backend?g_mounts[index].backend->name:"FAT32";
 }
+int fat32_data_hold(int on){
+    FAT_IO_SCOPE;
+    if(g_data_mount<0)return STORAGE_OK;
+    const struct Fat32Mount* m=&g_mounts[g_data_mount];
+    return m->backend&&m->backend->hold?m->backend->hold(m->backend_context,on):STORAGE_OK;
+}
 int fat32_register_data_backend(const struct FsDataBackendMount* d){
     FAT_IO_SCOPE;
     if(!d||!d->backend||!d->backend->name||!d->backend->stat||!d->backend->canonical||

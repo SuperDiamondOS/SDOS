@@ -89,6 +89,17 @@ window;</li>
 <li>queues clicks and keys for the focused window.</li>
 </ul>
 
+<h2>Desktop icons</h2>
+<p><code>DESKTOP.BIN</code> shows the files of <code>~/desktop</code> and the icons that apps set with
+<a href="../appdev/appbox.html#icons">SDOSAppBox</a>. A click opens an icon when the button is released. Dragging it by more
+than 5 pixels moves it: the cell below the pointer is marked, and an icon that is already there changes places with it. Dropped on
+<b>Previous</b> or <b>Next</b> it goes to that page. The places are kept per user in
+<code>~/.AppData/SDOS/settings/DESKTOP.ICONS</code>, one line <code>PAGE COLUMN ROW PATH</code> for each icon that was moved;
+all others take the first free cell (<code>desktop_places.h</code>).</p>
+<p>A terminal window that was opened for one command (<code>GUI_TERM.BIN -c</code>) shows
+"finished, press a key" in its title afterwards and closes with any key or its close box. Those of
+<code>APPBOX OPEN</code> close by themselves.</p>
+
 <h2>Other services</h2>
 <table>
 <tr><th>Feature</th><th>Entry point</th></tr>

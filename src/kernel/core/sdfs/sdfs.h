@@ -74,6 +74,11 @@ int sdfs_format(const struct SdfsIo *, const struct SdfsFormat *);
 int sdfs_mount(const struct SdfsIo *, struct Sdfs **out);
 void sdfs_unmount(struct Sdfs *);
 int sdfs_sync(struct Sdfs *);
+/* on: finished changes may stay in memory and go to the drive together, in one
+   transaction: after a power cut some of the last ones are missing, in the order
+   they were made. Calling it again writes them and goes on. 0: writes them and
+   ends it. Only with a journal. */
+int sdfs_hold(struct Sdfs *,int on);
 /* Software mutation barrier only. Clearing restores original mount policy;
    it never overrides physical read-only media or a faulted engine. No I/O. */
 int sdfs_set_read_only(struct Sdfs *,int enabled);
@@ -89,6 +94,12 @@ int sdfs_list(struct Sdfs *, const char *path, sdfs_list_fn, void *);
 int sdfs_list_after(struct Sdfs *, const char *path, sdfs_u64 after, sdfs_list_fn, void *);
 int sdfs_create(struct Sdfs *, const char *path);
 int sdfs_mkdir(struct Sdfs *, const char *path);
+/* Creates a file or folder together with up to SDFS_NEW_ATTRS attributes, in
+   one transaction where the volume has a journal. */
+#define SDFS_NEW_ATTRS 4U
+struct SdfsAttr { const char *name; const void *value; sdfs_size length; };
+int sdfs_create_attrs(struct Sdfs *, const char *path, int directory,
+                      const struct SdfsAttr *, sdfs_u32 count);
 int sdfs_delete(struct Sdfs *, const char *path);
 int sdfs_rmdir(struct Sdfs *, const char *path);
 /* Rename is no-clobber, same-volume, including moving directories. */
@@ -99,6 +110,8 @@ int sdfs_write(struct Sdfs *, const char *path, sdfs_u64 offset, const void *,
                sdfs_size length, sdfs_size *written_bytes);
 int sdfs_append(struct Sdfs *, const char *path, const void *, sdfs_size,
                 sdfs_size *written_bytes);
+/* The whole new content of an existing file. */
+int sdfs_replace(struct Sdfs *, const char *path, const void *, sdfs_size);
 /* Growing creates zero-filled sparse ranges. Shrinking reclaims blocks. */
 int sdfs_resize(struct Sdfs *, const char *path, sdfs_u64 size);
 int sdfs_getattr(struct Sdfs *, const char *path, const char *name, void *out,

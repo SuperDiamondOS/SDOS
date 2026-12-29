@@ -87,6 +87,11 @@ static int storage_last,storage_waiters;
    STORAGE_REST times as long, so that reading and everything on the screen goes on. */
 enum { STORAGE_LONG_MS = 200, STORAGE_REST = 2, STORAGE_REST_MAX_MS = 4000, STORAGE_WRITE_LATEST_MS = 12000 };
 static u32 storage_rest_until,storage_rests;
+/* The task whose work somebody waits for (an installation): it rests only until nobody else
+   used a drive for STORAGE_QUIET_MS. */
+enum { STORAGE_QUIET_MS = 150 };
+static int storage_eager; static u32 storage_used;
+void task_storage_eager(int on) {if(on)storage_eager=current;else if(storage_eager==current)storage_eager=0;}
 static u32 missing_media(void){return media_wait_mask?media_wait_mask():0;}
 static struct KernelCallInfo kernel_calls={.resolution_ms=10};
 /* The last kernel calls that took SLOW_CALL_MS or more, to find out over the remote debugger
@@ -479,10 +484,12 @@ static int storage_resting(void) {
     return storage_rests;
 }
 static void storage_gate(const char* name) {
+    if(storage_rests&&storage_eager&&storage_eager!=current&&!storage_free(name))storage_used=millis;
     if(storage_resting()&&(same_name(name,"fs_write_area")||same_name(name,"fs_append_file")||same_name(name,"fs_write_file"))) {
         u32 begin=millis;
         do {(void)task_wait(0,0,5);task_storage_enter();}
-        while(storage_resting()&&millis-begin<STORAGE_WRITE_LATEST_MS);
+        while(storage_resting()&&millis-begin<STORAGE_WRITE_LATEST_MS&&
+              (storage_eager!=current||storage_waiters||millis-begin<STORAGE_QUIET_MS||millis-storage_used<STORAGE_QUIET_MS));
     }
     if((!storage_owner&&(!storage_waiters||storage_last!=current))||storage_free(name))return;
     /* kernel_depth is set: a waiting task is not ended, and nobody else can run between

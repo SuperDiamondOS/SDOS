@@ -13,14 +13,19 @@ void app_main(const struct KernelApi* api) {
     int pid=api->proc_spawn("/SDOS/TERM/CORE/TERMINAL.BIN",args,1);
     if(pid<0 || api->console_attach(pid)){if(pid>0)api->proc_kill(pid);gui_canvas_close(&c);return;}
     u16 cells[80*25],shown[80*25];
-    int drawn=0;u32 looked=0;
+    int drawn=0,ended=0;u32 looked=0;
+    /* The icons of apps: their window goes with them. Other single commands leave their text there. */
+    const char* app="-c APPBOX OPEN ";const char* given=args;while(*app&&*app==*given){app++;given++;}
+    if(!*app)single=0;
     for(;;) {
         u32 now=api->uptime_ms?api->uptime_ms():0;
         if(!drawn||!now||now-looked>=100) {
             int alive=0;struct ProcessInfo p;looked=now;
             for(usize i=0;api->proc_list(i,&p);i++)if(p.pid==pid)alive=1;
             if(!alive&&!single)break;
+            if(!alive&&!ended){ended=1;drawn=0;while(api->read_char_nonblock()){}}
         }
+        if(ended&&api->read_char_nonblock())break;           /* also the cross of the window: it sends Esc */
         if(api->desktop_start(DESKTOP_EXIT_PENDING)>0)break;
         /* Only what is new is drawn: this window often stands behind a program
            that needs the whole processor. */
@@ -32,7 +37,7 @@ void app_main(const struct KernelApi* api) {
         }
         for(int i=0;i<80*25;i++)shown[i]=text?cells[i]:0;
         drawn=1;gui_clear(&c,17);
-        gui_draw_window(&c,0,0,c.view_w,c.view_h,"SDOS Terminal");
+        gui_draw_window(&c,0,0,c.view_w,c.view_h,ended?"SDOS Terminal - finished, press a key":"SDOS Terminal");
         gui_fill_rect(&c,c.view_w-14,3,10,10,124);
         gui_draw_text(&c,c.view_w-13,4,231,"X");
         gui_fill_rect(&c,2,16,c.view_w-4,c.view_h-18,0);

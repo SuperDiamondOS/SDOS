@@ -18,3 +18,8 @@ Then here, on a volume with 2 GB free:
   STEAM ROOT /mnt/NAME/STEAM
   STEAM INSTALL http://YOUR-PC:8000
   STEAM
+
+As an app (STEAMAPP.ZIP) it asks where Steam should go, and every installed
+game gets an icon on the desktop. To choose the folder again:
+
+  APPBOX RUN org.sdos.steam FOLDER

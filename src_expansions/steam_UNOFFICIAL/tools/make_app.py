@@ -7,14 +7,14 @@ import struct, sys, zipfile, zlib
 
 INI = """ID=org.sdos.steam
 NAME=Steam (unofficial)
-VERSION=1.0
+VERSION=1.1
 MAIN_X86_64=STEAM.BIN
 ICON=icon.png
 TERMINAL=1
 """
 
 def icon(size=64):
-    """A game controller, as a PNG."""
+    """A game controller, as a PNG. Steam's own picture takes its place once Steam is there."""
     def colour(x, y):
         x, y = (x + .5) * 64 / size, (y + .5) * 64 / size
         near = lambda cx, cy, r: (x - cx) ** 2 + (y - cy) ** 2 <= r * r

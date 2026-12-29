@@ -19,9 +19,11 @@
 #define STATE ROOT "/state.txt"
 #define STATE_NEW ROOT "/state.new"
 #define MANIFEST_MAX 16384U
-#define FILE_BUFFER (4U * 1024U * 1024U)
+#define FILE_BUFFER (32U * 1024U * 1024U)      /* or a part of it; each piece of a longer file costs a USB stick a second */
 #define UPLOADS 4
+#define UPLOAD_MEMORY (48U * 1024U * 1024U)     /* larger .zip files wait on the drive */
 #define ASKS 4
+#define ICONS 256                               /* of one app */
 
 struct App { u32 uid, auid, granted, refused, later; int terminal;      /* USER_RIGHT_ bits; later: closed, asked again after a restart of the app */
      char id[64], version[32], name[64], folder[128], main[104], args[256], icon[104], groups[128]; };
@@ -34,7 +36,7 @@ static const struct Right rights[] = { USER_RIGHT_LIST(ROW) };
 #define RIGHTS (sizeof(rights) / sizeof(rights[0]))
 struct Ask { u32 token, call, auid, seen; int pid, prompt; const struct Right* right; };
 struct Upload {
-    int state, pid, prompt; u32 token, caller, uid, size, got, call, seen; int fresh;
+    int state, pid, prompt; u32 token, caller, uid, size, got, call, seen; int fresh; u8* data;      /* data: the .zip, or 0: it is the file path */
     char path[64], picture[64], notes[256], rights[256], text[512]; struct Sha sha; struct App app; u32 unpacked, written;
 };
 static const struct KernelApi* k;
@@ -44,7 +46,7 @@ static struct Icon* icons; static usize icon_count, icon_room;
 static struct Upload uploads[UPLOADS];
 static struct Ask asks[ASKS];
 static u32 generation, next_token;
-static struct Zip* zip; static u8* file_buffer;
+static struct Zip* zip; static u8* file_buffer; static u32 file_room;
 
 /* ---- text ---- */
 static usize length(const char* s) { usize n = 0; while (s[n]) n++; return n; }
@@ -64,7 +66,7 @@ static u32 decimal(const char* s) { u32 v = 0; while (*s >= '0' && *s <= '9') v 
 static int plain(const char* s) { for (; *s; s++) if ((u8)*s < 32 || *s == 127) return 0; return 1; }
 static u32 now(void) { return k->uptime_ms(); }
 /* Many small changes to folders at once are slow on USB sticks: collect them. 0 writes them now. */
-static int collect(int on) { return k->fs_lazy_writes ? k->fs_lazy_writes(on) : 0; }
+static int collect(int on) { return k->fs_lazy_writes ? k->fs_lazy_writes(on ? 2 : 0) : 0; }
 static void nap(u32 ms) { if (k->thread_wait) (void)k->thread_wait(0, 0, ms); else k->yield(); }
 
 /* ---- SHA-256 ---- */
@@ -252,7 +254,13 @@ static void forget_users(void) {
 }
 
 /* ---- the .zip ---- */
-static int zip_get(void* user, u32 at, void* data, u32 n) { usize got = 0; return k->fs_read_area(user, at, data, n, &got) || got != n ? -1 : 0; }
+static int zip_get(void* user, u32 at, void* data, u32 n) {
+    struct Upload* u = user; usize got = 0;
+    if (!u->data) return k->fs_read_area(u->path, at, data, n, &got) || got != n ? -1 : 0;
+    if (at > u->size || n > u->size - at) return -1;
+    for (u32 i = 0; i < n; i++) ((u8*)data)[i] = u->data[at + i];
+    return 0;
+}
 struct Manifest { char* p; usize n; };
 static int manifest_put(void* user, const void* data, u32 n) { struct Manifest* m = user; for (u32 i = 0; i < n; i++) m->p[m->n++] = ((const char*)data)[i]; return 0; }
 static int id_ok(const char* s) {
@@ -310,7 +318,7 @@ static const char* manifest_read(char* text, struct App* a) {
 /* Looks through the uploaded file. 0, or what is wrong. */
 static const char* examine(struct Upload* u) {
     struct ZipEntry e, info; int found = 0, rc; const char* wrong; char hash[17];
-    if (zip_open(zip, zip_get, u->path, u->size)) return "this is not a .zip file, or it is damaged";
+    if (zip_open(zip, zip_get, u, u->size)) return "this is not a .zip file, or it is damaged";
     while ((rc = zip_next(zip, &e)) > 0) if (!e.folder && same(e.name, "APPBOX.INI")) { info = e; found = 1; }
     if (rc) return "the .zip is damaged, or has names or packing that are not allowed";
     if (!found) return "there is no APPBOX.INI in the .zip: this is no app for SDOSAppBox";
@@ -321,7 +329,7 @@ static const char* examine(struct Upload* u) {
     wrong = rc ? "the .zip is damaged" : manifest_read(m.p, &u->app);
     k->mem_free(m.p); if (wrong) return wrong;
     int main_found = 0; found = !u->app.icon[0] || same(u->app.icon, "none"); u->unpacked = 0;
-    if (zip_open(zip, zip_get, u->path, u->size)) return "the .zip is damaged";
+    if (zip_open(zip, zip_get, u, u->size)) return "the .zip is damaged";
     while (zip_next(zip, &e) > 0) {
         if (e.folder) continue;
         if (same(e.name, u->app.main)) main_found = 1;
@@ -345,9 +353,12 @@ static int file_put(struct File* f) {
 }
 static int unpack_put(void* user, const void* data, u32 n) {
     struct File* f = user; f->u->written += n;
-    for (u32 i = 0; i < n; i++) {
-        file_buffer[f->used++] = ((const u8*)data)[i];
-        if (f->used == FILE_BUFFER && file_put(f)) return -1;
+    for (const u8* from = data; n;) {
+        u32 part = file_room - f->used; if (part > n) part = n;
+        u8* to = file_buffer + f->used;
+        for (u32 i = 0; i < part; i++) to[i] = from[i];
+        f->used += part; from += part; n -= part;
+        if (f->used == file_room && file_put(f)) return -1;
     }
     if (now() - f->looked >= 50) { f->looked = now(); (void)collect(1); while (!handle(0)) {} }       /* others need not wait */
     return 0;
@@ -355,7 +366,7 @@ static int unpack_put(void* user, const void* data, u32 n) {
 static const char* unpack(struct Upload* u, const char* to) {
     struct ZipEntry e; struct File f; int rc;
     if (delete_folder(to) || k->fs_mkdir(to)) return "the folder for the app cannot be made";
-    if (zip_open(zip, zip_get, u->path, u->size)) return "the .zip is damaged";
+    if (zip_open(zip, zip_get, u, u->size)) return "the .zip is damaged";
     f.looked = now(); f.u = u; u->written = 0;
     while ((rc = zip_next(zip, &e)) > 0) {
         if (join(f.path, to, "/", e.name, sizeof(f.path))) return "a name in the .zip is too long";
@@ -383,7 +394,7 @@ static void finish(struct Upload* u, int result, const char* text) {
     copy(m.id, u->app.id, sizeof(m.id)); copy(m.version, u->app.version, sizeof(m.version)); copy(m.name, u->app.name, sizeof(m.name)); copy(m.text, text, sizeof(m.text));
     if (u->call) (void)reply(u->call, &m);
     if (u->picture[0]) (void)k->fs_delete_file(u->picture);
-    (void)k->fs_delete_file(u->path);
+    if (u->data) { k->mem_free(u->data); u->data = 0; } else (void)k->fs_delete_file(u->path);
     if (u->prompt > 0 && u->state == APPROVED) {            /* its window asks for this in a moment */
         u->state = DONE; u->pid = 0; u->call = 0; u->seen = now(); copy(u->text, result ? text : "", sizeof(u->text)); return;
     }
@@ -397,7 +408,9 @@ static void install(struct Upload* u) {
     if (join(place, APPS "/", u->app.folder, "", sizeof(place)) || join(parent, APPS "/", u->app.id, "", sizeof(parent))) { finish(u, APPBOX_INVALID, "The ID is too long."); return; }
     copy(temporary, u->path, sizeof(temporary)); append(temporary, ".new", sizeof(temporary));
     if (!k->fs_is_dir(place)) {
-        (void)collect(1); wrong = unpack(u, temporary);
+        for (file_room = FILE_BUFFER; !(file_buffer = k->mem_alloc(file_room)) && file_room > 65536; file_room /= 2) {}
+        (void)collect(1); wrong = file_buffer ? unpack(u, temporary) : "not enough memory";
+        if (file_buffer) k->mem_free(file_buffer);
         /* All of it is on the drive before the list says that it is there. */
         if (collect(0) && !wrong) wrong = "the drive could not be written";
         if (!wrong && (make(parent) || k->fs_rename(temporary, place))) wrong = "the finished folder cannot be moved to its place";
@@ -416,8 +429,8 @@ static void install(struct Upload* u) {
     }
     *a = u->app;
     if (save()) { finish(u, APPBOX_FAILED, "The list of apps could not be saved: the app may be gone after a restart."); return; }
-    folder_unused(old);
     finish(u, 0, "Installed.");
+    folder_unused(old);                                 /* nobody waits for this */
 }
 
 /* ---- calls ---- */
@@ -435,7 +448,7 @@ static int target(const struct IpcMessage* c, struct AppBoxMessage* m, struct Us
 /* The icon for the question. Without one, or with a big one, the window draws its own. */
 static void picture_unpack(struct Upload* u) {
     struct ZipEntry e; char path[64];
-    if (!u->app.icon[0] || same(u->app.icon, "none") || zip_open(zip, zip_get, u->path, u->size)) return;
+    if (!u->app.icon[0] || same(u->app.icon, "none") || zip_open(zip, zip_get, u, u->size)) return;
     while (zip_next(zip, &e) > 0) {
         if (e.folder || !same(e.name, u->app.icon)) continue;
         if (!e.size || e.size > 262144U) return;
@@ -635,7 +648,7 @@ static int icon_change(const struct IpcMessage* c, struct AppBoxMessage* m) {
     }
     if (!old) {
         u32 count = 0; for (usize i = 0; i < icon_count; i++) if (icons[i].uid == a->uid && equal(icons[i].id, a->id)) count++;
-        if (count >= 32) return refuse(m, APPBOX_FAILED, "An app can have 32 icons.");
+        if (count >= ICONS) return refuse(m, APPBOX_FAILED, "An app can have 256 icons.");
         struct Icon* list = more(icons, icon_count, &icon_room, sizeof(*icons)); if (!list) return APPBOX_FAILED;
         icons = list; old = &icons[icon_count++]; clear(old, sizeof(*old)); old->uid = a->uid; copy(old->id, a->id, sizeof(old->id)); copy(old->key, m->key, sizeof(old->key));
     } else if (equal(old->name, m->name) && equal(old->args, m->args) && equal(old->icon, picture)) return 0;
@@ -652,13 +665,15 @@ static int answer(const struct IpcMessage* c, struct AppBoxMessage* m, const u8*
         if (m->number < 22) return refuse(m, APPBOX_INVALID, "This is not a .zip file.");
         clear(f, sizeof(*f)); f->token = ++next_token; f->pid = c->pid; f->caller = c->uid; f->size = m->number; f->seen = now(); sha_start(&f->sha);
         copy(f->path, TEMPORARY "/", sizeof(f->path)); append_number(f->path, f->token, sizeof(f->path));
-        if (k->fs_write_file(f->path, "", 0)) { clear(f, sizeof(*f)); return refuse(m, APPBOX_FAILED, "The drive for apps cannot be written."); }
+        if (f->size <= UPLOAD_MEMORY) f->data = k->mem_alloc(f->size);
+        if (!f->data && k->fs_write_file(f->path, "", 0)) { clear(f, sizeof(*f)); return refuse(m, APPBOX_FAILED, "The drive for apps cannot be written."); }
         f->state = FILLING; m->number = f->token; return 0;
     }
     if (m->op == APPBOX_DATA) {
         struct Upload* f = upload_find(c, m->number);
         if (!f || size > f->size - f->got) return APPBOX_INVALID;
-        if (size && k->fs_append_file(f->path, data, size)) { f->call = 0; finish(f, APPBOX_FAILED, ""); return refuse(m, APPBOX_FAILED, "The file cannot be stored; is the drive full?"); }
+        if (f->data) for (u32 i = 0; i < size; i++) f->data[f->got + i] = data[i];
+        else if (size && k->fs_append_file(f->path, data, size)) { f->call = 0; finish(f, APPBOX_FAILED, ""); return refuse(m, APPBOX_FAILED, "The file cannot be stored; is the drive full?"); }
         sha_add(&f->sha, data, size); f->got += size; f->seen = now(); return 0;
     }
     if (m->op == APPBOX_INSTALL) return begin_install(c, m);
@@ -746,7 +761,7 @@ void app_main(const struct KernelApi* api) {
     struct UserInfo self; k = api;
     if (!k->user_control || !k->ipc_control || !k->uptime_ms || !k->storage_control || k->user_control(USER_CURRENT, 0, &self, sizeof(self)) || self.uid) { k->print("SDOSAppBox: this service is started by SDOS as _system.\n"); return; }
     mail_size = sizeof(struct IpcMessage) + IPC_DATA_MAX;
-    if (!(mail = k->mem_alloc(mail_size)) || !(zip = k->mem_alloc(sizeof(*zip))) || !(file_buffer = k->mem_alloc(FILE_BUFFER))) { k->print("SDOSAppBox: not enough memory.\n"); return; }
+    if (!(mail = k->mem_alloc(mail_size)) || !(zip = k->mem_alloc(sizeof(*zip)))) { k->print("SDOSAppBox: not enough memory.\n"); return; }
     clear(mail, sizeof(*mail)); mail->ipc.size = sizeof(mail->ipc); copy(mail->ipc.port, APPBOX_PORT, sizeof(mail->ipc.port));
     int rc = k->ipc_control(IPC_OPEN, &mail->ipc, sizeof(mail->ipc));
     if (rc) { k->print(rc == IPC_TAKEN ? "SDOSAppBox: it runs already.\n" : "SDOSAppBox: the port cannot be opened.\n"); return; }

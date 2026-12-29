@@ -45,6 +45,17 @@ static void clipboard(const char* put) {
     if (put) { d.format = CLIPBOARD_TEXT; while (put[n]) { d.data[n] = put[n]; n++; } d.length = (u32)n; rc = k->desktop_control(DESK_CLIPBOARD_SET, &d, sizeof(d)); k->print(rc ? "put: no\n" : "put: yes\n"); return; }
     rc = k->desktop_control(DESK_CLIPBOARD_GET, &d, sizeof(d)); k->print("clipboard: "); k->print(rc || !d.length ? "(nothing)" : (const char*)d.data); k->print("\n");
 }
+/* Writes a file of so many MB in pieces of 4 MB, reads it, deletes it, and says how long each took. */
+static void speed(const char* path, const char* size) {
+    u32 mb = 0; for (; *size >= '0' && *size <= '9'; size++) mb = mb * 10 + (u32)(*size - '0');
+    usize piece = 4U << 20, all = (usize)mb << 20, got; u8* d = k->mem_alloc(piece); int ok = d != 0; if (!ok) { k->print("speed: no memory\n"); return; }
+    for (usize i = 0; i < piece; i++) d[i] = (u8)(i * 7 + (i >> 9));
+    u32 t = k->uptime_ms(), w, r;
+    for (usize at = 0; ok && at < all; at += piece) { usize n = all - at < piece ? all - at : piece; ok = !(at ? k->fs_append_file(path, d, n) : k->fs_write_file(path, d, n)); }
+    w = k->uptime_ms(); for (usize at = 0; ok && at < all; at += got) { got = 0; ok = !k->fs_read_area(path, at, d, piece, &got) && got; }
+    r = k->uptime_ms(); (void)k->fs_delete_file(path); k->mem_free(d);
+    k->print("speed "); k->print(path); k->print(ok ? ": write " : ": FAILED, write "); number(w - t); k->print(" ms, read "); number(r - w); k->print(" ms, delete "); number(k->uptime_ms() - r); k->print(" ms\n");
+}
 static void list(const char* path) { struct FsDirEntry e; for (usize i = 0; k->fs_list_dir(path, i, &e) > 0; i++) { k->print(e.name); k->print(e.is_directory ? "/ " : " "); } k->print("\n"); }
 static void tell(const char* what, const char* path, int ok) { k->print(what); k->print(" "); k->print(path); k->print(ok ? ": yes\n" : ": no\n"); }
 void app_main(const struct KernelApi* api) {
@@ -65,6 +76,7 @@ void app_main(const struct KernelApi* api) {
             u32 ms = 0, start = k->uptime_ms(); for (const char* c = a; *c >= '0' && *c <= '9'; c++) ms = ms * 10 + (u32)(*c - '0');
             while (k->uptime_ms() - start < ms) { if (k->thread_wait) (void)k->thread_wait(0, 0, 20); else k->yield(); }
         } else if (same(what, "copy") && word(&s, b, sizeof(b))) tell(what, b, copy(a, b));
+        else if (same(what, "speed") && word(&s, b, sizeof(b))) speed(a, b);
         else if (same(what, "start") && word(&s, b, sizeof(b))) tell(what, a, k->proc_spawn(a, b, 1) > 0);
         else if (same(what, "ask")) { int rc = appbox_request_permission(k, a); k->print("ask "); k->print(a); k->print(!rc ? ": granted\n" : rc == APPBOX_REFUSED ? ": refused\n" : ": failed\n"); }
         else if (same(what, "use")) { int rc = use(a); if (rc < 0) goto help; tell(what, a, rc); }
@@ -76,6 +88,6 @@ void app_main(const struct KernelApi* api) {
             appbox_message(&call, APPBOX_ICON_SET, ""); appbox_text(call.m.key, a, sizeof(call.m.key)); appbox_text(call.m.name, b, sizeof(call.m.name)); appbox_text(call.m.args, "who", sizeof(call.m.args));
             tell(what, a, !appbox_call(k, &call, 5000));
         } else if (same(what, "noicon")) { appbox_message(&call, APPBOX_ICON_REMOVE, ""); appbox_text(call.m.key, a, sizeof(call.m.key)); tell(what, a, !appbox_call(k, &call, 5000)); }
-        else { help: k->print("APPTEST who | read|write|folder|run|library PATH | start PATH 'ARGUMENTS' | make FOLDER | copy FROM TO | wait MS | ask PERMISSION | use network,server,audio,clock,processes,reboot | list FOLDER | put TEXT | clipboard - | icon KEY NAME | noicon KEY\n"); return; }
+        else { help: k->print("APPTEST who | read|write|folder|run|library PATH | start PATH 'ARGUMENTS' | make FOLDER | copy FROM TO | speed NEWFILE MB | wait MS | ask PERMISSION | use network,server,audio,clock,processes,reboot | list FOLDER | put TEXT | clipboard - | icon KEY NAME | noicon KEY\n"); return; }
     }
 }

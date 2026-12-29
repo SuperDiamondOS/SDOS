@@ -128,7 +128,8 @@ static struct DeskRect work_area(int x,int y){
 }
 static void raise_window(int id) {
     struct Window* w=window_find(id);if(!w)return;
-    focus=id;
+    struct Window* before=focus==id?0:window_find(focus);
+    focus=id;if(before&&before->front)bounds(before);
     if(id==owner||id==shell)return; /* The desktop never rises above apps. */
     if(w->front){order_remove(w);order_insert(w,0);}
     bounds(w);
@@ -337,7 +338,7 @@ static void close_surface(int id) {
     w->visible=0;w->read=w->write=w->click_read=w->click_write=0;
     order_remove(w);
     desktop_debug[1]=order_count;
-    if(focus==id)focus=order_last?order_last->id:owner;
+    if(focus==id){focus=order_last?order_last->id:owner;struct Window* next=window_find(focus);if(next&&next->front)bounds(next);}      /* its title changes */
     if(shell==id){shell=-1;bar_w=bar_h=0;shell_regions.count=0;glass.count=0;
         if(glass_base)kernel_api_mem_free(glass_base);
         glass_base=0;glass_capacity=0;invalidate(0,0,width,height);}

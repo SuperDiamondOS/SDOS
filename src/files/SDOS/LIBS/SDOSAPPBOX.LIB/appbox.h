@@ -27,4 +27,17 @@ static inline int appbox_request_permission(const struct KernelApi* k, const cha
     if (ask) rc = ask(k, name);
     k->lib_close(h); return rc;
 }
+/* The same for one icon. */
+static inline int appbox_set_icon(const struct KernelApi* k, const char* key, const char* name, const char* picture, const char* args) {
+    int h = k->lib_open(SDOS_APPBOX_LIBRARY), rc = -7; if (h <= 0) return rc;
+    appbox_icon_set_fn set = (appbox_icon_set_fn)k->lib_get_export(h, "appbox_icon_set");
+    if (set) rc = set(k, key, name, picture, args);
+    k->lib_close(h); return rc;
+}
+static inline int appbox_remove_icon(const struct KernelApi* k, const char* key) {
+    int h = k->lib_open(SDOS_APPBOX_LIBRARY), rc = -7; if (h <= 0) return rc;
+    appbox_icon_remove_fn drop = (appbox_icon_remove_fn)k->lib_get_export(h, "appbox_icon_remove");
+    if (drop) rc = drop(k, key);
+    k->lib_close(h); return rc;
+}
 #endif

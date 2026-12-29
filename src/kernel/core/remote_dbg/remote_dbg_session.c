@@ -78,7 +78,7 @@ static int cmd_screen(void){
 }
 static int cmd_shot(void){
     /* Graphics mode: the last 8-bit canvas presented to the monitors. */
-    const u8* pixels;int stride,w,h;
+    const u8* pixels=0;int stride=0,w=0,h=0;   /* monitors_extent only raises w and h */
     int have=!monitors_last_frame(&pixels,&stride,&w,&h)||
              (kernel_api_video_snapshot&&!kernel_api_video_snapshot(&pixels,&stride,&w,&h));
     if(have&&w>0&&h>0&&stride>=w){
