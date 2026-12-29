@@ -26,7 +26,7 @@ Client commands (to a running server):
 Key escapes in KEYS: \\n Enter, \\e Escape, \\b Backspace, \\t Tab, \\xHH.
 Firewall: allow inbound TCP and UDP on the port (Windows asks on first run).
 """
-import argparse, json, os, re, socket, struct, sys, threading, time, zlib
+import argparse, json, os, re, shutil, socket, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from urllib.request import urlopen, Request
@@ -242,7 +242,9 @@ def perform(dev, command, args):
         kind, header, data = dev.request("SHOT", ("SHOT", "SHOT8", "ERR"), 120)
         if kind == "ERR":
             return "error: " + data.decode("latin-1")
-        path = args.get("file") or os.path.join(dev.out_dir, time.strftime("shot-%Y%m%d-%H%M%S.png"))
+        # Only into the server's own folder, whoever asks; save_shot() moves it.
+        now = time.time()
+        path = os.path.join(dev.out_dir, time.strftime("shot-%Y%m%d-%H%M%S", time.localtime(now)) + "-%03d.png" % (now % 1 * 1000))
         shot_to_png(header, data, path)
         return os.path.abspath(path)
     if command == "peek":
@@ -260,6 +262,13 @@ def perform(dev, command, args):
         return json.dumps({"connected": dev.sock is not None, "peer": dev.peer, "hello": dev.hello,
                            "console_bytes": len(dev.console)})
     raise IOError("unknown command " + command)
+
+
+def save_shot(result, wanted):
+    """Moves a new screenshot to where the person at this end wants it."""
+    if not wanted or result.startswith("error:"):
+        return result
+    return os.path.abspath(shutil.move(result, wanted))
 
 
 class Threading(ThreadingMixIn, HTTPServer):
@@ -322,7 +331,7 @@ def prompt_loop(dev):
                 os._exit(0)
             elif word == "keys": print(perform(dev, "keys", {"text": rest}))
             elif word == "screen": print(perform(dev, "screen", {}))
-            elif word == "shot": print(perform(dev, "shot", {"file": rest or None}))
+            elif word == "shot": print(save_shot(perform(dev, "shot", {}), rest))
             elif word == "peek":
                 a, n = rest.split(); print(perform(dev, "peek", {"addr": a, "len": n}))
             elif word == "raw": print(perform(dev, "raw", {"text": rest}))
@@ -399,9 +408,9 @@ def main():
     req = {"command": a.cmd}
     if a.cmd in ("keys", "raw"): req["text"] = a.text
     if a.cmd == "run": req["text"], req["wait"] = a.text, a.wait
-    if a.cmd == "shot": req["file"] = a.file
     if a.cmd == "peek": req["addr"], req["len"] = a.addr, a.len
-    print(call(a.control, **req))
+    result = call(a.control, **req)
+    print(save_shot(result, a.file) if a.cmd == "shot" else result)
 
 
 if __name__ == "__main__":
