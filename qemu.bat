@@ -42,7 +42,7 @@ if not defined AUDIO_DEVICE (
     if /I "%ARCH%"=="x86_64" (set "AUDIO_DEVICE=hda") else (set "AUDIO_DEVICE=sb16")
 )
 if /I "%AUDIO_DEVICE%"=="hda" (
-    set "AUDIO_DEVICE_ARGS=-device intel-hda -device hda-duplex,audiodev=sdosaudio,use-timer=off"
+    set "AUDIO_DEVICE_ARGS=-device intel-hda -device hda-duplex,audiodev=sdosaudio"
 ) else if /I "%AUDIO_DEVICE%"=="sb16" (
     set "AUDIO_DEVICE_ARGS=-device sb16,audiodev=sdosaudio"
 ) else (
@@ -101,6 +101,11 @@ if /I "!QEMU_EXE!"=="qemu-system-x86_64.exe" (
         echo Install QEMU or set SDOS_QEMU_EXE to its full path.
         exit /b 1
     )
+)
+
+rem Newer versions of QEMU do not have this property any more.
+if /I "%AUDIO_DEVICE%"=="hda" (
+    "!QEMU_EXE!" -device hda-duplex,help 2>nul | findstr /C:"use-timer" >nul && set "AUDIO_DEVICE_ARGS=!AUDIO_DEVICE_ARGS!,use-timer=off"
 )
 
 set "FIRMWARE_ARGS="

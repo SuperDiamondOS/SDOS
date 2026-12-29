@@ -77,7 +77,10 @@ if [ -n "${CPU:-}" ]; then
     set -- "$@" -cpu "$CPU"
 fi
 if [ "$AUDIO_DEVICE" = hda ]; then
-    set -- "$@" -device intel-hda -device hda-duplex,audiodev=sdosaudio,use-timer=off
+    # Newer versions of QEMU do not have this property any more.
+    HDA_TIMER=
+    if "$QEMU_SYSTEM" -device hda-duplex,help 2>/dev/null | grep -q use-timer; then HDA_TIMER=,use-timer=off; fi
+    set -- "$@" -device intel-hda -device "hda-duplex,audiodev=sdosaudio$HDA_TIMER"
 else
     set -- "$@" -device sb16,audiodev=sdosaudio
 fi

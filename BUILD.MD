@@ -81,7 +81,7 @@ still there next time; `package.sh` makes a new, empty one.
 | Setting | Meaning |
 |---|---|
 | `./qemu.sh ide` | the image is an IDE disk instead of a USB stick |
-| `ACCEL=kvm` | use the processor directly (Linux; in Windows `ACCEL=whpx`), much faster |
+| `ACCEL=kvm` | use the processor directly (Linux only), much faster |
 | `RAM=2G` | memory, 4G if not given |
 | `AUDIO=none` | no sound, for example when QEMU finds no sound output |
 | `IMAGE=path` | start another image |
