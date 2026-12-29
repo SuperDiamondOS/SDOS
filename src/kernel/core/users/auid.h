@@ -1,7 +1,7 @@
 /* App users (users_api.h), and what programs may run. Included by users.c. */
 struct AppUser {
     struct AppUser* next;
-    u32 auid,owner,groups;
+    u32 auid,owner,groups,rights;           /* rights: USER_RIGHT_ bits */
     char name[32],home[256];                /* home and grants: resolved paths */
     struct UserAppGrant grants[USER_APP_GRANTS];
 };
@@ -37,6 +37,19 @@ static const struct UserAppGrant* app_grant(const struct AppUser* a,const char* 
     }
     return best;
 }
+/* With ACCESS_ALL_FILES: what its owner may, but never as an administrator, or the app could replace
+   the system. So on the drives of SDOS it is like somebody without that right, on others an
+   administrator's app may do everything. The home of _system has the passwords. 1: look further. */
+static int app_all_files(const struct AppUser* a,const char* path,int write){
+    int owner=uid_index(a->owner),system=named("_system");char folder[1024];
+    if(owner<0||!users_right(USER_RIGHT_ALL_FILES))return 1;
+    if(fs_dispatch_path(path))return 0;                     /* its own check comes after this */
+    usize v,w;const char* p;if(fat32_path_volume(path,&v,&p))return 1;
+    int own=v==0||(!fat32_path_volume("/data",&w,&p)&&v==w);
+    if(!own&&(db.users[owner].groups&1U))return volume_is_metadata(path)?-1:0;
+    if(system<0||volume_resolve_system(db.users[system].home,folder,sizeof(folder))||inside(path,folder))return 1;
+    return person_check(path,a->owner,db.users[owner].groups&~1U,write)?1:0;
+}
 /* 0: allowed. Its own folders, as far as its owner may (the folder can be a link that the owner made);
    what a group rule gives it; to read also /SDOS and, to find
    the way to its folders, the names above them, but never in a person's home. */
@@ -47,6 +60,8 @@ static int app_access(const struct AppUser* a,const char* path,int write){
         if(owner<0||(write&&(!g->write||inside(g->path,path))))return -1;
         return volume_check(path,a->owner,db.users[owner].groups,write);
     }
+    if(right_device(path))return write?-1:0;                /* each file there looks at the rights itself */
+    if(a->rights&USER_RIGHT_ALL_FILES){int all=app_all_files(a,path,write);if(all<=0)return all;}
     if(inside_home(path))return -1;
     if(volume_group_right(path,a->groups,write))return 0;
     if(write)return -1;
@@ -132,6 +147,20 @@ static void app_info(const struct AppUser* a,struct UserInfo* out){
     for(int g=0;g<GROUP_MAX;g++)if(a->groups&(1U<<g)){usize n=length(out->groups);if(n)out->groups[n++]=' ';copy(out->groups+n,db.groups[g]);}
 }
 
+/* ---- rights ---- */
+int users_right(u32 bit){
+    if(!ready||recovery_mode)return 1;
+    u32 uid=task_uid(task_current());int i=uid_index(uid);
+    if(i<0){struct AppUser* a=app_user(uid);if(!a||!(a->rights&bit))return 0;i=uid_index(a->owner);if(i<0)return 0;}
+    return (db.users[i].groups&1U)||volume_device_right(bit,db.users[i].uid,db.users[i].groups);
+}
+/* The programs of others: that they run, and which of /SDOS, but not more. */
+void users_hide_process(struct ProcessInfo* p){
+    int task=users_task_for_pid(p->pid);const char* rest;
+    if(task>=0&&task_uid(task)==task_uid(task_current()))return;
+    rest=right_below(p->path,"/sdos");p->args[0]=0;if(!rest)p->path[0]=0;
+}
+
 /* ---- what may run ---- */
 static int in_folders(const char* path,const char* const* folders){
     char folder[1024];
@@ -185,5 +214,6 @@ static int app_control(u32 op,const void* request,void* out,usize size){
     if(!admin())return USER_DENIED;
     if(op==USER_APP_CREATE)return app_create(r,o);
     if(op==USER_APP_DELETE)return app_delete(r->auid);
+    if(op==USER_APP_RIGHTS){struct AppUser* a=app_user(r->auid);if(!a)return USER_NOT_FOUND;a->rights=r->index;return 0;}
     return app_group(r,op==USER_APP_GROUP_ADD);
 }

@@ -11,6 +11,7 @@ int volume_resolve_system(const char* path,char* out,usize cap);
 /* 1 only if a rule for one of these groups says so. */
 int volume_group_right(const char* path,u32 groups,int write);
 /* May uid run ring 0 code from here? Yes unless a rule says no. */
+int volume_device_right(u32 bit,u32 uid,u32 groups);
 int volume_ring0(const char* path,u32 uid,u32 groups);
 int volume_rule_get(struct UserPermissionRequest* r);
 int volume_rule_set(const struct UserPermissionRequest* r);void volume_note_write(const char* path);

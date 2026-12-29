@@ -5,4 +5,7 @@
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export ARCH="${ARCH:-x86_64}" EXPANSIONS=steam_UNOFFICIAL
-exec sh "$HERE/../../build.sh" --expansion-only "$@"
+sh "$HERE/../../build.sh" --expansion-only "$@"
+# Steam as an app for SDOSAppBox, from the program that was just built
+OUT="$HERE/../../dist/$ARCH/expansions/steam_UNOFFICIAL"
+exec python3 "$HERE/tools/make_app.py" "$OUT/filesystem/SDOS/PROGRAMS/STEAM/STEAM.BIN" "$OUT/STEAMAPP.ZIP"

@@ -34,6 +34,21 @@ STEAM
 
 Without `STEAM_ROOT`, the first folder `STEAM` on a volume is used.
 
+## As an app
+
+`./build.sh` in this folder also makes `dist/x86_64/expansions/steam_UNOFFICIAL/STEAMAPP.ZIP` for SDOSAppBox. SDOS
+needs `LINUX.BIN` of the expansion `linux`, too.
+
+```
+APPBOX INSTALL /mnt/NAME/STEAMAPP.ZIP
+```
+
+The app asks for `INTERNET`, `ACCESS_ALL_FILES` and `AUDIO`. If a volume has a folder `STEAM` already, it offers to use
+that one. Else it asks for the address of your PC and gets the client, as above. The client goes to `STEAM` in the
+data folder of the app (`~/sdosappboxappdata/org.sdos.steam`) if there are 2 GB free, else to `SteamApp` on the drive with the
+most space; `folder.txt` in the data folder says where. `APPBOX REMOVE org.sdos.steam` leaves both folders.
+Without `ACCESS_ALL_FILES` Steam only has its own folder. As an app it cannot change SDOS or read its passwords.
+
 **Drives.** Steam only offers folders from its own list when it installs a game. Each start of `STEAM`
 adds a folder `SteamLibrary` on every volume that can be written and has 256 MB or more, and enters it in that list. `/` is the
 volume with the Steam folder, `/mnt/host` the system volume of SDOS, `/mnt/host/mnt/NAME` any other.

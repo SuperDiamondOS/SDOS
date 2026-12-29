@@ -20,7 +20,7 @@
 /* App users (AUIDs): not people but programs that belong to somebody. They get numbers from
    USER_APP_FIRST downwards, exist until SDOS restarts, are not in the list of users and cannot
    sign in. A program that runs as one reads /SDOS and the folders given to it, writes only those
-   given for writing, and has what its groups (never superadmin) get from permission rules.
+   given for writing (see USER_RIGHT_ALL_FILES), and has what its groups (never superadmin) get from permission rules.
    "~" is its data folder. Its ring 0 code comes only from /SDOS.
    These take a struct UserAppRequest, cast to UserRequest and UserInfo, and also return one. */
 #define USER_APP_FIRST 0xfffffffeU
@@ -39,6 +39,37 @@
 /* AppOS mode (UserAppModeRequest): only programs in /SDOS, /data/programs, the folders of _system and
    root and USER_APP_FOLDER run. An administrator turns it on, a restart of SDOS ends it. */
 #define USER_APP_MODE 26U
+/* Rights: what a program may use besides files. For each there is the file /dev/allow/NAME; who may
+   read it has the right. People have all of them until a permission rule for that file says no
+   (PERM /dev/allow/network USER bob -read). App users have none until they are given, and never one
+   that their owner does not have. Administrators always have all. */
+#define USER_APP_RIGHTS 27U        /* administrators: auid, index in: the USER_RIGHT_ bits it has from now on */
+#define USER_RIGHT_NETWORK 1U
+#define USER_RIGHT_SERVER 2U
+#define USER_RIGHT_AUDIO 4U
+#define USER_RIGHT_ALL_FILES 8U
+#define USER_RIGHT_CLIPBOARD 16U
+#define USER_RIGHT_SCREEN 32U
+#define USER_RIGHT_PROCESSES 64U
+#define USER_RIGHT_USB 128U
+#define USER_RIGHT_POWER 256U
+#define USER_RIGHT_CLOCK 512U
+#define USER_RIGHT_WIFI 1024U
+#define USER_RIGHT_DISPLAY 2048U
+/* X(bit, file in /dev/allow, name of the permission in SDOSAppBox, what it is) */
+#define USER_RIGHT_LIST(X) \
+    X(USER_RIGHT_NETWORK,"network","INTERNET","Use the internet and your network") \
+    X(USER_RIGHT_SERVER,"server","SERVER","Let other computers connect to it") \
+    X(USER_RIGHT_AUDIO,"audio","AUDIO","Play sound") \
+    X(USER_RIGHT_ALL_FILES,"all_files","ACCESS_ALL_FILES","Read and change all files that you can, on all drives") \
+    X(USER_RIGHT_CLIPBOARD,"clipboard","CLIPBOARD","Read and change what you copied") \
+    X(USER_RIGHT_SCREEN,"screen","SCREEN_CAPTURE","Take pictures of the whole screen") \
+    X(USER_RIGHT_PROCESSES,"processes","PROCESSES","See which programs run and how they were started") \
+    X(USER_RIGHT_USB,"usb","USB","Talk to USB devices") \
+    X(USER_RIGHT_POWER,"power","POWER","Turn the computer off or restart it") \
+    X(USER_RIGHT_CLOCK,"clock","CLOCK","Set the date and time") \
+    X(USER_RIGHT_WIFI,"wifi","WIFI","Search for Wi-Fi networks and connect to them") \
+    X(USER_RIGHT_DISPLAY,"display","DISPLAY","Change the settings of the screens")
 #define USER_APP_FOLDER "/data/sdosappbox/apps"
 #define USER_APP_GRANTS 4
 #define USER_OK 0

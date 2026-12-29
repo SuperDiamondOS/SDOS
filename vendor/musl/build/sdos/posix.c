@@ -1129,8 +1129,11 @@ static int socket_listen(struct Open* o) {
     /* A socket bound to 127.0.0.1 must not be reachable from the network. */
     if (*(unsigned char*)&n->here.sin_addr == 127) { static unsigned short next = 48001; if (!n->here.sin_port) n->here.sin_port = htons(next++); }
     else {
-        struct NetTransportRequest r = {.port = ntohs(n->here.sin_port)}; int rc = net_call(n, NET_TCP_LISTEN, &r); if (rc) return net_error(rc);
-        n->handle = r.handle; n->here.sin_port = htons(r.port); if (net_share(n)) return -ENETDOWN;
+        struct NetTransportRequest r = {.port = ntohs(n->here.sin_port)}; int rc = net_call(n, NET_TCP_LISTEN, &r);
+        /* An app without the permission SERVER: only its own programs reach this one. */
+        if (rc == NET_TRANSPORT_PERMISSION && (!r.port || r.port >= 1024)) { static unsigned short next = 47001; if (!n->here.sin_port) n->here.sin_port = htons(next++); }
+        else if (rc) return net_error(rc);
+        else { n->handle = r.handle; n->here.sin_port = htons(r.port); if (net_share(n)) return -ENETDOWN; }
     }
     n->state = S_LISTEN; listening[slot] = o; return 0;
 }

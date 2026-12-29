@@ -21,20 +21,28 @@
 #define MANIFEST_MAX 16384U
 #define FILE_BUFFER (4U * 1024U * 1024U)
 #define UPLOADS 4
+#define ASKS 4
 
-struct App { u32 uid, auid; int terminal; char id[64], version[32], name[64], folder[128], main[104], args[256], icon[104], groups[128]; };
+struct App { u32 uid, auid, granted, refused, later; int terminal;      /* USER_RIGHT_ bits; later: closed, asked again after a restart of the app */
+     char id[64], version[32], name[64], folder[128], main[104], args[256], icon[104], groups[128]; };
 struct Icon { u32 uid; char id[64], key[32], name[64], icon[256], args[256]; };
 struct Sha { u32 h[8], total_high, total_low, used; u8 block[64]; };
-enum { FREE, FILLING, ASKING, APPROVED };
+enum { FREE, FILLING, ASKING, APPROVED, DONE };         /* DONE: its window has not seen the result yet */
+struct Right { u32 bit; const char *name, *text; };
+#define ROW(bit, file, permission, text) {bit, permission, text},
+static const struct Right rights[] = { USER_RIGHT_LIST(ROW) };
+#define RIGHTS (sizeof(rights) / sizeof(rights[0]))
+struct Ask { u32 token, call, auid, seen; int pid, prompt; const struct Right* right; };
 struct Upload {
     int state, pid, prompt; u32 token, caller, uid, size, got, call, seen; int fresh;
-    char path[64], picture[64], notes[256], rights[256], text[512]; struct Sha sha; struct App app; u32 unpacked;
+    char path[64], picture[64], notes[256], rights[256], text[512]; struct Sha sha; struct App app; u32 unpacked, written;
 };
 static const struct KernelApi* k;
 static struct AppBoxCall* mail; static usize mail_size;
 static struct App* apps; static usize app_count, app_room;
 static struct Icon* icons; static usize icon_count, icon_room;
 static struct Upload uploads[UPLOADS];
+static struct Ask asks[ASKS];
 static u32 generation, next_token;
 static struct Zip* zip; static u8* file_buffer;
 
@@ -163,6 +171,7 @@ static int save(void) {
         const struct App* a = &apps[i]; const char* v[] = {a->id, a->version, a->name, a->folder, a->main, a->args, a->icon, a->groups};
         out(&o, "app\t"); out_number(&o, a->uid); out(&o, a->terminal ? "\t1" : "\t0");
         for (unsigned j = 0; j < 8; j++) { out(&o, "\t"); out(&o, v[j]); }
+        out(&o, "\t"); out_number(&o, a->granted); out(&o, "\t"); out_number(&o, a->refused);
         out(&o, "\n");
     }
     for (usize i = 0; i < icon_count; i++) {
@@ -203,6 +212,7 @@ static int load_file(const char* path) {
             ok = field(&line, a->id, sizeof(a->id)) && ok; ok = field(&line, a->version, sizeof(a->version)) && ok; ok = field(&line, a->name, sizeof(a->name)) && ok;
             ok = field(&line, a->folder, sizeof(a->folder)) && ok; ok = field(&line, a->main, sizeof(a->main)) && ok; ok = field(&line, a->args, sizeof(a->args)) && ok;
             ok = field(&line, a->icon, sizeof(a->icon)) && ok; ok = field(&line, a->groups, sizeof(a->groups)) && ok;
+            (void)field(&line, number, sizeof(number)); a->granted = decimal(number); (void)field(&line, number, sizeof(number)); a->refused = decimal(number);    /* older lists have none */
             if (ok && a->id[0] && a->folder[0]) app_count++;
         } else if (equal(kind, "icon")) {
             struct Icon* list = more(icons, icon_count, &icon_room, sizeof(*icons)); if (!list) break;
@@ -228,7 +238,7 @@ static void folder_unused(const char* folder) {
 static int app_close(struct App* a) {
     struct UserAppRequest r = {.size = sizeof(r), .auid = a->auid};
     if (a->auid && k->user_control(USER_APP_DELETE, (const struct UserRequest*)&r, (struct UserInfo*)&r, sizeof(r)) == USER_BUSY) return -1;
-    a->auid = 0; return 0;
+    a->auid = a->later = 0; return 0;
 }
 /* Accounts that are gone: their numbers are not given to others, but the files can go. */
 static void forget_users(void) {
@@ -328,13 +338,13 @@ static const char* examine(struct Upload* u) {
     return 0;
 }
 static int handle(u32 timeout_ms);
-struct File { char path[256]; u32 used, chunks; u32 looked; };
+struct File { char path[256]; u32 used, chunks; u32 looked; struct Upload* u; };
 static int file_put(struct File* f) {
     int rc = f->chunks++ ? k->fs_append_file(f->path, file_buffer, f->used) : k->fs_write_file(f->path, file_buffer, f->used);
     f->used = 0; return rc;
 }
 static int unpack_put(void* user, const void* data, u32 n) {
-    struct File* f = user;
+    struct File* f = user; f->u->written += n;
     for (u32 i = 0; i < n; i++) {
         file_buffer[f->used++] = ((const u8*)data)[i];
         if (f->used == FILE_BUFFER && file_put(f)) return -1;
@@ -346,7 +356,7 @@ static const char* unpack(struct Upload* u, const char* to) {
     struct ZipEntry e; struct File f; int rc;
     if (delete_folder(to) || k->fs_mkdir(to)) return "the folder for the app cannot be made";
     if (zip_open(zip, zip_get, u->path, u->size)) return "the .zip is damaged";
-    f.looked = now();
+    f.looked = now(); f.u = u; u->written = 0;
     while ((rc = zip_next(zip, &e)) > 0) {
         if (join(f.path, to, "/", e.name, sizeof(f.path))) return "a name in the .zip is too long";
         for (usize i = length(to) + 1; f.path[i]; i++) if (f.path[i] == '/') {
@@ -372,9 +382,13 @@ static void finish(struct Upload* u, int result, const char* text) {
     clear(&m, sizeof(m)); m.size = sizeof(m); m.op = APPBOX_INSTALL; m.result = result;
     copy(m.id, u->app.id, sizeof(m.id)); copy(m.version, u->app.version, sizeof(m.version)); copy(m.name, u->app.name, sizeof(m.name)); copy(m.text, text, sizeof(m.text));
     if (u->call) (void)reply(u->call, &m);
-    if (u->prompt > 0) (void)k->proc_kill(u->prompt);
     if (u->picture[0]) (void)k->fs_delete_file(u->picture);
-    (void)k->fs_delete_file(u->path); clear(u, sizeof(*u));
+    (void)k->fs_delete_file(u->path);
+    if (u->prompt > 0 && u->state == APPROVED) {            /* its window asks for this in a moment */
+        u->state = DONE; u->pid = 0; u->call = 0; u->seen = now(); copy(u->text, result ? text : "", sizeof(u->text)); return;
+    }
+    if (u->prompt > 0) (void)k->proc_kill(u->prompt);
+    clear(u, sizeof(*u));
 }
 static void install(struct Upload* u) {
     char temporary[64], place[256], parent[256], old[128] = ""; const char* wrong = 0;
@@ -394,7 +408,7 @@ static void install(struct Upload* u) {
     }
     a = app_find(u->uid, u->app.id);                    /* calls in between may have moved it */
     if (a && app_close(a)) { folder_unused(u->app.folder); finish(u, APPBOX_BUSY, "The app is running. Close it first."); return; }
-    if (a) copy(old, a->folder, sizeof(old));
+    if (a) { copy(old, a->folder, sizeof(old)); u->app.granted = a->granted; u->app.refused = a->refused; }
     else {
         struct App* list = more(apps, app_count, &app_room, sizeof(*apps));
         if (!list) { folder_unused(u->app.folder); finish(u, APPBOX_FAILED, "Not installed: not enough memory."); return; }
@@ -431,9 +445,15 @@ static void picture_unpack(struct Upload* u) {
         k->mem_free(m.p); return;
     }
 }
+/* A window (or text) on the screen of the program pid. */
+static int show(int pid, u32 token) {
+    struct UserLaunchOnRequest r = {.size = sizeof(r), .uid = 0, .pid = pid}; struct UserLaunchResult result = {0};
+    copy(r.path, APPBOX_PROMPT, sizeof(r.path)); append_number(r.args, token, sizeof(r.args));
+    return k->user_control(USER_RUN_ON, (const struct UserRequest*)&r, (struct UserInfo*)&result, sizeof(result)) ? 0 : result.pid;
+}
 /* 1: the answer comes later. */
 static int begin_install(const struct IpcMessage* c, struct AppBoxMessage* m) {
-    struct UserInfo who; struct UserLaunchOnRequest r = {.size = sizeof(r), .uid = 0, .pid = c->pid}; struct UserLaunchResult result = {0}; char hash[12] = "";
+    struct UserInfo who;
     struct Upload* u = upload_find(c, m->number);
     if (!u || u->got != u->size) return refuse(m, APPBOX_INVALID, "The file did not arrive completely.");
     int rc = target(c, m, &who); if (rc) return rc;
@@ -453,15 +473,66 @@ static int begin_install(const struct IpcMessage* c, struct AppBoxMessage* m) {
     append(t, ".\n", n);
     /* The window shows the name and the size, and more only where it is not the usual case. */
     char* s = u->notes; n = sizeof(u->notes);
-    if (old) { append(s, "Replaces ", n); append(s, old->version, n); append(s, " and gets its data.\n", n); }
+    if (old) { append(s, "Replaces ", n); append(s, old->version, n); append(s, ", gets its data and permissions.\n", n); }
     if (who.uid != c->owner) { append(s, "For the user ", n); append(s, who.name, n); append(s, ".\n", n); }
     if (c->uid != c->owner) { append(s, "Asked for by the app ", n); append(s, caller.name, n); append(s, ".\n", n); }
     if (u->app.groups[0]) { copy(u->rights, "Wants the rights of: ", sizeof(u->rights)); append(u->rights, u->app.groups, sizeof(u->rights)); }
     picture_unpack(u);
-    copy(r.path, APPBOX_PROMPT, sizeof(r.path)); append_number(hash, u->token, sizeof(hash)); copy(r.args, hash, sizeof(r.args));
-    if (k->user_control(USER_RUN_ON, (const struct UserRequest*)&r, (struct UserInfo*)&result, sizeof(result)) || result.pid <= 0) { finish(u, APPBOX_FAILED, "Not installed: the question could not be shown."); return 1; }
-    u->prompt = result.pid; u->state = ASKING; u->seen = now();
+    if ((u->prompt = show(c->pid, u->token)) <= 0) { finish(u, APPBOX_FAILED, "Not installed: the question could not be shown."); return 1; }
+    u->state = ASKING; u->seen = now();
     return 1;
+}
+/* ---- permissions ---- */
+static int rights_apply(const struct App* a) {
+    struct UserAppRequest r = {.size = sizeof(r), .auid = a->auid, .index = a->granted};
+    return a->auid ? k->user_control(USER_APP_RIGHTS, (const struct UserRequest*)&r, (struct UserInfo*)&r, sizeof(r)) : 0;
+}
+static const struct Right* right_find(const char* name) { for (usize i = 0; i < RIGHTS; i++) if (same(rights[i].name, name)) return &rights[i]; return 0; }
+static struct App* app_calling(const struct IpcMessage* c) { for (usize i = 0; i < app_count; i++) if (c->uid != c->owner && apps[i].auid == c->uid) return &apps[i]; return 0; }
+/* answer: 1 yes, 0 no, 2 none. */
+static void ask_end(struct Ask* q, u32 answer) {
+    static struct AppBoxMessage m; struct App* a = 0;
+    for (usize i = 0; i < app_count; i++) if (apps[i].auid == q->auid) a = &apps[i];
+    clear(&m, sizeof(m)); m.size = sizeof(m); m.op = APPBOX_PERMISSION; m.result = APPBOX_REFUSED;
+    if (a && answer == 2) a->later |= q->right->bit;
+    else if (a) {
+        if (answer) { a->granted |= q->right->bit; a->refused &= ~q->right->bit; } else { a->refused |= q->right->bit; a->granted &= ~q->right->bit; }
+        (void)save(); if (!rights_apply(a) && answer) m.result = 0;
+    }
+    (void)reply(q->call, &m); if (q->prompt > 0) (void)k->proc_kill(q->prompt);
+    clear(q, sizeof(*q));
+}
+/* An app asks. One question at a time, and none again that was answered: 1, the answer comes later. */
+static int permission_ask(const struct IpcMessage* c, struct AppBoxMessage* m) {
+    struct App* a = app_calling(c); const struct Right* right = right_find(m->key); struct Ask* q = 0;
+    if (!a) return refuse(m, APPBOX_DENIED, "Only apps of SDOSAppBox ask for permissions.");
+    if (!right) return refuse(m, APPBOX_INVALID, "There is no permission with this name.");
+    if (a->granted & right->bit) return rights_apply(a) ? APPBOX_FAILED : 0;
+    if ((a->refused | a->later) & right->bit) return APPBOX_REFUSED;
+    for (int i = 0; i < ASKS; i++) { if (!asks[i].token) { if (!q) q = &asks[i]; } else if (asks[i].auid == c->uid) return APPBOX_BUSY; }
+    if (!q) return APPBOX_BUSY;
+    q->token = ++next_token; q->call = c->id; q->auid = c->uid; q->pid = c->pid; q->right = right; q->seen = now();
+    if ((q->prompt = show(c->pid, q->token)) <= 0) { clear(q, sizeof(*q)); return refuse(m, APPBOX_FAILED, "The question could not be shown."); }
+    return 1;
+}
+static void question_about(const struct Ask* q, struct AppBoxMessage* m) {
+    const struct App* a = 0; for (usize i = 0; i < app_count; i++) if (apps[i].auid == q->auid) a = &apps[i];
+    m->flags = 1; copy(m->key, q->right->name, sizeof(m->key)); copy(m->args, q->right->text, sizeof(m->args));
+    if (!a) return;
+    copy(m->name, a->name, sizeof(m->name)); copy(m->id, a->id, sizeof(m->id));
+    if (a->icon[0] && !same(a->icon, "none")) { (void)join(m->icon, APPS "/", a->folder, "/", sizeof(m->icon)); append(m->icon, a->icon, sizeof(m->icon)); }
+}
+static int permission_change(const struct IpcMessage* c, struct AppBoxMessage* m) {
+    struct UserInfo u; int rc = target(c, m, &u); if (rc) return rc;
+    struct App* a = app_find(u.uid, m->id); const struct Right* right = right_find(m->key);
+    if (!a) return refuse(m, APPBOX_NOT_FOUND, "This user has no app with this ID.");
+    if (m->op == APPBOX_PERMISSION_SET) {
+        if (!right) return refuse(m, APPBOX_INVALID, "There is no permission with this name.");
+        a->granted &= ~right->bit; a->refused &= ~right->bit; a->later &= ~right->bit;
+        if (m->index == 1) a->granted |= right->bit; else if (!m->index) a->refused |= right->bit;
+        if (rights_apply(a) || save()) return refuse(m, APPBOX_FAILED, "The change could not be saved.");
+    }
+    m->number = a->granted; m->flags = a->refused; copy(m->name, a->name, sizeof(m->name)); return 0;
 }
 static int open_app(const struct IpcMessage* c, struct AppBoxMessage* m) {
     struct UserInfo u; struct UserAppRequest r = {.size = sizeof(r)}; char folder[256], link[256];
@@ -488,7 +559,7 @@ static int open_app(const struct IpcMessage* c, struct AppBoxMessage* m) {
         copy(r.home, folder, sizeof(r.home));
         (void)join(r.grants[0].path, APPS "/", a->folder, "", sizeof(r.grants[0].path)); copy(r.grants[1].path, folder, sizeof(r.grants[1].path)); r.grants[1].write = 1;
         if (k->user_control(USER_APP_CREATE, (const struct UserRequest*)&r, (struct UserInfo*)&r, sizeof(r))) return refuse(m, APPBOX_FAILED, "The app user could not be made. Is the app still complete?");
-        a->auid = r.auid;
+        a->auid = r.auid; a->later = 0; (void)rights_apply(a);
         /* The groups that it asked for, as far as its person has them. */
         for (const char* s = a->groups; *s;) {
             char name[32]; usize n = 0;
@@ -545,8 +616,7 @@ static int key_ok(const char* s) {
     return n > 0;
 }
 static int icon_change(const struct IpcMessage* c, struct AppBoxMessage* m) {
-    struct UserInfo u; struct App* a = 0; char picture[256] = "";
-    for (usize i = 0; i < app_count; i++) if (c->uid != c->owner && apps[i].auid == c->uid) a = &apps[i];
+    struct UserInfo u; struct App* a = app_calling(c); char picture[256] = "";
     if (!a) return refuse(m, APPBOX_DENIED, "Only apps of SDOSAppBox have icons here.");
     if (!key_ok(m->key) || !plain(m->name) || !plain(m->args) || !plain(m->icon)) return APPBOX_INVALID;
     struct Icon* old = icon_find(a->uid, a->id, m->key);
@@ -595,19 +665,38 @@ static int answer(const struct IpcMessage* c, struct AppBoxMessage* m, const u8*
     if (m->op == APPBOX_OPEN) return open_app(c, m);
     if (m->op == APPBOX_ICON_LIST) return icon_list(c, m);
     if (m->op == APPBOX_ICON_SET || m->op == APPBOX_ICON_REMOVE) return icon_change(c, m);
+    if (m->op == APPBOX_PERMISSION) return permission_ask(c, m);
     if (m->op == APPBOX_QUESTION || m->op == APPBOX_ANSWER) {
+        for (int i = 0; i < ASKS; i++) if (asks[i].token && asks[i].token == m->number && asks[i].prompt == c->pid && !c->uid) {
+            if (m->op == APPBOX_QUESTION) { question_about(&asks[i], m); return 0; }
+            u32 yes = m->index; m->result = 0; (void)reply(c->id, m);
+            asks[i].prompt = 0; ask_end(&asks[i], yes); return 1;          /* the window ends by itself */
+        }
         for (int i = 0; i < UPLOADS; i++) if (uploads[i].state == ASKING && uploads[i].token == m->number && uploads[i].prompt == c->pid && !c->uid) {
             if (m->op == APPBOX_QUESTION) { copy(m->text, uploads[i].text, sizeof(m->text)); copy(m->name, uploads[i].app.name, sizeof(m->name)); m->index = uploads[i].unpacked;
                 copy(m->icon, uploads[i].picture, sizeof(m->icon)); copy(m->args, uploads[i].notes, sizeof(m->args)); copy(m->path, uploads[i].rights, sizeof(m->path)); return 0; }
-            uploads[i].prompt = 0;                       /* it ends by itself */
-            if (m->index == 1) uploads[i].state = APPROVED;
+            if (m->index == 1) uploads[i].state = APPROVED;     /* its window stays and shows the progress */
+            else uploads[i].prompt = 0;                          /* it ends by itself */
             m->result = 0; (void)reply(c->id, m);
             if (uploads[i].state != APPROVED) finish(&uploads[i], APPBOX_REFUSED, "Not installed: the answer was no.");
             return 1;
         }
         return APPBOX_DENIED;
     }
+    if (m->op == APPBOX_PROGRESS) {
+        for (int i = 0; i < UPLOADS; i++) {
+            struct Upload* u = &uploads[i];
+            if ((u->state != APPROVED && u->state != DONE) || u->token != m->number || u->prompt != c->pid || c->uid) continue;
+            /* The last part is for the folders and the list, which are written at the end. */
+            u32 part = u->written / (u->unpacked / 950 + 1);
+            m->flags = u->state == DONE; m->index = m->flags ? 1000 : part < 950 ? part : 950;
+            if (m->flags) { copy(m->text, u->text, sizeof(m->text)); clear(u, sizeof(*u)); }
+            return 0;
+        }
+        return APPBOX_NOT_FOUND;
+    }
     if (c->uid != c->owner) return APPBOX_DENIED;        /* an app does not see the others */
+    if (m->op == APPBOX_PERMISSION_SET || m->op == APPBOX_PERMISSION_GET) return permission_change(c, m);
     if (m->op == APPBOX_REMOVE) return remove_app(c, m);
     if (m->op != APPBOX_LIST) return APPBOX_INVALID;
     if ((rc = target(c, m, &u))) return rc;
@@ -638,11 +727,13 @@ static void look_after(void) {
     for (int i = 0; i < UPLOADS; i++) {
         struct Upload* u = &uploads[i];
         if (u->state == APPROVED) install(u);
+        else if (u->state == DONE) { if (!alive(u->prompt) || now() - u->seen > 60000) clear(u, sizeof(*u)); }
         else if (u->state && !alive(u->pid)) { u->call = 0; finish(u, 0, ""); }
         else if (u->state == FILLING && now() - u->seen > 60000) finish(u, 0, "");
         else if (u->state == ASKING && !alive(u->prompt)) finish(u, APPBOX_REFUSED, "Not installed: the question was closed.");
         else if (u->state == ASKING && now() - u->seen > 600000) finish(u, APPBOX_REFUSED, "Not installed: nobody answered.");
     }
+    for (int i = 0; i < ASKS; i++) if (asks[i].token && (!alive(asks[i].pid) || !alive(asks[i].prompt) || now() - asks[i].seen > 600000)) ask_end(&asks[i], 2);
 }
 /* Everybody may read the programs, nobody else the rest; an administrator can change that later. */
 static int rule(const char* path, int read) {
@@ -668,6 +759,7 @@ void app_main(const struct KernelApi* api) {
     generation = now() + 1; forget_users();
     for (;;) {
         int busy = 0; for (int i = 0; i < UPLOADS; i++) if (uploads[i].state) busy = 1;
+        for (int i = 0; i < ASKS; i++) if (asks[i].token) busy = 1;
         if (handle(busy ? 250 : IPC_FOREVER) == -2) nap(100);
         look_after();
     }

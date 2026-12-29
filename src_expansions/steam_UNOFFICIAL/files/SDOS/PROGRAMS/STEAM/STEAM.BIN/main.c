@@ -6,11 +6,13 @@
      STEAM DRIVES               offer the volumes of SDOS in Steam's install window (each start does it, too)
      STEAM INSTALL URL          get the folder from a computer that runs tools/serve.py of this expansion
 
-   The folder is STEAM_ROOT if that variable is set, else the first folder STEAM on a volume. */
+   The folder is STEAM_ROOT if that variable is set, else the first folder STEAM on a volume.
+   As an app of SDOSAppBox (tools/make_app.py) see app_start. */
 #include "user_api.h"
 #include "env_api.h"
 #include "storage_space.h"
 #include "transport.h"
+#include "appbox.h"
 
 #define PATH_CAP 256
 #define LINUX_BIN "/SDOS/TERM/TOOLS/LINUX.BIN"
@@ -18,7 +20,7 @@
 #define VDF_MAX (256U * 1024U)
 #define SMALLEST (256ULL * 1024ULL * 1024ULL)      /* no library on smaller volumes */
 static const struct KernelApi* k;
-static char root[PATH_CAP];
+static char root[PATH_CAP], home[PATH_CAP];      /* home: the data folder, only as an app */
 
 static void print(const char* s) { k->print(s); }
 static usize length(const char* s) { usize n = 0; while (s[n]) n++; return n; }
@@ -249,6 +251,77 @@ static int install(const char* url) {
     return bad ? -1 : 0;
 }
 
+/* --- as an app of SDOSAppBox ---
+   Steam is in STEAM in the data folder of the app. That is often on the small volume /data, so Steam can
+   be on another one, too: the file folder.txt in the data folder says where. */
+#define SPACE_NEEDED (2ULL * 1024ULL * 1024ULL * 1024ULL)
+static int app_home(void) {
+    static struct UserAppRequest r, o; r.size = sizeof(r);          /* an app user sees only itself in this list */
+    return k->user_control(USER_APP_LIST, (const struct UserRequest*)&r, (struct UserInfo*)&o, sizeof(o)) == 0 && add(home, o.home, sizeof(home));
+}
+static int start(const char* options);
+static int may(const char* name) { return appbox_request_permission(k, name) == 0; }
+static unsigned long long room(const char* at) {
+    static struct StorageSpaceRequest r; u32 from = k->uptime_ms(); int rc;
+    do { r.size = sizeof(r); r.mount_path[0] = 0; (void)add(r.mount_path, at, sizeof(r.mount_path)); rc = k->storage_control(STORAGE_VOLUME_SPACE, &r, sizeof(r)); if (rc != STORAGE_BUSY) break; k->yield(); } while (k->uptime_ms() - from < 30000U);
+    return rc ? 0 : r.free_bytes;
+}
+static void read_line(char* to, usize max) {
+    usize n = 0;
+    for (;;) {
+        char c = k->read_char();
+        if (c == '\n' || c == '\r') break;
+        if (c == 8 || c == 127) { if (n) { n--; print("\b \b"); } }
+        else if ((u8)c >= 32 && n + 1 < max) { to[n++] = c; k->put_char(c); }
+    }
+    to[n] = 0; print("\n");
+}
+static int remember(const char* folder) { char p[PATH_CAP]; return join(p, home, "/folder.txt") ? k->fs_write_file(p, folder, length(folder)) : -1; }
+/* Where Steam goes that is not here yet: the data folder if there is room, else the volume with the most. */
+static int choose_folder(int all_files) {
+    struct FsMountInfo m; char at[PATH_CAP], best[PATH_CAP]; unsigned long long most = 0, here, n; usize own = volume_length(home), end;
+    for (usize i = 0; i < own; i++) at[i] = home[i];
+    at[own] = 0; here = room(own ? at : "/");
+    if (here >= SPACE_NEEDED) return join(root, home, "/STEAM") ? remember("") : -1;
+    best[0] = 0;
+    if (all_files) for (usize i = 0; i < k->fs_get_mount_count(); i++)
+        if (k->fs_get_mount_info(i, &m) >= 0 && starts(m.mount_path, "/mnt/") && (n = room(m.mount_path)) > most) { most = n; best[0] = 0; (void)add(best, m.mount_path, sizeof(best)); }
+    if (most < SPACE_NEEDED) {
+        print("Steam needs 2 GB. The drive with the data folder of this app has "); number((unsigned long)(here >> 20)); print(" MB free.\n");
+        print(all_files ? "No other drive has enough either.\n" : "It may use another drive with this permission:\n  APPBOX ALLOW org.sdos.steam ACCESS_ALL_FILES\n"); return -1;
+    }
+    end = length(best); while (end && best[end - 1] == '/') best[--end] = 0;
+    if (!join(root, best, "/SteamApp")) return -1;
+    print("The drive with the data folder of this app is too small for Steam, so it goes to\n"); print(root); print(".\n");
+    return remember(root);
+}
+static int app_start(const char* options) {
+    static char line[PATH_CAP]; char p[PATH_CAP], found[PATH_CAP]; usize got = 0; found[0] = 0;
+    if (!app_home()) { print("STEAM: this app has no data folder.\n"); return -1; }
+    if (!may("INTERNET")) { print("Steam cannot work without the internet. To allow it:\n  APPBOX ALLOW org.sdos.steam INTERNET\n"); return -1; }
+    int all_files = may("ACCESS_ALL_FILES");
+    if (!may("AUDIO")) print("Steam starts without sound.\n");
+    if (!all_files) print("Steam can only use its own folder, not your other drives.\n");
+    if (all_files) { find_root(); if (root[0] && is_steam(root)) (void)add(found, root, sizeof(found)); }
+    root[0] = 0; (void)join(root, home, "/STEAM");
+    if (join(p, home, "/folder.txt") && k->fs_is_file(p) && !k->fs_read_file(p, line, sizeof(line) - 1, &got) && got) { line[got] = 0; root[0] = 0; (void)add(root, line, sizeof(root)); }
+    if (!is_steam(root)) {
+        print("\nSteam itself does not come with this app.\n");
+        if (found[0]) {
+            print("There is one in "); print(found); print(". Use it? Y/N: ");
+            char c; do c = k->read_char(); while (c != 'y' && c != 'Y' && c != 'n' && c != 'N');
+            int yes = c == 'y' || c == 'Y'; print(yes ? "Y\n" : "N\n");
+            if (yes) { root[0] = 0; (void)add(root, found, sizeof(root)); if (remember(root)) { print("STEAM: cannot write to the data folder.\n"); return -1; } }
+        }
+        if (!is_steam(root)) {
+            if (choose_folder(all_files)) return -1;
+            print("Get it from Valve on your PC and offer it to SDOS as the README of the expansion\nsteam_UNOFFICIAL says (get_client.py, mkroot.sh, serve.py). Then type the address\nof your PC, such as http://192.168.1.2:8000, or nothing to stop.\n\nAddress: ");
+            read_line(line, sizeof(line)); if (!line[0] || install(line)) return -1;
+        }
+    }
+    return start(options);
+}
+
 static int set_folder(const char* folder) {
     static char text[PATH_CAP + 128]; char p[PATH_CAP]; usize n = 0;
     while (folder[n] && n + 1 < sizeof(p)) { p[n] = folder[n]; n++; }
@@ -280,6 +353,11 @@ void app_main(const struct KernelApi* api) {
     while (*s == ' ') s++;
     const char* rest = s; while (*rest && *rest != ' ') { if (n + 1 < sizeof(word)) word[n++] = *rest; rest++; }
     word[n] = 0; while (*rest == ' ') rest++;
+    struct UserInfo who;
+    if (!k->user_control(USER_CURRENT, 0, &who, sizeof(who)) && who.uid <= USER_APP_FIRST && who.uid >= USER_APP_LAST) {
+        if (app_start(s)) { print("\nPress a key to close this.\n"); (void)k->read_char(); }
+        return;
+    }
     find_root();
     if (!n || word[0] == '-') (void)start(s);
     else if (equal(word, "ROOT")) { if (*rest) (void)set_folder(rest); else if (root[0]) { print(root); print(is_steam(root) ? "\n" : "  (Steam is not in it)\n"); } else (void)need_root(); }

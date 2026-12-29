@@ -76,6 +76,15 @@ void app_main(const struct KernelApi* api) {
             for (usize i = 0; k->proc_list(i, &p) > 0; i++) if (p.pid == pid && p.state != PROC_STATE_EXITED) found = 1;
             if (found) { if (k->thread_wait) (void)k->thread_wait(0, 0, 20); else k->yield(); }
         }
+    } else if ((equal(command, "ALLOW") || equal(command, "DENY") || equal(command, "ASK") || equal(command, "PERMISSIONS")) && word(&s, id, sizeof(id))) {
+        int list = equal(command, "PERMISSIONS"); char right[32] = "";
+        if (!list && !word(&s, right, sizeof(right))) goto help;
+        if (word(&s, next, sizeof(next)) && (!equal(next, "FOR") || !word(&s, user, sizeof(user)))) goto help;
+        appbox_message(call, list ? APPBOX_PERMISSION_GET : APPBOX_PERMISSION_SET, id); appbox_text(call->m.key, right, sizeof(call->m.key)); appbox_text(call->m.user, user, sizeof(call->m.user));
+        call->m.index = equal(command, "ALLOW") ? 1 : equal(command, "DENY") ? 0 : 2;
+        if (told(appbox_call(k, call, 60000))) return;
+#define ROW(bit, file, name, text) k->print((call->m.number & (bit)) ? "yes  " : (call->m.flags & (bit)) ? "no   " : "ask  "); k->print(name); for (unsigned i = sizeof(name); i < 18; i++) k->print(" "); k->print(text "\n");
+        USER_RIGHT_LIST(ROW)
     } else if (equal(command, "REMOVE") && word(&s, id, sizeof(id))) {
         if (word(&s, next, sizeof(next)) && (!equal(next, "FOR") || !word(&s, user, sizeof(user)))) goto help;
         appbox_message(call, APPBOX_REMOVE, id); appbox_text(call->m.user, user, sizeof(call->m.user)); (void)told(appbox_call(k, call, 60000));
@@ -84,6 +93,8 @@ void app_main(const struct KernelApi* api) {
 help:
     k->print("APPBOX INSTALL file.zip [NOPROMPT] [FOR user]   install an app or another version of it\n"
              "APPBOX LIST [user]\nAPPBOX RUN id [arguments]\nAPPBOX OPEN id key                              like opening this icon of the app\nAPPBOX REMOVE id [FOR user]                     its data in ~/" APPBOX_DATA_FOLDER " stays\n"
+             "APPBOX PERMISSIONS id [FOR user]                what the app may use\n"
+             "APPBOX ALLOW|DENY|ASK id PERMISSION [FOR user]  change that; ASK: the app has to ask again\n"
              "APPBOX START                                    start the service (administrators)\n"
              "NOPROMPT and other users: only for superadmin and the group " APPBOX_ADMIN_GROUP ".\n");
 }

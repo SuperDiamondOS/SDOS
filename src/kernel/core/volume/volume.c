@@ -1,3 +1,4 @@
+#include "../users/rights.h"
 #include "volume.h"
 #include "fat32.h"
 #include "users.h"
@@ -255,6 +256,17 @@ int volume_check(const char* path,u32 uid,u32 groups,int write){
     if(groups&1U)return 0;usize v;const char* local;if(fat32_path_volume(path,&v,&local)||load(v))return -1;
     return inherited(v,local,uid,groups,write?1:0,0)?0:-1;
 }
+/* The rules of /dev/allow/NAME are kept on the system volume. Those of "/" do not count, and
+   without any the answer is yes. */
+int volume_device_right(u32 bit,u32 uid,u32 groups){
+    usize longest=0;int result=1;
+    if(load(0))return 0;
+    for(struct Record* r=cache[0].records;r;r=r->next){
+        if(!right_device(r->path)||(right_bit(r->path)!=bit&&!equal(r->path,"/dev")&&!equal(r->path,"/dev/allow")))continue;
+        int d=decision(r,uid,groups,0);usize n=len(r->path);if(d>=0&&n>=longest){longest=n;result=d;}
+    }
+    return result;
+}
 int volume_ring0(const char* path,u32 uid,u32 groups){
     usize v;const char* local;if(fs_dispatch_path(path))return 1;
     return !fat32_path_volume(path,&v,&local)&&!load(v)&&inherited(v,local,uid,groups,2,1);
@@ -380,7 +392,7 @@ int volume_protect_home_path(const char* home,u32 uid){
 /* ---- changing rules ---- */
 static int rule_place(const char* path,usize* v,const char** local,char* resolved){
     char normal[PATH_CAP];if(recovery()||users_normalize_path(path,normal,sizeof(normal))||volume_resolve(normal,resolved,PATH_CAP,1)||
-       volume_is_metadata(resolved)||fs_dispatch_path(resolved)||fat32_path_volume(resolved,v,local))return USER_INVALID;
+       volume_is_metadata(resolved)||(fs_dispatch_path(resolved)&&!right_device(resolved))||fat32_path_volume(resolved,v,local))return USER_INVALID;
     return load(*v)?USER_IO_ERROR:0;
 }
 int volume_rule_get(struct UserPermissionRequest* q){
@@ -536,6 +548,9 @@ int volume_list_extra(const char* path,usize index,struct FsDirEntry* out,usize*
     usize v;const char* local;if(fat32_path_volume(path,&v,&local)||load(v))return -1;
     if(v==0&&equal(local,"/")&&fs_dispatch_path("/mnt")&&!fat32_has_directory_entry("/","mnt")){
         if(!index){copy(out->name,"mnt",sizeof(out->name));out->is_directory=1;out->size=0;return 1;}index--;
+    }
+    if(v==0&&equal(local,"/")&&fs_dispatch_path("/dev")&&!fat32_has_directory_entry("/","dev")){
+        if(!index){copy(out->name,"dev",sizeof(out->name));out->is_directory=1;out->size=0;return 1;}index--;
     }
     if(v==0&&equal(local,"/")&&!fat32_has_directory_entry("/","data")){
         for(usize m=1;m<fat32_get_mount_count();m++){struct FsMountInfo info;fat32_get_mount_info(m,&info);if(!equal(info.mount_path,"/data"))continue;

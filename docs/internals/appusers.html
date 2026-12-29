@@ -55,7 +55,25 @@ Groups are set by administrators; <code>superadmin</code> is refused.</p>
 Children keep the number. Ring 0 code of an app user is loaded only from <code>/SDOS</code>.</p>
 <div class="warn"><b>What this does not cover.</b> All apps share one address space, and the kernel does not check
 the pointers that ring 3 programs pass to it. App users keep ordinary programs away from files; they do not
-hold a program that attacks memory on purpose. Network access is not limited.</div>
+hold a program that attacks memory on purpose. That is also true for the rights below.</div>
+
+<h2 id="rights">Rights: /dev/allow</h2>
+<p><code>/dev</code> is a folder that the kernel makes up. <code>/dev/allow</code> has a file for each right, such as
+<code>network</code>, <code>audio</code> and <code>all_files</code>; the <a href="../appdev/appbox.html#permissions">list</a> is
+<code>USER_RIGHT_LIST</code> in <code>users_api.h</code>. Who can read the file has the right. Nobody can write there.
+<code>/dev</code> also has <code>zero</code> and <code>urandom</code>.</p>
+<ul>
+<li><b>People</b> have all rights until a permission rule takes one away: <code>PERM /dev/allow/network USER bob -read</code>.
+A rule for <code>/dev/allow</code> or <code>/dev</code> counts for all of them; rules for <code>/</code> do not count here.</li>
+<li><b>App users</b> have none until an administrator, in practice the SDOSAppBox service, sets them with
+<code>USER_APP_RIGHTS</code>, and never one that their owner lacks.</li>
+<li><b>Administrators</b> always have all.</li>
+</ul>
+<p>The checks are in the gates of <code>KernelApi</code> that <code>src/runtime/generate_api_gates.py</code> writes: its table
+<code>RIGHTS</code> says which function needs which right. A refused call returns the error of its kind, for example
+<code>NET_TRANSPORT_PERMISSION</code>. Drivers and the kernel do not go through these gates.</p>
+<p>A Linux program without <code>server</code> that listens on a port from 1024 on gets a socket that only programs started
+together with it can reach.</p>
 
 <h2 id="ring0">Rules for ring 0 programs and libraries</h2>
 <p>The <a href="../reference/config.html#volume">permission files</a> have a third right next to
@@ -91,12 +109,12 @@ service manager starts it (<code>/SDOS/EZBOOT/SERVICES/SDOSAppBox</code>); witho
 <code>APPBOX</code> command or the desktop of an administrator does.</p>
 <ul>
 <li><code>/data/sdosappbox/apps/ID/VERSION-CHECKSUM</code>: the files of one version, shared by all who have it. They are deleted when the last one removes it.</li>
-<li><code>/data/sdosappbox/state.txt</code>: who has which app.</li>
+<li><code>/data/sdosappbox/state.txt</code>: who has which app, and which permissions were granted or denied.</li>
 <li>The kernel tells the service who calls, so a message cannot claim to be from somebody else.</li>
 <li>Installing unpacks into a temporary folder, writes everything to the drive, renames the folder and only then changes the list.</li>
 </ul>
 <p>The question before an installation is <code>PROMPT.BIN</code>, run as <code>_system</code> on the screen of the person who
-asked. In text mode, the program that owns the terminal (for example an SSH client) can answer it.</p>
+asked. It is also the window with the progress, and the question for a permission. In text mode, the program that owns the terminal (for example an SSH client) can answer it.</p>
 
 <p class="sources">Source: <code>src/kernel/core/users/auid.h</code>, <code>src/kernel/core/volume/volume.c</code>
 (<code>volume_ring0</code>), <code>src/kernel/core/ipc/ipc.c</code>, <code>src/kernel/core/kernel_api/kernel_api.c</code>,

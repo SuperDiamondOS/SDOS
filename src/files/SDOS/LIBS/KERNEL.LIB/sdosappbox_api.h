@@ -22,7 +22,14 @@
 #define APPBOX_ICON_SET 8U     /* key (a-z 0-9 - _), name, icon (a PNG or JPG of the app, or ""), args */
 #define APPBOX_ICON_REMOVE 9U  /* key */
 #define APPBOX_QUESTION 10U    /* the next two are only for APPBOX_PROMPT */
-#define APPBOX_ANSWER 11U      /* index: 1 yes */
+                               /* QUESTION: flags out 1: about a permission (key, args: what it is) */
+#define APPBOX_ANSWER 11U      /* index: 1 yes, 0 no, 2 closed without an answer */
+#define APPBOX_PROGRESS 12U    /* only for APPBOX_PROMPT, after yes: index out: how much of 1000 is
+                                  installed; flags out 1: it ended, text: why not, or "" */
+/* Permissions: the names in USER_RIGHT_LIST (users_api.h), like INTERNET. Apps use SDOSAPPBOX.LIB. */
+#define APPBOX_PERMISSION 13U  /* for apps: key. Asks the person unless there is an answer. 0: granted, else APPBOX_REFUSED */
+#define APPBOX_PERMISSION_SET 14U /* id, user, key; index: 1 granted, 0 refused, 2 ask again */
+#define APPBOX_PERMISSION_GET 15U /* id, user: number out: USER_RIGHT_ bits that are granted, flags out: refused */
 
 #define APPBOX_NO_PROMPT 1U    /* INSTALL: do not ask. Only for superadmin and APPBOX_ADMIN_GROUP */
 #define APPBOX_TERMINAL 2U     /* out: the app is used in a terminal, not in a window */
@@ -67,7 +74,8 @@ static inline int appbox_start(const struct KernelApi* k) {
     if(k->user_control(USER_RUN_AS,(const struct UserRequest*)&r,(struct UserInfo*)&out,sizeof(out)))return -1;
     for(int i=0;i<100;i++) {
         appbox_message(&c,APPBOX_ICON_LIST,"");c.m.index=0xffffffffU;
-        if(appbox_call(k,&c,1000)!=APPBOX_NO_SERVICE)return 0;
+        int rc=appbox_call(k,&c,1000);      /* busy: it still removes what an interrupted installation left */
+        if(rc!=APPBOX_NO_SERVICE&&rc!=APPBOX_BUSY)return 0;
         if(k->thread_wait)(void)k->thread_wait(0,0,50);else k->yield();
     }
     return -1;

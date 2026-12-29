@@ -5,6 +5,7 @@
 #include "kernel_api.h"
 #include "password.h"
 #include "volume.h"
+#include "rights.h"
 #define ACCOUNT_MAX 32
 #define GROUP_MAX 16
 #define DB_SIZE 32768
@@ -32,6 +33,7 @@ static int terminated(const char* p,usize n){for(usize i=0;i<n;i++)if(!p[i])retu
 static int uid_index(u32 uid){for(int i=0;i<ACCOUNT_MAX;i++)if(*db.users[i].name&&db.users[i].uid==uid)return i;return -1;}
 static int named(const char* name){for(int i=0;i<ACCOUNT_MAX;i++)if(eq(db.users[i].name,name)&&*name)return i;return -1;}
 static int group(const char* name){for(int i=0;i<GROUP_MAX;i++)if(eq(db.groups[i],name)&&*name)return i;return -1;}
+static int person_check(const char* path,u32 uid,u32 groups,int write);
 static int admin(void){int i=uid_index(task_uid(task_current()));return ready&&i>=0&&(db.users[i].groups&1);}
 static struct AppUser* app_current(void);
 static int app_identity(u32* uid,u32* groups);
@@ -99,6 +101,23 @@ int users_normalize_path(const char* path,char* out,usize cap){
     out[n]=0;
     return 0;
 }
+/* What a person may do with a resolved path: nobody else's home, then the rules. */
+static int person_check(const char* path,u32 uid,u32 groups,int write){
+    usize mount;const char* p;if(fat32_path_volume(path,&mount,&p))return -1;
+    if(volume_virtual_permissions()&&write&&prefix(p,"/sdos"))return -1;
+    if(volume_virtual_permissions()){
+        /* Compare resolved volume + path, so /home and /data/home aliases
+           enforce identical isolation, including custom service homes. */
+        for(int i=0;i<ACCOUNT_MAX;i++)if(*db.users[i].name){
+            char resolved[1024];usize v;const char* local;
+            if(volume_resolve(db.users[i].home,resolved,sizeof(resolved),1)||fat32_path_volume(resolved,&v,&local))return -1;
+            if(v==mount&&prefix(p,local)){
+                if(db.users[i].uid!=uid||(write&&length(p)==length(local)))return -1;
+            }
+        }
+    }
+    return volume_check(path,uid,groups,write);
+}
 int users_fs_prepare_mode(const char* path,char* out,usize cap,int write,int follow_last){
     char normalized[1024];if(users_normalize_path(path,normalized,sizeof(normalized)))return -1;
     if(recovery_mode&&!users_fs_is_internal()){
@@ -122,22 +141,8 @@ int users_fs_prepare_mode(const char* path,char* out,usize cap,int write,int fol
     if(storage_access<=0)return storage_access;
     if(write)volume_note_write(out);
     if(!ready||!app||admin())return 0;
-    usize mount;const char* p;if(fat32_path_volume(out,&mount,&p))return -1;
-    if(volume_virtual_permissions()&&write&&prefix(p,"/sdos"))return -1;
-    if(volume_virtual_permissions()){
-        /* Compare resolved volume + path, so /home and /data/home aliases
-           enforce identical isolation, including custom service homes. */
-        u32 caller=task_uid(task_current());
-        for(int i=0;i<ACCOUNT_MAX;i++)if(*db.users[i].name){
-            char resolved[1024];usize v;const char* local;
-            if(volume_resolve(db.users[i].home,resolved,sizeof(resolved),1)||fat32_path_volume(resolved,&v,&local))return -1;
-            if(v==mount&&prefix(p,local)){
-                if(db.users[i].uid!=caller||(write&&length(p)==length(local)))return -1;
-            }
-        }
-    }
     u32 uid,groups;if(!users_identity(&uid,&groups))return -1;
-    return volume_check(out,uid,groups,write);
+    return person_check(out,uid,groups,write);
 }
 int users_fs_prepare(const char* path,char* out,usize cap,int write){return users_fs_prepare_mode(path,out,cap,write,1);}
 struct Json {char* p;int error;};
@@ -496,7 +501,7 @@ int users_control(u32 op,const struct UserRequest* request,struct UserInfo* out,
     if(!ready)return USER_IO_ERROR;
     if(recovery_mode&&op!=USER_CURRENT&&op!=USER_LIST&&op!=USER_PROCESS&&op!=USER_GROUP_LIST)return USER_IO_ERROR;
     if(app_current()&&op!=USER_CURRENT&&op!=USER_PROCESS&&op!=USER_GROUP_LIST&&op!=USER_APP_LIST&&op!=USER_APP_MODE)return USER_DENIED;
-    if(op>=USER_APP_CREATE&&op<=USER_APP_MODE){
+    if(op>=USER_APP_CREATE&&op<=USER_APP_RIGHTS){
         if(op==USER_APP_MODE||op==USER_APP_LIST)return app_control(op,request,out,size);
         if(busy)return USER_BUSY;busy=1;int rc=app_control(op,request,out,size);busy=0;return rc;
     }

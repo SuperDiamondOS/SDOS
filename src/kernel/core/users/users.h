@@ -15,6 +15,11 @@ int users_normalize_path(const char* path,char* out,usize capacity);
 void users_fs_internal(int change);
 int users_fs_is_internal(void);
 int users_identity(u32* uid,u32* groups);
+/* May the running program use this (USER_RIGHT_ in users_api.h)? Weak: tests link parts without users.c. */
+int users_right(u32 bit) __attribute__((weak));
+#define users_refused(bit) (users_right&&!users_right(bit))
+struct ProcessInfo;
+void users_hide_process(struct ProcessInfo* p) __attribute__((weak));
 int users_can_control(int task);
 int users_task_for_pid(int pid);
 /* Privileged boot/supervisor spawning; identity is assigned before scheduling. */

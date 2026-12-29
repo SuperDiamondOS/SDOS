@@ -38,7 +38,8 @@
 
 <p>SDOSAppBox installs a program from a <code>.zip</code> file and runs it as an <b>app user</b>: a user
 number of its own that belongs to the person who starts it. The app can read its program folder, read and
-write its own data folder, and nothing else in people's homes. Every person has their own list of apps and
+write its own data folder, and nothing else in people's homes. For the internet, sound and more it
+needs <a href="#permissions">permissions</a>. Every person has their own list of apps and
 their own versions; the files of one version are on the drive only once.</p>
 
 <h2>Making an app</h2>
@@ -71,7 +72,8 @@ window with the icon (a PNG or JPG up to 256 KiB, else the first letter of the n
 appear only when it replaces a version, wants groups, is for another user, or when an app asked for it. Without a desktop the
 question is text and always has all of that, with the ID and the version. <code>NOPROMPT</code> leaves it out, but only for
 superadmin and members of the group <code>sdosappbox_app_admin</code>. They can also install for others with
-<code>FOR user</code>. Another version replaces the old one and keeps the data.</p>
+<code>FOR user</code>. Another version replaces the old one and keeps the data and
+the permissions. After <b>Install</b> the window shows a progress bar until the app is there.</p>
 <div class="warn"><b>The ID is not proof of who made an app.</b> Apps are not signed. A <code>.zip</code> with the ID of an
 app that you have replaces it and gets its data, so the question says when it replaces something. The files
 of a version are kept under a checksum of the <code>.zip</code>, so another person's file with the same ID and
@@ -83,9 +85,48 @@ version never becomes yours.</div>
 <li>Its program folder is <code>/data/sdosappbox/apps/ID/VERSION-CHECKSUM</code>, read-only.</li>
 <li>It can read <code>/SDOS</code> and so use all libraries there.</li>
 <li><code>USER_CURRENT</code> returns a name such as <code>app-org-example-notes</code> and a number from 4294967294 downwards. The number is new after a restart; do not store it.</li>
-<li>The clipboard is that of its person.</li>
+<li>It has a clipboard of its own. With the permission <code>CLIPBOARD</code> it is that of its person.</li>
+<li>It can see that other programs run, but not their arguments.</li>
 <li>A permission rule for a group that the app is in gives it more; see <a href="../internals/appusers.html">App users and permissions</a>.</li>
 </ul>
+
+<h2 id="permissions">Permissions</h2>
+<p>A new app has none of these. It asks for one when it needs it, and the person answers <b>Grant</b> or <b>Deny</b>.</p>
+<table>
+<tr><th>Name</th><th>File in <code>/dev/allow</code></th><th>What it allows</th></tr>
+<tr><td><code>INTERNET</code></td><td><code>network</code></td><td>Connections to other computers, names, ping</td></tr>
+<tr><td><code>SERVER</code></td><td><code>server</code></td><td>Other computers can connect to the app. Needs <code>INTERNET</code> too</td></tr>
+<tr><td><code>AUDIO</code></td><td><code>audio</code></td><td>Sound</td></tr>
+<tr><td><code>ACCESS_ALL_FILES</code></td><td><code>all_files</code></td><td>The files that its person can read and write, on all drives; see below</td></tr>
+<tr><td><code>CLIPBOARD</code></td><td><code>clipboard</code></td><td>The clipboard of its person</td></tr>
+<tr><td><code>SCREEN_CAPTURE</code></td><td><code>screen</code></td><td>Pictures of the whole screen</td></tr>
+<tr><td><code>PROCESSES</code></td><td><code>processes</code></td><td>Paths and arguments of all programs</td></tr>
+<tr><td><code>USB</code></td><td><code>usb</code></td><td>USB devices without a driver of SDOS</td></tr>
+<tr><td><code>POWER</code></td><td><code>power</code></td><td>Turning the computer off, restarting it</td></tr>
+<tr><td><code>CLOCK</code></td><td><code>clock</code></td><td>Setting date and time</td></tr>
+<tr><td><code>WIFI</code></td><td><code>wifi</code></td><td>Finding and joining Wi-Fi networks</td></tr>
+<tr><td><code>DISPLAY</code></td><td><code>display</code></td><td>Settings of the screens</td></tr>
+</table>
+<pre><code>#include "appbox.h"      /* SDOSAPPBOX.LIB */
+
+void app_main(const struct KernelApi* k) {
+    if (appbox_request_permission(k, "INTERNET")) { k-&gt;print("No internet, no news.\n"); return; }
+    /* ... */
+}</code></pre>
+<p><code>appbox_request</code> waits for the answer and returns 0 if the app may. If there is an answer already, it returns at once:
+after <b>Deny</b> nobody is asked again. A window closed with Esc means no until the app is started again after a restart of SDOS.
+<code>appbox_permission</code> only looks. A program that is no app has the permissions of its user, so the same code works there.
+The other functions of <code>/SDOS/LIBS/SDOSAPPBOX.LIB</code> are <code>appbox_is_app</code>, <code>appbox_icon_set</code> and
+<code>appbox_icon_remove</code>.</p>
+<p>The person can change every answer. It counts at once, also for an app that runs:</p>
+<pre><code>APPBOX PERMISSIONS org.example.notes
+APPBOX ALLOW org.example.notes AUDIO
+APPBOX DENY org.example.notes INTERNET
+APPBOX ASK org.example.notes INTERNET      forget the answer</code></pre>
+<p>An app never gets more than its person has. <code>ACCESS_ALL_FILES</code> does not make it an administrator: on the drives of SDOS
+(<code>/</code> and <code>/data</code>) it can do what a user without <code>superadmin</code> could, so it cannot change
+<code>/SDOS</code> or other apps, and it never reads the home of <code>_system</code>, where the passwords are.
+On other drives it may do all that its person may.</p>
 
 <h2 id="icons">Icons without files</h2>
 <p>Every app has an icon on the desktop with the key <code>main</code>. While it runs, an app can change that one
@@ -115,7 +156,7 @@ file that the caller may not. An app may ask for installations too; it is always
 
 <p class="sources">Source: <code>src/files/SDOS/LIBS/KERNEL.LIB/sdosappbox_api.h</code>,
 <code>src/files/SDOS/SDOSAPPBOX/SERVICE.BIN</code>, <code>src/files/SDOS/SDOSAPPBOX/PROMPT.BIN</code>,
-<code>src/files/SDOS/TERM/TOOLS/APPBOX.BIN</code>. Test program: <code>src/files/SDOS/TERM/TEST/APPTEST.BIN</code>.</p>
+<code>src/files/SDOS/TERM/TOOLS/APPBOX.BIN</code>, <code>src/files/SDOS/LIBS/SDOSAPPBOX.LIB</code>. Test program: <code>src/files/SDOS/TERM/TEST/APPTEST.BIN</code>.</p>
 </div>
 </div>
 </body>

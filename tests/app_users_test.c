@@ -91,11 +91,35 @@ int main(int argc,char** argv){
     assert(users_run_allowed("/data/sdosappbox/apps/a.bin",0)&&!users_run_allowed("/data/sdosappbox/apps/a.bin",1));
     as(1,2);assert(!users_run_allowed("~/private.txt",0)&&users_run_allowed("/data/programs/p.bin",0));
     m=(struct UserAppModeRequest){.size=sizeof(m)};strcpy(m.path,"~/private.txt");assert(!control(USER_APP_MODE,&m,sizeof(m))&&m.on==1&&!m.allowed);
+    /* rights and the rules of /dev/allow (real folders here: fs_dispatch.c is not part of this test) */
+    as(0,1);assert(!fat32_mkdir("/dev")&&!fat32_mkdir("/dev/allow"));write_text("/dev/allow/network","");write_text("/dev/allow/audio","");
+    assert(users_right(USER_RIGHT_NETWORK));as(1,2);assert(users_right(USER_RIGHT_NETWORK)&&users_right(USER_RIGHT_AUDIO));
+    as(2,one);assert(!users_right(USER_RIGHT_NETWORK)&&!users_right(USER_RIGHT_ALL_FILES));
+    a=app();a.auid=one;a.index=USER_RIGHT_NETWORK;assert(control(USER_APP_RIGHTS,&a,sizeof(a))==USER_DENIED);as(1,2);assert(control(USER_APP_RIGHTS,&a,sizeof(a))==USER_DENIED);
+    as(0,1);assert(!control(USER_APP_RIGHTS,&a,sizeof(a)));as(2,one);assert(users_right(USER_RIGHT_NETWORK)&&!users_right(USER_RIGHT_AUDIO));
+    as(0,1);assert(!rule("/dev/allow/network",1,2,0,-1,-1));as(1,2);assert(!users_right(USER_RIGHT_NETWORK)&&users_right(USER_RIGHT_AUDIO));
+    as(1,3);assert(users_right(USER_RIGHT_NETWORK));as(2,one);assert(!users_right(USER_RIGHT_NETWORK));       /* never more than its person */
+    as(0,1);assert(users_right(USER_RIGHT_NETWORK)&&!rule("/dev/allow",0,0,0,-1,-1)&&!rule("/dev/allow/network",1,2,1,-1,-1));
+    as(1,2);assert(users_right(USER_RIGHT_NETWORK)&&!users_right(USER_RIGHT_AUDIO));as(1,3);assert(!users_right(USER_RIGHT_NETWORK));
+    as(0,1);assert(!rule("/dev/allow",0,0,-1,-1,-1)&&!rule("/dev/allow/network",1,2,-1,-1,-1)&&!rule("/",0,0,0,0,-1));as(1,3);assert(users_right(USER_RIGHT_NETWORK));
+    as(0,1);assert(!rule("/",0,0,1,0,-1));
+    /* ACCESS_ALL_FILES: like its person, without the rights of an administrator */
+    write_text("/home/alice/private.txt","p");as(2,one);assert(!fat32_is_file("/home/alice/private.txt")&&!may_write("/home/alice/x.txt"));
+    as(0,1);a.index=USER_RIGHT_ALL_FILES;assert(!control(USER_APP_RIGHTS,&a,sizeof(a)));
+    as(2,one);read_equals("/home/alice/private.txt","p");assert(may_write("/home/alice/x.txt")&&may_write("/data/home/alice/x.txt"));read_equals("/data/shared/a.txt","s");
+    assert(!fat32_is_file("/home/bob/s.txt")&&!may_write("/home/bob/x.txt")&&!may_write("/data/shared/b.txt")&&!may_write("/SDOS/x.txt")&&!may_write("/x.txt")&&!may_write("/data/apps/note/new.txt"));
+    assert(fat32_rmdir("/home/alice")&&!fat32_is_file("/home/_system/users.json")&&!fat32_is_file("/data/__sdos_vol__/perms/.json"));
+    as(0,1);strcpy(r.name,"alice");strcpy(r.group,"superadmin");assert(!users_control(USER_GROUP_ADD,&r,0,0));
+    as(1,2);read_equals("/home/bob/s.txt","bob");as(2,one);read_equals("/home/alice/private.txt","p");
+    assert(!fat32_is_file("/home/_system/users.json")&&!fat32_is_file("/home/bob/s.txt")&&!may_write("/SDOS/x.txt")&&!may_write("/x.txt")&&!may_write("/data/apps/note/new.txt"));
+    as(0,1);assert(!users_control(USER_GROUP_REMOVE,&r,0,0));r.group[0]=0;
+    assert(!rule("/dev/allow",1,2,0,-1,-1));as(2,one);assert(!fat32_is_file("/home/alice/private.txt"));as(0,1);assert(!rule("/dev/allow",1,2,-1,-1,-1));
+    a.index=0;assert(!control(USER_APP_RIGHTS,&a,sizeof(a)));as(2,one);assert(!fat32_is_file("/home/alice/private.txt"));
     /* the end */
     as(0,1);a=app();a.auid=one;assert(control(USER_APP_DELETE,&a,sizeof(a))==USER_BUSY);
     strcpy(r.name,"alice");ids[1]=1;assert(users_control(USER_DELETE,&r,0,0)==USER_BUSY);
     ids[2]=1;assert(!users_control(USER_DELETE,&r,0,0)&&!users_uid_exists(one));assert(control(USER_APP_DELETE,&a,sizeof(a))==USER_NOT_FOUND);
     ids[2]=one;current=2;assert(!users_identity(&uid,&groups)&&!fat32_is_file("/SDOS/readme.txt"));
-    puts("PASS app users, groups, permission rules, ring 0 permissions, AppOS mode");
+    puts("PASS app users, groups, permission rules, ring 0 permissions, AppOS mode, rights and all files");
     free(image);
 }

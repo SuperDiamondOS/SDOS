@@ -4,7 +4,7 @@
 #define SDOS_ZIP_READER_H
 #define ZIP_NAME_MAX 121U
 #define ZIP_WINDOW 32768U
-#define ZIP_INPUT 16384U
+#define ZIP_INPUT 262144U      /* each read finds the file and the place in it again */
 typedef int (*zip_read_t)(void* user, u32 offset, void* data, u32 size);      /* 0: all of it read */
 typedef int (*zip_write_t)(void* user, const void* data, u32 size);           /* 0: go on */
 struct ZipHuffman { u16 count[16], symbol[288]; };

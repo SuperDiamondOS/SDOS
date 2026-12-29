@@ -3,6 +3,7 @@
 #include "disk_driver.h"
 #include "fat32.h"
 #include "users.h"
+#include "../users/rights.h"
 #include "kernel_api.h"
 #include "fs_metadata.h"
 #include "storage_space.h"
@@ -78,10 +79,17 @@ static struct Volume* find_path(const char* path,const char** local){
         }
     }return 0;
 }
-int fs_dispatch_path(const char* path){const char* local;return path&&(equal(path,"/mnt")||find_path(path,&local));}
+/* /dev: allow/NAME (rights, users_api.h), and zero and urandom, which kernel_api.c reads. */
+int fs_dispatch_path(const char* path){const char* local;return path&&(equal(path,"/mnt")||right_device(path)||find_path(path,&local));}
+static int device_stat(const char* path,int* directory){
+    *directory=equal(path,"/dev")||equal(path,"/dev/allow");
+    return *directory||right_bit(path)||equal(path,"/dev/zero")||equal(path,"/dev/urandom")?0:-1;
+}
+static const char right_text[]="allowed\n";
 int fs_dispatch_metadata(const char* path){const char* local;return find_path(path,&local)&&metadata(local);}
 int fs_dispatch_access(const char* path,u32 uid,u32 groups,int write){
     if(equal(path,"/mnt"))return write?-1:0;
+    if(right_device(path)){u32 bit=right_bit(path);return write||(bit&&users_refused(bit))?STORAGE_DENIED:0;}
     const char* local;struct Volume* v=find_path(path,&local);if(!v)return 1;
     if(metadata(local)||v->generation!=disk_media_generation(v->info.disk_id))return STORAGE_DENIED;
     struct DiskMedia m;if(!disk_get_media(v->info.disk_id,&m)||(m.flags&STORAGE_NO_MEDIA))return -1;
@@ -91,6 +99,7 @@ int fs_dispatch_access(const char* path,u32 uid,u32 groups,int write){
 }
 int fs_dispatch_stat(const char* path,usize* size,int* directory){
     if(equal(path,"/mnt")){if(size)*size=0;if(directory)*directory=1;return 0;}
+    if(right_device(path)){int folder;if(device_stat(path,&folder))return -1;if(size)*size=right_bit(path)?sizeof(right_text)-1:0;if(directory)*directory=folder;return 0;}
     const char* local;struct Volume* v=find_path(path,&local);
     if(!v||metadata(local)||v->generation!=disk_media_generation(v->info.disk_id))return -1;
     struct DiskMedia media;if(!disk_get_media(v->info.disk_id,&media)||(media.flags&STORAGE_NO_MEDIA))return -1;
@@ -103,6 +112,13 @@ int fs_dispatch_list(const char* path,usize index,struct FsDirEntry* out){
             const char* name=m+5;if(!*name)continue;int nested=0;for(const char* p=name;*p;p++)if(*p=='/')nested=1;if(nested)continue;
             if(index--==0){*out=(struct FsDirEntry){0};copy(out->name,name,sizeof(out->name));out->is_directory=1;return 1;}
         }return 0;
+    }
+    if(right_device(path)){
+        static const char* const names[]={"allow","zero","urandom"};int root=equal(path,"/dev");
+        if(!root&&!equal(path,"/dev/allow"))return -1;
+        if(index>=(root?3U:RIGHT_COUNT))return 0;
+        *out=(struct FsDirEntry){0};copy(out->name,root?names[index]:right_table[index].name,sizeof(out->name));
+        out->is_directory=(u8)(root&&!index);out->size=root?0:sizeof(right_text)-1;return 1;
     }
     const char* local;struct Volume* v=find_path(path,&local);if(!v||metadata(local))return -1;
     usize bytes=0;int directory=0;
@@ -120,6 +136,7 @@ int fs_dispatch_read(const char* path,usize offset,void* data,usize count,usize*
     if((count&&!data)||fs_dispatch_stat(path,&bytes,&directory)||directory)return -1;
     if(offset>=bytes)return 0;
     if(count>bytes-offset)count=bytes-offset;
+    if(right_device(path)){for(usize i=0;i<count;i++)((char*)data)[i]=right_text[offset+i];if(read)*read=count;return 0;}
     const char* local;struct Volume* v=find_path(path,&local);
     if(!v)return -1;
     usize received=0;int rc=v->driver->read(v->context,local,offset,data,count,&received);

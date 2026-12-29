@@ -46,6 +46,8 @@ int volume_virtual_permissions(void){return 1;}
 int volume_resolve_system(const char* path,char* out,usize cap){return volume_resolve(path,out,cap,1);}
 int volume_group_right(const char* path,u32 groups,int write){(void)path;(void)groups;(void)write;return 0;}
 int volume_ring0(const char* path,u32 uid,u32 groups){(void)path;(void)uid;(void)groups;return 1;}
+int volume_device_right(u32 bit,u32 uid,u32 groups){(void)bit;(void)uid;(void)groups;return 1;}
+int fs_dispatch_path(const char* path){(void)path;return 0;}
 int volume_rule_get(struct UserPermissionRequest* r){(void)r;return USER_NOT_FOUND;}
 int volume_rule_set(const struct UserPermissionRequest* r){(void)r;return USER_IO_ERROR;}
 int volume_is_metadata(const char* path){return !strncmp(path,"/__sdos_vol__",13)||!strncmp(path,"/sdos_vol",9);}
