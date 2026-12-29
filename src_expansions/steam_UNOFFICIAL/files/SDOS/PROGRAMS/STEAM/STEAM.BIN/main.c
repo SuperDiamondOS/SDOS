@@ -260,6 +260,13 @@ static int app_home(void) {
     return k->user_control(USER_APP_LIST, (const struct UserRequest*)&r, (struct UserInfo*)&o, sizeof(o)) == 0 && add(home, o.home, sizeof(home));
 }
 static int start(const char* options);
+/* Somebody clicked the icon twice: another one of this program, started earlier, is still there. */
+static int second_copy(void) {
+    static struct ProcessInfo p; static char own[sizeof(p.path)]; int me = k->proc_getpid(); usize i;
+    for (i = 0; k->proc_list(i, &p) > 0; i++) if (p.pid == me) (void)add(own, p.path, sizeof(own));
+    for (i = 0; own[0] && k->proc_list(i, &p) > 0; i++) if (p.pid < me && p.state != PROC_STATE_EXITED && equal(p.path, own)) return 1;
+    return 0;
+}
 static int may(const char* name) { return appbox_request_permission(k, name) == 0; }
 static unsigned long long room(const char* at) {
     static struct StorageSpaceRequest r; u32 from = k->uptime_ms(); int rc;
@@ -298,6 +305,7 @@ static int choose_folder(int all_files) {
 static int app_start(const char* options) {
     static char line[PATH_CAP]; char p[PATH_CAP], found[PATH_CAP]; usize got = 0; found[0] = 0;
     if (!app_home()) { print("STEAM: this app has no data folder.\n"); return -1; }
+    if (second_copy()) { print("Steam is starting or running already, in another window.\n"); return -1; }
     if (!may("INTERNET")) { print("Steam cannot work without the internet. To allow it:\n  APPBOX ALLOW org.sdos.steam INTERNET\n"); return -1; }
     int all_files = may("ACCESS_ALL_FILES");
     if (!may("AUDIO")) print("Steam starts without sound.\n");

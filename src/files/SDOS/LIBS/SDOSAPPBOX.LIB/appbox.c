@@ -19,8 +19,11 @@ int appbox_request_impl(const struct KernelApi* k, const char* name) {
     struct AppBoxCall c; int rc = appbox_permission_impl(k, name);
     if (rc) return rc < 0 ? rc : 0;
     if (!appbox_is_app_impl(k)) return APPBOX_REFUSED;      /* an administrator took it away */
-    appbox_message(&c, APPBOX_PERMISSION, ""); appbox_text(c.m.key, name, sizeof(c.m.key));
-    rc = appbox_call(k, &c, IPC_FOREVER);
+    for (;;) {
+        appbox_message(&c, APPBOX_PERMISSION, ""); appbox_text(c.m.key, name, sizeof(c.m.key));
+        rc = appbox_call(k, &c, IPC_FOREVER); if (rc != APPBOX_BUSY) break;
+        if (k->thread_wait) (void)k->thread_wait(0, 0, 300); else k->yield();      /* another program of this app asks just now */
+    }
     return rc ? rc : appbox_permission_impl(k, name) > 0 ? 0 : APPBOX_REFUSED;       /* its person does not have it either */
 }
 int appbox_icon_set_impl(const struct KernelApi* k, const char* key, const char* name, const char* picture, const char* args) {
