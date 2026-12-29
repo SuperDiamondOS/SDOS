@@ -8,6 +8,9 @@
    i686 flat apps: 'SDR3' at byte 2 (src/runtime/bin_entry_ring3.asm). */
 #define KLIB_FLAG_RING3        0x0001U /* code runs at the importer's ring */
 #define KLIB_FLAG_RING3_IMPORT 0x0002U /* ring-0 library open to ring 3 */
+/* Of one function, set in header.asm of such a library: */
+#define KLIB_EXPORT_KERNEL_TABLE 0x0004U /* its first argument is a KernelApi*: always the kernel's own */
+#define KLIB_EXPORT_KERNEL_ONLY  0x0008U /* not for ring 3 */
 #define SDOS_ELF_RING_MAGIC    0x53440000U
 #define SDOS_ELF_RING_MASK     0xffff0000U
 #define SDOS_ELF_RING3         0x0001U

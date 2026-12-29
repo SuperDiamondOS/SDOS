@@ -21,6 +21,7 @@
 #define DESK_COUNTERS 28U /* u32[10], for tests: [2] pictures shown by windows, [3] screen updates */
 #define DESK_LABEL 29U /* the caller's window gets a name and an icon (a DeskLabel; task is not used) */
 #define DESK_LABEL_READ 30U /* those of the window of DeskLabel.task; -1: it has none */
+#define DESK_FOCUSED 31U /* 1 while the caller's window has the focus, else 0; takes no data */
 #define TRAY_PUT 16U
 #define TRAY_REMOVE 17U
 #define TRAY_LIST 18U
@@ -46,7 +47,8 @@ struct DeskLabel {int task;u32 has_icon;char name[56];u32 icon[DESK_ICON_SIDE*DE
 /* WINDOW reads an app window by full task id. WINDOW_LIST takes a task-id
    cursor in DeskWindow.task (start at 0), returning the next visible app at or
    after it; resume at returned task+1. Both return 0 on success, -1 if absent.
-   WINDOW_FOCUS takes an int task id. These typed operations are not limited by
+   WINDOW_FOCUS takes an int task id; apart from the desktop's own programs only
+   for windows of programs that the caller may end. These typed operations are not limited by
    desktop_start's legacy 0x1000-wide encoded selector ranges. */
 /* POINTER_LOCK takes an int: 1 hides the pointer and stops it while the caller's
    window has the focus, 0 ends that. Only the focused window can lock it.

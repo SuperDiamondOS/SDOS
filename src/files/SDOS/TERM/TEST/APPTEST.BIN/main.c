@@ -7,6 +7,7 @@
 #include "../../../LIBS/NET/TCP.LIB/transport.h"
 #include "../../../LIBS/KERNEL.LIB/desktop_api.h"
 #include "../../../LIBS/KERNEL.LIB/clipboard_api.h"
+#include "pty_api.h"
 static const struct KernelApi* k;
 static int same(const char* a, const char* b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 static void number(u32 v) { char t[12]; int n = 11; t[n] = 0; do { t[--n] = (char)('0' + v % 10); v /= 10; } while (v); k->print(t + n); }
@@ -35,6 +36,17 @@ static int use(const char* right) {
     if (same(right, "audio")) { int rc = k->audio_open(48000, 2, 16); if (!rc) k->audio_stop(); return !rc; }
     if (same(right, "clock")) { struct RtcDateTime t; return !k->rtc_get_time(&t) && !k->rtc_set_time(&t); }
     if (same(right, "processes")) { struct ProcessInfo p; int foreign = 0; for (usize i = 0; k->proc_list(i, &p) > 0; i++) if (p.pid != k->proc_getpid() && p.args[0]) foreign = 1; return foreign; }
+    /* What would let an app answer its own question: a console whose keys it types, and the windows of others. */
+    if (same(right, "console")) {
+        struct PtyRequest r = {.size = sizeof(r), .flags = PTY_TERMINAL, .columns = 80, .rows = 25}, c = {.size = sizeof(c)}; int rc = k->pty_control(PTY_OPEN, &r, sizeof(r));
+        if (rc == PTY_OK) { c.id = r.id; (void)k->pty_control(PTY_CLOSE, &c, sizeof(c)); }
+        return rc == PTY_OK;
+    }
+    if (same(right, "windows")) {
+        struct ProcessInfo p; int any = 0, me = k->proc_getpid();
+        for (usize i = 0; k->proc_list(i, &p) > 0; i++) if (p.pid != me) { int pid = p.pid; any |= !k->console_attach(pid); any |= k->desktop_control && !k->desktop_control(DESK_WINDOW_FOCUS, &pid, sizeof(pid)); }
+        return any;
+    }
     if (same(right, "reboot")) { k->power_reboot(); return 0; }
     return -1;
 }
@@ -88,6 +100,6 @@ void app_main(const struct KernelApi* api) {
             appbox_message(&call, APPBOX_ICON_SET, ""); appbox_text(call.m.key, a, sizeof(call.m.key)); appbox_text(call.m.name, b, sizeof(call.m.name)); appbox_text(call.m.args, "who", sizeof(call.m.args));
             tell(what, a, !appbox_call(k, &call, 5000));
         } else if (same(what, "noicon")) { appbox_message(&call, APPBOX_ICON_REMOVE, ""); appbox_text(call.m.key, a, sizeof(call.m.key)); tell(what, a, !appbox_call(k, &call, 5000)); }
-        else { help: k->print("APPTEST who | read|write|folder|run|library PATH | start PATH 'ARGUMENTS' | make FOLDER | copy FROM TO | speed NEWFILE MB | wait MS | ask PERMISSION | use network,server,audio,clock,processes,reboot | list FOLDER | put TEXT | clipboard - | icon KEY NAME | noicon KEY\n"); return; }
+        else { help: k->print("APPTEST who | read|write|folder|run|library PATH | start PATH 'ARGUMENTS' | make FOLDER | copy FROM TO | speed NEWFILE MB | wait MS | ask PERMISSION | use network,server,audio,clock,processes,console,windows,reboot | list FOLDER | put TEXT | clipboard - | icon KEY NAME | noicon KEY\n"); return; }
     }
 }

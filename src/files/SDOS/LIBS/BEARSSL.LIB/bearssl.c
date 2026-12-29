@@ -586,26 +586,10 @@ static void tls_close_transport(const struct KernelApi* api) {
     (void)api->net_tcp_close();
 }
 
-static void fill_entropy(const struct KernelApi* api, const char* host, u8* out, usize out_len) {
-    struct RtcDateTime rtc;
-    u32 seed = 0x53444F53U;
-    usize i = 0;
-
-    if (api && api->rtc_get_time && api->rtc_get_time(&rtc) == 0) {
-        seed ^= (u32)rtc.second;
-        seed ^= ((u32)rtc.minute << 8);
-        seed ^= ((u32)rtc.hour << 16);
-        seed ^= ((u32)rtc.day << 24);
-        seed ^= ((u32)rtc.month << 3);
-        seed ^= ((u32)rtc.year << 11);
-    }
-    for (i = 0; host && host[i]; i++) {
-        seed = seed * 1664525U + 1013904223U + (u32)(u8)host[i];
-    }
-    for (i = 0; i < out_len; i++) {
-        seed = seed * 1103515245U + 12345U;
-        out[i] = (u8)(seed >> 16);
-    }
+/* The keys of the connection come from this alone, so without it there is none. */
+static int fill_entropy(const struct KernelApi* api, u8* out, usize out_len) {
+    usize got = 0;
+    return api->fs_read_file && !api->fs_read_file("/dev/urandom", out, out_len, &got) && got == out_len;
 }
 
 static int set_x509_validation_time(const struct KernelApi* api) {
@@ -998,7 +982,10 @@ static int https_request_tls(const struct KernelApi* api, const struct ParsedUrl
         (void)api->net_tcp_close();
         TLS_RETURN(HTTP_ERR_TLS_BASE - BR_ERR_X509_TIME_UNKNOWN);
     }
-    fill_entropy(api, u->host, entropy, sizeof(entropy));
+    if (!fill_entropy(api, entropy, sizeof(entropy))) {
+        (void)api->net_tcp_close();
+        TLS_RETURN(HTTP_ERR_TLS_BASE - BR_ERR_NO_RANDOM);
+    }
     br_ssl_engine_inject_entropy(&g_tls_sc.eng, entropy, sizeof(entropy));
     ioctx.tls_profile = request_profile(request_headers) == HTTP_PROFILE_CHROMIUM ?
                         TLS_PROFILE_CHROMIUM : TLS_PROFILE_NONE;

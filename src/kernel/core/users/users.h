@@ -19,7 +19,8 @@ int users_identity(u32* uid,u32* groups);
 int users_right(u32 bit) __attribute__((weak));
 #define users_refused(bit) (users_right&&!users_right(bit))
 struct ProcessInfo;
-void users_hide_process(struct ProcessInfo* p) __attribute__((weak));
+/* Takes out what the running program may not know: arguments (they can have passwords), with all also paths. */
+void users_hide_process(struct ProcessInfo* p,int all) __attribute__((weak));
 int users_can_control(int task);
 int users_task_for_pid(int pid);
 /* Privileged boot/supervisor spawning; identity is assigned before scheduling. */

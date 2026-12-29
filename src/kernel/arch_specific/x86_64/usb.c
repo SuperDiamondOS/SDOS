@@ -61,7 +61,7 @@ void usb_disks_init64(void) {
         struct Host64* h=&hosts[i];const struct BootModule32* m=&modules[i];
         print64(names[i]);print64(": ");
         if(m->address<0xa00000U || !m->size || m->address>0x2000000U || m->size>0x2000000U-m->address ||
-           image_from_memory64((const void*)(usize)m->address,m->size,&h->image,1)) {
+           image_from_memory64((const void*)(usize)m->address,m->size,&h->image,2)) {
             print64("missing or invalid ELF64 driver\n");continue;
         }
         int (*probe)(void)=image_export64(&h->image,"host_probe");

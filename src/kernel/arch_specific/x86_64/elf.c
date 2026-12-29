@@ -2,6 +2,7 @@
 #include "fat32.h"
 #include "kernel_api.h"
 #include "terminal.h"
+#include "../../core/ring3/ring3.h"
 #include <elf.h>
 #include <string.h>
 /* No app size slot: apps and libraries get heap allocations sized to the
@@ -55,7 +56,9 @@ static int load_rel64(const u8* file,usize length,struct Image64* out) {
         common[i]=0;
         if(symbols[i].st_shndx!=SHN_COMMON)continue;
         usize a=symbols[i].st_value?symbols[i].st_value:8;if(a&(a-1) || a>4096)goto invalid;
-        size=(size+a-1)&~(a-1);common[i]=size;size+=symbols[i].st_size;
+        size=(size+a-1)&~(a-1);common[i]=size;
+        if(size>LIMIT || symbols[i].st_size>LIMIT)goto invalid;
+        size+=symbols[i].st_size;
     }
     for(unsigned i=0;i<h->e_shnum;i++) {
         const Elf64_Shdr* r=&sections[i];
@@ -79,12 +82,12 @@ static int load_rel64(const u8* file,usize length,struct Image64* out) {
         if(r->sh_type!=SHT_RELA || r->sh_info>=h->e_shnum)continue;
         const Elf64_Shdr* target=&sections[r->sh_info];
         if(!(target->sh_flags&SHF_ALLOC))continue;
-        if(r->sh_link!=(unsigned)(symtab-sections))goto invalid;
+        if(r->sh_link!=(unsigned)(symtab-sections))goto invalid_loaded;
         const Elf64_Rela* e=(const Elf64_Rela*)(file+r->sh_offset);
         for(usize j=0;j<r->sh_size/sizeof(*e);j++) {
             unsigned type=ELF64_R_TYPE(e[j].r_info);usize index=ELF64_R_SYM(e[j].r_info);
             if(type==R_X86_64_NONE)continue;
-            if(index>=symbol_count || e[j].r_offset+8>target->sh_size+(type==R_X86_64_64||type==R_X86_64_PC64?0:4))goto invalid;
+            if(index>=symbol_count || !fits(e[j].r_offset,type==R_X86_64_64||type==R_X86_64_PC64?8:4,target->sh_size))goto invalid_loaded;
             const Elf64_Sym* sym=&symbols[index];u64 S;
             if(sym->st_shndx==SHN_UNDEF) {
                 if(ELF64_ST_BIND(sym->st_info)!=STB_WEAK && index) {
@@ -148,8 +151,9 @@ int image_from_memory64(const void* data,usize length,struct Image64* out,int li
         if(s->sh_addralign>alignment)alignment=s->sh_addralign;
     }
     if(!size || h->e_entry>=size)goto invalid;
-    /* library 2: a kernel module, out of reach of ring 3 apps. */
-    out->allocation=library==2?kernel_api_mem_alloc(size+alignment-1):kernel_api_image_alloc(size+alignment-1);if(!out->allocation)goto invalid;
+    /* Code that runs in ring 0 lies where ring 3 code cannot write: library 2, and programs of ring 0. */
+    int kernel=library==2 || (!library && (h->e_flags&(SDOS_ELF_RING_MASK|SDOS_ELF_RING3))!=(SDOS_ELF_RING_MAGIC|SDOS_ELF_RING3));
+    out->allocation=kernel?kernel_api_table_alloc(size+alignment-1):kernel_api_image_alloc(size+alignment-1);if(!out->allocation)goto invalid;
     out->base=(u8*)(((usize)out->allocation+alignment-1)&~(alignment-1));out->size=size;
     memset(out->base,0,size);
     for(unsigned i=0;i<h->e_shnum;i++) {
@@ -231,25 +235,33 @@ void* image_export64(const struct Image64* image,const char* name) {
     }
     return 0;
 }
-static struct {struct Image64 image;char path[256];unsigned refs,generation;int owner;} libs[64];
+/* flags: from when it was loaded. The image of a ring 3 library can be changed by its program. */
+static struct {struct Image64 image;char path[256];unsigned refs,generation;int owner,flags;} libs[64];
 static int equal(const char* a,const char* b){while(*a && *a==*b){a++;b++;}return *a==*b;}
-int kernel_api_lib_open_owned(const char* path,int owner) {
+static int first_flags(const struct Image64* image){return *(const u16*)(image->base+10);}
+/* ring3: for a ring 3 program, which reads and runs ring 3 libraries itself. */
+static int lib_open_for(const char* path,int owner,int ring3) {
     if(!fat32_is_file(path))return -1;
     if(!path)return -1;
     usize n=0;while(path[n] && n<255)n++;if(!n || n==255)return -1;
     for(unsigned i=0;i<64;i++)if(libs[i].refs && libs[i].owner==owner && equal(libs[i].path,path)){libs[i].refs++;return (int)(libs[i].generation*128+i+1);}
     for(unsigned i=0;i<64;i++)if(!libs[i].refs) {
-        int rc=image_load64(path,&libs[i].image,owner<0?2:1);if(rc)return rc;
+        int rc=image_load64(path,&libs[i].image,ring3?1:2);if(rc)return rc;
+        if(ring3 && !(first_flags(&libs[i].image)&KLIB_FLAG_RING3)) {
+            free64(libs[i].image.allocation);
+            if((rc=image_load64(path,&libs[i].image,2)))return rc;
+        }
+        libs[i].flags=first_flags(&libs[i].image);
         memcpy(libs[i].path,path,n+1);libs[i].refs=1;libs[i].owner=owner;libs[i].generation=(libs[i].generation+1)&0xffffff;
         return (int)(libs[i].generation*128+i+1);
     }
     return -4;
 }
+int kernel_api_lib_open_owned(const char* path,int owner){return lib_open_for(path,owner,0);}
+int kernel_api_lib_open_ring3(const char* path,int owner){return lib_open_for(path,owner,1);}
 static int slot(int handle){unsigned i=((unsigned)handle&127)-1;return handle>0 && i<64 && libs[i].refs && libs[i].generation==(unsigned)handle/128?(int)i:-1;}
 void* lib_export64(int handle,const char* name) {
-    int i=slot(handle);if(i<0)return 0;u8* base=libs[i].image.base;
-    unsigned count=*(u16*)(base+6);
-    for(unsigned j=0;j<count;j++){u8* e=base+8+j*32;if(equal((char*)e+8,name))return base+*(u32*)(e+4);}return 0;
+    int i=slot(handle);return i<0?0:image_export64(&libs[i].image,name);
 }
 int kernel_api_lib_slot(u32 i,const char** path) {
     if(i>=64)return -1;
@@ -257,7 +269,14 @@ int kernel_api_lib_slot(u32 i,const char** path) {
     *path=libs[i].path;return (int)(libs[i].generation*128+i+1);
 }
 /* Ring metadata (core/ring3/ring3.h) from the first export entry. */
-int kernel_api_lib_flags(int handle){int i=slot(handle);return i<0?-1:*(const u16*)(libs[i].image.base+10);}
+int kernel_api_lib_flags(int handle){int i=slot(handle);return i<0?-1:libs[i].flags;}
+int kernel_api_lib_owner(int handle){int i=slot(handle);return i<0?-2:libs[i].owner;}
+/* The flags of one function of a ring 0 library. */
+int kernel_api_lib_export_flags(int handle,const void* symbol) {
+    int i=slot(handle);if(i<0)return 0;const u8* base=libs[i].image.base;
+    for(unsigned j=0,n=*(const u16*)(base+6);j<n;j++)if(base+*(const u32*)(base+8+j*32+4)==(const u8*)symbol)return *(const u16*)(base+8+j*32+2);
+    return 0;
+}
 int lib_close64(int handle) {int i=slot(handle);if(i<0)return -1;if(!--libs[i].refs){free64(libs[i].image.allocation);memset(&libs[i].image,0,sizeof(libs[i].image));}return 0;}
 int lib_open64(const char* path){return kernel_api_lib_open_owned(path,0);}
 void kernel_api_lib_release_owner(int owner) {

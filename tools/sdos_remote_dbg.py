@@ -4,7 +4,7 @@
 SDOS connects here when KERNEL.INI contains  remote_debug=HOST[:PORT]
 (default port 7777). Standard library only; works with Python 3.6+.
 
-Server (run on the machine named in remote_debug, e.g. laptop.alexidians):
+Server (run on the machine named in remote_debug, e.g. my-computer.lan):
     python tools/sdos_remote_dbg.py serve [--port 7777] [--control 7778] [--dir sdos_rdbg]
   - Prints the device console live and appends it to <dir>/console.log.
   - Answers the UDP discovery broadcast (used when HOST does not resolve).
@@ -26,7 +26,7 @@ Client commands (to a running server):
 Key escapes in KEYS: \\n Enter, \\e Escape, \\b Backspace, \\t Tab, \\xHH.
 Firewall: allow inbound TCP and UDP on the port (Windows asks on first run).
 """
-import argparse, json, os, socket, struct, sys, threading, time, zlib
+import argparse, json, os, re, socket, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from urllib.request import urlopen, Request
@@ -90,7 +90,7 @@ class Device:
         with self.lock:
             self.console += data
         self.log_file.write(data); self.log_file.flush()
-        show(data.decode("latin-1"))
+        show(CONTROL.sub("", data.decode("latin-1")))      # nothing that moves or renames this console
 
     def add_reply(self, kind, header, payload):
         with self.reply_cv:
@@ -114,6 +114,9 @@ class Device:
                 self.reply_cv.wait(left)
 
 
+CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
 def show(text):
     """A character that the console cannot show, or a console that is gone, must not end a connection."""
     try:
@@ -134,7 +137,12 @@ def read_line(f):
     return line.rstrip(b"\r\n").decode("latin-1")
 
 
+BLOCK_MAX = 256 << 20
+
+
 def read_exact(f, n):
+    if not 0 <= n <= BLOCK_MAX:
+        raise ValueError("bad block size")
     data = f.read(n)
     if len(data) != n:
         raise EOFError
@@ -263,6 +271,12 @@ def control_server(dev, port):
         def log_message(self, *a):
             pass
         def do_POST(self):
+            # Pages in a browser can send here too: they cannot set this type without asking first (CORS),
+            # and a name that leads to 127.0.0.1 shows in Host.
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+            if (self.headers.get("Origin") or host not in ("127.0.0.1", "localhost") or
+                    self.headers.get("Content-Type") != "application/json"):
+                self.send_response(403); self.send_header("Content-Length", "0"); self.end_headers(); return
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             try:
                 req = json.loads(body.decode("utf-8"))
@@ -344,7 +358,7 @@ def serve(args):
 # ---------------------------------------------------------------- client ---
 def call(port, **req):
     data = json.dumps(req).encode()
-    r = Request("http://127.0.0.1:%d/" % port, data=data, method="POST")
+    r = Request("http://127.0.0.1:%d/" % port, data=data, method="POST", headers={"Content-Type": "application/json"})
     try:
         with urlopen(r, timeout=180) as resp:
             return resp.read().decode("utf-8", "replace")

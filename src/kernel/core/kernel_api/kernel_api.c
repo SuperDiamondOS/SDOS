@@ -556,7 +556,8 @@ static void video_draw_char_8x8(int x, int y, u8 color, char c) {
 }
 
 static char g_current_cmdline[CMDLINE_MAX];
-static u32 g_urandom_state = 0x6D2B79F5U;
+#include "random.h"
+#include "pty_api.h"
 static int g_current_pid = 0;
 static int g_next_pid = 1;
 struct Capture {char* data;usize capacity,length;};
@@ -1021,6 +1022,7 @@ static int api_mem_window(void){
     if(process_at(slot)->window)return 0;
     usize raw=(usize)kernel_api_user_mem_alloc(0x600000U);      /* 4 MiB on a border of 2 MiB; freed with the process */
     if(!raw)return -1;
+    ((struct HeapBlock*)raw-1)->owner_pid=g_current_pid;
     usize at=(raw+0x1fffffU)&~(usize)0x1fffffU;
     for(usize i=0;i<0x400000U/sizeof(usize);i++)((usize*)at)[i]=0;
     process_at(slot)->window=at;paging_window(at);
@@ -1050,6 +1052,8 @@ static int api_desktop_start(int enabled){return remote_refused("The desktop")?-
 static int api_window_surface(struct GuiSurface* out){return remote_refused("Windows")?-1:desktop_surface(out);}
 static int api_pty_control(u32 operation,void* request,usize size){
     static int loaded;
+    /* Who has a console of its own reads and answers what is asked there. SDOSAppBox asks a person. */
+    if(operation==PTY_OPEN&&users_owner(task_uid(task_current()))!=task_uid(task_current()))return -1;
     if(!loaded){if(kernel_module_load("PTY",terminal_print))return -1;loaded=1;}
     return pty_control(operation,request,size);
 }
@@ -1607,7 +1611,7 @@ static int alloc_process_slot(void) {
             struct KernelProcess* p=process_at(id-1);
             if(id==task_current()||task_live(id)||(p&&p->used))continue;
             if(!p) {
-                p=kernel_api_mem_alloc(sizeof(*p));if(!p)return -1;
+                p=kernel_api_table_alloc(sizeof(*p));if(!p)return -1;
                 *p=(struct KernelProcess){0};
                 if(task_set_data(id,TASK_DATA_PROCESS,p)){kernel_api_mem_free(p);return -1;}
             }
@@ -2814,16 +2818,8 @@ int kernel_api_fs_read_file(const char* path, void* data, usize max_size, usize*
         if (max_size > 0U && !data) {
             return -1;
         }
-        for (i = 0; i < max_size; i++) {
-            if (strings_equal(path, "/dev/zero")) {
-                bytes[i] = 0;
-            } else {
-                g_urandom_state ^= g_urandom_state << 13;
-                g_urandom_state ^= g_urandom_state >> 17;
-                g_urandom_state ^= g_urandom_state << 5;
-                bytes[i] = (u8)g_urandom_state;
-            }
-        }
+        if (!strings_equal(path, "/dev/zero")) random_bytes(bytes, max_size);
+        else for (i = 0; i < max_size; i++) bytes[i] = 0;
         if (out_size) {
             *out_size = max_size;
         }
@@ -2842,16 +2838,8 @@ int kernel_api_fs_read_area(const char* path, usize offset, void* data,
                  strings_equal(path, "/dev/urandom"))) {
         (void)offset;
         if (length > 0U && !data) return -1;
-        for (i = 0U; i < length; i++) {
-            if (strings_equal(path, "/dev/zero")) {
-                bytes[i] = 0U;
-            } else {
-                g_urandom_state ^= g_urandom_state << 13;
-                g_urandom_state ^= g_urandom_state >> 17;
-                g_urandom_state ^= g_urandom_state << 5;
-                bytes[i] = (u8)g_urandom_state;
-            }
-        }
+        if (!strings_equal(path, "/dev/zero")) random_bytes(bytes, length);
+        else for (i = 0U; i < length; i++) bytes[i] = 0U;
         if (out_read) *out_read = length;
         return 0;
     }
@@ -3104,7 +3092,7 @@ void kernel_api_window_present(const u8* pixels,int stride) {
 }
 int kernel_api_console_attach(int pid) {
     int slot=find_process_slot_by_pid(pid);
-    return slot<0?-1:desktop_console_attach(slot+1);
+    return slot<0||!users_can_control(slot+1)?-1:desktop_console_attach(slot+1);
 }
 
 /* Application threads: one process slot each (own pid as thread id, own
@@ -3314,7 +3302,8 @@ static int spawn_user(const char* path,const char* args,u32 uid,int on) {
         p->cwd[0]=0;env_drop(p->env);p->env=0;
         if(on>=0) {
             desktop_release(slot+1);bad=desktop_inherit(slot+1,on);
-            pty_inherit(slot+1,on);task_set_data(slot+1,TASK_DATA_CAPTURE,capture_at(on));
+            /* Not its capture: what is asked must be seen. */
+            pty_inherit(slot+1,on);task_set_data(slot+1,TASK_DATA_CAPTURE,0);
         }
         if(task_set_uid(slot+1,uid))bad=1;
         if(bad)(void)kernel_api_proc_kill(pid);
@@ -3587,8 +3576,18 @@ void* kernel_api_user_alloc(usize size) {
     if(b&&task_in_user_api())b->owner_pid=g_current_pid;
     return p;
 }
+/* Not the memory of the kernel, and not what it has in the heap of programs for itself. */
+static int user_may_free(void* pointer) {
+    if(!task_in_user_api()||g_current_pid<=0)return 1;
+    struct Heap* h=heap_of(pointer);struct HeapBlock* b=heap_find_pointer(h,pointer);
+    return b&&!(h==&g_kheap&&g_uheap.size)&&b->owner_pid>0;
+}
 void* kernel_api_user_realloc(void* pointer,usize size) {
-    return pointer?kernel_api_mem_realloc(pointer,size):kernel_api_user_alloc(size);
+    if(!pointer)return kernel_api_user_alloc(size);
+    return user_may_free(pointer)?kernel_api_mem_realloc(pointer,size):0;
+}
+void kernel_api_user_free(void* pointer) {
+    if(pointer&&user_may_free(pointer))kernel_api_mem_free(pointer);
 }
 
 void* kernel_api_mem_alloc(usize size) {
@@ -3757,6 +3756,7 @@ int kernel_api_net_tcp_close(void) {
     return net_tcp_close();
 }
 
+#define CAPTURE_MAX (4U*1024U*1024U)
 int kernel_api_term_exec_capture(const char* command,char* data,usize size,usize* length) {
     if(!command || !data || size<2 || !length)return -1;
     char args[CMDLINE_MAX];usize n=3,i=0;
@@ -3767,7 +3767,7 @@ int kernel_api_term_exec_capture(const char* command,char* data,usize size,usize
     int id=task_current();
     /* Children write while their own CR3 is live: the caller's buffer may sit
        in its private app window, so capture into identity-mapped heap. */
-    if(size>(usize)-1-sizeof(struct Capture))return -1;
+    if(size>CAPTURE_MAX)size=CAPTURE_MAX;                  /* it is kernel memory */
     struct Capture* capture=kernel_api_mem_alloc(sizeof(*capture)+size);
     if(!capture)return -1;
     capture->data=(char*)(capture+1);capture->capacity=size;capture->length=0;capture->data[0]=0;

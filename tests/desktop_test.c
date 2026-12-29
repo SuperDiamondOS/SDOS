@@ -34,6 +34,7 @@ int task_current(void){return current;}
 /* Clipboard identities are exercised with real users.c in clipboard_test.c. */
 int users_identity(u32* uid,u32* groups){(void)uid;(void)groups;return 0;}
 int users_uid_exists(u32 uid){(void)uid;return 0;}
+u32 users_owner(u32 uid){return uid;}
 int users_normalize_path(const char* path,char* out,usize cap){(void)path;(void)out;(void)cap;return -1;}
 /* Clipboard identity denial must precede all filesystem path operations. */
 int users_fs_prepare_mode(const char* path,char* out,usize cap,int write,int follow_last){

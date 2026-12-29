@@ -34,6 +34,7 @@ RIGHTS = {
     "power_reboot": [("1", "USER_RIGHT_POWER", None)], "power_shutdown": [("1", "USER_RIGHT_POWER", None)],
     "power_suspend": [("1", "USER_RIGHT_POWER", None)], "power_hibernate": [("1", "USER_RIGHT_POWER", None)],
     "power_semireboot": [("1", "USER_RIGHT_POWER", "-1")],
+    "font_set_data": [("1", "USER_RIGHT_DISPLAY", "-1")],
     "rtc_set_time": [("1", "USER_RIGHT_CLOCK", "-1")],
     "display_set_active": [("1", "USER_RIGHT_DISPLAY", "-1")], "gpu_set_active": [("1", "USER_RIGHT_DISPLAY", "-1")],
     "monitor_control": [("operation==MONITOR_CONFIGURE||operation==MONITOR_RESET||operation==MONITOR_LAYOUT_SET", "USER_RIGHT_DISPLAY", "-1")],
@@ -52,6 +53,10 @@ for ret, name, args in entries:
         call = "kernel_api_user_alloc(size)"
     elif name == "mem_realloc":
         call = "kernel_api_user_realloc(pointer, size)"
+    elif name == "mem_free":
+        call = f"kernel_api_user_free({params[0]})"
+    elif name == "lib_close":
+        call = f"SDOS_CLOSE_OWNED({params[0]})"
     waits = name in ("yield", "thread_wait", "ipc_control")
     named = f'"{name}"'
     if name == "desktop_start":
@@ -66,8 +71,8 @@ for ret, name, args in entries:
     for when, right, error in RIGHTS.get(name, []):
         output += [f"    if(({when})&&users_refused({right})) " + ('g_kernel_api.print("Not allowed.\\n");' if ret == "void" else f"result = {error};"), "    else"]
     output += [f"    {call};" if ret == "void" else f"    result = {call};"]
-    if name == "proc_list":     # who may not see the programs of others gets less about them
-        output += [f"    if(result>0&&{params[1]}&&users_hide_process&&users_refused(USER_RIGHT_PROCESSES)) users_hide_process({params[1]});"]
+    if name == "proc_list":     # what others typed, and for some also what they run, is not for everybody
+        output += [f"    if(result>0&&{params[1]}&&users_hide_process) users_hide_process({params[1]}, users_refused(USER_RIGHT_PROCESSES));"]
     if waits:
         output += ["    task_termination_point(0);"]
     output += ["    task_kernel_leave();"]
@@ -77,13 +82,13 @@ for ret, name, args in entries:
     names += [name]
 if len(entries) != body.count(";"):
     raise SystemExit("Unsupported KernelApi declaration; no unguarded entries allowed")
-output.insert(1, '#ifdef SDOS_ARM32\n#define SDOS_OPEN_OWNED(path) kernel_api_lib_checked(path, g_kernel_api.lib_open(path))\n#else\n#define SDOS_OPEN_OWNED(path) kernel_api_lib_checked(path, kernel_api_lib_open_owned(path, task_current()))\n#endif')
+output.insert(1, '#ifdef SDOS_ARM32\n#define SDOS_OPEN_OWNED(path) kernel_api_lib_checked(path, g_kernel_api.lib_open(path))\n#define SDOS_CLOSE_OWNED(h) g_kernel_api.lib_close(h)\n#else\n#define SDOS_OPEN_OWNED(path) kernel_api_lib_checked(path, kernel_api_lib_open_owned(path, kernel_api_process_task(task_current())))\n/* Not the libraries of drivers and other programs. */\n#define SDOS_CLOSE_OWNED(h) (kernel_api_lib_owner(h)==kernel_api_process_task(task_current())?g_kernel_api.lib_close(h):-1)\n#endif')
 output += ['#ifdef SDOS_ARM32', 'static struct KernelApi g_user_api;', 'static void init_api_gates(void) {',
            '    static int initialized; if(initialized)return; initialized=1;', '    g_user_api=g_kernel_api;']
 output += [f'    if(g_kernel_api.{name})g_user_api.{name}=api_gate_{name};' for name in names]
 output += ['}', '#else', "static const struct KernelApi g_user_api = {"]
 output += [f"    .{name} = api_gate_{name}," for name in names]
-output += ["};", '#endif', '#undef SDOS_OPEN_OWNED', ""]
+output += ["};", '#endif', '#undef SDOS_OPEN_OWNED', '#undef SDOS_CLOSE_OWNED', ""]
 path = pathlib.Path(sys.argv[1])
 path.parent.mkdir(parents=True, exist_ok=True)
 text = "\n".join(output)

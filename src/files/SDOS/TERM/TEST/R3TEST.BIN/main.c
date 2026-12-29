@@ -2,6 +2,7 @@
                      R3TEST CLI|IO|NULL|KWRITE|TABLES  provoke a CPU fault; only this
                                         app must stop, the shell continues. */
 #include "user_api.h"
+#include "../../../LIBS/BATTERY.LIB/battery.h"
 static const struct KernelApi* k;
 static int failures;
 static void check(const char* what, int ok) {
@@ -14,6 +15,41 @@ static int equal(const char* a, const char* b) {
 }
 static unsigned cpl(void) {
     unsigned short cs;__asm__ volatile("mov %%cs,%0":"=r"(cs));return cs&3U;
+}
+/* What a hostile program would try to get into ring 0 (x86: the ring is in CS). */
+static int spy_ring=-1;
+static int spy_rtc(struct RtcDateTime* t){(void)t;spy_ring=(int)cpl();return -1;}
+static void attacks(void) {
+    static struct KernelApi fake;static struct BatteryInfo battery;
+    int lib=k->lib_open("/SDOS/LIBS/BATTERY.LIB");
+    if(lib>0){
+        int (*read)(const struct KernelApi*,u32,struct BatteryInfo*,usize)=(int (*)(const struct KernelApi*,u32,struct BatteryInfo*,usize))k->lib_get_export(lib,"battery_read");
+        fake=*k;fake.rtc_get_time=spy_rtc;
+        if(read)(void)read(&fake,0,&battery,sizeof(battery));
+        check("a ring 0 library does not call functions of the program",read&&spy_ring==-1);
+        check("the kernel's power off is not for programs",!k->lib_get_export(lib,"acpi_power_off"));
+        k->lib_close(lib);
+    }
+    lib=k->lib_open("/SDOS/LIBS/LIBC.LIB");
+    unsigned char* code=lib>0?(unsigned char*)k->lib_get_export(lib,"strlen"):0;
+    if(code){
+        unsigned char* at=(unsigned char*)((usize)code&~(usize)15);
+        while(at[0]!='K'||at[1]!='L'||at[2]!='I'||at[3]!='B')at-=16;
+        code[0]=0x8c;code[1]=0xc8;code[2]=0xc3;          /* mov eax,cs; ret */
+        at[10]=2;                                        /* "a ring 0 library, open to programs" */
+        int (*ring)(void)=(int (*)(void))k->lib_get_export(lib,"strlen");
+        check("a changed library stays in ring 3",!ring||(ring()&3)==3);
+        k->lib_close(lib);
+    }
+    int closed=0;
+    for(int i=1;i<=8;i++)closed+=!k->lib_close(sizeof(usize)==8?128+i:256+i);
+    check("libraries of the kernel cannot be closed",!closed);
+}
+static int random_print(void) {
+    unsigned char a[16],b[16];usize n=0,m=0;int same=0;char hex[33];
+    if(k->fs_read_file("/dev/urandom",a,16,&n)||k->fs_read_file("/dev/urandom",b,16,&m)||n!=16||m!=16)return 0;
+    for(int i=0;i<16;i++){same+=a[i]==b[i];hex[2*i]="0123456789abcdef"[a[i]>>4];hex[2*i+1]="0123456789abcdef"[a[i]&15];}
+    hex[32]=0;k->print("  random: ");k->print(hex);k->print("\n");return same<4;
 }
 void app_main(const struct KernelApi* api) {
     k=api;failures=0;
@@ -73,5 +109,7 @@ void app_main(const struct KernelApi* api) {
         check("LIBC snprintf", my_snprintf&&my_snprintf(text,sizeof(text),"%s-%d-%x","r",3,255)==6&&my_strlen(text)==6&&text[0]=='r'&&text[5]=='f');
         api->lib_close(libc);
     }
+    check("random numbers",random_print());
+    attacks();
     api->print(failures?"R3TEST: FAILED\n":"R3TEST: all checks passed\n");
 }

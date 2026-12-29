@@ -155,9 +155,10 @@ int users_right(u32 bit){
     return (db.users[i].groups&1U)||volume_device_right(bit,db.users[i].uid,db.users[i].groups);
 }
 /* The programs of others: that they run, and which of /SDOS, but not more. */
-void users_hide_process(struct ProcessInfo* p){
+void users_hide_process(struct ProcessInfo* p,int all){
     int task=users_task_for_pid(p->pid);const char* rest;
     if(task>=0&&task_uid(task)==task_uid(task_current()))return;
+    if(!all){if(task<0||!users_can_control(task))p->args[0]=0;return;}
     rest=right_below(p->path,"/sdos");p->args[0]=0;if(!rest)p->path[0]=0;
 }
 

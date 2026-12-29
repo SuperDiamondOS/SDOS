@@ -522,6 +522,10 @@ static u32 read_next_cluster(const struct Fat32Mount* mount, u32 cluster) {
 
 /* Advance along a chain: 1 = moved to a valid cluster, 0 = end of chain,
    -1 = I/O error or a link to a free/reserved/bad/out-of-range cluster. */
+/* FAT32 directories end at 65536 entries (2 MiB); one that goes on is a loop. */
+static u32 directory_clusters(const struct Fat32Mount* mount) {
+    return 4096U / (mount->sectors_per_cluster ? mount->sectors_per_cluster : 1U) + 1U;
+}
 static int next_link(const struct Fat32Mount* mount, u32* cluster) {
     u32 next = read_next_cluster(mount, *cluster);
     if (next >= FAT32_EOC) return 0;
@@ -1091,7 +1095,7 @@ static int scan_directory(const struct Fat32Mount* mount,
 
         more = next_link(mount, &cluster);
         if (more <= 0) return 0;
-        if (++guard > 1024U * 1024U) {
+        if (++guard > directory_clusters(mount)) {
             read_errors++;
             return 0;
         }
@@ -1176,7 +1180,7 @@ static int short_name_exists(const struct Fat32Mount* mount,
             }
         }
         more = next_link(mount, &cluster);
-        if (more < 0 || ++guard > 1024U * 1024U) return 1;
+        if (more < 0 || ++guard > directory_clusters(mount)) return 1;
         if (!more) return 0;
     }
 }

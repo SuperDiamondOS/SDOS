@@ -1,4 +1,4 @@
-/* Web Crypto must not use the deterministic /dev/urandom testing device.
+/* Older kernels have a predictable /dev/urandom, so Web Crypto does not use it.
    RDRAND (the CPU's conditioned hardware DRBG) is used when present. Without
    it (QEMU's default CPUs, pre-2012 x86, every ARM board) crypto.getRandomValues
    and randomUUID used to throw, which broke ordinary pages such as Cloudflare

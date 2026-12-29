@@ -11,6 +11,7 @@
 #include "clipboard_store.h"
 #include "../media_wait/media_wait_render.h"
 #include "../media_wait/media_wait.h"
+extern int users_can_control(int task) __attribute__((weak));
 #define COLS 80
 #define ROWS 25
 struct Window {
@@ -767,10 +768,11 @@ int desktop_control(u32 op,void* data,usize size){
         else invalidate(w->x+r.x-w->sx,w->y+r.y-w->sy,r.w,r.h);
         desktop_debug[2]++;return 0;
     }
+    if(op==DESK_FOCUSED)return active&&caller==focus;
     if(op==DESK_WINDOW_FOCUS){
         if(!active||!data||size!=sizeof(int))return -1;
         int id=*(int*)data;struct Window* w=window_find(id);
-        if(!w||!w->visible)return -1;
+        if(!w||!w->visible||(caller!=shell&&caller!=owner&&users_can_control&&!users_can_control(id)))return -1;
         raise_window(id);return 0;
     }
     if(op==DESK_WINDOW_LIST){

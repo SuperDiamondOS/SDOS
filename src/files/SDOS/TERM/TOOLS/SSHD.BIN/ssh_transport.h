@@ -50,7 +50,7 @@ static u8 host_secret[32],host_public[65];
 static u32 be32(const u8* p){return (u32)p[0]<<24|(u32)p[1]<<16|(u32)p[2]<<8|p[3];}
 static void put_be32(u8* p,u32 v){p[0]=(u8)(v>>24);p[1]=(u8)(v>>16);p[2]=(u8)(v>>8);p[3]=(u8)v;}
 static u8 get_u8(struct Conn* c){if(c->at>=c->n){c->bad=1;return 0;}return c->p[c->at++];}
-static u32 get_u32(struct Conn* c){if(c->n-c->at<4){c->bad=1;c->at=c->n;return 0;}c->at+=4;return be32(c->p+c->at-4);}
+static u32 get_u32(struct Conn* c){if(c->at>c->n||c->n-c->at<4){c->bad=1;c->at=c->n;return 0;}c->at+=4;return be32(c->p+c->at-4);}
 static const u8* get_blob(struct Conn* c,u32* n){
     *n=get_u32(c);
     if(c->bad||*n>c->n-c->at){c->bad=1;*n=0;return c->p;}
@@ -235,6 +235,7 @@ static int key_exchange(struct Conn* c,u8* ours,usize ours_n){
     u8 secret[32],shared[65],server_point[65],k[40],h[32],hash[32],raw[64];
     if(theirs_n>8192||!(theirs=api->mem_alloc(theirs_n)))goto done;
     s_move(theirs,c->p,theirs_n);
+    if(c->n<17){disconnect(c,2,"bad key exchange");goto done;}
     c->at=17;
     u32 list_n;usize mark=c->at;const char* list=(const char*)get_blob(c,&list_n);
     if(!c->keyed&&listed(list,list_n,"kex-strict-c-v00@openssh.com",28))c->strict=1;

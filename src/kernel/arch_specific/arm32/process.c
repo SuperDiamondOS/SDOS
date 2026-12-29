@@ -186,7 +186,7 @@ void task_terminate_cleanup(int id) {
     if(id!=task_current()){kernel_api_mem_free(process_at(id)->stack);process_at(id)->stack=0;}
     process_at(id)->result=-1;process_at(id)->info.state=PROC_STATE_EXITED;
 }
-int arm_console_attach(int pid) {int id=find(pid);return id<0?-1:desktop_console_attach(id);}
+int arm_console_attach(int pid) {int id=find(pid);return id<0||!users_can_control(id)?-1:desktop_console_attach(id);}
 int arm_capturing(void){return process_at(task_current())->capture!=0;}
 int arm_capture_char(char c) {
     struct Capture* cap=process_at(task_current())->capture;if(!cap)return 0;

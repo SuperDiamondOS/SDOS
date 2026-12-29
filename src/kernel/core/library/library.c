@@ -13,7 +13,7 @@
    different library which later reuses the same table entry. */
 struct Library {
     u32 generation, references;
-    int owner;
+    int owner, flags;
     u8* allocation;
     u8* base;
     usize size;
@@ -258,6 +258,7 @@ int kernel_api_lib_open_owned(const char* path,int owner) {
     struct Library* lib=&libraries[free_slot];
     lib->generation=(lib->generation+1)&0x7fffffU;
     if(!lib->generation)lib->generation=1;
+    lib->flags=read16(base+10);      /* from now on its program can change the image */
     lib->allocation=allocation;lib->base=base;lib->size=image_size;
     for(usize i=0;;i++){lib->path[i]=normalized[i];if(!normalized[i])break;}
     lib->references=1;
@@ -318,8 +319,15 @@ int kernel_api_lib_slot(u32 slot,const char** path) {
    stale handle. Every entry carries the same flags (src/build/build.py). */
 int kernel_api_lib_flags(int handle) {
     struct Library* lib=lookup(handle);
-    if(!lib || !validate_exports(lib->base,lib->size))return -1;
-    return read16(lib->base+10);
+    return lib?(int)lib->flags:-1;
+}
+int kernel_api_lib_open_ring3(const char* path,int owner) {return kernel_api_lib_open_owned(path,owner);}
+int kernel_api_lib_owner(int handle) {struct Library* lib=lookup(handle);return lib?lib->owner:-2;}
+int kernel_api_lib_export_flags(int handle,const void* symbol) {
+    struct Library* lib=lookup(handle);
+    if(!lib || !validate_exports(lib->base,lib->size))return 0;
+    for(u32 i=0,n=read16(lib->base+6);i<n;i++)if(lib->base+read32(lib->base+8+i*32+4)==(const u8*)symbol)return read16(lib->base+8+i*32+2);
+    return 0;
 }
 
 int kernel_api_lib_close(int handle) {

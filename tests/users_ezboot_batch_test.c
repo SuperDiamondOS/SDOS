@@ -141,7 +141,7 @@ static struct UserSetupBatch* reset(int layout,unsigned count){
     assert(!outstanding);watch=0;modern=layout;memset(files,0,sizeof(files));memset(&db,0,sizeof(db));
     ready=busy=storage_ready=depth=current=0;identity=0;read_errors=0;
     fail_at=partial=fail_alloc=fail_scan=alias_mode=read_fail=retain_home=mutate_request=0;
-    assert(!users_init());before=db;
+    assert(!users_init());before=db;outstanding=0; /* the database itself keeps its memory */
     int i=file_index(DB_PATH);assert(i>=0);disk_before_size=files[i].size;memcpy(disk_before,files[i].data,disk_before_size);
     struct UserSetupBatch* r=calloc(1,sizeof(*r));assert(r);r->size=sizeof(*r);r->count=count;strcpy(r->root_password,"root secret");
     for(unsigned k=0;k<count&&k<USER_SETUP_MAX_ACCOUNTS;k++){snprintf(r->accounts[k].username,32,"user%u",k);strcpy(r->accounts[k].password,"account secret");}

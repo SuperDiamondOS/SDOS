@@ -39,7 +39,10 @@ int kernel_api_lib_flags(int handle);
 
 typedef r3_u64 (*r3_call_fn)(usize, usize, usize, usize, usize, usize, usize,
                           usize, usize, usize, usize, usize, usize, usize);
-struct Ring3Thunk { void* target; int handle, owner; };
+int kernel_api_lib_open_ring3(const char* path, int owner);
+int kernel_api_lib_owner(int handle);
+int kernel_api_lib_export_flags(int handle, const void* symbol);
+struct Ring3Thunk { void* target; int handle, owner, table; };
 static struct Ring3Thunk g_thunks[R3_THUNK_COUNT];
 static u8* g_stub_code;          /* API stubs, exit stub, then thunks */
 static struct KernelApi* g_syscall_api;
@@ -128,6 +131,7 @@ static void* thunk_for(int handle, void* target) {
     if (free_slot < 0) return 0;
     struct Ring3Thunk* t = &g_thunks[free_slot];
     t->target = target; t->handle = handle; t->owner = owner;
+    t->table = kernel_api_lib_export_flags(handle, target) & KLIB_EXPORT_KERNEL_TABLE;
     emit_call(thunk_code((unsigned)free_slot), R3_THUNK_CALL | (u32)free_slot);
     return thunk_code((unsigned)free_slot);
 }
@@ -135,7 +139,7 @@ static void* thunk_for(int handle, void* target) {
 static int ring3_lib_open(const char* path) {
     task_kernel_enter_named("lib_open");
     /* Threads share their process' library instances and thunks. */
-    int handle = kernel_api_lib_open_owned(path, kernel_api_process_task(task_current()));
+    int handle = kernel_api_lib_open_ring3(path, kernel_api_process_task(task_current()));
     if (handle > 0 && !(kernel_api_lib_flags(handle) & (KLIB_FLAG_RING3 | KLIB_FLAG_RING3_IMPORT))) {
         /* A ring 0 library that did not opt in is not importable from ring 3. */
         kernel_api_lib_close(handle);
@@ -147,8 +151,11 @@ static int ring3_lib_open(const char* path) {
 }
 static void* ring3_lib_get_export(int handle, const char* name) {
     task_kernel_enter_named("lib_get_export");
-    void* symbol = kernel_api_lib_get_export(handle, name);
+    /* Only its own libraries, not those of drivers and other programs. */
+    int mine = kernel_api_lib_owner(handle) == kernel_api_process_task(task_current());
+    void* symbol = mine ? kernel_api_lib_get_export(handle, name) : 0;
     int flags = kernel_api_lib_flags(handle);
+    if (symbol && !(flags & KLIB_FLAG_RING3) && (kernel_api_lib_export_flags(handle, symbol) & KLIB_EXPORT_KERNEL_ONLY)) symbol = 0;
     if (symbol && (flags < 0 || !(flags & KLIB_FLAG_RING3)))
         symbol = flags >= 0 && (flags & KLIB_FLAG_RING3_IMPORT) ? thunk_for(handle, symbol) : 0;
     task_kernel_leave();
@@ -177,6 +184,7 @@ r3_u64 ring3_dispatch(usize nr, const usize* a) {
         usize translated[14];
         for (unsigned i = 0; i < 14; i++)
             translated[i] = a[i] == (usize)g_syscall_api ? (usize)kernel_api_user_table() : a[i];
+        if (t->table) translated[0] = (usize)kernel_api_user_table();
         return call14(t->target, translated);
     }
     if (nr >= R3_API_COUNT) return 0;
@@ -227,7 +235,8 @@ static usize guard_address(void* allocation) {
 }
 static void* guarded_alloc(usize size, void** usable, int user) {
     usize bytes = size + 2U * GUARD_BYTES;
-    u8* allocation = user ? kernel_api_user_mem_alloc(bytes) : kernel_api_mem_alloc(bytes);
+    /* A kernel stack never comes from the heap of programs, not even when the kernel's is full. */
+    u8* allocation = user ? kernel_api_user_mem_alloc(bytes) : kernel_api_table_alloc(bytes);
     if (!allocation) return 0;
     usize guard = guard_address(allocation);
     if (paging_guard_page) (void)paging_guard_page((unsigned long)guard, 1);

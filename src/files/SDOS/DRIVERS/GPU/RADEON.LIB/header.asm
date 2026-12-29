@@ -9,8 +9,9 @@ extern radeon_hw_query, radeon_hw_test, radeon_hw_open, radeon_hw_status
 extern radeon_shader_open, radeon_shader_test
 extern radeon_gl_open, radeon_gl_raster, radeon_gl_copy, radeon_gl_close, driver_shutdown, radeon_clock
 extern radeon_gl_begin, radeon_gl_done, radeon_gl_map, radeon_gl_send
-%macro EXPORT 3
- dw %1,0
+; EXPORT number, name, function, 4 if its first argument is the KernelApi (ring3.h)
+%macro EXPORT 3-4 0
+ dw %1,%4
  dd %3-$$
 %%name: db %2,0
  times 24-($-%%name) db 0
@@ -21,17 +22,17 @@ EXPORT 1,'gpu_driver_api',radeon_api
 EXPORT 2,'gpu_probe',radeon_probe
 EXPORT 3,'gpu_query',radeon_query
 EXPORT 4,'radeon_hw_query',radeon_hw_query
-EXPORT 5,'radeon_hw_test',radeon_hw_test
-EXPORT 6,'radeon_hw_open',radeon_hw_open
+EXPORT 5,'radeon_hw_test',radeon_hw_test,4
+EXPORT 6,'radeon_hw_open',radeon_hw_open,4
 EXPORT 7,'radeon_hw_status',radeon_hw_status
-EXPORT 8,'radeon_shader_open',radeon_shader_open
-EXPORT 9,'radeon_shader_test',radeon_shader_test
-EXPORT 10,'radeon_gl_open',radeon_gl_open
+EXPORT 8,'radeon_shader_open',radeon_shader_open,4
+EXPORT 9,'radeon_shader_test',radeon_shader_test,4
+EXPORT 10,'radeon_gl_open',radeon_gl_open,4
 EXPORT 11,'radeon_gl_raster',radeon_gl_raster
 EXPORT 12,'radeon_gl_copy',radeon_gl_copy
 EXPORT 13,'radeon_gl_close',radeon_gl_close
 EXPORT 14,'driver_shutdown',driver_shutdown
-EXPORT 15,'radeon_clock',radeon_clock
+EXPORT 15,'radeon_clock',radeon_clock,4
 EXPORT 16,'radeon_gl_begin',radeon_gl_begin
 EXPORT 17,'radeon_gl_done',radeon_gl_done
 EXPORT 18,'radeon_gl_map',radeon_gl_map

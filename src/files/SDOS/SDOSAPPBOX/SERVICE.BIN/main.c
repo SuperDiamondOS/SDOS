@@ -46,7 +46,7 @@ static struct Icon* icons; static usize icon_count, icon_room;
 static struct Upload uploads[UPLOADS];
 static struct Ask asks[ASKS];
 static u32 generation, next_token;
-static struct Zip* zip; static u8* file_buffer; static u32 file_room;
+static struct Zip *zip, *zip_look; static u8* file_buffer;  /* zip: unpacking. Calls in between look into others with zip_look. */ static u32 file_room;
 
 /* ---- text ---- */
 static usize length(const char* s) { usize n = 0; while (s[n]) n++; return n; }
@@ -318,19 +318,19 @@ static const char* manifest_read(char* text, struct App* a) {
 /* Looks through the uploaded file. 0, or what is wrong. */
 static const char* examine(struct Upload* u) {
     struct ZipEntry e, info; int found = 0, rc; const char* wrong; char hash[17];
-    if (zip_open(zip, zip_get, u, u->size)) return "this is not a .zip file, or it is damaged";
-    while ((rc = zip_next(zip, &e)) > 0) if (!e.folder && same(e.name, "APPBOX.INI")) { info = e; found = 1; }
+    if (zip_open(zip_look, zip_get, u, u->size)) return "this is not a .zip file, or it is damaged";
+    while ((rc = zip_next(zip_look, &e)) > 0) if (!e.folder && same(e.name, "APPBOX.INI")) { info = e; found = 1; }
     if (rc) return "the .zip is damaged, or has names or packing that are not allowed";
     if (!found) return "there is no APPBOX.INI in the .zip: this is no app for SDOSAppBox";
     if (info.size > MANIFEST_MAX) return "APPBOX.INI is too big";
     struct Manifest m = {k->mem_alloc(info.size + 4), 0}; if (!m.p) return "not enough memory";
-    clear(&u->app, sizeof(u->app)); rc = zip_extract(zip, &info, manifest_put, &m);
+    clear(&u->app, sizeof(u->app)); rc = zip_extract(zip_look, &info, manifest_put, &m);
     for (int i = 0; i < 4; i++) m.p[info.size + (u32)i] = 0;
     wrong = rc ? "the .zip is damaged" : manifest_read(m.p, &u->app);
     k->mem_free(m.p); if (wrong) return wrong;
     int main_found = 0; found = !u->app.icon[0] || same(u->app.icon, "none"); u->unpacked = 0;
-    if (zip_open(zip, zip_get, u, u->size)) return "the .zip is damaged";
-    while (zip_next(zip, &e) > 0) {
+    if (zip_open(zip_look, zip_get, u, u->size)) return "the .zip is damaged";
+    while (zip_next(zip_look, &e) > 0) {
         if (e.folder) continue;
         if (same(e.name, u->app.main)) main_found = 1;
         if (same(e.name, u->app.icon)) found = 1;
@@ -448,13 +448,13 @@ static int target(const struct IpcMessage* c, struct AppBoxMessage* m, struct Us
 /* The icon for the question. Without one, or with a big one, the window draws its own. */
 static void picture_unpack(struct Upload* u) {
     struct ZipEntry e; char path[64];
-    if (!u->app.icon[0] || same(u->app.icon, "none") || zip_open(zip, zip_get, u, u->size)) return;
-    while (zip_next(zip, &e) > 0) {
+    if (!u->app.icon[0] || same(u->app.icon, "none") || zip_open(zip_look, zip_get, u, u->size)) return;
+    while (zip_next(zip_look, &e) > 0) {
         if (e.folder || !same(e.name, u->app.icon)) continue;
         if (!e.size || e.size > 262144U) return;
         struct Manifest m = {k->mem_alloc(e.size), 0}; if (!m.p) return;
         copy(path, u->path, sizeof(path)); append(path, ".ico", sizeof(path));
-        if (!zip_extract(zip, &e, manifest_put, &m) && !k->fs_write_file(path, m.p, e.size)) copy(u->picture, path, sizeof(u->picture));
+        if (!zip_extract(zip_look, &e, manifest_put, &m) && !k->fs_write_file(path, m.p, e.size)) copy(u->picture, path, sizeof(u->picture));
         k->mem_free(m.p); return;
     }
 }
@@ -478,12 +478,11 @@ static int begin_install(const struct IpcMessage* c, struct AppBoxMessage* m) {
     if ((m->flags & APPBOX_NO_PROMPT) && installer(c)) { u->state = APPROVED; return 1; }
     struct UserInfo caller = {0}; struct UserRequest p = {.pid = c->pid}; char* t = u->text; usize n = sizeof(u->text);
     copy(t, u->app.name, n); append(t, " ", n); append(t, u->app.version, n); append(t, "\n", n); append(t, u->app.id, n); append(t, "\n\n", n);
+    if (u->app.groups[0]) { append(t, "It asks for the rights of: ", n); append(t, u->app.groups, n); append(t, "\n", n); }       /* first: it must not fall off the end */
     if (old) { append(t, "Replaces version ", n); append(t, old->version, n); append(t, " and gets its data.\n", n); } else append(t, "A new app.\n", n);
     append(t, "Size: ", n); append_number(t, u->unpacked / 1024 + 1, n); append(t, " KiB\nFor the user ", n); append(t, who.name, n); append(t, "\n", n);
     if (!k->user_control(USER_PROCESS, &p, &caller, sizeof(caller))) { append(t, c->uid != c->owner ? "Asked for by the app " : "Asked for by ", n); append(t, caller.name, n); append(t, "\n", n); }
-    append(t, "It can read its own files and write its own data folder", n);
-    if (u->app.groups[0]) { append(t, ",\nand asks for the rights of: ", n); append(t, u->app.groups, n); }
-    append(t, ".\n", n);
+    append(t, "It can read its own files and write its own data folder.\n", n);
     /* The window shows the name and the size, and more only where it is not the usual case. */
     char* s = u->notes; n = sizeof(u->notes);
     if (old) { append(s, "Replaces ", n); append(s, old->version, n); append(s, ", gets its data and permissions.\n", n); }
@@ -761,7 +760,7 @@ void app_main(const struct KernelApi* api) {
     struct UserInfo self; k = api;
     if (!k->user_control || !k->ipc_control || !k->uptime_ms || !k->storage_control || k->user_control(USER_CURRENT, 0, &self, sizeof(self)) || self.uid) { k->print("SDOSAppBox: this service is started by SDOS as _system.\n"); return; }
     mail_size = sizeof(struct IpcMessage) + IPC_DATA_MAX;
-    if (!(mail = k->mem_alloc(mail_size)) || !(zip = k->mem_alloc(sizeof(*zip)))) { k->print("SDOSAppBox: not enough memory.\n"); return; }
+    if (!(mail = k->mem_alloc(mail_size)) || !(zip = k->mem_alloc(sizeof(*zip))) || !(zip_look = k->mem_alloc(sizeof(*zip_look)))) { k->print("SDOSAppBox: not enough memory.\n"); return; }
     clear(mail, sizeof(*mail)); mail->ipc.size = sizeof(mail->ipc); copy(mail->ipc.port, APPBOX_PORT, sizeof(mail->ipc.port));
     int rc = k->ipc_control(IPC_OPEN, &mail->ipc, sizeof(mail->ipc));
     if (rc) { k->print(rc == IPC_TAKEN ? "SDOSAppBox: it runs already.\n" : "SDOSAppBox: the port cannot be opened.\n"); return; }

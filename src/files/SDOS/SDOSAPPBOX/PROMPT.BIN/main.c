@@ -97,6 +97,7 @@ static int choose(const char* title, const char* line, const char* yes, const ch
     char yes_key = (char)(yes[0] + 32), no_key = (char)(no[0] + 32);
     while (k->desktop_start(DESKTOP_EXIT_PENDING) <= 0) {
         /* Somebody who is typing or clicking when it appears has not read it yet. */
+        if (k->desktop_control && !k->desktop_control(DESK_FOCUSED, 0, 0)) { start = k->uptime_ms(); dirty = 1; }      /* nor while another window is in front */
         int ready = k->uptime_ms() - start >= 1000;
         if (dirty) {
             head(title, line); button(16, y, half, yes, ready ? 28 : 240); button(24 + half, y, half, no, 124);

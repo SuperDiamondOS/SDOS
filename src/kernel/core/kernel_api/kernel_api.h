@@ -5,6 +5,7 @@
 #include "user_api.h"
 struct KernelExtApi;
 int kernel_api_lib_open_owned(const char* path, int owner);
+int kernel_api_lib_owner(int handle);              /* the task that opened it, 0 the kernel, -2 no such library */
 /* For a library a program has just opened: closes it again and returns -8 if a permission or the
    AppOS mode (users_run_allowed) does not let that program use it. */
 int kernel_api_lib_checked(const char* path, int handle);
@@ -23,6 +24,7 @@ void* kernel_api_table_alloc(usize size);
 void* kernel_api_image_alloc(usize size);
 void* kernel_api_user_alloc(usize size);
 void* kernel_api_user_realloc(void* pointer, usize size);
+void kernel_api_user_free(void* pointer);         /* mem_free of programs */
 usize kernel_api_allocation_size(void* pointer);
 void kernel_api_owned_usage(int pid, struct ProcessUsage* out);
 void kernel_api_mem_release_owner(int pid);

@@ -15,7 +15,10 @@
 #define DB_TEMP "/home/_system/users.tmp"
 struct Account {u32 uid,groups,locked,service;char name[32],home[64];u8 salt[16],hash[32];};
 struct Database {u32 next_uid,sequence,used_groups;char groups[GROUP_MAX][32];struct Account users[ACCOUNT_MAX];};
-static struct Database db;
+/* The hashes move to the kernel heap, which programs cannot read (x86_64). */
+static struct Database first_db;
+static struct Database* db_place=&first_db;
+#define db (*db_place)
 static int ready,busy,storage_ready;
 static int recovery_mode;
 static const char* init_failure;
@@ -30,6 +33,10 @@ static void copy(char* a,const char* b){while((*a++=*b++)){} }
 static void clear(void* p,usize n){volatile u8* q=p;while(n--)*q++=0;}
 static int valid(const char* s){usize n=0;while(s[n]){char c=s[n++];if(n>31||!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='-'))return 0;}return n>0;}
 static int terminated(const char* p,usize n){for(usize i=0;i<n;i++)if(!p[i])return 1;return 0;}
+static void hide_database(void){
+    struct Database* to=db_place==&first_db?kernel_api_mem_alloc(sizeof(*to)):0;
+    if(to){*to=first_db;db_place=to;clear(&first_db,sizeof(first_db));}
+}
 static int uid_index(u32 uid){for(int i=0;i<ACCOUNT_MAX;i++)if(*db.users[i].name&&db.users[i].uid==uid)return i;return -1;}
 static int named(const char* name){for(int i=0;i<ACCOUNT_MAX;i++)if(eq(db.users[i].name,name)&&*name)return i;return -1;}
 static int group(const char* name){for(int i=0;i<GROUP_MAX;i++)if(eq(db.groups[i],name)&&*name)return i;return -1;}
@@ -453,6 +460,7 @@ done:
 int users_init(void){
     if(recovery_mode)return -1;
     if(ready)return 0;
+    hide_database();
     init_failure="User volume/metadata initialization failed.";
     if(volume_init())return -1;storage_ready=1;
     init_failure="Not enough memory to initialize the user database.";

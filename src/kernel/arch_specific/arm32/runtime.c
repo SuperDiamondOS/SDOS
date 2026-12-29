@@ -17,6 +17,7 @@
 #include "audio.h"
 #include "usb_hid_host.h"
 #include "../../core/media_wait/media_wait.h"
+#include "../../core/kernel_api/random.h"
 
 void* memset(void* dest,int c,usize n){u8* p=dest;while(n--)*p++=(u8)c;return dest;}
 void* memcpy(void* dest,const void* src,usize n){u8* d=dest;const u8* s=src;while(n--)*d++=*s++;return dest;}
@@ -112,6 +113,7 @@ void* kernel_api_user_alloc(usize size) {
 void* kernel_api_user_realloc(void* pointer,usize size) {
     return pointer?resize(pointer,size):kernel_api_user_alloc(size);
 }
+void kernel_api_user_free(void* pointer) {kernel_api_mem_free(pointer);}
 
 static struct DisplaySurface* surface;
 static display_present_fn present;
@@ -306,8 +308,8 @@ static int same(const char* a,const char* b){while(*a&&*a==*b){a++;b++;}return *
 static int select_display(const char* name){return name&&same(name,arm_display_name)?0:-1;}
 static int fs_read(const char* path,void* data,usize max,usize* got) {
     if(path&&(same(path,"/dev/zero")||same(path,"/dev/urandom"))) {
-        static u32 random=0xabcdef91;
-        for(usize i=0;i<max;i++){random^=random<<13;random^=random>>17;random^=random<<5;((u8*)data)[i]=same(path,"/dev/zero")?0:(u8)random;}
+        if(max&&!data)return -1;
+        if(same(path,"/dev/zero"))memset(data,0,max);else random_bytes(data,max);
         if(got)*got=max;return 0;
     }
     return fat32_read_file(path,data,max,got);
