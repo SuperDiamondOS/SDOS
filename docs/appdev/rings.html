@@ -65,6 +65,10 @@ SDCASM always run in ring 3.</p>
 one address space, so a ring 3 app can still overwrite another app's memory.
 Ring 3 protects the kernel from the app, not apps from each other.</div>
 
+<p>Administrators can say who may run a ring 0 program or load a ring 0 library, for example
+<code>PERM /SDOS/LIBS/BATTERY.LIB EVERYONE -ring0</code>; see <a href="../internals/appusers.html#ring0">ring 0 rules</a>.
+Without a rule everyone may.</p>
+
 <h2>What changes for your code in ring 3</h2>
 <ul>
 <li>Nothing for normal API use: the <code>KernelApi</code> pointer you get

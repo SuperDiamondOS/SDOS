@@ -138,6 +138,7 @@ relative to the current folder. Details and permissions are on
 <tr><td><code>fs_list_dir</code></td><td class="sig"><code>int (const char* path, usize index, struct FsDirEntry* out)</code></td><td>Fill the <code>index</code>-th entry (name, is_directory, size) and return nonzero; 0 at the end or on error.</td></tr>
 <tr><td><code>fs_get_mount_count</code> / <code>fs_get_mount_info</code></td><td class="sig"><code>usize (void)</code> / <code>int (usize, struct FsMountInfo*)</code></td><td>List mounts: path, partition UUID, disk name and id, volume id, start LBA.</td></tr>
 <tr><td><code>fs_symlink</code> / <code>fs_readlink</code></td><td class="sig"><code>int (const char* target, const char* link)</code> / <code>int (const char* link, char* target, usize cap)</code></td><td>Create / read an SDOS volume link.</td></tr>
+<tr><td><code>fs_lazy_writes</code></td><td class="sig"><code>int (int on)</code></td><td>1: collect small changes to folders and tables instead of writing each one, much faster on USB drives when making many files. 0: write them now; do it when the work is done. May be <code>NULL</code>.</td></tr>
 <tr><td><code>cwd_get</code></td><td class="sig"><code>int (char* out, usize size)</code></td><td>The current folder (at most <code>SDOS_CWD_MAX</code> = 256 bytes). -1 if <code>size</code> is too small. <span class="arm">ARM:</span> <code>NULL</code>.</td></tr>
 <tr><td><code>cwd_set</code></td><td class="sig"><code>int (const char* path)</code></td><td>Change the current folder of this process. -1 bad path, -2 not a folder. <span class="arm">ARM:</span> <code>NULL</code>.</td></tr>
 <tr><td><code>storage_control</code></td><td class="sig"><code>int (u32 op, void* request, usize size)</code></td><td>Typed requests: file metadata, exclusive create, status-aware directory reads, canonical paths (<code>fs_metadata.h</code>), free space (<code>storage_space.h</code>), and disk, partition and volume management (<code>storage_api.h</code>; changes need superadmin).</td></tr>
@@ -229,6 +230,21 @@ and networking</a>), which are built on these calls.</p>
 <table>
 <tr><th>Member</th><th>Signature</th><th>Description</th></tr>
 <tr><td><code>user_control</code></td><td class="sig"><code>int (u32 op, const struct UserRequest* req, struct UserInfo* out, usize size)</code></td><td>Account operations (<code>users_api.h</code>). Apps mostly need <code>USER_CURRENT</code> (uid, name, home, groups, superadmin). Others: <code>LIST</code>, <code>PROCESS</code>, <code>LOGIN</code>, <code>AUTHENTICATE</code>, <code>CREATE</code>, <code>DELETE</code>, <code>RESETPASSWD</code>, group changes, <code>SET_HOME</code>, <code>RUN_AS</code>. Results: <code>USER_OK</code> 0, <code>DENIED</code> -1, <code>INVALID</code> -2, <code>NOT_FOUND</code> -3, <code>EXISTS</code> -4, <code>IO_ERROR</code> -5, <code>BUSY</code> -6, <code>LIMIT</code> -7.</td></tr>
+</table>
+
+<p>App users (<code>USER_APP_*</code>), permission rules (<code>USER_PERMISSION_GET</code>, <code>_SET</code>) and the AppOS mode
+(<code>USER_APP_MODE</code>) use <code>user_control</code> with structs of their own; see <a href="../internals/appusers.html">App users and permissions</a>.</p>
+
+<h2 id="ipc">Calls between programs</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>ipc_control</code></td><td class="sig"><code>int (u32 op, void* message, usize size)</code></td><td>One program opens a port with a name (<code>IPC_OPEN</code>), takes calls (<code>IPC_RECEIVE</code>) and answers them (<code>IPC_REPLY</code>). Others use <code>IPC_CALL</code>, which waits for the answer. Up to 256 KiB each way. The kernel fills in the caller: pid, user, the owner behind an app user, and whether it is an administrator. Only administrators can open names that start with <code>sdos.</code>. A port ends with its program. <code>ipc_api.h</code>.</td></tr>
+</table>
+
+<h2 id="env">Environment variables</h2>
+<table>
+<tr><th>Member</th><th>Signature</th><th>Description</th></tr>
+<tr><td><code>env_control</code></td><td class="sig"><code>int (u32 op, void* request, usize size)</code></td><td>Get, set, remove and list variables such as <code>PATH</code>, for this program and those it starts. <code>env_api.h</code>. The first values come from <a href="../reference/config.html#env">scripts in /SDOS/env</a>. <span class="arm">ARM:</span> <code>NULL</code>.</td></tr>
 </table>
 
 <h2 id="power">Power</h2>

@@ -80,6 +80,9 @@ access checks.</p>
   EZBOOT/
     EZBOOT.BIN         startup program: first-time setup, sign-in, user sessions
     SVCMNGR.BIN        service manager, started by EZBOOT
+    SERVICES/          services of the system, one folder with service.json each
+  SDOSAPPBOX/          SERVICE.BIN (installs and starts apps), PROMPT.BIN (its question)
+  env/                 *.envscr scripts that set variables such as PATH at boot
   TERM/
     TEXT.BIN           leave the GUI and switch to text mode
     CORE/TERMINAL.BIN  the command terminal
@@ -201,6 +204,7 @@ points to <code>/data/programs</code> on SDOS_DATA.</p>
     root/                home of root (UID 1), private to UID 1
     &lt;user&gt;/              one folder per account
   programs/              also reachable as /programs
+  sdosappbox/            apps installed by SDOSAppBox (apps/ID/VERSION-CHECKSUM) and its list
   svchome/
     service_&lt;name&gt;/      private homes of automatically created service accounts
   __sdos_vol__/          volume metadata for SDOS_DATA

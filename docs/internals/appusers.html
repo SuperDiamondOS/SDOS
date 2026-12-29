@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS Kernel Internals - App users and permissions</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<div class="layout">
+<div class="nav">
+<p class="home"><a href="../index.html">SDOS documentation</a></p>
+<h2>Kernel internals</h2>
+<ul>
+<li><a href="index.html">Overview</a></li>
+<li><a href="boot.html">Boot flow</a></li>
+<li><a href="memory.html">Memory and paging</a></li>
+<li><a href="tasks.html">Tasks, scheduler, threads</a></li>
+<li><a href="ring3.html">Ring 3 and system calls</a></li>
+<li><a href="loader.html">Loading apps and libraries</a></li>
+<li><a href="users.html">Users, EZBOOT, services</a></li>
+<li><a class="current" href="appusers.html">App users and permissions</a></li>
+<li><a href="filesystems.html">File systems and volumes</a></li>
+<li><a href="desktop.html">Desktop compositor</a></li>
+<li><a href="crashes.html">Crash handling</a></li>
+</ul>
+<h2>Sections</h2>
+<ul class="sections">
+<li><a href="../appdev/index.html">App development</a></li>
+<li><a href="../internals/index.html">Kernel internals</a></li>
+<li><a href="../drivers/index.html">Drivers</a></li>
+<li><a href="../build/index.html">Building and testing</a></li>
+<li><a href="../reference/index.html">Reference</a></li>
+</ul>
+</div>
+<div class="content">
+<h1>App users and permissions</h1>
+
+<h2>App users (AUIDs)</h2>
+<p>An app user is a user number for a program that belongs to a person, its <b>owner</b>. The kernel gives
+numbers out from 4294967294 downwards when an administrator asks (<code>USER_APP_CREATE</code>). They are only
+in memory: not in <code>users.json</code>, not in <code>USER LIST</code>, without a password, and gone after a
+restart. <code>USER APPS</code> shows them.</p>
+<table>
+<tr><th>Path</th><th>What a program of an app user may do</th></tr>
+<tr><td><code>/SDOS</code></td><td>read what its owner can read</td></tr>
+<tr><td>folders given with <code>write = 0</code></td><td>read, and run programs there</td></tr>
+<tr><td>folders given with <code>write = 1</code></td><td>read and write. <code>~</code> is its home.</td></tr>
+<tr><td>others</td><td>only what permission rules give to one of its groups</td></tr>
+</table>
+<p>A path is looked at after its links are followed, and what a folder or group gives counts only where the owner
+has the same right. So an app user can do no more than its owner, also when its data folder is a link.
+Groups are set by administrators; <code>superadmin</code> is refused.</p>
+<p>The owner starts a program as the app user with <code>USER_APP_RUN</code>, from a folder given only for reading.
+Children keep the number. Ring 0 code of an app user is loaded only from <code>/SDOS</code>.</p>
+<div class="warn"><b>What this does not cover.</b> All apps share one address space, and the kernel does not check
+the pointers that ring 3 programs pass to it. App users keep ordinary programs away from files; they do not
+hold a program that attacks memory on purpose. Network access is not limited.</div>
+
+<h2 id="ring0">Rules for ring 0 programs and libraries</h2>
+<p>The <a href="../reference/config.html#volume">permission files</a> have a third right next to
+<code>read</code> and <code>write</code>: <code>ring0</code>, to run this program or load this library when it is ring 0
+code. Without any rule it is allowed. Rules are found as for the other two: the most specific path counts,
+and in one file first the user, then groups, then everyone. Administrators are always allowed.</p>
+<pre><code>PERM /SDOS/DRIVERS EVERYONE -ring0
+PERM /SDOS/LIBS/BATTERY.LIB USER alice +ring0</code></pre>
+<p>The kernel checks when it starts a program (<code>launch_binary_internal</code>) and at <code>lib_open</code>.</p>
+<div class="warn"><b>Older kernels.</b> A kernel without this feature refuses permission files that contain
+<code>ring0</code>, and then denies access to the whole volume. Remove these rules before going back to one.</div>
+
+<h2 id="appos">AppOS mode</h2>
+<p>With <code>"mode": "appos"</code> in <a href="../reference/config.html#ezboot">EZBOOT's config.json</a>, SDOS runs programs
+and loads libraries only from these places. It counts for everyone, administrators too:</p>
+<table>
+<tr><th>Folder</th><th>Ring 3</th><th>Ring 0</th></tr>
+<tr><td><code>/SDOS</code>, <code>/data/programs</code>, <code>/home/_system</code>, <code>/home/root</code></td><td>yes</td><td>yes</td></tr>
+<tr><td><code>/data/_system</code>, <code>/data/root</code></td><td>yes</td><td>no</td></tr>
+<tr><td><code>/data/sdosappbox/apps</code></td><td>yes</td><td>no</td></tr>
+<tr><td>anywhere else</td><td>no</td><td>no</td></tr>
+</table>
+<p>EZBOOT turns it on with <code>USER_APP_MODE</code> before the first sign-in. Nothing turns it off again until SDOS
+restarts. If config.json is damaged or the mode has an unknown name, the AppOS mode is on. <code>LINUX.BIN</code> asks the
+kernel before it loads a Linux program, so the same folders count there. EZBOOT has to be the startup program, and
+the recovery mode is not restricted.</p>
+<p>Scripts are data: a Python or Bash in an allowed folder runs scripts from anywhere. Leave such interpreters out of an
+image where that matters.</p>
+
+<h2 id="service">The SDOSAppBox service</h2>
+<p><code>/SDOS/SDOSAPPBOX/SERVICE.BIN</code> runs as <code>_system</code> and answers at the IPC port <code>sdos.appbox</code>. EZBOOT's
+service manager starts it (<code>/SDOS/EZBOOT/SERVICES/SDOSAppBox</code>); without EZBOOT, the first
+<code>APPBOX</code> command or the desktop of an administrator does.</p>
+<ul>
+<li><code>/data/sdosappbox/apps/ID/VERSION-CHECKSUM</code>: the files of one version, shared by all who have it. They are deleted when the last one removes it.</li>
+<li><code>/data/sdosappbox/state.txt</code>: who has which app.</li>
+<li>The kernel tells the service who calls, so a message cannot claim to be from somebody else.</li>
+<li>Installing unpacks into a temporary folder, writes everything to the drive, renames the folder and only then changes the list.</li>
+</ul>
+<p>The question before an installation is <code>PROMPT.BIN</code>, run as <code>_system</code> on the screen of the person who
+asked. In text mode, the program that owns the terminal (for example an SSH client) can answer it.</p>
+
+<p class="sources">Source: <code>src/kernel/core/users/auid.h</code>, <code>src/kernel/core/volume/volume.c</code>
+(<code>volume_ring0</code>), <code>src/kernel/core/ipc/ipc.c</code>, <code>src/kernel/core/kernel_api/kernel_api.c</code>,
+<code>src/files/SDOS/SDOSAPPBOX</code>. Tests: <code>tests/app_users_test.sh</code>, <code>tests/zip_reader_test.py</code>.</p>
+</div>
+</div>
+</body>
+</html>

@@ -32,6 +32,7 @@
 <table>
 <tr><th>File</th><th>Read by</th><th>Format</th></tr>
 <tr><td><a href="#kernel-ini"><code>/SDOS/CONFIG/KERNEL.INI</code></a></td><td>Kernel at boot</td><td>key=value text</td></tr>
+<tr><td><a href="#env"><code>/SDOS/env/*.envscr</code></a></td><td>ENV at boot</td><td>small script language</td></tr>
 <tr><td><a href="#ezboot"><code>/home/_system/AppData/ezboot/config.json</code></a></td><td>EZBOOT</td><td>flat JSON, string values</td></tr>
 <tr><td><a href="#service"><code>/home/_system/services/&lt;name&gt;/service.json</code></a></td><td>SVCMNGR</td><td>flat JSON, string values</td></tr>
 <tr><td><a href="#desktop-cfg"><code>~/.AppData/SDOS/settings/DESKTOP.CFG</code></a></td><td>Desktop, Settings</td><td>binary</td></tr>
@@ -90,6 +91,29 @@ FETCH http://HOST:8000/KERNEXT.BIN /SDOS/KERNEXT.BIN
 <p><code>FETCH</code> (<code>/SDOS/TERM/TOOLS/FETCH.BIN</code>) downloads a file of any size over plain HTTP; the response must carry <code>Content-Length</code>. Drivers and the kernel are read at boot, so reboot afterwards. An image built before FETCH existed can get it first with <code>CURL -o /SDOS/TERM/TOOLS/FETCH.BIN http://HOST:8000/FETCH.BIN</code>: CURL saves at most 8191 bytes, and FETCH is built to stay below that. A broken kernel or boot driver cannot be repaired remotely, so test it in QEMU first.</p>
 <p>See <a href="../internals/boot.html">Boot</a> for the full startup sequence.</p>
 
+<h2 id="env">Environment scripts (.envscr)</h2>
+<p><b>Path:</b> <code>/SDOS/env/*.envscr</code>. <b>Read by:</b> <code>ENV.BIN</code>, which the kernel starts at boot (x86).
+The files run in alphabetical order, and the variables they set are there for all programs. Packages bring a file of
+their own, so nobody has to change another one: <code>00-PATH.envscr</code> sets the folders where the terminal
+looks for commands, and for example <code>50-STEAM.envscr</code> adds one.</p>
+<pre>
+# one statement in a line
+NAME = value
+NAME ?= value            # only if it has no value yet
+PATH += /SDOS/PROGRAMS/X # adds to a list, once; =+ adds at the front
+unset NAME
+print PATH is $PATH
+if exists /mnt/GAMES     # or: NAME, A == B, A != B, each also with "not"
+  GAMES = /mnt/GAMES
+else
+  GAMES = /data/games
+end
+</pre>
+<p><code>$NAME</code> and <code>${NAME}</code> are replaced, <code>$$</code> is a dollar sign, <code>'text'</code> stays as it is,
+<code>"text"</code> keeps spaces and <code>#</code>.
+<code>ENV TEST file</code> tries a script without keeping the result; <code>ENV RELOAD</code> (administrators) runs all again.
+<code>SET NAME=value</code> in the terminal changes a variable for that terminal and what it starts.</p>
+
 <h2 id="ezboot">EZBOOT config.json</h2>
 <p><b>Path:</b> <code>/home/_system/AppData/ezboot/config.json</code> (on SDOS_DATA).
 <b>Read by:</b> EZBOOT each time it shows the setup or sign-in screen.</p>
@@ -99,6 +123,7 @@ under 1024 bytes in total.</p>
 <tr><th>Key</th><th>Shipped value</th><th>Effect</th></tr>
 <tr><td><code>oobe_display</code></td><td><code>"gui"</code></td><td>Screen for first-time setup (create a user and the root password).</td></tr>
 <tr><td><code>login_screen_display</code></td><td><code>"gui"</code></td><td>Screen for sign-in.</td></tr>
+<tr><td><code>mode</code></td><td>not set</td><td><code>"appos"</code>: only SDOSAppBox apps and programs in the folders of the system run, from the next start on; see <a href="../internals/appusers.html#appos">AppOS mode</a>. <code>"normal"</code> or no key: everything runs. Another value or a damaged file counts as <code>"appos"</code>.</td></tr>
 </table>
 <table>
 <tr><th>Situation</th><th>Result</th></tr>
@@ -114,7 +139,8 @@ the first successful sign-in. First-time setup runs only when this flag is not <
 <p><b>Path:</b> <code>/home/_system/services/&lt;folder&gt;/service.json</code>.
 <b>Read by:</b> SVCMNGR (<code>/SDOS/EZBOOT/SVCMNGR.BIN</code>), which EZBOOT starts as
 <code>_system</code> with <code>--boot</code> before the first sign-in.</p>
-<p>SVCMNGR scans <code>/home/_system/services</code> once at boot (creating it if missing) and
+<p>SVCMNGR scans <code>/SDOS/EZBOOT/SERVICES</code> (services of the system, such as SDOSAppBox) and
+<code>/home/_system/services</code> once at boot (creating the latter if missing) and
 starts one process per sub-folder. It does not restart services that exit. Folder names
 may contain letters, digits, <code>-</code> and <code>_</code>. The file is a flat JSON object with
 string values, under 2047 bytes.</p>
@@ -213,7 +239,7 @@ packager validates every file.</p>
 <code>perms/&lt;dir&gt;/&lt;file&gt;.json</code> is a file rule. <code>perms/.json</code> is the volume root.</p>
 <pre>
 {
-  "everyone": {"read": true, "write": false},
+  "everyone": {"read": true, "write": false, "ring0": false},
   "uid":  {"1000": {"read": true, "write": true}},
   "guid": {"3":    {"read": true, "write": null}}
 }
@@ -225,12 +251,14 @@ packager validates every file.</p>
 <tr><td><code>uid</code></td><td>Rights per user ID (decimal string keys).</td></tr>
 <tr><td><code>guid</code> (alias <code>gid</code>)</td><td>Rights per group index (decimal string keys). Use one of the two names, not both.</td></tr>
 </table>
-<p>Each right is <code>true</code>, <code>false</code> or <code>null</code> (no decision here). Evaluation:</p>
+<p>Each right is <code>true</code>, <code>false</code> or <code>null</code> (no decision here; <code>ring0</code> can also be left
+out). <code>ring0</code> says who may run this program or load this library when it is ring 0 code. The
+<code>PERM</code> tool shows and changes rules. Evaluation:</p>
 <ol>
 <li>Members of <code>superadmin</code> are always allowed.</li>
 <li>Within one record, a matching <code>uid</code> rule decides. Otherwise matching group rules decide (any <code>false</code> denies). Otherwise <code>everyone</code> decides.</li>
 <li>Among all records covering the path, the most specific one with a non-null decision wins.</li>
-<li>With no decision at all, access is denied.</li>
+<li>With no decision at all, reading and writing are denied and <code>ring0</code> is allowed.</li>
 </ol>
 <p>Unknown keys, duplicate keys or malformed JSON make the whole volume's metadata fail,
 which denies access rather than broadening it. Limits per volume: 1024 records, 1024

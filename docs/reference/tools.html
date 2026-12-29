@@ -42,6 +42,7 @@ shows the current folder. Command names are case-insensitive.</p>
 <table>
 <tr><th>Command</th><th>Effect</th></tr>
 <tr><td><code>HELP</code></td><td>List the built-ins and the search rules.</td></tr>
+<tr><td><code>SET</code>, <code>SET NAME</code>, <code>SET NAME=value</code>, <code>SET NAME=</code></td><td>List, show, change or remove variables of this terminal and what it starts (x86).</td></tr>
 <tr><td><code>ABOUT</code></td><td>Show terminal information.</td></tr>
 <tr><td><code>RUN app [args]</code></td><td>Start a program as a separate process and return to the prompt immediately.</td></tr>
 <tr><td><code>CD [folder]</code>, <code>CD..</code></td><td>Change the current folder. <code>CD</code> alone goes to the home folder.</td></tr>
@@ -59,7 +60,9 @@ name in single or double quotes may contain spaces. If the name has no extension
 <ol>
 <li><code>PYTHON</code>, <code>PYTHON.BIN</code> and <code>SDPYTHON</code> run <code>/SDOS/PROGRAMS/SDPYTHON/BIN/PYTHON.BIN</code>; <code>SDVM</code> runs <code>/SDOS/PROGRAMS/SDVM/SDVM.BIN</code>.</li>
 <li>A name that starts with <code>/</code> or <code>~</code> is used as a path.</li>
-<li>A plain name (no <code>/</code>, not starting with <code>.</code>) is looked up in these folders, in order:
+<li>A plain name (no <code>/</code>, not starting with <code>.</code>) is looked up in the folders of the variable
+<code>PATH</code>, in order. <a href="config.html#env">Scripts in /SDOS/env</a> set it at boot and <code>SET PATH</code> shows it. As shipped, and
+where there is no <code>PATH</code> (arm32):
 <code>/SDOS/TERM/TOOLS/</code>, <code>/SDOS/TERM/GAMES/</code>, <code>/SDOS/TERM/CORE/</code>, <code>/SDOS/TERM/</code>,
 <code>/SDOS/TERM/TEST/</code>, <code>/SDOS/PROGRAMS/SDCUTILS/</code>, <code>/SDOS/GUI/APPS/</code>,
 <code>/SDOS/GUI/GAMES/</code>, <code>/SDOS/GUI/TEST/</code>, <code>/SDOS/GUI/CORE/</code>, <code>/SDOS/GUI/</code>, <code>/SDOS/</code>.</li>
@@ -75,6 +78,7 @@ the full path (for example <code>/SDOS/GUI/APPS/FILES.BIN</code>) for the GUI ve
 <table>
 <tr><th>Command</th><th>Description</th><th>Targets</th></tr>
 <tr><td><code>ANALYZE &lt;file.BIN&gt;</code></td><td>Inspect an executable: ELF sections and the kernel APIs it uses (ARM32 images by instruction scan).</td><td>all</td></tr>
+<tr><td><code>APPBOX INSTALL app.zip [NOPROMPT] [FOR user]</code>, <code>LIST [user]</code>, <code>RUN id [args]</code>, <code>OPEN id key</code>, <code>REMOVE id</code></td><td>Apps from <code>.zip</code> files that run with rights of their own. See <a href="../appdev/appbox.html">Apps for SDOSAppBox</a>.</td><td>all</td></tr>
 <tr><td><code>AUDIO PLAY|INFO &lt;file&gt;</code>, <code>AUDIO DRIVERS</code>, <code>AUDIO TEST</code></td><td>Play or inspect MP3/AAC files; list audio drivers. <kbd>Q</kbd> stops playback.</td><td>all</td></tr>
 <tr><td><code>BASH [script [args]]</code>, <code>BASH -c "commands"</code></td><td>GNU Bash 5.3. Variables, functions, pipelines, <code>&amp;</code> and <code>wait</code>, redirection and here-documents work; SDOS commands are found by name (<code>user list</code>). No job control (<code>fg</code>, <code>bg</code>), no <code>/dev/tcp</code>, and SDOS has no <code>ls</code>, <code>cat</code> or <code>rm</code>. Example: <code>BASH /SDOS/EXAMPLES/BASH/SORT5.SH</code>.</td><td>x86_64</td></tr>
 <tr><td><code>BATTERY [INFO] [0-9] [-o file]</code></td><td>ACPI battery percentage, charging state, capacity, voltage and identity.</td><td>all</td></tr>
@@ -85,6 +89,7 @@ the full path (for example <code>/SDOS/GUI/APPS/FILES.BIN</code>) for the GUI ve
 <tr><td><code>DISKMGR</code></td><td>Copy of the GUI Disk Manager (<code>SDOS_OUTPUT_ALIASES</code>).</td><td>all</td></tr>
 <tr><td><code>DISPLAY USE &lt;name&gt;</code>, <code>DISPLAY TEST</code></td><td>Choose the display adapter (from text mode) and draw a palette test.</td><td>all</td></tr>
 <tr><td><code>ERROR DE|UD|GP|PF</code>, <code>ERROR vector [code]</code></td><td>Trigger a real CPU exception, or a synthetic one for vector 0 to 31. Halts the system after a <kbd>Y</kbd> confirmation.</td><td>i686, x86_64</td></tr>
+<tr><td><code>ENV [NAME]</code>, <code>ENV RELOAD</code>, <code>ENV TEST file</code></td><td>Environment variables and the <a href="config.html#env">scripts that set them</a>.</td><td>i686, x86_64</td></tr>
 <tr><td><code>FILES</code></td><td>Text-mode file browser: open, run or edit files; create, delete and rename files; make folders.</td><td>all</td></tr>
 <tr><td><code>FONT EXPORT|IMPORT -T file -G file</code></td><td>Export or import the 8192-byte text font (<code>-T</code>) and the 2048-byte GUI font (<code>-G</code>).</td><td>all</td></tr>
 <tr><td><code>GPU</code></td><td>List GPU render/copy drivers and display adapters, Radeon status; <code>GPU DMA TEST</code> and <code>GPU SHADER TEST</code> exercise the Radeon backend.</td><td>all</td></tr>
@@ -98,6 +103,7 @@ the full path (for example <code>/SDOS/GUI/APPS/FILES.BIN</code>) for the GUI ve
 <tr><td><code>NODE</code></td><td>Copy of SDNode (see <a href="#programs">Programs</a>).</td><td>all</td></tr>
 <tr><td><code>OPEN &lt;file&gt;</code></td><td>Open a file with its text-mode association (<code>text.&lt;ext&gt;</code> in <a href="config.html#assoc">ASSOC.INI</a>).</td><td>all</td></tr>
 <tr><td><code>DRIVER [LIST]</code>, <code>DRIVER RESET &lt;name&gt;</code>, <code>DRIVER DISABLE &lt;name&gt;</code>, <code>DRIVER ENABLE &lt;name&gt;</code>, <code>DRIVER TOGGLE &lt;name&gt;</code></td><td>Lists the loaded hardware drivers; stops one that misbehaves and starts it again, or switches one off and on (administrators). Possible for wired network and sound drivers. A network reset ends all open connections. A disabled driver stays off after a restart (<code>/SDOS/CONFIG/DRIVERS.OFF</code>) until <code>DRIVER ENABLE</code>: <code>DRIVER DISABLE HDA</code> makes the computer silent, and a program that is playing goes on without sound. Disabling the network driver also ends remote debugging.</td><td>i686, x86_64</td></tr>
+<tr><td><code>PERM /path</code>, <code>PERM /path EVERYONE|USER name|GROUP name +read -write -ring0</code>, <code>PERM /path ... REMOVE</code></td><td>Shows and changes <a href="config.html#volume">permission rules</a>, also who may run ring 0 code. Administrators only.</td><td>all</td></tr>
 <tr><td><code>POWER REBOOT|SEMIREBOOT|SHUTDOWN|SUSPEND|HIBERNATE</code></td><td>Power control. <code>SHUTDOWN</code> switches the computer off through ACPI (x86, BIOS start); if that is not possible, it says so and asks for the power button. <code>SEMIREBOOT</code> (x86) clears memory and starts SDOS again without a hardware reset, for example after replacing system files (<a href="../internals/boot.html#semireboot">details</a>).</td><td>all</td></tr>
 <tr><td><code>ROUTERSPOT</code></td><td>Copy of ROUTERSPOT (see <a href="#programs">Programs</a>).</td><td>all</td></tr>
 <tr><td><code>SCREENREC -o clip.gif [options]</code></td><td>Record the screen to a GIF: <code>--seconds 1..120</code> (default 10), <code>--fps 1..30</code> (10), <code>--delay 0..30</code>, <code>--width 16..1280</code> (640) or <code>--scale 1..16</code>.</td><td>all</td></tr>
@@ -109,7 +115,7 @@ the full path (for example <code>/SDOS/GUI/APPS/FILES.BIN</code>) for the GUI ve
 <tr><td><code>TEXTDISP</code>, <code>TEXTDISP USE &lt;name&gt;</code></td><td>List text console drivers and select one.</td><td>all</td></tr>
 <tr><td><code>TEXTEDIT /path/file</code></td><td>Full-screen text editor.</td><td>all</td></tr>
 <tr><td><code>USBMNGR [LIST]</code>, <code>USBMNGR CONNECT &lt;port&gt; [baud] [CRLF|CR|LF|RAW]</code></td><td>List USB root ports and devices; serial terminal to a USB serial adapter (default 115200 baud). Needs an xHCI controller.</td><td>i686, x86_64</td></tr>
-<tr><td><code>USER</code></td><td><code>INFO</code>, <code>LIST</code>, <code>LOGIN name [password]</code>, <code>CREATE name</code>, <code>DELETE name</code>, <code>RESETPASSWD name password</code>, <code>HOME name /path</code>, <code>GROUP LIST|ADD|REMOVE</code>. New accounts start locked until a password is set; deleting keeps the home files.</td><td>all</td></tr>
+<tr><td><code>USER</code></td><td><code>INFO</code>, <code>LIST</code>, <code>LOGIN name [password]</code>, <code>CREATE name</code>, <code>DELETE name</code>, <code>RESETPASSWD name password</code>, <code>HOME name /path</code>, <code>GROUP LIST|ADD|REMOVE</code>, <code>APPS</code> (the <a href="../internals/appusers.html">app users</a> that exist now). New accounts start locked until a password is set; deleting keeps the home files.</td><td>all</td></tr>
 <tr><td><code>WIFI</code></td><td><code>SCAN</code>, <code>LIST</code>, <code>CONNECT</code>, <code>INFO</code>, <code>DRIVERS</code>, <code>FIRMWARE</code>, <code>TEST</code>, and <code>HOTSPOT ENABLE|DISABLE|STATUS|SETPASSWD|OTP|MODE</code>. Most accept <code>-o file</code>.</td><td>all</td></tr>
 </table>
 <p>The same folder holds <code>TASKS.TXT</code> and <code>DISPLAYS.TXT</code>, short usage notes for the
@@ -123,6 +129,7 @@ task and display tools.</p>
 <tr><td><code>/SDOS/TERM/GAMES/SNAKE.BIN</code></td><td><code>SNAKE</code></td><td>Snake; arrows or WASD, <kbd>Q</kbd> quits.</td><td>all</td></tr>
 <tr><td><code>/SDOS/TERM/TEST/PREEMPT.BIN</code></td><td><code>PREEMPT</code></td><td>Preemption test: two workers that never yield must both run with their registers intact. Prints PASS or FAIL.</td><td>all</td></tr>
 <tr><td><code>/SDOS/TERM/TEST/R3TEST.BIN</code></td><td><code>R3TEST [CLI|IO|NULL|KWRITE]</code></td><td>Ring 3 self-test; the arguments provoke a CPU fault that must stop only this app.</td><td>i686, x86_64</td></tr>
+<tr><td><code>/SDOS/TERM/TEST/APPTEST.BIN</code></td><td><code>APPTEST who read PATH write PATH ...</code></td><td>Tells what the user who runs it may do; for trying app users and permission rules.</td><td>all</td></tr>
 <tr><td><code>/SDOS/TERM/TEST/CRASHAPP.BIN</code></td><td><code>CRASHAPP &lt;mode&gt;</code>, <code>CRASHAPP int &lt;0-31&gt;</code></td><td>Ring 3 crash test.</td><td>i686, x86_64</td></tr>
 <tr><td><code>/SDOS/TERM/TEST/CRASHKRN.BIN</code></td><td><code>CRASHAPPKERNEL</code></td><td>Ring 0 crash test; the kernel stops the app without halting.</td><td>i686, x86_64</td></tr>
 <tr><td><code>/SDOS/TERM/TEST/CRASHBSD.BIN</code></td><td><code>CRASHBSOD</code></td><td>Ring 0 crash test built with <code>SDOS_I_LOVE_BSODS=1</code>; a fault halts the machine with the kernel exception screen.</td><td>i686, x86_64</td></tr>
@@ -167,6 +174,8 @@ task and display tools.</p>
 <tr><th>Program</th><th>Usage</th><th>Targets</th></tr>
 <tr><td><code>SDPYTHON/BIN/PYTHON.BIN</code></td><td>SDPython 0.5, a Python subset with classes, a Tk-style GUI and a pygame subset. <code>PYTHON /path/script.py</code>, <code>PYTHON -c code</code>. Imports come from the script folder and <code>/SDOS/PROGRAMS/SDPYTHON/MODULES</code>. Examples in <code>/SDOS/EXAMPLES/PYTHON</code>.</td><td>all</td></tr>
 <tr><td><code>/SDOS/TERM/TOOLS/PYTHON3.BIN</code></td><td>CPython 3.13, only in images built with <code>EXPANSIONS='cpython'</code>. <code>PYTHON3 script.py [args]</code>, <code>PYTHON3 -c code</code>, or without arguments for the interactive prompt. Threads, asyncio, IPv4 sockets, <code>subprocess</code> and the pure Python standard library work, and there are <code>sdos</code> and <code>serial</code> modules. Not included: ssl, compression, ctypes, sqlite3, tkinter, multiprocessing and compiled extensions. Own packages go to <code>/SDOS/PROGRAMS/CPYTHON/lib/python3.13/site-packages</code>.</td><td>x86_64</td></tr>
+<tr><td><code>LINUX [options] program [args]</code></td><td>Runs programs made for Linux (x86_64), only in images built with <code>EXPANSIONS='linux'</code>. The drives of SDOS are in <code>/mnt/host</code> (not with <code>--no-host-volumes</code>); <code>-q</code> ends the programs when their last window is closed; <code>-e NAME=VALUE</code>, <code>-r folder</code>. More in <code>src_expansions/linux/README.md</code>.</td><td>x86_64</td></tr>
+<tr><td><code>STEAM</code></td><td>Starts Valve's Linux client from a folder of your choice; expansion <code>steam_UNOFFICIAL</code>, which contains nothing of Valve's. See <code>src_expansions/steam_UNOFFICIAL/README.md</code>.</td><td>x86_64</td></tr>
 <tr><td><code>SDNODE/BIN/NODE.BIN</code></td><td>SDNode: JavaScript (QuickJS) with a Node-style API subset. <code>NODE script.js [args]</code>, <code>NODE -e "code"</code>, <code>NODE --version</code>. <kbd>Esc</kbd> interrupts. Examples in <code>/SDOS/EXAMPLES/NODE</code>.</td><td>all</td></tr>
 <tr><td><code>SDVM/SDVM.BIN</code></td><td>Virtual machine for 32-bit PC guests using Intel VT-x or AMD-V: <code>SDVM -info</code>, <code>-create file -size 16M</code>, <code>-demo</code>, <code>-hda file</code>, <code>-cdrom file</code>, <code>-m MB</code>, <code>-timeout</code>, <code>-display window</code>. See its <code>README.TXT</code>.</td><td>x86_64</td></tr>
 <tr><td><code>ROUTERSPOT/ROUTERSPOT.BIN</code></td><td>Wi-Fi hotspot router with a settings portal at <code>http://192.168.8.1</code>. <code>ROUTERSPOT ["SSID" ["password"]]</code>; with no arguments it resumes saved settings or uses the factory defaults. Needs superadmin.</td><td>all</td></tr>
