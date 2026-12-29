@@ -3597,6 +3597,11 @@ void* kernel_api_mem_alloc(usize size) {
     return p?p:low_alloc(&g_uheap,size);
 }
 
+void* kernel_api_table_alloc(usize size) {
+    heaps_init();
+    return heap_alloc_core(&g_kheap,size);
+}
+
 /* A quarter of the kernel heap, at most 32 MiB. Never the user heap: programs
    could read other users' files there. */
 extern void disk_cache_start(void* memory, usize size) __attribute__((weak));

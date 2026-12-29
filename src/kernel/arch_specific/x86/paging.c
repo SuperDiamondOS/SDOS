@@ -69,7 +69,7 @@ int paging_map_ram(unsigned long address, unsigned long long physical, unsigned 
     for (unsigned long at = address; at < address + size; at += two) {
         unsigned long giga = at >> 30;
         if ((pdpt[giga] & 7ULL) != 7ULL) {   /* also start.asm's test page at 4 GiB */
-            unsigned char* raw = kernel_api_mem_alloc(8192U);
+            unsigned char* raw = kernel_api_table_alloc(8192U);
             if (!raw) return -1;
             unsigned long long* table = (unsigned long long*)(((unsigned long)raw + 4095UL) & ~4095UL);
             for (unsigned long i = 0; i < 512UL; i++) table[i] = 0;
@@ -95,7 +95,7 @@ int paging_guard_page(unsigned long address, int guard) {
     else if (entry & PTE_SIZE) {
         if (!guard) goto done;   /* never split: nothing to restore */
         /* Split once into a 4 KiB table (kept for good). */
-        unsigned char* raw = kernel_api_mem_alloc(8192U);
+        unsigned char* raw = kernel_api_table_alloc(8192U);
         if (!raw) { result = -1; goto done; }
         unsigned long long* pt = (unsigned long long*)(((unsigned long)raw + 4095UL) & ~4095UL);
         unsigned long long base = entry & 0x000fffffffe00000ULL, leaf = entry & 0x1fULL;  /* P RW US PWT PCD */
@@ -197,6 +197,9 @@ static u32 kernel_low_page_table[ENTRIES_PER_TABLE] __attribute__((aligned(4096)
    lead to RAM above 4 GiB. Built when such RAM is found (paging_map_ram). */
 typedef unsigned long long Entry64;
 static Entry64 pae_top[4] __attribute__((aligned(32)));
+/* Four directories, then two tables for the low 4 MiB; in the kernel's own
+   memory, which programs cannot write (the heap is open to them on i686). */
+static Entry64 pae_tables[6U * 512U] __attribute__((aligned(4096)));
 static Entry64* pae_directory;            /* 4 x 512 entries; 0: 32-bit tables in use */
 static int g_current_context = 0;
 
@@ -257,10 +260,7 @@ static int pae_start(void) {
     if (pae_directory) return 0;
     __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
     if (!(d & (1U << 6))) return -1;
-    /* Four directories, then two tables for the low 4 MiB. */
-    u8* raw = kernel_api_mem_alloc(7U * PAGE_SIZE);
-    if (!raw) return -1;
-    Entry64* table = (Entry64*)(((usize)raw + PAGE_SIZE - 1U) & ~(usize)(PAGE_SIZE - 1U));
+    Entry64* table = pae_tables;
     for (u32 i = 0; i < 2048U; i++) {
         u32 old = kernel_page_directory[i / 2U];   /* keeps write combining */
         table[i] = ((Entry64)i << 21) | (old & 0x1ffU);

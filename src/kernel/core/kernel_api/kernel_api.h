@@ -18,6 +18,8 @@ int kernel_api_system_usage(struct SystemUsage* out, usize size);
 int kernel_api_proc_usage(int pid, struct ProcessUsage* out, usize size);
 /* Memory that ring 3 code may read and write (the user heap). */
 void* kernel_api_user_mem_alloc(usize size);
+/* For page tables: memory that ring 3 code can never touch, or 0 (x86_64; one heap elsewhere). */
+void* kernel_api_table_alloc(usize size);
 void* kernel_api_image_alloc(usize size);
 void* kernel_api_user_alloc(usize size);
 void* kernel_api_user_realloc(void* pointer, usize size);

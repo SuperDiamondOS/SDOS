@@ -1,5 +1,5 @@
 /* Ring 3 self-test. R3TEST            run the checks
-                     R3TEST CLI|IO|NULL|KWRITE  provoke a CPU fault; only this
+                     R3TEST CLI|IO|NULL|KWRITE|TABLES  provoke a CPU fault; only this
                                         app must stop, the shell continues. */
 #include "user_api.h"
 static const struct KernelApi* k;
@@ -29,6 +29,20 @@ void app_main(const struct KernelApi* api) {
         __asm__ volatile("sidt %0":"=m"(idt));
         *(volatile u32*)(idt.base+0x80*8+4)=0;api->print("R3TEST: kernel write did not fault!\n");return;
     }
+#ifdef SDOS_X86_64
+    if(equal(cmd,"TABLES")){
+        /* The top table (8 MiB) can be read but not written; the ones it leads to are the kernel's. */
+        volatile unsigned char* room=api->mem_reserve?api->mem_reserve(1UL<<31,0):0;
+        if(!room){api->print("R3TEST: no reserved addresses\n");return;}
+        for(usize i=0;i<1UL<<31;i+=1UL<<21)room[i]=(unsigned char)(i>>21);
+        int same=1;for(usize i=0;i<1UL<<31;i+=1UL<<21)same&=room[i]==(unsigned char)(i>>21)&&!room[i+1];
+        check("1024 pages, 2 MiB apart",same);
+        unsigned long entry=((volatile unsigned long*)0x800000)[(usize)room>>39&511];
+        api->print("R3TEST: changing the page tables of reserved addresses (must fault)...\n");
+        volatile unsigned long* table=(volatile unsigned long*)(entry&0x000ffffffffff000UL);
+        table[511]=table[511];api->print("R3TEST: page table write did not fault!\n");return;
+    }
+#endif
     api->print("SDOS ring 3 self-test\n");
     check("running at CPL 3", cpl()==3);
     char* p=api->mem_alloc(65536);

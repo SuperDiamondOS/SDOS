@@ -6,6 +6,9 @@
    touches it, in ring 3 or in the kernel (a file read into it): the page fault
    ends in paging_reserve_fault().
 
+   The RAM for programs comes from their heap. The page tables come from the kernel
+   heap only: a program that could write them could change any memory.
+
    Heap functions never touch a program's memory and no task switch happens inside
    the kernel, so the fault handler may take RAM from the heap. */
 #ifndef SDOS_X86_RESERVE_H
@@ -22,48 +25,51 @@ typedef unsigned long long rv_u64;
 #define RV_ALIAS (1ULL << 62)            /* the page belongs to somebody else (paging_reserve_alias) */
 #define RV_CHUNK_PAGES 256U              /* 1 MiB: large enough for the heaps outside the scarce low RAM */
 
+#define RV_TABLE_PAGES 64U               /* chunks of page tables: the kernel heap is small */
+
 struct RvChunk { void* raw; unsigned long base; rv_u64 free[RV_CHUNK_PAGES / 64U]; unsigned left; };
 struct RvRegion { unsigned long base, span, low, high; unsigned long pages; int pid; };
-static struct RvChunk* rv_chunks;
-static unsigned rv_hint;                 /* no chunk before it has a free page */
+struct RvPool { struct RvChunk* chunks; unsigned hint, pages; };   /* no chunk before hint has a free page; pages per chunk */
+static struct RvPool rv_data = {0, 0, RV_CHUNK_PAGES}, rv_tables = {0, 0, RV_TABLE_PAGES};
 static struct RvRegion rv_regions[RV_REGIONS];
 
-static rv_u64 rv_entry(unsigned chunk, unsigned page) {
-    return (rv_chunks[chunk].base + page * 4096UL) | 7ULL | ((rv_u64)(chunk & 0x3ffU) << 52) | ((rv_u64)(chunk >> 10) << 9);
+static rv_u64 rv_entry(const struct RvPool* p, unsigned chunk, unsigned page) {
+    return (p->chunks[chunk].base + page * 4096UL) | 7ULL | ((rv_u64)(chunk & 0x3ffU) << 52) | ((rv_u64)(chunk >> 10) << 9);
 }
 /* A zeroed page as a page table entry, or 0. */
-static rv_u64 rv_take(void) {
-    while (rv_hint < RV_CHUNKS && rv_chunks[rv_hint].raw && !rv_chunks[rv_hint].left) rv_hint++;
-    unsigned at = rv_hint;
-    if (at < RV_CHUNKS && !rv_chunks[at].raw) {
-        struct RvChunk* c = &rv_chunks[at];
-        c->raw = kernel_api_user_mem_alloc(RV_CHUNK_PAGES * 4096UL + 4096UL);
+static rv_u64 rv_take(struct RvPool* p) {
+    while (p->hint < RV_CHUNKS && p->chunks[p->hint].raw && !p->chunks[p->hint].left) p->hint++;
+    unsigned at = p->hint;
+    if (at < RV_CHUNKS && !p->chunks[at].raw) {
+        struct RvChunk* c = &p->chunks[at];
+        usize bytes = p->pages * 4096UL + 4096UL;
+        c->raw = p == &rv_tables ? kernel_api_table_alloc(bytes) : kernel_api_user_mem_alloc(bytes);
         if (c->raw) {
             kernel_api_mem_disown(c->raw);   /* pages of several programs lie in it */
-            c->base = ((unsigned long)c->raw + 4095UL) & ~4095UL; c->left = RV_CHUNK_PAGES;
-            for (unsigned i = 0; i < RV_CHUNK_PAGES / 64U; i++) c->free[i] = ~0ULL;
+            c->base = ((unsigned long)c->raw + 4095UL) & ~4095UL; c->left = p->pages;
+            for (unsigned i = 0; i < RV_CHUNK_PAGES / 64U; i++) c->free[i] = i < p->pages / 64U ? ~0ULL : 0;
         } else {                             /* no RAM: perhaps a later chunk has a page */
-            while (at < RV_CHUNKS && !rv_chunks[at].left) at++;
+            while (at < RV_CHUNKS && !p->chunks[at].left) at++;
         }
     }
     if (at >= RV_CHUNKS) return 0;
-    struct RvChunk* c = &rv_chunks[at];
+    struct RvChunk* c = &p->chunks[at];
     unsigned word = 0;
     while (!c->free[word]) word++;
     unsigned page = word * 64U + (unsigned)__builtin_ctzll(c->free[word]);
     c->free[word] &= c->free[word] - 1ULL; c->left--;
     void* to = (void*)(c->base + page * 4096UL); unsigned long count = 512UL;
     __asm__ volatile("rep stosq" : "+D"(to), "+c"(count) : "a"(0ULL) : "memory");
-    return rv_entry(at, page);
+    return rv_entry(p, at, page);
 }
-static void rv_give(rv_u64 entry) {
+static void rv_give(struct RvPool* p, rv_u64 entry) {
     if (entry & RV_ALIAS) return;
     unsigned chunk = (unsigned)(entry >> 52 & 0x3ffU) | (unsigned)(entry >> 9 & 7U) << 10;
-    struct RvChunk* c = &rv_chunks[chunk];
+    struct RvChunk* c = &p->chunks[chunk];
     unsigned page = (unsigned)(((unsigned long)(entry & RV_ADDRESS) - c->base) >> 12);
     c->free[page / 64U] |= 1ULL << (page & 63U);
-    if (++c->left == RV_CHUNK_PAGES) { void* raw = c->raw; c->raw = 0; c->left = 0; kernel_api_mem_free(raw); }
-    if (chunk < rv_hint) rv_hint = chunk;
+    if (++c->left == p->pages) { void* raw = c->raw; c->raw = 0; c->left = 0; kernel_api_mem_free(raw); }
+    if (chunk < p->hint) p->hint = chunk;
 }
 /* The entry for address in the table of the given level (39, 30, 21 or 12 bits);
    0 when a table above it is missing and make is 0, or there is no RAM for it. */
@@ -74,7 +80,7 @@ static volatile rv_u64* rv_walk(unsigned long address, unsigned level, int make)
         if (shift == level) return entry;
         if (!(*entry & 1ULL)) {
             if (!make) return 0;
-            rv_u64 fresh = rv_take();
+            rv_u64 fresh = rv_take(&rv_tables);
             if (!fresh) return 0;
             *entry = fresh;
         }
@@ -97,7 +103,7 @@ int paging_reserve_fault(unsigned long address) {
     volatile rv_u64* entry = rv_walk(address, 12U, 1);
     if (!entry) return 0;
     if (*entry & 1ULL) return 1;
-    rv_u64 fresh = rv_take();
+    rv_u64 fresh = rv_take(&rv_data);
     if (!fresh) return 0;
     *entry = fresh; r->pages++;
     return 1;
@@ -109,7 +115,7 @@ static void rv_discard(struct RvRegion* r, unsigned long low, unsigned long high
         unsigned level = 39U;
         volatile rv_u64* entry = 0;
         for (; level >= 12U; level -= 9U) { entry = rv_walk(at, level, 0); if (!entry || !(*entry & 1ULL)) { entry = 0; break; } }
-        if (entry) { rv_give(*entry); *entry = 0; freed++; level = 12U; }
+        if (entry) { rv_give(&rv_data, *entry); *entry = 0; freed++; level = 12U; }
         at = (at & ~((1UL << level) - 1UL)) + (1UL << level);
     }
     if (freed) { usize cr3; __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory"); r->pages -= freed; }
@@ -120,20 +126,20 @@ static void rv_release(struct RvRegion* r) {
         volatile rv_u64* top = rv_walk(at, 30U, 0);
         if (!top || !(*top & 1ULL)) continue;
         volatile rv_u64* directory = (volatile rv_u64*)(unsigned long)(*top & RV_ADDRESS);
-        for (unsigned i = 0; i < 512U; i++) if (directory[i] & 1ULL) rv_give(directory[i]);
-        rv_give(*top); *top = 0;
+        for (unsigned i = 0; i < 512U; i++) if (directory[i] & 1ULL) rv_give(&rv_tables, directory[i]);
+        rv_give(&rv_tables, *top); *top = 0;
     }
     usize cr3; __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
     r->span = 0;
 }
 void* paging_reserve(int pid, usize size, usize align) {
     if (!size || size > RV_LAST - RV_FIRST || (align & (align - 1UL)) || align > RV_LAST - RV_FIRST) return 0;
-    if (!rv_chunks) {
-        struct RvChunk* c = kernel_api_mem_alloc(RV_CHUNKS * sizeof(*c));
+    if (!rv_data.chunks) {                           /* both lists */
+        struct RvChunk* c = kernel_api_table_alloc(2U * RV_CHUNKS * sizeof(*c));
         if (!c) return 0;
         kernel_api_mem_disown(c);
-        for (unsigned i = 0; i < RV_CHUNKS; i++) { c[i].raw = 0; c[i].left = 0; }
-        rv_chunks = c;
+        for (unsigned i = 0; i < 2U * RV_CHUNKS; i++) { c[i].raw = 0; c[i].left = 0; }
+        rv_data.chunks = c; rv_tables.chunks = c + RV_CHUNKS;
     }
     if (align < RV_GIGA) align = RV_GIGA;            /* so that page directories have one owner */
     unsigned long span = (size + RV_GIGA - 1UL) & ~(RV_GIGA - 1UL), at = (RV_FIRST + align - 1UL) & ~(align - 1UL);

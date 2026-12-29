@@ -78,6 +78,7 @@ i686 and ARM there is one shared heap.</p>
 <table>
 <tr><th>Function</th><th>Heap</th></tr>
 <tr><td><code>kernel_api_mem_alloc</code></td><td>Kernel heap, falls back to the user heap</td></tr>
+<tr><td><code>kernel_api_table_alloc</code></td><td>Kernel heap only, or nothing: page tables</td></tr>
 <tr><td><code>kernel_api_user_mem_alloc</code></td><td>User heap</td></tr>
 <tr><td><code>kernel_api_user_alloc</code></td><td>User heap, tagged with the calling process's pid (this is the app's <code>mem_alloc</code>)</td></tr>
 <tr><td><code>kernel_api_mem_release_owner(pid)</code></td><td>Frees every block a pid owns, in both heaps, when the process exits</td></tr>
@@ -134,6 +135,12 @@ It is used for the kernel heap.</li>
 <li><code>paging_guard_page(addr, on)</code> splits a 2 MiB entry into a 4 KiB table and
 marks one page not present. It refuses addresses in the first 16 MiB.</li>
 </ul>
+<p>Every page table lies where ring 3 cannot write it: in the read-only 8-10 MiB, or in the
+kernel heap (<code>kernel_api_table_alloc</code>). That includes the tables for addresses that
+programs reserve with <code>mem_reserve</code> (<code>reserve.h</code>); the RAM behind those
+addresses comes from the user heap. When the kernel heap is full, the program that needed
+a new table gets a page fault. <code>R3TEST TABLES</code> tries to write one and must be stopped.
+On i686 the PAE tables, used with RAM above 4 GiB, are part of the kernel's BSS.</p>
 
 <h2>Stacks</h2>
 <table>
