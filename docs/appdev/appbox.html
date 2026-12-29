@@ -66,8 +66,10 @@ The program must be a <a href="rings.html">ring 3</a> program: ring 0 code of an
 APPBOX LIST
 APPBOX RUN org.example.notes
 APPBOX REMOVE org.example.notes</code></pre>
-<p>Before something is installed, the person who asked sees a question with the name, version, size and wanted
-groups: a window on the desktop, or text when no desktop runs. <code>NOPROMPT</code> leaves it out, but only for
+<p>Before something is installed, the person who asked sees a question. On the desktop it is a small
+window with the icon (a PNG or JPG up to 256 KiB, else the first letter of the name), the name and the size. Lines below them
+appear only when it replaces a version, wants groups, is for another user, or when an app asked for it. Without a desktop the
+question is text and always has all of that, with the ID and the version. <code>NOPROMPT</code> leaves it out, but only for
 superadmin and members of the group <code>sdosappbox_app_admin</code>. They can also install for others with
 <code>FOR user</code>. Another version replaces the old one and keeps the data.</p>
 <div class="warn"><b>The ID is not proof of who made an app.</b> Apps are not signed. A <code>.zip</code> with the ID of an

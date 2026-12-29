@@ -28,7 +28,7 @@ struct Sha { u32 h[8], total_high, total_low, used; u8 block[64]; };
 enum { FREE, FILLING, ASKING, APPROVED };
 struct Upload {
     int state, pid, prompt; u32 token, caller, uid, size, got, call, seen; int fresh;
-    char path[64], text[512]; struct Sha sha; struct App app; u32 unpacked;
+    char path[64], picture[64], notes[256], rights[256], text[512]; struct Sha sha; struct App app; u32 unpacked;
 };
 static const struct KernelApi* k;
 static struct AppBoxCall* mail; static usize mail_size;
@@ -373,6 +373,7 @@ static void finish(struct Upload* u, int result, const char* text) {
     copy(m.id, u->app.id, sizeof(m.id)); copy(m.version, u->app.version, sizeof(m.version)); copy(m.name, u->app.name, sizeof(m.name)); copy(m.text, text, sizeof(m.text));
     if (u->call) (void)reply(u->call, &m);
     if (u->prompt > 0) (void)k->proc_kill(u->prompt);
+    if (u->picture[0]) (void)k->fs_delete_file(u->picture);
     (void)k->fs_delete_file(u->path); clear(u, sizeof(*u));
 }
 static void install(struct Upload* u) {
@@ -417,6 +418,19 @@ static int target(const struct IpcMessage* c, struct AppBoxMessage* m, struct Us
     if (user_find(m->user, 0, u)) return refuse(m, APPBOX_NOT_FOUND, "There is no user with this name.");
     return u->uid == c->owner || installer(c) ? 0 : refuse(m, APPBOX_DENIED, "Only administrators can do this for others.");
 }
+/* The icon for the question. Without one, or with a big one, the window draws its own. */
+static void picture_unpack(struct Upload* u) {
+    struct ZipEntry e; char path[64];
+    if (!u->app.icon[0] || same(u->app.icon, "none") || zip_open(zip, zip_get, u->path, u->size)) return;
+    while (zip_next(zip, &e) > 0) {
+        if (e.folder || !same(e.name, u->app.icon)) continue;
+        if (!e.size || e.size > 262144U) return;
+        struct Manifest m = {k->mem_alloc(e.size), 0}; if (!m.p) return;
+        copy(path, u->path, sizeof(path)); append(path, ".ico", sizeof(path));
+        if (!zip_extract(zip, &e, manifest_put, &m) && !k->fs_write_file(path, m.p, e.size)) copy(u->picture, path, sizeof(u->picture));
+        k->mem_free(m.p); return;
+    }
+}
 /* 1: the answer comes later. */
 static int begin_install(const struct IpcMessage* c, struct AppBoxMessage* m) {
     struct UserInfo who; struct UserLaunchOnRequest r = {.size = sizeof(r), .uid = 0, .pid = c->pid}; struct UserLaunchResult result = {0}; char hash[12] = "";
@@ -429,7 +443,7 @@ static int begin_install(const struct IpcMessage* c, struct AppBoxMessage* m) {
     const struct App* old = app_find(u->uid, u->app.id);
     if (old && equal(old->folder, u->app.folder)) { finish(u, 0, "This version is already installed."); return 1; }
     if ((m->flags & APPBOX_NO_PROMPT) && installer(c)) { u->state = APPROVED; return 1; }
-    struct UserInfo caller; struct UserRequest p = {.pid = c->pid}; char* t = u->text; usize n = sizeof(u->text);
+    struct UserInfo caller = {0}; struct UserRequest p = {.pid = c->pid}; char* t = u->text; usize n = sizeof(u->text);
     copy(t, u->app.name, n); append(t, " ", n); append(t, u->app.version, n); append(t, "\n", n); append(t, u->app.id, n); append(t, "\n\n", n);
     if (old) { append(t, "Replaces version ", n); append(t, old->version, n); append(t, " and gets its data.\n", n); } else append(t, "A new app.\n", n);
     append(t, "Size: ", n); append_number(t, u->unpacked / 1024 + 1, n); append(t, " KiB\nFor the user ", n); append(t, who.name, n); append(t, "\n", n);
@@ -437,6 +451,13 @@ static int begin_install(const struct IpcMessage* c, struct AppBoxMessage* m) {
     append(t, "It can read its own files and write its own data folder", n);
     if (u->app.groups[0]) { append(t, ",\nand asks for the rights of: ", n); append(t, u->app.groups, n); }
     append(t, ".\n", n);
+    /* The window shows the name and the size, and more only where it is not the usual case. */
+    char* s = u->notes; n = sizeof(u->notes);
+    if (old) { append(s, "Replaces ", n); append(s, old->version, n); append(s, " and gets its data.\n", n); }
+    if (who.uid != c->owner) { append(s, "For the user ", n); append(s, who.name, n); append(s, ".\n", n); }
+    if (c->uid != c->owner) { append(s, "Asked for by the app ", n); append(s, caller.name, n); append(s, ".\n", n); }
+    if (u->app.groups[0]) { copy(u->rights, "Wants the rights of: ", sizeof(u->rights)); append(u->rights, u->app.groups, sizeof(u->rights)); }
+    picture_unpack(u);
     copy(r.path, APPBOX_PROMPT, sizeof(r.path)); append_number(hash, u->token, sizeof(hash)); copy(r.args, hash, sizeof(r.args));
     if (k->user_control(USER_RUN_ON, (const struct UserRequest*)&r, (struct UserInfo*)&result, sizeof(result)) || result.pid <= 0) { finish(u, APPBOX_FAILED, "Not installed: the question could not be shown."); return 1; }
     u->prompt = result.pid; u->state = ASKING; u->seen = now();
@@ -576,7 +597,8 @@ static int answer(const struct IpcMessage* c, struct AppBoxMessage* m, const u8*
     if (m->op == APPBOX_ICON_SET || m->op == APPBOX_ICON_REMOVE) return icon_change(c, m);
     if (m->op == APPBOX_QUESTION || m->op == APPBOX_ANSWER) {
         for (int i = 0; i < UPLOADS; i++) if (uploads[i].state == ASKING && uploads[i].token == m->number && uploads[i].prompt == c->pid && !c->uid) {
-            if (m->op == APPBOX_QUESTION) { copy(m->text, uploads[i].text, sizeof(m->text)); copy(m->name, uploads[i].app.name, sizeof(m->name)); return 0; }
+            if (m->op == APPBOX_QUESTION) { copy(m->text, uploads[i].text, sizeof(m->text)); copy(m->name, uploads[i].app.name, sizeof(m->name)); m->index = uploads[i].unpacked;
+                copy(m->icon, uploads[i].picture, sizeof(m->icon)); copy(m->args, uploads[i].notes, sizeof(m->args)); copy(m->path, uploads[i].rights, sizeof(m->path)); return 0; }
             uploads[i].prompt = 0;                       /* it ends by itself */
             if (m->index == 1) uploads[i].state = APPROVED;
             m->result = 0; (void)reply(c->id, m);
