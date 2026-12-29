@@ -119,16 +119,16 @@ caches stay in <code>build/vendor/</code>, split per ABI.</p>
 <p><code>TOOLCHAIN</code> (or <code>SDOS_TOOLCHAIN</code>) chooses the
 compilers: <code>gnu</code> (gcc and NASM, the default) or <code>sdc</code>,
 SDOS's own C compiler (<code>sdcc</code>) and assembler (<code>sdcasm</code>)
-built for Linux. <code>sdc</code> supports only the x86 targets.</p>
+built for Linux. All targets work; for arm32 the fallback is clang.</p>
 <pre>TOOLCHAIN=sdc ARCH=x86_64 ./build.sh
 TOOLCHAIN=sdc ARCH=x86_64 ./package.sh --mbr-img   # build_sdc/dist/x86_64/os.img</pre>
 <ul>
 <li>The build rebuilds <code>dist/x86_64/sdcutils/linux/sdcasm</code> and
 <code>sdcc</code> with <code>sdcutils_build.sh</code> whenever a source in
 <code>vendor/sdcutils</code> is newer.</li>
-<li>Every NASM compile and every <code>.c</code> compile first goes through
-SDC. If SDC fails on a file, gcc or NASM builds that file instead (per-file
-fallback).</li>
+<li>Every NASM compile, every <code>.c</code> compile and on arm32 every
+<code>.S</code> compile first goes through SDC. If SDC fails on a file, gcc or
+NASM (arm32: clang) builds that file instead (per-file fallback).</li>
 <li><code>SDC_STRICT=1</code> turns any SDC failure into a build error and
 disables all fallbacks.</li>
 <li><code>SDC_EXCLUDE</code> is a comma- or space-separated list of
@@ -139,6 +139,8 @@ example <code>SDC_EXCLUDE="src/kernel/core/sdfs/*,*.asm"</code>.</li>
 <li>Kernel fallback: if the SDC kernel no longer fits the BOOT2 load window
 (link error <code>exceeds BOOT2</code>), the largest SDC-built kernel objects
 are rebuilt with gcc one at a time until it links.</li>
+<li>The C files of the x86_64 BOOT2 always use gcc: it holds the USB drivers
+and has no room for SDC's larger code.</li>
 <li><code>&lt;cache&gt;/obj/&lt;arch&gt;/sdc-report.txt</code> lists, for every
 source, whether SDC built it or why it fell back, with a summary per language.
 The summary is also printed at the end of the build.</li>
@@ -263,7 +265,8 @@ development: project layout</a>.</p>
 <h2>Linux SDC tools (sdcutils_build.sh)</h2>
 <p><code>sdcutils_build.sh</code> builds the SDC compilers from
 <code>vendor/sdcutils</code> as Linux programs, so they can be tested without
-rebuilding SDOS. Both always produce SDOS x86_64 apps.</p>
+rebuilding SDOS. They make x86_64 apps by default, others with
+<code>--target=i686</code> or <code>--target=arm32</code>.</p>
 <pre>./sdcutils_build.sh             # dist/x86_64/sdcutils/linux/{sdcasm,sdcc,sdcrun}
 ./sdcutils_build.sh test        # build, then run the test suite
 ARCH=i686 ./sdcutils_build.sh   # 32-bit sdcasm and sdcc (needs gcc-multilib)</pre>
@@ -275,6 +278,9 @@ compares the output, runs each <code>.asm</code> test against its
 (<code>C/HELLO.C</code>, <code>C/API.C</code>, <code>ASM/HELLO.ASM</code> from
 <code>src/static_files/SDOS/PROGRAMS/SDCUTILS/EXAMPLES</code>). It prints
 <code>PASS</code>/<code>FAIL</code> per test and needs <code>ARCH=x86_64</code>.
+The i686 tests (<code>sdcrun32</code>) need a working <code>gcc -m32</code>; the
+arm32 tests (<code>sdcrun-arm</code>) need qemu-arm and the clang, lld and libgcc
+of an arm32 build. Missing ones print <code>SKIP</code>.
 Compiling on SDOS itself is covered in
 <a href="../appdev/compilers.html">App development: compilers</a>.</p>
 

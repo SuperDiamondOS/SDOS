@@ -51,11 +51,11 @@ int sdc_sdos_run(const struct KernelApi* kernel, int (*tool)(int, char**), char*
 }
 
 /* GCC may emit calls to these even in freestanding code. */
-void* memcpy(void* dst, const void* src, unsigned long n) { sdc_copy(dst, src, n); return dst; }
-void* memmove(void* dst, const void* src, unsigned long n) { sdc_copy(dst, src, n); return dst; }
-void* memset(void* dst, int v, unsigned long n) { sdc_fill(dst, v, n); return dst; }
-int memcmp(const void* a, const void* b, unsigned long n) {
+void* memcpy(void* dst, const void* src, sdc_size n) { sdc_copy(dst, src, n); return dst; }
+void* memmove(void* dst, const void* src, sdc_size n) { sdc_copy(dst, src, n); return dst; }
+void* memset(void* dst, int v, sdc_size n) { sdc_fill(dst, v, n); return dst; }
+int memcmp(const void* a, const void* b, sdc_size n) {
     const unsigned char* x = a; const unsigned char* y = b;
-    for (unsigned long i = 0; i < n; i++) if (x[i] != y[i]) return x[i] - y[i];
+    for (sdc_size i = 0; i < n; i++) if (x[i] != y[i]) return x[i] - y[i];
     return 0;
 }

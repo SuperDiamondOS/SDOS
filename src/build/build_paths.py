@@ -4,7 +4,7 @@ TOOLCHAIN (or SDOS_TOOLCHAIN) selects the compilers:
   gnu  gcc + NASM (default)
   sdc  SDOS's own SDC_C_COMPILER (sdcc) and SDC_ASM_COMPILER (sdcasm),
        built for Linux by ./sdcutils_build.sh. A file they cannot handle yet
-       falls back to gcc/NASM (SDC_STRICT=1 makes that an error instead), and
+       falls back to gcc/NASM, or clang for arm32 (SDC_STRICT=1 makes that an error instead), and
        <cache>/obj/<arch>/sdc-report.txt lists what each file used.
 BUILD_CACHE is the cache folder: default "build", or "build_sdc" for sdc.
 Staged output (filesystem, bootloaders, os.img) goes to dist/<arch> for the

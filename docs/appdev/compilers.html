@@ -41,7 +41,7 @@
 <code>build.sh</code>. This builds every shipped program, for all three
 targets. See <a href="project.html">Project layout</a>.</li>
 <li><b>On SDOS itself</b> with the compilers in
-<code>/SDOS/PROGRAMS/SDCUTILS</code> (x86_64 images only).</li>
+<code>/SDOS/PROGRAMS/SDCUTILS</code> (SDCC and SDCASM on all targets, TCC and NASM on x86_64).</li>
 </ul>
 
 <h2>Compilers that run on SDOS</h2>
@@ -50,9 +50,13 @@ targets. See <a href="project.html">Project layout</a>.</li>
 <tr><td><code>TCC</code></td><td>TinyCC 0.9.28rc, a C99 compiler, with a small C library</td><td><code>vendor/tinycc</code></td></tr>
 <tr><td><code>SDCC</code></td><td>SDC_C_COMPILER, SDOS's own C compiler</td><td><code>vendor/sdcutils</code></td></tr>
 <tr><td><code>NASM</code></td><td>The Netwide Assembler 2.16.03</td><td><code>vendor/nasm</code></td></tr>
-<tr><td><code>SDCASM</code></td><td>SDC_ASM_COMPILER, SDOS's own x86_64 assembler</td><td><code>vendor/sdcutils</code></td></tr>
+<tr><td><code>SDCASM</code></td><td>SDC_ASM_COMPILER, SDOS's own assembler</td><td><code>vendor/sdcutils</code></td></tr>
 </table>
-<p>All four are ring 3 apps and the terminal finds them by name. Each
+<p>The terminal finds them by name; on x86_64 and i686 they are ring 3 apps.
+SDCC and SDCASM make apps for the machine they run on;
+<code>--target=x86_64</code>, <code>--target=i686</code> or
+<code>--target=arm32</code> selects another. i686 and arm32 apps are ELF32
+images at address 0 with their relocations. On x86_64 each of the four
 produces an ELF64 relocatable object with a global <code>_start</code>. The
 x86_64 kernel links such an object when it loads it and always runs it in
 ring 3, with the <code>KernelApi</code> pointer in <code>rdi</code>. Without
@@ -60,7 +64,9 @@ ring 3, with the <code>KernelApi</code> pointer in <code>rdi</code>. Without
 folder.</p>
 <p>Shared examples (also used by the SDCUTILS self-test):</p>
 <pre><code>/SDOS/PROGRAMS/SDCUTILS/EXAMPLES/C/     HELLO.C  API.C  CRASH.C   (TCC, SDCC)
-/SDOS/PROGRAMS/SDCUTILS/EXAMPLES/ASM/   HELLO.ASM                 (NASM, SDCASM)</code></pre>
+/SDOS/PROGRAMS/SDCUTILS/EXAMPLES/ASM/   HELLO.ASM                 (x86_64: NASM, SDCASM)
+                                        HELLO32.ASM               (i686: SDCASM)
+                                        HELLOARM.S                (arm32: SDCASM)</code></pre>
 <pre><code>CD ~
 SDCC /SDOS/PROGRAMS/SDCUTILS/EXAMPLES/C/HELLO.C
 HELLO world
@@ -98,7 +104,9 @@ called with the <code>KernelApi</code> pointer in <code>rdi</code>, and
 returning from <code>_start</code> ends it. <code>%include "SDOSAPI.INC"</code>
 defines <code>API_&lt;name&gt;</code>, the byte offset of each member
 (<code>call [rbx + API_print]</code>). SDCASM knows these offsets without the
-file. NASM defaults to <code>-f elf64</code> on SDOS.</p>
+file. NASM defaults to <code>-f elf64</code> on SDOS. For i686 apps
+<code>_start</code> gets the pointer at <code>[esp+4]</code>. arm32 sources are
+GNU syntax, with the pointer in <code>r0</code>.</p>
 
 <h2>The SDC tools on Linux</h2>
 <p>SDCC and SDCASM are portable C. The same code runs on SDOS (through a
@@ -106,14 +114,17 @@ file. NASM defaults to <code>-f elf64</code> on SDOS.</p>
 <pre><code>vendor/sdcutils/src/            sdc_asm.c sdc_cc.c sdc_cpp.c sdc_util.c sdc_tools.c
 vendor/sdcutils/hosts/sdos/     KernelApi host layer (SDCASM.BIN, SDCC.BIN)
 vendor/sdcutils/hosts/linux/    stdio host layer, sdcasm/sdcc main(), sdcrun</code></pre>
-<pre><code>./sdcutils_build.sh                 # dist/x86_64/sdcutils/linux/{sdcasm,sdcc,sdcrun}
+<pre><code># sdcc and sdcasm make x86_64 apps on Linux unless --target= says otherwise
+./sdcutils_build.sh                 # dist/x86_64/sdcutils/linux/{sdcasm,sdcc,sdcrun}
 ./sdcutils_build.sh test            # also run the tests and the SDCUTILS examples
 dist/x86_64/sdcutils/linux/sdcc hello.c -o hello.bin
 dist/x86_64/sdcutils/linux/sdcrun hello.bin world</code></pre>
 <p><code>sdcrun</code> loads an SDOS app object the way the kernel does and
 runs it with a stand-in <code>KernelApi</code> (console, files, memory, time,
 command line). The test suite builds each C test with gcc and with sdcc and
-compares the output.</p>
+compares the output. With a working <code>gcc -m32</code> it also tests i686
+(<code>sdcrun32</code>), and with qemu-arm and the build's clang arm32
+(<code>sdcrun-arm</code>).</p>
 <p>The KernelApi table both tools use is generated from
 <code>user_api.h</code> on every build
 (<code>vendor/sdcutils/tools/gen_api_table.py</code>), so new KernelApi

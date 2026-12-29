@@ -172,8 +172,8 @@ task and display tools.</p>
 <tr><td><code>ROUTERSPOT/ROUTERSPOT.BIN</code></td><td>Wi-Fi hotspot router with a settings portal at <code>http://192.168.8.1</code>. <code>ROUTERSPOT ["SSID" ["password"]]</code>; with no arguments it resumes saved settings or uses the factory defaults. Needs superadmin.</td><td>all</td></tr>
 <tr><td><code>SDCUTILS/TCC.BIN</code></td><td>TinyCC C compiler. <code>TCC HELLO.C</code> builds <code>HELLO.BIN</code> in the current folder; <code>-o</code>, <code>-c</code>, <code>-E</code>, <code>-h</code>.</td><td>x86_64</td></tr>
 <tr><td><code>SDCUTILS/NASM.BIN</code></td><td>NASM 2.16.03; output format defaults to an elf64 SDOS app. <code>NASM HELLO.ASM</code>, <code>-o</code>, <code>-f bin</code>.</td><td>x86_64</td></tr>
-<tr><td><code>SDCUTILS/SDCC.BIN</code></td><td>SDC C compiler. <code>SDCC HELLO.C</code>, <code>-o</code>, <code>-S</code> (write assembly).</td><td>x86_64</td></tr>
-<tr><td><code>SDCUTILS/SDCASM.BIN</code></td><td>SDC assembler. <code>SDCASM HELLO.ASM</code>, <code>-o</code>.</td><td>x86_64</td></tr>
+<tr><td><code>SDCUTILS/SDCC.BIN</code></td><td>SDC C compiler. <code>SDCC HELLO.C</code>, <code>-o</code>, <code>-S</code> (write assembly), <code>--target=x86_64|i686|arm32</code>.</td><td>all</td></tr>
+<tr><td><code>SDCUTILS/SDCASM.BIN</code></td><td>SDC assembler. <code>SDCASM HELLO.ASM</code>, <code>-o</code>, <code>--target=</code>.</td><td>all</td></tr>
 </table>
 <p>The SDCUTILS folder is in the terminal search path, so <code>TCC</code>, <code>NASM</code>,
 <code>SDCC</code> and <code>SDCASM</code> work as plain commands. See

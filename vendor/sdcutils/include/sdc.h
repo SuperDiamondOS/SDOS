@@ -1,19 +1,24 @@
 #ifndef SDC_H
 #define SDC_H
-/* SDC utilities: SDC_ASM_COMPILER (an x86_64 assembler) and SDC_C_COMPILER
-   (a small C compiler), shared by every host.
+/* SDC utilities: SDC_ASM_COMPILER (an assembler) and SDC_C_COMPILER (a small
+   C compiler) for x86_64, i686 and arm32, shared by every host.
 
    Everything under src/ is freestanding C: no libc, no OS calls. A host
    layer supplies memory, files and console output (hosts/linux uses stdio,
-   hosts/sdos uses the SDOS KernelApi). Both tools produce SDOS x86_64 apps:
-   ELF64 relocatable objects with a global _start that the SDOS loader links
-   at load time and runs at ring 3 with struct KernelApi* in rdi. */
+   hosts/sdos uses the SDOS KernelApi). Both tools produce SDOS apps with a
+   global _start that is called with struct KernelApi*:
+     x86_64  ELF64 relocatable object the loader links; ring 3, api in rdi
+     i686    ELF32 image at address 0 with its relocations; ring 3 when
+             _start carries the 'SDR3' tag, api at [esp+4]
+     arm32   the same image format, A32 code, api in r0 */
 
 #include <stdarg.h>
 typedef unsigned long sdc_size;
 typedef unsigned char sdc_u8;
 typedef long long sdc_i64;
 typedef unsigned long long sdc_u64;
+
+enum { SDC_X86_64, SDC_I686, SDC_ARM32 };   /* targets */
 
 /* ---- host layer (hosts/<host>/) ---------------------------------------- */
 void* sdc_alloc(sdc_size size);            /* uninitialised, 0 on failure */
@@ -50,8 +55,10 @@ int sdc_grow(void** array, int* capacity, int need, sdc_size elem);
 /* ---- assembler (src/sdc_asm.c) ----------------------------------------- */
 enum { SDC_FMT_SDOS, SDC_FMT_ELF64, SDC_FMT_ELF32, SDC_FMT_BIN };
 struct SdcAsmOptions {
+    int target;                    /* SDC_X86_64 (0), SDC_I686 or SDC_ARM32 */
+    int arm_arch;                  /* arm32: 6 (0 too) or 7 */
     int format;                    /* SDC_FMT_* */
-    int bits;                      /* 0: 64 for sdos/elf64, 32 for elf32, 16 for bin */
+    int bits;                      /* x86: 0: 64 or 32 for sdos/elf64/elf32, 16 for bin */
     int att;                       /* 1: AT&T (GNU as) syntax instead of NASM-style Intel */
     const char* const* defines;    /* "NAME" or "NAME=VALUE" */
     int ndefines;
@@ -67,6 +74,9 @@ int sdc_assemble(const char* source, sdc_size size, const char* name, struct Sdc
 
 /* ---- C preprocessor (src/sdc_cpp.c) ------------------------------------ */
 struct SdcCppOptions {
+    int target;                    /* SDC_*: predefined macros and built-in headers; the code SDCC generates */
+    int arm_arch;                  /* arm32: 6 (0 too) or 7 */
+    int assembler;                 /* assembly source: '#' and unknown characters pass through */
     const char* const* defines;    /* "NAME", "NAME=VALUE", or "!NAME" to undefine */
     int ndefines;
     const char* const* includes;   /* -I folders, searched in order */

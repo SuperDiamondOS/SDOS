@@ -3,7 +3,7 @@
 
 Usage: sdc_compile.py STATUS STRICT -- SDC_COMMAND... -- FALLBACK_COMMAND...
 
-If the SDC command fails and STRICT is 0, the fallback (NASM or gcc) builds
+If the SDC command fails and STRICT is 0, the fallback (NASM, gcc or clang) builds
 the object instead. STATUS receives "sdc" or "fallback<TAB>first error",
 which build.py gathers into sdc-report.txt.
 """

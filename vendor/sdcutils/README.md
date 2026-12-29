@@ -2,17 +2,27 @@
 
 SDOS's own assembler and C compiler. They are written in freestanding C, so
 the same code runs on SDOS (`SDCASM.BIN`, `SDCC.BIN` in
-`/SDOS/PROGRAMS/SDCUTILS`) and on Linux (`sdcasm`, `sdcc`). Both always
-produce **SDOS x86_64 apps**: ELF64 relocatable objects with a global
-`_start`, which the SDOS loader links at load time and runs at ring 3 with
-`struct KernelApi*` in `rdi`.
+`/SDOS/PROGRAMS/SDCUTILS`) and on Linux (`sdcasm`, `sdcc`). They make SDOS
+apps, or ELF objects with `-c`, for three targets:
+
+| `--target=` | app format | `struct KernelApi*` |
+|---|---|---|
+| `x86_64` | ELF64 relocatable object with a global `_start`, linked by the SDOS loader, ring 3 | `rdi` |
+| `i686` | ELF32 image at address 0 with relocations, ring 3 (`SDR3` tag, added by sdcc) | `[esp+4]` |
+| `arm32` | ELF32 image at address 0 with relocations, A32 code, soft float | `r0` |
+
+The default is the machine the tool runs on under SDOS, and x86_64 on Linux.
+`-m32` and `-m64` work as in gcc. For arm32, `-mcpu=cortex-a...` allows ARMv7
+instructions; otherwise the code runs on ARMv6 (Raspberry Pi 1).
 
 ```
 vendor/sdcutils/
   include/sdc.h          the interface: host layer, buffers, tool entry points
   src/sdc_util.c         freestanding helpers (strings, growable buffers, printf subset)
-  src/sdc_asm.c          SDC_ASM_COMPILER: NASM-style x86_64 assembler, ELF64 writer
+  src/sdc_asm.c          SDC_ASM_COMPILER: NASM-style x86 assembler, ELF writers
+  src/sdc_arm.h          part of sdc_asm.c: GNU-style A32 assembler
   src/sdc_cc.c           SDC_C_COMPILER: C subset -> assembly for sdc_asm.c
+  src/sdc_cc32.h         part of sdc_cc.c: code generator for i686 and arm32
   src/sdc_tools.c        command lines of both tools (shared by every host)
   hosts/linux/           stdio host layer, main() of sdcasm/sdcc, sdcrun
   hosts/sdos/            KernelApi host layer, linked into the SDOS wrappers
@@ -25,7 +35,8 @@ vendor/sdcutils/
 
 ```sh
 ./sdcutils_build.sh          # dist/x86_64/sdcutils/linux/{sdcasm,sdcc,sdcrun}
-./sdcutils_build.sh test     # build, then run the tests and examples with sdcrun
+./sdcutils_build.sh test     # build, then run the tests and examples; also for i686
+                             # (gcc -m32) and arm32 (qemu-arm, clang, lld) if possible
 ```
 
 `sdcrun APP.bin args...` loads an SDOS app object the way the SDOS loader
@@ -54,6 +65,14 @@ Not supported: floating point, function pointers, struct values as
 arguments/results, bit fields, goto, macros with parameters, `#include`
 (ignored), multiple source files.
 
+The i686 and arm32 code generator (`sdc_cc32.h`) has the same structure:
+`eax` or `r0` accumulator, 64-bit values in `edx:eax` or `r1:r0`, `ebp` or
+`r11` frames. Objects follow the i386 System V ABI and the AAPCS, so they link
+with gcc's and clang's, including 64-bit and struct arguments and results
+(`tests/abi`). 64-bit division is a function: own helpers on i686 and in arm32
+apps, `__aeabi_*` from libgcc in arm32 objects. arm32 code makes no unaligned
+access; packed members are read byte by byte.
+
 ## SDC_ASM_COMPILER
 
 NASM-style Intel syntax. Code and data go into one image (`.text`, then
@@ -63,3 +82,7 @@ the assembler itself (RIP-relative); only absolute addresses (`dq label`,
 repeating passes until no address changes. Jumps and calls to labels always
 use 32-bit displacements (`loop`/`jrcxz` use 8-bit ones). Integer
 instructions only (no SSE/AVX/x87).
+
+For arm32 the syntax is GNU as (`.text`, `.word`, `ldr r0, =value`, `.macro`,
+numeric labels, `@` comments); a `.S` file goes through the C preprocessor
+first. A32 instructions of ARMv6 and ARMv7 without VFP and NEON; no Thumb.

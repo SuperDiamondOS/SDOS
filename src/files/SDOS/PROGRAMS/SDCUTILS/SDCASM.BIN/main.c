@@ -1,4 +1,4 @@
-/* SDCASM: SDC_ASM_COMPILER, the SDOS x86_64 assembler (vendor/sdcutils).
+/* SDCASM: SDC_ASM_COMPILER, SDOS's own assembler (vendor/sdcutils).
 
    SDCASM HELLO.ASM            HELLO.BIN in the current folder
    SDCASM A.ASM -o ~/A.BIN     choose the output

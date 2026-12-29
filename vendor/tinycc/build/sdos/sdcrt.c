@@ -6,12 +6,13 @@
      sdos_api       the KernelApi pointer (see <user_api.h>)
      exit/abort     return to _start, which returns to the shell
      a small libc   <stdio.h> (printf family, puts, putchar, simple FILE I/O),
-                    <stdlib.h> (malloc family, atoi, strtol, abs, exit, qsort),
+                    <stdlib.h> (malloc family, atoi, strtol, abs, exit, qsort, getenv),
                     <string.h> (mem*, str*), setjmp/longjmp
    GCC/TCC may also call memcpy/memset/memmove for struct copies. */
 #include <stdarg.h>
 #include <stddef.h>
 #include "user_api.h"
+#include "env_api.h"
 #include "user_home.h"
 
 const struct KernelApi* sdos_api;
@@ -83,6 +84,14 @@ long strtol(const char* s, char** end, int base) {
     return negative ? -v : v;
 }
 int atoi(const char* s) { return (int)strtol(s, 0, 10); }
+/* The next call may change what the last one returned. */
+char* getenv(const char* name) {
+    static struct EnvRequest r; size_t n = 0;
+    if (!name || !sdos_api->env_control) return 0;
+    while (name[n]) if (n + 1 < sizeof(r.name)) { r.name[n] = name[n]; n++; } else return 0;
+    r.name[n] = 0; r.size = sizeof(r);
+    return sdos_api->env_control(ENV_GET, &r, sizeof(r)) ? 0 : r.value;
+}
 int abs(int v) { return v < 0 ? -v : v; }
 long labs(long v) { return v < 0 ? -v : v; }
 void qsort(void* base, size_t count, size_t size, int (*compare)(const void*, const void*)) {

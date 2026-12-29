@@ -1,9 +1,11 @@
-/* sdcrun: runs an SDOS x86_64 app object (what SDCASM, SDCC, NASM and
-   TCC -r produce) on Linux, to test compiler output without booting SDOS.
+/* sdcrun: runs an SDOS app (what SDCASM, SDCC, NASM and TCC -r produce) on
+   Linux, to test compiler output without booting SDOS. A 64-bit build runs
+   x86_64 apps, a 32-bit one (gcc -m32: sdcrun32) i686 apps.
 
      sdcrun HELLO.bin [arguments...]
 
-   The ELF64 relocatable object is linked the way the SDOS loader does it
+   i686 apps are ELF32 images linked at 0 with their relocations, loaded as
+   in kernel/core/library/library.c. An x86_64 app, an ELF64 relocatable object, is linked the way the SDOS loader does it
    (kernel/arch_specific/x86_64/elf.c: sections in file order, COMMON after
    them, a GOT for GOTPCREL) and _start is called with a struct KernelApi*.
    Console, files, memory, time and the command line work; every other
@@ -89,6 +91,45 @@ static void api_unsupported(void) {
 }
 
 static int fits(u64 at, u64 n, u64 size) { return at <= size && n <= size - at; }
+#if __SIZEOF_POINTER__ == 4
+static void* load(const u8* file, usize length) {
+    const Elf32_Ehdr* h = (const Elf32_Ehdr*)file;
+    if (length < sizeof(*h) || memcmp(h->e_ident, ELFMAG, 4) || h->e_ident[EI_CLASS] != ELFCLASS32 || h->e_machine != EM_386 ||
+        (h->e_type != ET_EXEC && h->e_type != ET_DYN) || !fits(h->e_shoff, (u64)h->e_shnum * sizeof(Elf32_Shdr), length)) {
+        fputs("sdcrun: not an SDOS i686 app (ELF32 image)\n", stderr);
+        return 0;
+    }
+    const Elf32_Shdr* sections = (const Elf32_Shdr*)(file + h->e_shoff);
+    usize size = 0;
+    for (unsigned i = 0; i < h->e_shnum; i++) {
+        const Elf32_Shdr* s = &sections[i];
+        if (!(s->sh_flags & SHF_ALLOC)) continue;
+        if ((s->sh_addralign && s->sh_addr % s->sh_addralign) || (s->sh_type != SHT_NOBITS && !fits(s->sh_offset, s->sh_size, length))) {
+            fputs("sdcrun: bad section\n", stderr);
+            return 0;
+        }
+        if (s->sh_addr + s->sh_size > size) size = s->sh_addr + s->sh_size;
+    }
+    u8* base = mmap(0, size + 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) { perror("sdcrun: mmap"); return 0; }
+    for (unsigned i = 0; i < h->e_shnum; i++)
+        if ((sections[i].sh_flags & SHF_ALLOC) && sections[i].sh_type != SHT_NOBITS) memcpy(base + sections[i].sh_addr, file + sections[i].sh_offset, sections[i].sh_size);
+    for (unsigned i = 0; i < h->e_shnum; i++) {
+        const Elf32_Shdr* r = &sections[i];
+        if (r->sh_type != SHT_REL || !(sections[r->sh_info].sh_flags & SHF_ALLOC)) continue;
+        const Elf32_Rel* e = (const Elf32_Rel*)(file + r->sh_offset);
+        const Elf32_Sym* symbols = (const Elf32_Sym*)(file + sections[r->sh_link].sh_offset);
+        for (usize j = 0; j < r->sh_size / sizeof(*e); j++) {
+            unsigned type = ELF32_R_TYPE(e[j].r_info), section = symbols[ELF32_R_SYM(e[j].r_info)].st_shndx;
+            u32* at = (u32*)(base + e[j].r_offset);
+            if (!fits(e[j].r_offset, 4, size) || !section) { fputs("sdcrun: bad relocation\n", stderr); return 0; }
+            if (type == R_386_RELATIVE || (type == R_386_32 && section != SHN_ABS)) *at += (u32)base;
+            else if (type != R_386_PC32 && type != R_386_32) { fprintf(stderr, "sdcrun: unsupported relocation type %u\n", type); return 0; }
+        }
+    }
+    return base + h->e_entry;
+}
+#else
 static void* load(const u8* file, usize length) {
     const Elf64_Ehdr* h = (const Elf64_Ehdr*)file;
     if (length < sizeof(*h) || memcmp(h->e_ident, ELFMAG, 4) || h->e_ident[EI_CLASS] != ELFCLASS64 ||
@@ -173,6 +214,7 @@ static void* load(const u8* file, usize length) {
     fputs("sdcrun: the object has no global _start\n", stderr);
     return 0;
 }
+#endif
 
 int main(int argc, char** argv) {
     if (argc < 2) { fputs("usage: sdcrun APP.bin [arguments...]\n", stderr); return 2; }

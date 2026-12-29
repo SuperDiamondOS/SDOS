@@ -1,19 +1,24 @@
-SDCUTILS - compilers that run on SDOS (x86_64 images)
-=====================================================
+SDCUTILS - compilers that run on SDOS
+=====================================
 
 C compilers
   TCC     TinyCC 0.9.28rc, a C99 compiler                 TCC.BIN
   SDCC    SDC_C_COMPILER, SDOS's own small C compiler     SDCC.BIN
 Assemblers
   NASM    the Netwide Assembler 2.16.03                   NASM.BIN
-  SDCASM  SDC_ASM_COMPILER, SDOS's own x86_64 assembler   SDCASM.BIN
+  SDCASM  SDC_ASM_COMPILER, SDOS's own assembler          SDCASM.BIN
 
-All are ring 3 apps; the terminal finds them by name (TCC, SDCC, NASM,
-SDCASM). They are not on i686 images: they produce x86_64 apps.
+All are ring 3 apps on x86_64 and i686; the terminal finds them by name (TCC,
+SDCC, NASM, SDCASM). TCC and NASM are on x86_64 images only, SDCC and SDCASM
+on x86_64, i686 and arm32 images. SDCC and SDCASM make apps for the machine
+they run on; --target=x86_64, --target=i686 or --target=arm32 selects another.
+arm32 has no current folder: give the output's full path there (-o /SDOS/TERM/X.BIN).
 
 Examples are shared by all compilers of a language:
   EXAMPLES/C/     HELLO.C, API.C, CRASH.C     (TCC and SDCC)
-  EXAMPLES/ASM/   HELLO.ASM                   (NASM and SDCASM)
+  EXAMPLES/ASM/   HELLO.ASM                   (x86_64: NASM and SDCASM)
+                  HELLO32.ASM                 (i686: SDCASM)
+                  HELLOARM.S                  (arm32: SDCASM)
 
 Paths: relative names ("X.C", "SUB/X.C") start in the current folder (the
 terminal's CD, shown in the prompt; it starts in your home, /home/<user>).
@@ -101,6 +106,10 @@ Assembling with SDCASM (SDC_ASM_COMPILER)
   SDCASM /SDOS/PROGRAMS/SDCUTILS/EXAMPLES/ASM/HELLO.ASM -> HELLO.BIN in the current folder
   SDCASM A.ASM -o ~/A.BIN                                choose the output file
 
+For i686 apps _start gets struct KernelApi* at [esp+4]; for arm32 apps in r0,
+and the source is GNU syntax (A32 instructions of ARMv6, with -mcpu=cortex-a15
+of ARMv7; no VFP or NEON). See HELLO32.ASM and HELLOARM.S.
+
 SDCASM reads the same NASM-style syntax for SDOS apps: sections .text,
 .data, .rodata, .bss; db/dw/dd/dq (numbers, strings, `escapes`, labels),
 resb..resq, times, align, equ, %define, %include, local .labels, $ and $$,
@@ -115,8 +124,10 @@ output formats other than an SDOS app.
 
 How the programs run
 --------------------
-TCC (with its -r), NASM -f elf64, SDCC and SDCASM produce ELF64 relocatable
-objects. The x86_64 kernel loads such an object directly: it lays out the
+On i686 and arm32 SDCC and SDCASM produce an ELF32 image linked at address 0
+with its relocations; the kernel loads it like every other app there.
+On x86_64 TCC (with its -r), NASM -f elf64, SDCC and SDCASM produce ELF64
+relocatable objects. The x86_64 kernel loads such an object directly: it lays out the
 sections, resolves the relocations (PC32, PLT32, 64, 32, 32S, GOTPCREL),
 finds _start, and always runs it at ring 3. A crash prints a report with the
 fault, the offset inside the program and the registers (see the developer

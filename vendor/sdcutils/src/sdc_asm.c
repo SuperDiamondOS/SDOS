@@ -1,4 +1,5 @@
-/* SDC_ASM_COMPILER: an x86 assembler for 16-, 32- and 64-bit code.
+/* SDC_ASM_COMPILER: an x86 assembler for 16-, 32- and 64-bit code. For
+   arm32 (SdcAsmOptions.target) it reads GNU-style A32 code: see sdc_arm.h.
 
    Syntax: NASM-style Intel by default; AT&T (GNU as) with -masm=att or an
    ".att_syntax" line (".intel_syntax" switches back). The common GNU as
@@ -8,9 +9,10 @@
    Output formats (struct SdcAsmOptions.format):
      sdos   SDOS app object (default for SDCASM on SDOS): one PROGBITS
             section with all code and data, then .bss; only R_X86_64_64
-            relocations, and a global _start is required
+            relocations, and a global _start is required. i686 and arm32:
+            an ELF32 image at address 0 with one relocation per address
      elf64  ELF64 relocatable object (x86_64, for ld)
-     elf32  ELF32 relocatable object (i686, for ld)
+     elf32  ELF32 relocatable object (i686 for ld, arm32 for ld.lld)
      bin    flat binary; [org] sets the load address
 
    Preprocessor (NASM subset): %define/%xdefine/%idefine/%undef (also with
@@ -43,10 +45,13 @@ struct Section {
     int nobits, alloc, exec, write;
     struct Rel* rels; int nrels, caprels;
     int shndx, symndx;
+    int map;                                /* arm32: 1 + the last mapping symbol's kind */
 };
+struct ArmLit { struct Val val; int section, done, line; sdc_i64 at; };   /* a literal pool entry */
+struct ArmMap { int section, code; sdc_size offset; };
 struct Sym {
     char name[NAME_MAX_LEN];
-    int defined, section, is_const, global, ext, seen_pass, symndx, used, referenced, weak;
+    int defined, section, is_const, global, ext, seen_pass, symndx, used, referenced, weak, func;
     sdc_i64 value; struct Val cval;
 };
 struct Define { char name[NAME_MAX_LEN]; int nparams, nocase; char params[8][32]; char* value; };
@@ -69,6 +74,10 @@ struct Asm {
     char last_label[NAME_MAX_LEN];
     const char* file; int line;
     int numlabel[100];
+    /* arm32 */
+    int arm, arm_code;                      /* target is arm32; emit_bytes writes an instruction */
+    struct ArmLit* lits; int nlits, caplits, litseen;   /* their places are kept across passes */
+    struct ArmMap* maps; int nmaps, capmaps;
 };
 
 struct Op {
@@ -79,6 +88,7 @@ struct Op {
 };
 
 static void statement(struct Asm* a, char* s);
+static void arm_map(struct Asm* a, int code);
 static void pp_text(struct Asm* a, const char* text, sdc_size size, const char* file, int line0, int fixed_line);
 
 /* ---- diagnostics ------------------------------------------------------- */
@@ -240,10 +250,10 @@ static void define_const(struct Asm* a, const char* full, struct Val v) {
 struct Expr { struct Asm* a; const char* p; int bad; };
 static struct Val e_top(struct Expr* e);
 static void skip(struct Expr* e) { while (is_space(*e->p)) e->p++; }
-static int api_offset(const char* name, sdc_size n, sdc_i64* out) {
+static int api_offset(struct Asm* a, const char* name, sdc_size n, sdc_i64* out) {
     for (int i = 0; i < SDC_API_COUNT; i++) {
         const char* f = sdc_api_table[i].name;
-        if (sdc_strlen(f) == n && sdc_strneq(f, name, n)) { *out = sdc_api_table[i].offset; return 1; }
+        if (sdc_strlen(f) == n && sdc_strneq(f, name, n)) { *out = sdc_api_table[i].offset / (a->opt.target == SDC_X86_64 ? 1 : 2); return 1; }
     }
     return 0;
 }
@@ -269,7 +279,7 @@ static struct Val symbol_value(struct Expr* e, const char* name, sdc_size n) {
         if (a->final) s->used = 1;
         return v;
     }
-    if (n > 4 && sdc_strneq(name, "API_", 4) && api_offset(name + 4, n - 4, &v.v)) return v;
+    if (n > 4 && sdc_strneq(name, "API_", 4) && api_offset(a, name + 4, n - 4, &v.v)) return v;
     /* Forward reference: retry next pass; an error only if still missing. */
     v.unknown = 1; v.forward = 1;
     if (!a->final) a->changed = 1;
@@ -669,7 +679,7 @@ static int parse_operand(struct Asm* a, char* text, struct Op* o) {
         if (a->bits == 64 && o->base < 0 && o->index < 0 && o->asize == 8 && (relocatable || o->disp.forward) && rel && o->seg < 4) {
             if (o->disp.minus >= 0) { error(a, "bad label arithmetic in address", text); return 0; }
             o->riprel = 1;
-        } else if (a->opt.format == SDC_FMT_SDOS && relocatable && !o->disp.unknown) {
+        } else if (a->opt.format == SDC_FMT_SDOS && a->opt.target == SDC_X86_64 && relocatable && !o->disp.unknown) {
             if (o->base >= 0 || o->index >= 0) { error(a, "a label cannot be combined with registers here (use lea first)", text); return 0; }
             if (!forced || rel) error(a, "absolute addresses are not supported in SDOS apps; use [rel label] or default rel", text);
             else error(a, "absolute addresses are not supported in SDOS apps", text);
@@ -746,8 +756,12 @@ static sdc_i64 reloc(struct Asm* a, sdc_u64 offset, int size, int pc, struct Val
     if (f == SDC_FMT_BIN) { error(a, "a flat binary cannot hold relocations (extern or section-relative value)", 0); return 0; }
     if (f == SDC_FMT_SDOS) {
         if (x.bk == B_EXT) { error(a, "extern symbols need an ELF object (-f elf64)", a->syms[x.bi].name); return 0; }
-        if (pc || size != 8) { error(a, "a label address needs a 64-bit field here (dq, or mov r64, label)", 0); return 0; }
-        type = 1;
+        if (a->opt.target != SDC_X86_64) {
+            if (pc || size != 4) { error(a, "a label address needs a 32-bit field here", 0); return 0; }
+        } else if (pc || size != 8) { error(a, "a label address needs a 64-bit field here (dq, or mov r64, label)", 0); return 0; }
+        type = a->arm ? 2 : 1;
+    } else if (a->arm) {   /* pc: 1 a difference to this place, 2 bl, 3 b */
+        type = size != 4 ? 0 : pc == 0 ? 2 : pc == 1 ? 3 : pc == 2 ? 28 : 29;
     } else if (f == SDC_FMT_ELF64) {
         if (pc) type = size == 4 ? 2 : size == 2 ? 13 : size == 1 ? 15 : size == 8 ? 24 : 0;
         else type = size == 8 ? 1 : size == 4 ? (sign && a->bits == 64 ? 11 : 10) : size == 2 ? 12 : size == 1 ? 14 : 0;
@@ -764,7 +778,7 @@ static sdc_i64 reloc(struct Asm* a, sdc_u64 offset, int size, int pc, struct Val
         }
         if (x.bk == B_EXT) a->syms[x.bi].used = 1;
     }
-    return f == SDC_FMT_ELF32 ? addend : 0;
+    return f == SDC_FMT_ELF32 || a->opt.target != SDC_X86_64 ? addend : 0;
 }
 static int resolvable(struct Asm* a, const struct Val* x) {
     if (x->minus >= 0) return 0;
@@ -799,6 +813,7 @@ static void resolve_fix(struct Asm* a, struct Enc* e, struct Fix* f, sdc_size st
 }
 static void emit_bytes(struct Asm* a, const void* data, sdc_size n) {
     struct Section* s = &a->secs[a->cur];
+    if (a->arm && !a->arm_code) arm_map(a, 0);
     if (s->nobits) {
         const sdc_u8* p = data;
         for (sdc_size i = 0; i < n; i++) if (p[i]) { error(a, "data in a .bss section (use resb)", 0); break; }
@@ -1378,6 +1393,7 @@ static void data(struct Asm* a, int unit, char* rest, int gnu) {
 }
 static void reserve(struct Asm* a, sdc_size bytes) {
     struct Section* s = &a->secs[a->cur];
+    if (a->arm && bytes) arm_map(a, 0);
     if (!s->nobits && a->final) sdc_buf_zero(&s->data, bytes);
     s->size += bytes;
 }
@@ -1385,6 +1401,11 @@ static void align_to(struct Asm* a, sdc_size n, int fill, int use_nop) {
     if (!n || (n & (n - 1)) || n > 65536) { error(a, "alignment must be a power of two", 0); return; }
     struct Section* s = &a->secs[a->cur];
     if (n > s->align) s->align = n;
+    if (a->arm && use_nop && !s->nobits) {
+        static const sdc_u8 nop[4] = {0, 0xf0, 0x20, 0xe3};
+        while (s->size % n && s->size % 4) { sdc_u8 z = 0; emit_bytes(a, &z, 1); }
+        while (s->size % n) { arm_map(a, 1); a->arm_code = 1; emit_bytes(a, nop, 4); a->arm_code = 0; }
+    }
     while (s->size % n) {
         sdc_u8 b = (sdc_u8)(use_nop ? 0x90 : fill);
         if (s->nobits) s->size++; else emit_bytes(a, &b, 1);
@@ -1764,7 +1785,8 @@ static void att_numeric_refs(struct Asm* a, char* s, char* out, sdc_size cap) {
     for (char* p = s; *p && o + 24 < cap;) {
         if (quote) { if (*p == quote) quote = 0; out[o++] = *p++; continue; }
         if (*p == '"' || *p == '\'') { quote = *p; out[o++] = *p++; continue; }
-        if (is_digit(*p) && (p == s || !is_ident(p[-1]))) {
+        int immediate = p > s && p[-1] == '$' && (p - 1 == s || !is_ident(p[-2])) && a->opt.target != SDC_X86_64;   /* $1f */
+        if (is_digit(*p) && (p == s || !is_ident(p[-1]) || immediate)) {
             char* q = p; int v = 0; while (is_digit(*q) && v < 1000) v = v * 10 + *q++ - '0';
             if ((*q == 'b' || *q == 'f') && !is_ident(q[1]) && v < 100) {
                 int k = a->numlabel[v] + (*q == 'f');
@@ -1860,7 +1882,9 @@ static void att_statement(struct Asm* a, char* s) {
     a->att = 0; a->att_ctx = 1; statement(a, tr); a->att = 1; a->att_ctx = 0;
 }
 
+static void arm_statement(struct Asm* a, char* s);
 static void statement(struct Asm* a, char* s) {
+    if (a->arm) { arm_statement(a, s); return; }
     if (a->att) { att_statement(a, s); return; }
     char* p = s; trim(&p); s = p;
     if (!*s) return;
@@ -2407,7 +2431,9 @@ static void directive(struct Asm* a, struct Lines* L, char* p, const char* file)
     if (sdc_streq(w, "endmacro") || sdc_streq(w, "endm") || sdc_streq(w, "endrep")) { error(a, "unmatched", w); return; }
     error(a, "unsupported preprocessor directive", w);
 }
+#include "sdc_arm.h"
 static void pp_line(struct Asm* a, struct Lines* L, char* s, const char* file) {
+    if (a->arm) { arm_line(a, L, s, file); return; }
     strip_comment(a, s);
     char* p = s; while (is_space(*p)) p++;
     if (p[0] == '%' && is_alpha(p[1])) { directive(a, L, p, file); return; }
@@ -2523,7 +2549,8 @@ static void sym_entry(struct SdcBuf* b, int is64, sdc_u64 name, int info, int sh
     if (is64) { w32(b, name); w8(b, (sdc_u64)info); w8(b, 0); w16(b, (sdc_u64)shndx); w64(b, value); w64(b, 0); }
     else { w32(b, name); w32(b, value); w32(b, 0); w8(b, (sdc_u64)info); w8(b, 0); w16(b, (sdc_u64)shndx); }
 }
-static int emitted_local(struct Sym* s) {
+static int emitted_local(struct Asm* a, struct Sym* s) {
+    if (a->arm && (sdc_strneq(s->name, ".L", 2) || (sdc_strneq(s->name, "__", 2) && (s->name[2] == 'L' || s->name[2] == 'P') && is_digit(s->name[3])))) return 0;
     return s->defined && !s->global && !s->is_const && !sdc_strneq(s->name, "..@", 3) && !sdc_strneq(s->name, ".Lsdc", 5);
 }
 /* ELF32/ELF64 relocatable object. */
@@ -2538,17 +2565,19 @@ static void write_object(struct Asm* a, struct SdcBuf* out, int is64) {
     for (int i = 0; i < ns; i++) { sym_entry(&symtab, is64, 0, 3, a->secs[i].shndx, 0); a->secs[i].symndx = index++; }
     for (int i = 0; i < a->nsyms; i++) {
         struct Sym* s = &a->syms[i];
-        if (!emitted_local(s)) continue;
-        sym_entry(&symtab, is64, (sdc_u64)strtab_add(&strtab, s->name), 0, a->secs[s->section].shndx, (sdc_u64)s->value);
+        if (!emitted_local(a, s)) continue;
+        sym_entry(&symtab, is64, (sdc_u64)strtab_add(&strtab, s->name), s->func ? 2 : 0, a->secs[s->section].shndx, (sdc_u64)s->value);
         s->symndx = index++;
     }
+    for (int i = 0; i < a->nmaps; i++, index++)
+        sym_entry(&symtab, 0, (sdc_u64)strtab_add(&strtab, a->maps[i].code ? "$a" : "$d"), 0, a->secs[a->maps[i].section].shndx, a->maps[i].offset);
     int first_global = index;
     for (int i = 0; i < a->nsyms; i++) {
         struct Sym* s = &a->syms[i];
         if (!(s->global && s->defined)) continue;
         int shndx = s->is_const ? 0xfff1 : a->secs[s->section].shndx;
         sdc_u64 value = s->is_const ? (sdc_u64)s->cval.v : (sdc_u64)s->value;
-        sym_entry(&symtab, is64, (sdc_u64)strtab_add(&strtab, s->name), s->weak ? 0x20 : 0x10, shndx, value);
+        sym_entry(&symtab, is64, (sdc_u64)strtab_add(&strtab, s->name), (s->weak ? 0x20 : 0x10) | (s->func ? 2 : 0), shndx, value);
         s->symndx = index++;
     }
     for (int i = 0; i < a->nsyms; i++) {
@@ -2622,9 +2651,9 @@ static void write_object(struct Asm* a, struct SdcBuf* out, int is64) {
     shdr(out, is64, (sdc_u64)n_shstr, 3, 0, shstr_off, shstr.len, 0, 0, 1, 0);
     struct SdcBuf h = {0};
     sdc_buf_put(&h, "\x7f" "ELF", 4); w8(&h, is64 ? 2 : 1); w8(&h, 1); w8(&h, 1); sdc_buf_zero(&h, 9);
-    w16(&h, 1); w16(&h, is64 ? 62 : 3); w32(&h, 1);
+    w16(&h, 1); w16(&h, is64 ? 62 : a->arm ? 40 : 3); w32(&h, 1);
     if (is64) { w64(&h, 0); w64(&h, 0); w64(&h, sh_off); } else { w32(&h, 0); w32(&h, 0); w32(&h, sh_off); }
-    w32(&h, 0); w16(&h, is64 ? 64 : 52); w16(&h, 0); w16(&h, 0); w16(&h, is64 ? 64 : 40); w16(&h, (sdc_u64)shnum); w16(&h, (sdc_u64)shstr_index);
+    w32(&h, a->arm ? 0x05000200 : 0); w16(&h, is64 ? 64 : 52); w16(&h, 0); w16(&h, 0); w16(&h, is64 ? 64 : 40); w16(&h, (sdc_u64)shnum); w16(&h, (sdc_u64)shstr_index);
     if (!out->failed && !h.failed) sdc_copy(out->data, h.data, h.len);
     if (h.failed || symtab.failed || strtab.failed || shstr.failed) out->failed = 1;
     sdc_buf_free(&h); sdc_buf_free(&symtab); sdc_buf_free(&strtab); sdc_buf_free(&shstr);
@@ -2710,6 +2739,66 @@ static void write_sdos(struct Asm* a, struct SdcBuf* out) {
     if (h.failed || image.failed || symtab.failed || strtab.failed || rela.failed || shstr.failed) out->failed = 1;
     sdc_buf_free(&h); sdc_buf_free(&image); sdc_buf_free(&symtab); sdc_buf_free(&strtab); sdc_buf_free(&rela); sdc_buf_free(&shstr);
 }
+/* i686 and arm32 apps: an executable image at address 0, one section with
+   all code and data, .bss behind it, and a REL entry for every absolute
+   address (the loader adds the image's place to it). */
+static void write_sdos32(struct Asm* a, struct SdcBuf* out) {
+    struct SdcBuf image = {0}, strtab = {0}, symtab = {0}, shstr = {0}, rel = {0}, h = {0};
+    sdc_size bss_start, bss_end, align = 16;
+    build_image(a, &image, &bss_start, &bss_end);
+    for (int i = 0; i < a->nsecs; i++) if (a->secs[i].alloc && a->secs[i].align > align) align = a->secs[i].align;
+    if (!bss_start) bss_start = bss_end = (image.len + align - 1) / align * align;
+    bss_start = bss_start / align * align;   /* the padding in front of .bss may be zeroed too */
+    if (bss_start < image.len) bss_start = (image.len + align - 1) / align * align;
+    if (bss_end < bss_start) bss_end = bss_start;
+    while (image.len < bss_start) sdc_buf_byte(&image, 0);
+    sdc_buf_byte(&strtab, 0);
+    sym_entry(&symtab, 0, 0, 0, 0, 0);
+    sym_entry(&symtab, 0, 0, 3, 1, 0);
+    int locals = 2, nrels = 0; sdc_u64 entry = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < a->nsyms; i++) {
+            struct Sym* s = &a->syms[i];
+            if (s->is_const || s->global != pass || !s->defined || !emitted_local(a, s) == !pass) continue;
+            struct Section* sec = &a->secs[s->section];
+            sdc_u64 value = (sdc_u64)((sdc_i64)sec->base + s->value);
+            if (pass && sdc_streq(s->name, "_start")) entry = value;
+            sym_entry(&symtab, 0, (sdc_u64)strtab_add(&strtab, s->name), (pass ? 0x10 : 0) | (s->func ? 2 : 0), sec->nobits ? 2 : 1, value);
+            if (!pass) locals++;
+        }
+    for (int i = 0; i < a->nsecs; i++) for (int k = 0; k < a->secs[i].nrels; k++, nrels++) {
+        w32(&rel, a->secs[i].base + a->secs[i].rels[k].offset); w32(&rel, 1 << 8 | (sdc_u64)a->secs[i].rels[k].type);
+    }
+    sdc_buf_byte(&shstr, 0);
+    int n_text = strtab_add(&shstr, ".text"), n_bss = strtab_add(&shstr, ".bss"), n_symtab = strtab_add(&shstr, ".symtab");
+    int n_strtab = strtab_add(&shstr, ".strtab"), n_rel = strtab_add(&shstr, ".rel.text"), n_shstr = strtab_add(&shstr, ".shstrtab");
+    out->len = 0;
+    sdc_buf_zero(out, 52); pad(out, 16);
+    sdc_size text_off = out->len; sdc_buf_put(out, image.data, image.len); pad(out, 4);
+    sdc_size sym_off = out->len; sdc_buf_put(out, symtab.data, symtab.len);
+    sdc_size str_off = out->len; sdc_buf_put(out, strtab.data, strtab.len); pad(out, 4);
+    sdc_size rel_off = out->len; sdc_buf_put(out, rel.data, rel.len);
+    sdc_size shstr_off = out->len; sdc_buf_put(out, shstr.data, shstr.len); pad(out, 4);
+    sdc_size sh_off = out->len;
+    int shnum = 6 + (nrels > 0);
+    shdr(out, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    shdr(out, 0, (sdc_u64)n_text, 1, 7, text_off, image.len, 0, 0, align, 0);
+    sdc_size bss_at = out->len;
+    shdr(out, 0, (sdc_u64)n_bss, 8, 3, text_off + image.len, bss_end - bss_start, 0, 0, align, 0);
+    shdr(out, 0, (sdc_u64)n_symtab, 2, 0, sym_off, symtab.len, 4, (sdc_u64)locals, 4, 16);
+    shdr(out, 0, (sdc_u64)n_strtab, 3, 0, str_off, strtab.len, 0, 0, 1, 0);
+    if (nrels) shdr(out, 0, (sdc_u64)n_rel, 9, 0x40, rel_off, rel.len, 3, 1, 4, 8);
+    shdr(out, 0, (sdc_u64)n_shstr, 3, 0, shstr_off, shstr.len, 0, 0, 1, 0);
+    sdc_buf_put(&h, "\x7f" "ELF", 4); w8(&h, 1); w8(&h, 1); w8(&h, 1); sdc_buf_zero(&h, 9);
+    w16(&h, 2); w16(&h, a->arm ? 40 : 3); w32(&h, 1); w32(&h, entry); w32(&h, 0); w32(&h, sh_off);
+    w32(&h, a->arm ? 0x05000200 : 0); w16(&h, 52); w16(&h, 0); w16(&h, 0); w16(&h, 40); w16(&h, (sdc_u64)shnum); w16(&h, (sdc_u64)(shnum - 1));
+    if (!out->failed && !h.failed) {
+        sdc_copy(out->data, h.data, 52);
+        for (int i = 0; i < 4; i++) ((sdc_u8*)out->data)[bss_at + 12 + (sdc_size)i] = (sdc_u8)(bss_start >> (8 * i));   /* sh_addr */
+    }
+    if (h.failed || image.failed || symtab.failed || strtab.failed || rel.failed || shstr.failed) out->failed = 1;
+    sdc_buf_free(&h); sdc_buf_free(&image); sdc_buf_free(&symtab); sdc_buf_free(&strtab); sdc_buf_free(&rel); sdc_buf_free(&shstr);
+}
 static void write_bin(struct Asm* a, struct SdcBuf* out) {
     sdc_size bs, be;
     out->len = 0;
@@ -2728,6 +2817,7 @@ static void reset_pass(struct Asm* a) {
     a->cur = 0; a->changed = 0; a->default_rel = 0; a->last_label[0] = 0; a->unique = 0; a->jcount = 0;
     a->bits = a->opt.bits; a->att = a->opt.att; a->nconds = 0; a->exitrep = 0; a->depth = 0;
     for (int i = 0; i < 100; i++) a->numlabel[i] = 0;
+    a->nlits = 0;
     free_pp(a);
     for (int i = 0; i < a->opt.ndefines; i++) {
         const char* d = a->opt.defines[i]; sdc_size n = 0;
@@ -2756,6 +2846,7 @@ static void layout(struct Asm* a) {
         }
 }
 static void end_of_pass(struct Asm* a) {
+    if (a->arm) arm_flush_all(a);
     a->file = a->name; a->line = 0;
     if (a->nconds) error(a, "missing %endif", 0);
     if (a->att || a->opt.att)
@@ -2771,8 +2862,12 @@ int sdc_assemble_ex(const char* source, sdc_size size, const char* name, const s
     sdc_fill(&a, 0, sizeof(a));
     a.name = name; a.errors = errors;
     if (options) a.opt = *options;
+    if (a.opt.target == SDC_ARM32) {
+        a.arm = a.opt.att = 1; a.opt.bits = 32;
+        if (a.opt.format == SDC_FMT_ELF64) a.opt.format = SDC_FMT_ELF32;
+    }
     if (!a.opt.bits) a.opt.bits = a.opt.format == SDC_FMT_ELF32 ? 32 : a.opt.format == SDC_FMT_BIN ? 16 : 64;
-    if (a.opt.format == SDC_FMT_SDOS && a.opt.bits != 64) a.opt.bits = 64;
+    if (a.opt.format == SDC_FMT_SDOS) a.opt.bits = a.opt.target == SDC_X86_64 ? 64 : 32;
     get_section(&a, ".text");
     rehash(&a);
     int stable = 0;
@@ -2791,13 +2886,17 @@ int sdc_assemble_ex(const char* source, sdc_size size, const char* name, const s
     layout(&a);
     a.file = name; a.line = 0;
     if (!stable && !a.error_count) error(&a, "label addresses did not settle", 0);
+    if (a.arm && !a.error_count && a.opt.format == SDC_FMT_SDOS) {   /* libgcc and friends are not there */
+        for (int i = 0; i < a.nsyms; i++) if (a.syms[i].ext && !a.syms[i].defined && !a.syms[i].weak) error(&a, "undefined symbol", a.syms[i].name);
+    }
     if (a.opt.format == SDC_FMT_SDOS) {
         struct Sym* start = find_sym(&a, "_start");
         if (!a.error_count && (!start || !start->defined || !start->global))
             error(&a, "no global _start (SDOS apps start at _start: add 'global _start')", 0);
     }
     if (!a.error_count) {
-        if (a.opt.format == SDC_FMT_SDOS) write_sdos(&a, out);
+        if (a.opt.format == SDC_FMT_SDOS && a.opt.target != SDC_X86_64) write_sdos32(&a, out);
+        else if (a.opt.format == SDC_FMT_SDOS) write_sdos(&a, out);
         else if (a.opt.format == SDC_FMT_BIN) write_bin(&a, out);
         else write_object(&a, out, a.opt.format == SDC_FMT_ELF64);
     }
@@ -2816,6 +2915,8 @@ int sdc_assemble_ex(const char* source, sdc_size size, const char* name, const s
     if (a.defs) sdc_free(a.defs);
     if (a.macros) sdc_free(a.macros);
     if (a.jlong) sdc_free(a.jlong);
+    if (a.lits) sdc_free(a.lits);
+    if (a.maps) sdc_free(a.maps);
     return a.error_count;
 }
 int sdc_assemble(const char* source, sdc_size size, const char* name, struct SdcBuf* out, struct SdcBuf* errors) {

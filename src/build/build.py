@@ -229,8 +229,6 @@ class Builder:
             if self.target['toolchain'] == 'llvm':
                 self.llvm_tools()
             if self.toolchain == 'sdc':
-                if self.target['family'] != 'x86':
-                    raise ValueError('TOOLCHAIN=sdc supports the x86 targets (i686, x86_64)')
                 self.sdc_tools()
             self.run(['python3', 'src/runtime/generate_api_gates.py', str(self.out / 'generated/api_gates.h')])
             self.headers.append(self.out / 'generated/api_gates.h')
@@ -363,7 +361,7 @@ class Builder:
         self.sdc = tools
 
     def with_sdc(self, command, output, source):
-        """With TOOLCHAIN=sdc, NASM and C compiles go through sdcasm/sdcc first;
+        """With TOOLCHAIN=sdc, assembler and C compiles go through sdcasm/sdcc first;
         returns the command and the tool binaries that key its cache entry."""
         if self.toolchain != 'sdc':
             return command, []
@@ -374,6 +372,11 @@ class Builder:
         off = self.sdc_off or (f'SDC_EXCLUDE matches {excluded}' if excluded else None)
         if str(source) in self.sdc_kernel_off:
             off = 'the SDC kernel exceeded the BOOT2 load limit; this object (one of the largest) uses gcc'
+        if not off and self.arch == 'x86_64' and '-m32' in command and source.suffix == '.c':
+            off = 'the x86_64 BOOT2 holds the USB drivers and has no room for larger code; its C files use gcc'
+        fallback = 'clang' if self.arch == 'arm32' else 'gcc'
+        off = off and off.replace('uses gcc', 'uses ' + fallback)
+        target = [] if self.arch == 'x86_64' else ['--target=' + self.arch]   # after it, -m32/-m64 of a boot stage count
         if off and command[0] in ('nasm', self.cc):
             # built with the fallback tools (size limit, or SDC_EXCLUDE)
             status = Path(str(output) + '.sdc')
@@ -382,9 +385,11 @@ class Builder:
             self.sdc_report.append((status, source))
             return command, []
         if command[0] == 'nasm':
-            tool = self.sdc['asm']; sdc = [str(tool), '-q', *command[1:]]
-        elif command[0] == self.cc and source.suffix == '.c' and self.target['family'] == 'x86':
-            tool = self.sdc['cc']; sdc = [str(tool), *command[1:]]
+            tool = self.sdc['asm']; sdc = [str(tool), '-q', *target, *command[1:]]
+        elif command[0] == self.cc and source.suffix == '.S' and self.arch == 'arm32':
+            tool = self.sdc['asm']; sdc = [str(tool), '-q', *target, *command[1:]]
+        elif command[0] == self.cc and source.suffix == '.c':
+            tool = self.sdc['cc']; sdc = [str(tool), *target, *command[1:]]
         else:
             return command, []
         status = str(output) + '.sdc'
@@ -402,15 +407,16 @@ class Builder:
         for status, source in dict(self.sdc_report).items():
             text = status.read_text().strip() if status.is_file() else 'unknown'
             kind, _, why = text.partition('\t')
-            language = 'asm' if source.suffix == '.asm' else 'c'
+            language = 'asm' if source.suffix in ('.asm', '.S') else 'c'
             counts[(language, kind)] = counts.get((language, kind), 0) + 1
             rows.append(f'{kind:9} {source}' + (f'\n          {why}' if why else ''))
         summary = []
+        compilers = {'asm': 'clang', 'c': 'clang'} if self.arch == 'arm32' else {'asm': 'NASM', 'c': 'gcc'}
         for language in ('asm', 'c'):
             done = counts.get((language, 'sdc'), 0)
             total = sum(v for (l, _), v in counts.items() if l == language)
             if total:
-                summary.append(f'{language}: {done}/{total} by SDC ({100 * done // total}%), {total - done} fell back to {"NASM" if language == "asm" else "gcc"}')
+                summary.append(f'{language}: {done}/{total} by SDC ({100 * done // total}%), {total - done} fell back to {compilers[language]}')
         report = self.out / 'sdc-report.txt'
         report.write_text('SDC build report\n' + '\n'.join(summary) + '\n\n' + '\n'.join(rows) + '\n')
         print('SDC: ' + '; '.join(summary) + f'\nSDC report: {report}', flush=True)

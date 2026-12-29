@@ -9,6 +9,7 @@ void* realloc(void* p, size_t n);
 void free(void* p);
 long strtol(const char* s, char** end, int base);
 int atoi(const char* s);
+char* getenv(const char* name);
 int abs(int v);
 long labs(long v);
 void qsort(void* base, size_t count, size_t size, int (*compare)(const void*, const void*));

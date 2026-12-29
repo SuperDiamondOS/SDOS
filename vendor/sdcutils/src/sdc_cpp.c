@@ -319,6 +319,7 @@ static sdc_i64 ev_primary(struct Eval* e) {
         while (*s == 'u' || *s == 'U' || *s == 'l' || *s == 'L') s++;
         e->s = s; return (sdc_i64)v;
     }
+    if (*s == 'L' && s[1] == '\'') { e->s = s + 1; return ev_primary(e); }
     if (c_alpha(*s)) { while (c_ident(*s)) s++; e->s = s; return 0; }   /* leftover identifiers are 0 */
     e->bad = 1; return 0;
 }
@@ -497,6 +498,34 @@ static const struct { const char* name; const char* text; } builtin_headers[] = 
                    "#define PRId32 \"d\"\n#define PRId64 \"ld\"\n#define PRIu8 \"u\"\n#define PRIu16 \"u\"\n#define PRIu32 \"u\"\n#define PRIu64 \"lu\"\n"
                    "#define PRIx8 \"x\"\n#define PRIx16 \"x\"\n#define PRIx32 \"x\"\n#define PRIx64 \"lx\"\n#define PRIX32 \"X\"\n#define PRIX64 \"lX\"\n"
                    "#define PRIi32 \"i\"\n#define PRIi64 \"li\"\n#define PRIuPTR \"lu\"\n#define PRIxPTR \"lx\"\n#endif\n"},
+    /* 32-bit targets (ILP32); "32/" is tried first for them */
+    {"32/stddef.h", "#ifdef __need_wint_t\n#undef __need_wint_t\ntypedef unsigned int wint_t;\n#endif\n#ifndef __SDC_STDDEF\n#define __SDC_STDDEF\ntypedef __SIZE_TYPE__ size_t;\ntypedef __PTRDIFF_TYPE__ ptrdiff_t;\n"
+                 "typedef __WCHAR_TYPE__ wchar_t;\ntypedef long long max_align_t;\n#define NULL ((void*)0)\n#define offsetof(t, m) __builtin_offsetof(t, m)\n#endif\n"},
+    {"32/stdint.h", "#ifndef __SDC_STDINT\n#define __SDC_STDINT\n"
+                 "typedef signed char int8_t; typedef unsigned char uint8_t; typedef short int16_t; typedef unsigned short uint16_t;\n"
+                 "typedef int int32_t; typedef unsigned int uint32_t; typedef long long int64_t; typedef unsigned long long uint64_t;\n"
+                 "typedef int intptr_t; typedef unsigned int uintptr_t; typedef long long intmax_t; typedef unsigned long long uintmax_t;\n"
+                 "typedef int8_t int_least8_t; typedef uint8_t uint_least8_t; typedef int16_t int_least16_t; typedef uint16_t uint_least16_t;\n"
+                 "typedef int32_t int_least32_t; typedef uint32_t uint_least32_t; typedef int64_t int_least64_t; typedef uint64_t uint_least64_t;\n"
+                 "typedef int8_t int_fast8_t; typedef uint8_t uint_fast8_t; typedef int int_fast16_t; typedef unsigned uint_fast16_t;\n"
+                 "typedef int int_fast32_t; typedef unsigned uint_fast32_t; typedef int64_t int_fast64_t; typedef uint64_t uint_fast64_t;\n"
+                 "#define INT8_MIN (-128)\n#define INT8_MAX 127\n#define UINT8_MAX 255\n#define INT16_MIN (-32768)\n#define INT16_MAX 32767\n"
+                 "#define UINT16_MAX 65535\n#define INT32_MIN (-2147483647-1)\n#define INT32_MAX 2147483647\n#define UINT32_MAX 4294967295U\n"
+                 "#define INT64_MIN (-9223372036854775807LL-1)\n#define INT64_MAX 9223372036854775807LL\n#define UINT64_MAX 18446744073709551615ULL\n"
+                 "#define INTPTR_MIN INT32_MIN\n#define INTPTR_MAX INT32_MAX\n#define UINTPTR_MAX UINT32_MAX\n#define SIZE_MAX UINT32_MAX\n"
+                 "#define INTMAX_MIN INT64_MIN\n#define INTMAX_MAX INT64_MAX\n#define UINTMAX_MAX UINT64_MAX\n#define PTRDIFF_MIN INT32_MIN\n#define PTRDIFF_MAX INT32_MAX\n"
+                 "#define INT8_C(v) v\n#define INT16_C(v) v\n#define INT32_C(v) v\n#define INT64_C(v) v##LL\n"
+                 "#define UINT8_C(v) v\n#define UINT16_C(v) v\n#define UINT32_C(v) v##U\n#define UINT64_C(v) v##ULL\n#define INTMAX_C(v) v##LL\n#define UINTMAX_C(v) v##ULL\n#endif\n"},
+    {"32/limits.h", "#ifndef __SDC_LIMITS\n#define __SDC_LIMITS\n#define CHAR_BIT 8\n#define SCHAR_MIN (-128)\n#define SCHAR_MAX 127\n#define UCHAR_MAX 255\n"
+                 "#ifdef __CHAR_UNSIGNED__\n#define CHAR_MIN 0\n#define CHAR_MAX 255\n#else\n#define CHAR_MIN (-128)\n#define CHAR_MAX 127\n#endif\n"
+                 "#define SHRT_MIN (-32768)\n#define SHRT_MAX 32767\n#define USHRT_MAX 65535\n"
+                 "#define INT_MIN (-2147483647-1)\n#define INT_MAX 2147483647\n#define UINT_MAX 4294967295U\n"
+                 "#define LONG_MIN (-2147483647L-1)\n#define LONG_MAX 2147483647L\n#define ULONG_MAX 4294967295UL\n"
+                 "#define LLONG_MIN (-9223372036854775807LL-1)\n#define LLONG_MAX 9223372036854775807LL\n#define ULLONG_MAX 18446744073709551615ULL\n#endif\n"},
+    {"32/inttypes.h", "#ifndef __SDC_INTTYPES\n#define __SDC_INTTYPES\n#include <stdint.h>\n#define PRId8 \"d\"\n#define PRId16 \"d\"\n"
+                   "#define PRId32 \"d\"\n#define PRId64 \"lld\"\n#define PRIu8 \"u\"\n#define PRIu16 \"u\"\n#define PRIu32 \"u\"\n#define PRIu64 \"llu\"\n"
+                   "#define PRIx8 \"x\"\n#define PRIx16 \"x\"\n#define PRIx32 \"x\"\n#define PRIx64 \"llx\"\n#define PRIX32 \"X\"\n#define PRIX64 \"llX\"\n"
+                   "#define PRIi32 \"i\"\n#define PRIi64 \"lli\"\n#define PRIuPTR \"u\"\n#define PRIxPTR \"x\"\n#endif\n"},
     {"float.h", "#define FLT_MAX 3.402823466e+38F\n#define DBL_MAX 1.7976931348623158e+308\n#define FLT_EPSILON 1.192092896e-07F\n#define DBL_EPSILON 2.2204460492503131e-016\n"},
 };
 static char* join_path(const char* dir, sdc_size dn, const char* name, sdc_size n) {
@@ -530,8 +559,12 @@ static int find_include(struct Cpp* p, const char* name, sdc_size n, int angle, 
         if (!try_file(*path, text, size)) return 0;
         sdc_free(*path); *path = 0;
     }
+    for (int narrow = p->opt->target != SDC_X86_64; narrow >= 0; narrow--)
     for (unsigned i = 0; i < sizeof(builtin_headers) / sizeof(builtin_headers[0]); i++) {
-        if (sdc_strlen(builtin_headers[i].name) == n && sdc_strneq(builtin_headers[i].name, name, n)) {
+        const char* known = builtin_headers[i].name;
+        if ((known[0] == '3') != narrow) continue;
+        if (narrow) known += 3;
+        if (sdc_strlen(known) == n && sdc_strneq(known, name, n)) {
             struct SdcBuf b = {0}; sdc_buf_str(&b, "<built-in>/"); sdc_buf_put(&b, name, n);
             *path = cpp_dup(sdc_buf_cstr(&b), b.len); sdc_buf_free(&b);
             *text = 0; *size = i;   /* index of the built-in */
@@ -675,7 +708,7 @@ static void process(struct Cpp* p, const char* text, sdc_size n, const char* nam
             else if (IS("error")) cpp_error(p, "#error", rest, rn);
             else if (IS("warning") || IS("line") || IS("ident") || IS("sccs") || wn == 0) {}
             else if (c_digit(w[0])) {}
-            else cpp_error(p, "unknown preprocessor directive", w, wn);
+            else if (!p->opt->assembler) cpp_error(p, "unknown preprocessor directive", w, wn);
 #undef IS
             /* keep output lines aligned with the source */
             for (int q = 0; q < (lines ? lines : 1); q++) sdc_buf_byte(p->out, '\n');
@@ -715,7 +748,26 @@ int sdc_preprocess(const char* source, sdc_size size, const char* name, const st
         "__UINTPTR_TYPE__ unsigned long", "__INT64_TYPE__ long", "__UINT64_TYPE__ unsigned long",
         "__INT32_TYPE__ int", "__UINT32_TYPE__ unsigned int", "__UINT8_TYPE__ unsigned char", "__UINT16_TYPE__ unsigned short",
         0};
-    for (int i = 0; predefined[i]; i++) define_text(p, predefined[i], sdc_strlen(predefined[i]));
+    static const char* const common32[] = {
+        "__STDC__ 1", "__STDC_VERSION__ 201112L", "__STDC_HOSTED__ 0", "__SDC__ 1", "__ILP32__ 1", "_ILP32 1", "__CHAR_BIT__ 8",
+        "__SIZEOF_POINTER__ 4", "__SIZEOF_LONG__ 4", "__SIZEOF_INT__ 4", "__SIZEOF_SHORT__ 2", "__SIZEOF_LONG_LONG__ 8", "__SIZEOF_SIZE_T__ 4",
+        "__INT_MAX__ 2147483647", "__LONG_MAX__ 2147483647L", "__LONG_LONG_MAX__ 9223372036854775807LL", "__SIZE_MAX__ 4294967295U",
+        "__ORDER_LITTLE_ENDIAN__ 1234", "__ORDER_BIG_ENDIAN__ 4321", "__BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__", "__ELF__ 1",
+        "__UINTPTR_MAX__ 4294967295U", "__INTPTR_MAX__ 2147483647", "__PTRDIFF_MAX__ 2147483647", 
+        "__SIZE_TYPE__ unsigned int", "__PTRDIFF_TYPE__ int", "__INTPTR_TYPE__ int", "__UINTPTR_TYPE__ unsigned int",
+        "__INT64_TYPE__ long long int", "__UINT64_TYPE__ long long unsigned int",
+        "__INT32_TYPE__ int", "__UINT32_TYPE__ unsigned int", "__UINT8_TYPE__ unsigned char", "__UINT16_TYPE__ unsigned short", 0};
+    static const char* const i686[] = {"__i386__ 1", "__i386 1", "__i686__ 1", "__i686 1", "__WCHAR_TYPE__ long int", 0};
+    static const char* const arm32[] = {
+        "__arm__ 1", "__arm 1", "__ARM_EABI__ 1", "__ARMEL__ 1", "__ARM_32BIT_STATE 1", "__ARM_ARCH_ISA_ARM 1", "__ARM_PCS 1", "__SOFTFP__ 1",
+        "__APCS_32__ 1", "__CHAR_UNSIGNED__ 1", "__WCHAR_UNSIGNED__ 1", "__WCHAR_TYPE__ unsigned int", 0};
+    static const char* const arm6[] = {"__ARM_ARCH 6", "__ARM_ARCH_6KZ__ 1", 0};
+    static const char* const arm7[] = {"__ARM_ARCH 7", "__ARM_ARCH_7A__ 1", "__ARM_ARCH_PROFILE 'A'", 0};
+    int target = p->opt->target;
+    const char* const* lists[3] = {predefined, 0, 0};
+    if (target != SDC_X86_64) { lists[0] = common32; lists[1] = target == SDC_I686 ? i686 : arm32; }
+    if (target == SDC_ARM32) lists[2] = p->opt->arm_arch >= 7 ? arm7 : arm6;
+    for (int k = 0; k < 3 && lists[k]; k++) for (int i = 0; lists[k][i]; i++) define_text(p, lists[k][i], sdc_strlen(lists[k][i]));
     for (int i = 0; i < p->opt->ndefines; i++) {
         /* -DNAME=VALUE -> "NAME VALUE"; -DNAME -> "NAME 1"; -UNAME starts with '!' */
         const char* d = p->opt->defines[i];
