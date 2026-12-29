@@ -185,7 +185,8 @@ graphics device (PCI 8086:0416).</p>
 
 <h2 id="expansions">Expansions (EXPANSIONS)</h2>
 <p>An expansion is an overlay folder <code>src_expansions/&lt;name&gt;/</code>
-that adds or replaces source files without editing <code>src/</code>.</p>
+that adds or replaces source files without editing <code>src/</code>. Expansions are
+distributed separately from SDOS: put their folders into <code>src_expansions/</code>.</p>
 <pre>export EXPANSIONS='router_boot;router_utils'   # quote it: ; separates names
 ARCH=x86_64 ./build.sh
 ARCH=x86_64 ./package.sh --mbr-img</pre>

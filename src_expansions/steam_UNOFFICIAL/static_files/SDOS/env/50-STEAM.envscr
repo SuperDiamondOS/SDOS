@@ -1,4 +1,0 @@
-# The command STEAM (expansion steam_UNOFFICIAL).
-# STEAM_ROOT is the folder with Steam and its Linux files. "STEAM ROOT FOLDER" sets it in
-# 51-STEAM-ROOT.envscr; without it, STEAM looks for a folder STEAM on every volume.
-PATH += /SDOS/PROGRAMS/STEAM

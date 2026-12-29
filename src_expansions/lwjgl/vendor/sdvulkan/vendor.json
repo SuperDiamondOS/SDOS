@@ -1,8 +1,0 @@
-{
-  "license_directory": "licenses",
-  "folder": "sdvulkan",
-  "repo": "",
-  "version": "1",
-  "license": "Part of SDOS; the headers of Vulkan (Apache-2.0 or MIT) and OpenGL (MIT) are used at build time",
-  "integration": "VULKAN.BIN (x86_64), which GPU VULKAN starts: moving pictures and checks of the Vulkan in ../lwjgl/build/java/vulkan.c, linked with it. The headers come from the LWJGL 3.4.3 archive and the Debian package libgl-dev at build time. The shaders are compiled already (demo_*.h, check_*.h); build.sh says how."
-}

@@ -19,7 +19,7 @@ cannot compile yet (see [below](#how-much-is-compiled-by-sdc)).
 later ones only compile what changed.
 
 ```sh
-git clone <address of this repository> sdos
+git clone https://github.com/SuperDiamondOS/SDOS.git sdos
 cd sdos
 ```
 
@@ -119,8 +119,8 @@ The gcc build has its own folder, `build_gnu`, and does not touch the other one.
 
 ## Expansions
 
-Python, Java, Linux programs and others are not in the normal image. They are in `src_expansions`, each with
-its own README:
+Python, Java, Linux programs and others are not in this repository; they are distributed separately. Put the folder of
+an expansion into `src_expansions/` (make it if it is not there) and name it when you build:
 
 ```sh
 ARCH=x86_64 EXPANSIONS=cpython ./build.sh
