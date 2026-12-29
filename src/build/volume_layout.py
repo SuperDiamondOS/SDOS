@@ -155,6 +155,21 @@ def collect(filesystem, licenses=True, excluded=()):
     return volumes
 
 
+def remote_debug(volumes, temporary):
+    """SDOS_REMOTE_DEBUG=HOST[:PORT]: only for the image being made, so that no address gets into the sources."""
+    host = os.environ.get('SDOS_REMOTE_DEBUG', '').strip()
+    if not host:
+        return
+    if not all(c.isalnum() or c in '.-:' for c in host):
+        raise ValueError('SDOS_REMOTE_DEBUG must be HOST or HOST:PORT')
+    name, source = volumes['sys'].files['sdos/config/kernel.ini']
+    temporary.mkdir(parents=True, exist_ok=True)
+    changed = temporary / 'KERNEL.INI'
+    changed.write_bytes(Path(source).read_bytes().rstrip() + b'\nremote_debug=' + host.encode('ascii') + b'\n')
+    volumes['sys'].add(name, changed, replace=True)
+    print('This image gives ' + host + ' its keyboard and screen (remote_debug). Do not pass it on.')
+
+
 def absolute_path(value):
     return (isinstance(value, str) and value.startswith('/') and
             str(PurePosixPath(value)) == value and '..' not in PurePosixPath(value).parts and
@@ -465,6 +480,7 @@ def package(dist, mode, system_size_mb=64, data_size_mb=64, licenses=True, data_
     with tempfile.TemporaryDirectory(prefix='.volume-package-', dir=dist) as directory:
         temporary = Path(directory)
         add_metadata(volumes, temporary / 'metadata')
+        remote_debug(volumes, temporary / 'config')
         images = []
         for (name, volume), (start, size) in zip(volumes.items(), partitions):
             image = temporary / (name + '.img')

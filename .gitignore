@@ -7,7 +7,8 @@ build
 __pycache__/
 .factory-cache
 dist
-# TOOLCHAIN=sdc builds (BUILD_CACHE default)
+# TOOLCHAIN=gnu builds; build_sdc: SDC builds before it became the default
+build_gnu
 build_sdc
 isos_for_vms
 research

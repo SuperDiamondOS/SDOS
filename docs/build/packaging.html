@@ -96,6 +96,7 @@ volumes unless the staged tree supplies its own in
 <table>
 <tr><th>Variable</th><th>Default</th><th>Meaning</th></tr>
 <tr><td><code>SDOS_FS_SIZE_MB</code></td><td>64</td><td>Size of SDOS_SYS in MiB. At least 33 (FAT32 minimum).</td></tr>
+<tr><td><code>SDOS_REMOTE_DEBUG</code></td><td>(none)</td><td><code>HOST[:PORT]</code>: adds <code>remote_debug=</code> to the <code>KERNEL.INI</code> of this image only. Whoever answers there gets keyboard and screen: only for your own images.</td></tr>
 <tr><td><code>SDOS_DATA_SIZE_MB</code></td><td>64</td><td>Size of SDOS_DATA in MiB. At least 33. The whole disk must stay within the 32-bit MBR LBA limit.</td></tr>
 <tr><td><code>SDOS_DATA_FS</code></td><td><code>fat32</code></td><td><code>fat32</code> or <code>sdfs</code> (experimental). SDOS_SYS stays FAT32.</td></tr>
 <tr><td><code>SDFS_JOURNAL</code></td><td>1</td><td><code>0</code> or <code>1</code>: the SDFS journal.</td></tr>

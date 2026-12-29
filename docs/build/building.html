@@ -115,13 +115,15 @@ include it; an unchanged rebuild reports <code>0 rebuilt steps</code>.</p>
 <p>Objects are never shared between targets or ARM boards. Vendor library
 caches stay in <code>build/vendor/</code>, split per ABI.</p>
 
-<h2 id="sdc">SDC toolchain (TOOLCHAIN=sdc)</h2>
+<h2 id="sdc">SDC toolchain (default)</h2>
 <p><code>TOOLCHAIN</code> (or <code>SDOS_TOOLCHAIN</code>) chooses the
-compilers: <code>gnu</code> (gcc and NASM, the default) or <code>sdc</code>,
-SDOS's own C compiler (<code>sdcc</code>) and assembler (<code>sdcasm</code>)
-built for Linux. All targets work; for arm32 the fallback is clang.</p>
-<pre>TOOLCHAIN=sdc ARCH=x86_64 ./build.sh
-TOOLCHAIN=sdc ARCH=x86_64 ./package.sh --mbr-img   # build_sdc/dist/x86_64/os.img</pre>
+compilers: <code>sdc</code> (the default), SDOS's own C compiler
+(<code>sdcc</code>) and assembler (<code>sdcasm</code>) built for Linux, or
+<code>gnu</code>, only gcc and NASM. All targets work; for arm32 the fallback is clang.</p>
+<pre>ARCH=x86_64 ./build.sh
+ARCH=x86_64 ./package.sh --mbr-img                 # dist/x86_64/os.img
+TOOLCHAIN=gnu ARCH=x86_64 ./build.sh
+TOOLCHAIN=gnu ARCH=x86_64 ./package.sh --mbr-img   # build_gnu/dist/x86_64/os.img</pre>
 <ul>
 <li>The build rebuilds <code>dist/x86_64/sdcutils/linux/sdcasm</code> and
 <code>sdcc</code> with <code>sdcutils_build.sh</code> whenever a source in
@@ -149,7 +151,7 @@ The summary is also printed at the end of the build.</li>
 <h2>Build cache folder (BUILD_CACHE)</h2>
 <p><code>src/build/build_paths.py</code> decides where a build lives.
 <code>BUILD_CACHE</code> names the cache folder; the default is
-<code>build</code>, or <code>build_sdc</code> when <code>TOOLCHAIN=sdc</code>.
+<code>build</code>, or <code>build_gnu</code> when <code>TOOLCHAIN=gnu</code>.
 With the default cache, staged output goes to <code>dist/&lt;arch&gt;</code>.
 With any other cache, objects go to <code>&lt;cache&gt;/obj/&lt;arch&gt;</code>
 and staged output (filesystem, loaders, <code>os.img</code>) to

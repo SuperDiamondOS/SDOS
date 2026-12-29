@@ -77,6 +77,8 @@ if /I "%BOOT_MODE%"=="mbr" (
     echo BOOT_MODE must be mbr or efi.
     exit /b 1
 )
+rem IMAGE=path boots another image, for example one of a TOOLCHAIN=gnu build.
+if defined IMAGE set "IMAGE_PATH=%IMAGE%"
 
 rem Set SDOS_QEMU_EXE to override the automatic QEMU executable lookup.
 if defined SDOS_QEMU_EXE (

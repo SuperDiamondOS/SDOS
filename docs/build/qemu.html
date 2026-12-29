@@ -63,6 +63,8 @@ $env:ARCH='x86_64'; .\qemu.bat ide
 <tr><td><code>AUDIO_DEVICE</code></td><td><code>hda</code> on x86_64, <code>sb16</code> on i686</td><td>Emulated sound card: <code>hda</code> or <code>sb16</code>.</td></tr>
 <tr><td><code>MONITORS</code></td><td>1</td><td>1 to 4 displays; each extra one adds a <code>secondary-vga</code> device.</td></tr>
 <tr><td><code>QEMU_GL</code></td><td><code>off</code></td><td>OpenGL for the GTK display.</td></tr>
+<tr><td><code>IMAGE</code></td><td><code>dist/&lt;arch&gt;/os.img</code></td><td>Another image to boot.</td></tr>
+<tr><td><code>QEMU_DISPLAY</code></td><td><code>gtk,...</code></td><td>qemu.sh: QEMU's <code>-display</code> value, for example <code>none</code>, <code>sdl</code> or <code>vnc=:0</code>.</td></tr>
 <tr><td><code>QEMU_SYSTEM</code></td><td><code>qemu-system-i386</code> / <code>qemu-system-x86_64</code></td><td>qemu.sh: QEMU binary.</td></tr>
 <tr><td><code>SDOS_QEMU_EXE</code></td><td>a local QEMU install, else <code>qemu-system-x86_64.exe</code> on <code>PATH</code></td><td>qemu.bat: QEMU executable (used for both x86 targets).</td></tr>
 <tr><td><code>IRQCHIP</code></td><td>unset</td><td>qemu.bat: adds <code>kernel-irqchip=&lt;value&gt;</code> to the machine.</td></tr>
@@ -85,9 +87,9 @@ in the same folder). <code>BOARD</code> is <code>virt</code> (default) or
 </table>
 
 <h3>Images from another cache</h3>
-<p>The launchers always use <code>dist/</code>. To boot an image from
-<code>build_sdc/dist/&lt;arch&gt;/</code> or another <code>BUILD_CACHE</code>,
-pass its path to a test script that accepts one (for example
+<p>The launchers use <code>dist/</code>. For an image from
+<code>build_gnu/dist/&lt;arch&gt;/</code> or another <code>BUILD_CACHE</code>,
+set <code>IMAGE</code> to its path (x86), or pass its path to a test script that accepts one (for example
 <code>desktop_smoke.ps1 -ImagePath</code>, or <code>IMG=</code> for
 <code>boot_keys.sh</code> below).</p>
 

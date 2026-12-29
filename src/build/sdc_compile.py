@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs one SDC compile (sdcasm or sdcc) for the TOOLCHAIN=sdc build.
+"""Runs one SDC compile (sdcasm or sdcc) for the SDC toolchain (the default).
 
 Usage: sdc_compile.py STATUS STRICT -- SDC_COMMAND... -- FALLBACK_COMMAND...
 

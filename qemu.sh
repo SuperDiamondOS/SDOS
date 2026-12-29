@@ -8,6 +8,7 @@ esac
 ARCH=${ARCH:-i686}
 BOOT_MODE=${BOOT_MODE:-mbr}
 STORAGE_MODE=${1:-usb}
+QEMU_DISPLAY=${QEMU_DISPLAY:-gtk,gl=${QEMU_GL:-off},grab-on-hover=on}
 RAM=${RAM:-4G}
 ACCEL=${ACCEL:-tcg}
 QEMU_GL=${QEMU_GL:-off}
@@ -37,9 +38,10 @@ case "$AUDIO_DEVICE" in
     hda|sb16) ;;
     *) echo 'error: AUDIO_DEVICE must be hda or sb16' >&2; exit 1 ;;
 esac
+# IMAGE=path boots another image, for example one of a TOOLCHAIN=gnu build.
 case "$BOOT_MODE" in
-    mbr) IMAGE_PATH="$SCRIPT_DIR/dist/$ARCH/os.img" ;;
-    efi) IMAGE_PATH="$SCRIPT_DIR/dist/$ARCH/os-efi.img" ;;
+    mbr) IMAGE_PATH=${IMAGE:-$SCRIPT_DIR/dist/$ARCH/os.img} ;;
+    efi) IMAGE_PATH=${IMAGE:-$SCRIPT_DIR/dist/$ARCH/os-efi.img} ;;
     *) echo "error: BOOT_MODE must be mbr or efi" >&2; exit 1 ;;
 esac
 case "$STORAGE_MODE" in
@@ -61,7 +63,7 @@ fi
 set -- \
     -M "pc,accel=$ACCEL,i8042=on,usb=on,vmport=off" \
     -m "$RAM" \
-    -display "gtk,gl=$QEMU_GL,grab-on-hover=on" \
+    -display "$QEMU_DISPLAY" \
     -vga std \
     -audiodev "$AUDIO,id=sdosaudio" \
     -netdev user,id=sdnet0 \

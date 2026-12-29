@@ -24,7 +24,7 @@
    output is a plain ELF64 object: non-static functions and variables are
    global symbols under their C names, undefined ones are extern. GNU
    __attribute__, __extension__ and _Static_assert are skipped. This is how
-   TOOLCHAIN=sdc builds SDOS itself (files it cannot compile yet fall back
+   the default build makes SDOS itself with it (files it cannot compile yet fall back
    to gcc, or clang for arm32).
 
    Targets (SdcCcOptions.cpp.target): x86_64, i686 and arm32. The x86_64

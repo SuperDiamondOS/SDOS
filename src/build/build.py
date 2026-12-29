@@ -31,6 +31,7 @@ SDOS_POSTLINK SDOS_POSTLINK_INPUTS SDOS_GENERATOR SDOS_RING SDOS_CAN_RING_3_IMPO
 # flags word; x86_64 ELF apps in e_flags; i686 flat apps use a tagged entry.
 KLIB_RING3 = 0x0001            # library code runs at the caller's ring 3
 KLIB_RING3_IMPORT = 0x0002     # ring-0 library ring 3 code may import (via syscall)
+KLIB_EXPORT_FLAGS = 0x000c     # of single functions, from header.asm (core/ring3/ring3.h)
 ELF_RING_MAGIC = 0x53440000    # 'SD' in the high half of e_flags
 ELF_RING3 = 0x0001
 ELF_BSOD = 0x0004              # SDOS_I_LOVE_BSODS=1: faults halt the machine
@@ -133,7 +134,8 @@ def stamp_ring(data, unit, ring3, importable, bsod=False):
         bits = (KLIB_RING3 if ring3 else 0) | (KLIB_RING3_IMPORT if importable else 0)
         for i in range(count):
             at = table + 8 + i * 32 + 2
-            data[at:at + 2] = bits.to_bytes(2, 'little')
+            own = data[at] & KLIB_EXPORT_FLAGS if importable and not ring3 else 0
+            data[at:at + 2] = (bits | own).to_bytes(2, 'little')
     elif data[:4] == b'\x7fELF' and data[4] == 2:
         flags = ELF_RING_MAGIC | (ELF_RING3 if ring3 else 0) | (ELF_BSOD if bsod else 0)
         data[0x30:0x34] = flags.to_bytes(4, 'little')
@@ -349,7 +351,7 @@ class Builder:
         return self.cached_command(output, [*inputs, *dependencies, *tools], command, f'Compiling [{self.arch}] {source}')
 
     def sdc_tools(self):
-        """TOOLCHAIN=sdc: (re)build the Linux sdcasm/sdcc when their sources changed."""
+        """SDC toolchain: (re)build the Linux sdcasm/sdcc when their sources changed."""
         folder = ROOT / 'dist/x86_64/sdcutils/linux'
         tools = {'asm': folder / 'sdcasm', 'cc': folder / 'sdcc'}
         sources = [p for p in (ROOT / 'vendor/sdcutils').rglob('*') if p.is_file() and p.suffix in ('.c', '.h', '.py')]
@@ -361,7 +363,7 @@ class Builder:
         self.sdc = tools
 
     def with_sdc(self, command, output, source):
-        """With TOOLCHAIN=sdc, assembler and C compiles go through sdcasm/sdcc first;
+        """With the SDC toolchain, assembler and C compiles go through sdcasm/sdcc first;
         returns the command and the tool binaries that key its cache entry."""
         if self.toolchain != 'sdc':
             return command, []
