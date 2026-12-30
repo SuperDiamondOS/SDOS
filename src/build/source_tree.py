@@ -11,7 +11,10 @@ import subprocess
 import sys
 
 FOLDERS = ('files', 'static_files', 'bootldr', 'kernel/arch_specific', 'runtime', 'build')
-OWN_ENTRIES = ('vendor', 'build.sh')   # used where they are, never copied over src
+# An expansion can be a git repository of its own.
+REPOSITORY = ('.git', '.gitignore', '.gitattributes', '.github', 'LICENSE')
+REQUIREMENTS = 'expansion_requirements.txt'   # for people: the other expansions this one needs
+OWN_ENTRIES = ('vendor', 'build.sh', REQUIREMENTS, *REPOSITORY)   # used where they are, never copied over src
 DELETE_FILES = ('delete_list.txt', 'deletion_list.txt')
 
 
@@ -37,7 +40,7 @@ def layers(root, names):
         if folder.is_symlink() or not folder.is_dir():
             raise ValueError('Missing expansion directory (or symlink): ' + str(folder))
         for child in folder.iterdir():
-            if child.name in DELETE_FILES or child.name.lower().startswith('readme') or child.name in ('build.sh', 'tools'):
+            if child.name in DELETE_FILES or child.name.lower().startswith('readme') or child.name in ('build.sh', 'tools', REQUIREMENTS, *REPOSITORY):
                 continue
             if child.name == 'vendor':
                 for library in child.iterdir():
