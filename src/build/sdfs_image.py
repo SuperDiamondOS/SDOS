@@ -59,9 +59,9 @@ static int host_read(void *context, sdfs_u64 sector, sdfs_u32 count, void *out) 
 static int host_write(void *context, sdfs_u64 sector, sdfs_u32 count, const void *in) {
     return host_transfer(context, sector, count, (void *)in, 1);
 }
-static int host_flush(void *context) {
-    return fsync(((struct Host *)context)->fd) == 0 ? SDFS_OK : SDFS_IO;
-}
+/* A new image is worth nothing before it is complete, so create_image syncs it once at the end.
+   Doing that after every step of the journal takes minutes. */
+static int host_flush(void *context) { (void)context; return SDFS_OK; }
 static void *host_alloc(void *context, sdfs_size size) { (void)context; return malloc(size); }
 static void host_free(void *context, void *pointer) { (void)context; free(pointer); }
 static struct SdfsIo host_io(struct Host *host, int read_only) {
@@ -219,6 +219,7 @@ static int create_image(int argc, char **argv) {
     if (result != SDFS_OK) goto done;
     result = import_manifest(fs, argv[7]);
     if (result == SDFS_OK) result = sdfs_sync(fs);
+    if (result == SDFS_OK && fsync(host.fd)) result = SDFS_IO;
 done:
     if (fs) sdfs_unmount(fs);
     sdfs_encrypted_close(encrypted);

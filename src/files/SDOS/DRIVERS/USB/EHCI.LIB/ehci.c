@@ -75,12 +75,22 @@ struct EhciQtd {
     volatile u32 ext_buffer[5];
 } __attribute__((aligned(32)));
 
+/* The controller expects this at byte 16 of the queue head. struct EhciQtd
+   would be moved to byte 32 there, because it is aligned to 32 bytes. */
+struct EhciOverlay {
+    volatile u32 next;
+    volatile u32 alt_next;
+    volatile u32 token;
+    volatile u32 buffer[5];
+    volatile u32 ext_buffer[5];
+};
+
 struct EhciQh {
     volatile u32 horizontal;
     volatile u32 endpoint_chars;
     volatile u32 endpoint_caps;
     volatile u32 current_qtd;
-    struct EhciQtd overlay;
+    struct EhciOverlay overlay;
 } __attribute__((aligned(32)));
 
 struct UsbSetup {
@@ -1033,6 +1043,47 @@ int usb_host_write_sector_impl(u32 lba, const void* in_sector) {
     return msc_command(command, 10U, (void*)in_sector,
                        USB_SECTOR_SIZE, 0);
 }
+
+#ifdef SDOS_X86_64
+/* Many sectors in one transfer. A qTD holds at least 16 KiB, and the buffer
+   is below 4 GiB, which the caller's memory need not be. */
+#define EHCI_BULK_SECTORS 32U
+static u8 g_bulk_buffer[EHCI_BULK_SECTORS * USB_SECTOR_SIZE] __attribute__((aligned(4096)));
+
+static int msc_transfer_sectors(u32 lba, u32 count, u8* data, int reading) {
+    if (g_status != USB_HOST_STATUS_MASS_STORAGE || !data ||
+        lba > g_sector_count || count > g_sector_count - lba) {
+        return 0;
+    }
+    while (count != 0U) {
+        u32 now = count > EHCI_BULK_SECTORS ? EHCI_BULK_SECTORS : count;
+        u32 bytes = now * USB_SECTOR_SIZE;
+        u8 command[16];
+        memory_set(command, 0, sizeof(command));
+        command[0] = reading ? SCSI_READ_10 : SCSI_WRITE_10;
+        write_be32(command + 2U, lba);
+        write_be16(command + 7U, (u16)now);
+        if (!reading) memory_copy(g_bulk_buffer, data, bytes);
+        if (!msc_command(command, 10U, g_bulk_buffer, bytes, reading) ||
+            g_csw.residue != 0U) {
+            return 0;
+        }
+        if (reading) memory_copy(data, g_bulk_buffer, bytes);
+        lba += now;
+        data += bytes;
+        count -= now;
+    }
+    return 1;
+}
+
+int usb_host_read_sectors_impl(u32 lba, u32 count, void* data) {
+    return msc_transfer_sectors(lba, count, (u8*)data, 1);
+}
+
+int usb_host_write_sectors_impl(u32 lba, u32 count, const void* data) {
+    return msc_transfer_sectors(lba, count, (u8*)data, 0);
+}
+#endif
 
 int usb_host_get_status_impl(void) {
     return g_status;

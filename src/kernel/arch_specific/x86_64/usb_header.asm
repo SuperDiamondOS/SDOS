@@ -11,6 +11,8 @@ times 24-($-%%name) db 0
 db 'KLIB'
 %ifdef USB_XHCI
 dw 2,10
+%elifdef USB_EHCI
+dw 2,7
 %else
 dw 2,5
 %endif
@@ -25,6 +27,9 @@ entry 'host_write_sectors',write_sectors
 entry 'usb_hid_host',hid_host
 entry 'usb_device_host',device_host
 entry 'host_disk_recovery',disk_recovery
+%elifdef USB_EHCI
+entry 'host_read_sectors',read_sectors
+entry 'host_write_sectors',write_sectors
 %endif
 _start:
 %macro stub 1
@@ -45,5 +50,8 @@ extern usb_device_host
 stub_device_host: jmp usb_device_host
 extern host_disk_recovery
 stub_disk_recovery: jmp host_disk_recovery
+%elifdef USB_EHCI
+stub read_sectors
+stub write_sectors
 %endif
 section .note.GNU-stack noalloc noexec nowrite progbits
