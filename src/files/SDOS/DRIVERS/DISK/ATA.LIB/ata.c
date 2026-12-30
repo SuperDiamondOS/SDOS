@@ -51,6 +51,15 @@ static inline void outb(u16 port, u8 value) {
 static inline void outw(u16 port, u16 value) {
     __asm__ volatile ("outw %0, %1" : : "a"(value), "Nd"(port));
 }
+
+/* A whole sector with one instruction: a virtual machine is left once instead of 256 times. */
+static inline void insw(u16 port, void* data, usize count) {
+    __asm__ volatile ("rep insw" : "+D"(data), "+c"(count) : "d"(port) : "memory");
+}
+
+static inline void outsw(u16 port, const void* data, usize count) {
+    __asm__ volatile ("rep outsw" : "+S"(data), "+c"(count) : "d"(port) : "memory");
+}
 #endif
 
 static void ata_delay(u16 control_port) {
@@ -175,7 +184,6 @@ static int ata_wait_write_complete(const struct AtaDisk* disk) {
 static int ata_read_many(void* context, u32 lba, u32 count, void* out_sector) {
     struct AtaDisk* disk = (struct AtaDisk*)context;
     u16* words = (u16*)out_sector;
-    usize i;
     if (!disk || !out_sector || !count || count > DISK_BATCH_SECTORS ||
         lba >= 0x10000000U || count > 0x10000000U - lba) return 0;
 
@@ -192,7 +200,8 @@ static int ata_read_many(void* context, u32 lba, u32 count, void* out_sector) {
     outb((u16)(disk->io_base + 7U), ATA_CMD_READ_SECTORS);
     for (u32 sector = 0; sector < count; sector++) {
         if (!ata_wait_drq(disk)) return 0;
-        for (i = 0; i < 256U; i++) *words++ = inw(disk->io_base);
+        insw(disk->io_base, words, 256U);
+        words += 256;
         ata_delay(disk->control_base);
     }
     return ata_wait_write_complete(disk);
@@ -211,7 +220,6 @@ static int ata_flush_cache(const struct AtaDisk* disk) {
 static int ata_write_many(void* context, u32 lba, u32 count, const void* in_sector) {
     struct AtaDisk* disk = (struct AtaDisk*)context;
     const u16* words = (const u16*)in_sector;
-    usize i;
     if (!disk || !in_sector || !count || count > DISK_BATCH_SECTORS ||
         lba >= 0x10000000U || count > 0x10000000U - lba) return 0;
 
@@ -228,7 +236,8 @@ static int ata_write_many(void* context, u32 lba, u32 count, const void* in_sect
     outb((u16)(disk->io_base + 7U), ATA_CMD_WRITE_SECTORS);
     for (u32 sector = 0; sector < count; sector++) {
         if (!ata_wait_drq(disk)) return 0;
-        for (i = 0; i < 256U; i++) outw(disk->io_base, *words++);
+        outsw(disk->io_base, words, 256U);
+        words += 256;
         ata_delay(disk->control_base);
     }
     if (!ata_wait_write_complete(disk)) {

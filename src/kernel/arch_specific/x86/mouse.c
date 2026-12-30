@@ -236,14 +236,36 @@ int mouse_driver_init(void) {
     return 0;
 }
 
+/* Is there more for mouse_driver_read_input()? poll: ask the USB devices too. */
+int mouse_driver_input_waiting(int poll) {
+    if (usb_input_key_waiting() || (inb(0x64) & 0x01U) != 0U) {
+        return 1;
+    }
+    if (!poll) {
+        return 0;
+    }
+    usb_input_poll();
+    return usb_input_key_waiting();
+}
+
 int mouse_driver_read_input(u8* out_status, u8* out_data) {
     u8 status;
 
     if (!out_status || !out_data) {
         return MOUSE_INPUT_NONE;
     }
+    /* Bytes of USB keyboards look like those of the PS/2 keyboard. */
+    if (usb_input_key(out_data)) {
+        *out_status = 0x01U;
+        return MOUSE_INPUT_KEYBOARD;
+    }
     status = inb(0x64);
     if ((status & 0x01U) == 0U) {
+        usb_input_poll();
+        if (usb_input_key(out_data)) {
+            *out_status = 0x01U;
+            return MOUSE_INPUT_KEYBOARD;
+        }
         return MOUSE_INPUT_NONE;
     }
     *out_status = status;

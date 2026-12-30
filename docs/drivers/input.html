@@ -33,13 +33,13 @@
 <h1>Keyboard, mouse, input</h1>
 
 <p>On x86 the keyboard and PS/2 mouse drivers are built into the kernel, and
-USB mice arrive through the xHCI driver. On ARM one board-specific library from
+USB keyboards and mice arrive through the xHCI driver. On ARM one board-specific library from
 <code>/SDOS/DRIVERS/INPUT</code> provides all input. Both paths feed the same
 <code>KernelApi</code> calls.</p>
 
 <table>
 <tr><th>Target</th><th>Keyboard</th><th>Mouse</th></tr>
-<tr><td>i686, x86_64</td><td>PS/2 (i8042), built in</td><td>PS/2 (built in) plus USB mice on xHCI</td></tr>
+<tr><td>i686, x86_64</td><td>PS/2 (i8042), built in, plus USB keyboards on xHCI</td><td>PS/2 (built in) plus USB mice on xHCI</td></tr>
 <tr><td>arm32 <code>virt</code></td><td><code>INPUT/VIRTIO.LIB</code>: VirtIO keyboard</td><td><code>INPUT/VIRTIO.LIB</code>: VirtIO tablet (absolute)</td></tr>
 <tr><td>arm32 <code>rpi1b+</code></td><td><code>INPUT/USBHID.LIB</code>: USB keyboards through DWC2</td><td><code>INPUT/USBHID.LIB</code>: USB mice through DWC2</td></tr>
 </table>
@@ -58,15 +58,22 @@ streaming (0xF4). It uses the standard three-byte packet: buttons and X/Y
 motion, with no wheel. Initialization is tried up to three times. If it fails
 and a USB mouse is available, the system continues with USB only.</p>
 
-<h3>USB mice</h3>
+<h3>USB keyboards and mice</h3>
 <p><code>kernel/arch_specific/x86/usb_input.c</code> keeps up to four
 <code>UsbHidHost</code> tables (see <a href="usb.html">USB</a>). Each poll reads
 up to 32 reports per host. Mouse reports (<code>USB_HID_MOUSE</code>, and
 <code>USB_HID_MOUSE_RELATIVE</code> with 32-bit deltas) update the buttons for
 that device; <code>USB_HID_REMOVED</code> clears them. The movement and the OR
 of all held buttons go to <code>mouse_driver_usb_event</code>, which merges them
-with PS/2 input into one pointer. Keyboard reports are ignored on x86.</p>
-<p>XHCI.LIB delivers root-port USB 2 mice (low, full and high speed), up to four
+with PS/2 input into one pointer.</p>
+<p>Keyboard reports (<code>USB_HID_KEYBOARD</code>, the 8-byte boot report) list
+the keys that are down. The difference to the report before is turned into the
+Set-1 bytes a PS/2 keyboard would send, and <code>mouse_driver_read_input</code>
+hands them out before those of the i8042. So the password prompt at boot, the
+sign-in, the terminal, the desktop and programs all work with either keyboard.
+A held key repeats after 500 ms, 30 times a second. The Caps Lock and Num Lock
+lights are not switched.</p>
+<p>XHCI.LIB delivers root-port USB 2 keyboards and mice (low, full and high speed), up to four
 devices. Hubs and SuperSpeed HID devices are not supported. EHCI, UHCI and
 OHCI provide no HID.</p>
 

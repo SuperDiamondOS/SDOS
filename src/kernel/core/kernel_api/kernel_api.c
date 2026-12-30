@@ -1946,9 +1946,9 @@ static char api_read_char_impl(void) {
 
 static void keyboard_drain(void) {
     if(remote_dbg_take_scan)for(int c;(c=remote_dbg_take_scan())>=0;)(void)decode_keyboard_scancode((u8)c);
-    /* Same shared i8042 router as text and mouse input, never competing reads. */
+    /* Same shared router as text and mouse input (i8042 and USB), never competing reads. */
     for (int i=0;i<PS2_INPUT_DRAIN_LIMIT;i++) {
-        if (!(inb(0x64)&1U)) break;
+        if (!mouse_driver_input_waiting(1)) break;
         (void)poll_input_once();
     }
 }
@@ -3840,7 +3840,7 @@ char kernel_api_read_char_nonblock(void) {
             if (c != 0) {
                 break;
             }
-            if ((inb(0x64) & 0x01U) == 0U) {
+            if (!mouse_driver_input_waiting(0)) {
                 break;
             }
             guard++;

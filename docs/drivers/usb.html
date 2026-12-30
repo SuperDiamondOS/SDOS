@@ -43,7 +43,7 @@ interfaces.</p>
 <table>
 <tr><th>Library</th><th>Controller</th><th>What it supports</th><th>Targets</th></tr>
 <tr><td><code>XHCI.LIB</code></td><td>xHCI (PCI class 0C0330)</td><td>Mass storage (bulk-only, SCSI) with multi-sector transfers, flush and reconnect recovery; HID mice; raw access to devices on free root ports</td><td>i686, x86_64</td></tr>
-<tr><td><code>EHCI.LIB</code></td><td>EHCI (0C0320)</td><td>Mass storage (bulk-only, SCSI)</td><td>i686, x86_64</td></tr>
+<tr><td><code>EHCI.LIB</code></td><td>EHCI (0C0320)</td><td>Mass storage (bulk-only, SCSI). No flush: a data partition with a journal is refused</td><td>i686, x86_64</td></tr>
 <tr><td><code>UHCI.LIB</code></td><td>UHCI (0C0300)</td><td>Mass storage (bulk-only, SCSI)</td><td>i686, x86_64</td></tr>
 <tr><td><code>OHCI.LIB</code></td><td>OHCI (0C0310)</td><td>Detection only. <code>host_init</code> returns -30 (<q>legacy transfer scheduler unavailable</q>)</td><td>i686</td></tr>
 <tr><td><code>USBSTACK.LIB</code></td><td>none</td><td>i686 coordinator that tries the four hosts in order</td><td>i686</td></tr>
@@ -191,8 +191,8 @@ read, 0 on timeout, or a negative error when the device is gone.</p>
 
 <h2>Limits</h2>
 <ul>
-<li>USB HID on x86 is xHCI-only: root-attached low, full and high-speed mice,
-up to four devices. Keyboards on x86 use PS/2.</li>
+<li>USB HID on x86 is xHCI-only: root-attached low, full and high-speed keyboards and mice,
+up to four devices.</li>
 <li>OHCI controllers are detected but not driven.</li>
 <li>The <code>virt</code> ARM board has no USB support.</li>
 </ul>

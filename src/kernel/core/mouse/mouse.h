@@ -10,6 +10,7 @@
 
 int mouse_driver_init(void);
 int mouse_driver_read_input(u8* out_status, u8* out_data);
+int mouse_driver_input_waiting(int poll);
 int mouse_driver_get_state(struct MouseState* out_state);
 void mouse_driver_set_bounds(int max_x, int max_y);
 void mouse_driver_reset_parser(void);
