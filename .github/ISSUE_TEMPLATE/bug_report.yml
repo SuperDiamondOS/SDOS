@@ -1,0 +1,66 @@
+name: Bug report
+description: Something crashes, does not build or does the wrong thing
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problem? Please [report it privately](https://github.com/SuperDiamondOS/SDOS/security/advisories/new) instead.
+        Remove passwords and other private data from logs and pictures.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens?
+      description: And what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      placeholder: |
+        1. Start SDOS
+        2. Open ...
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - x86_64
+        - i686
+        - arm32 (QEMU virt)
+        - arm32 (Raspberry Pi 1 B+)
+        - All, or not about a platform
+    validations:
+      required: true
+  - type: dropdown
+    id: machine
+    attributes:
+      label: Where does it run?
+      options:
+        - QEMU
+        - Another virtual machine
+        - A real computer
+        - It does not build
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: "`git rev-parse --short HEAD` in your clone shows it."
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Computer or QEMU command
+      description: For a real computer its model, processor and graphics, and how you start SDOS. For QEMU the command.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Crash screen, pictures and logs
+      description: A photo of the crash screen helps a lot. You can drop files here.

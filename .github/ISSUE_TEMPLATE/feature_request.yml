@@ -1,0 +1,21 @@
+name: Idea or request
+description: Suggest a feature, a driver or an improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do, and what is in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+      description: For a driver, name the exact device (for example its PCI or USB ID) and any public documentation.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you work on it?
+      options:
+        - label: I would like to write this myself
