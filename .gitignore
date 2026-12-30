@@ -29,6 +29,7 @@ vendor/countly
 rufuslug.txt
 old_unused_src_but_modern
 src_expansions
+/extra_repos/
 # Minecraft's own files, for testing the LWJGL port: never commit them.
 /minecraft is fun im getting the files here!!!/
 dont_touch_this_file_its_my_logs.txt
