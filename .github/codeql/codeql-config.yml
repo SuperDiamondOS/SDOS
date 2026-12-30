@@ -1,0 +1,10 @@
+# What CodeQL scans: the code of SDOS itself. The default setup reads this file through the repository
+# property github-codeql-config-file = ./.github/codeql/codeql-config.yml
+# The other folders of vendor/ are other projects; problems in them belong to those projects.
+name: SDOS
+
+paths:
+  - src
+  - tools
+  - tests
+  - vendor/sdcutils
