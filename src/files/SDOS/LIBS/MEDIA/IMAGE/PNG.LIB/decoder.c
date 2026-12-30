@@ -540,12 +540,12 @@ static int browser_bmp_decode(const struct KernelApi* api, const u8* data,
         size < 54U || data[0] != 'B' || data[1] != 'M') return -2;
     pixel_offset = read_le32(data + 10U);
     dib_size = read_le32(data + 14U);
-    if (dib_size < 40U || 14U + dib_size > size || read_le16(data + 26U) != 1U ||
+    if (dib_size < 40U || dib_size > size - 14U || read_le16(data + 26U) != 1U ||
         read_le32(data + 30U) != 0U) return -3;
     width = (int)read_le32(data + 18U);
     signed_height = (int)read_le32(data + 22U);
     if (width <= 0 || signed_height == 0) return -3;
-    height = (u32)(signed_height < 0 ? -signed_height : signed_height);
+    height = signed_height < 0 ? 0U - (u32)signed_height : (u32)signed_height;
     bpp = read_le16(data + 28U);
     if ((bpp != 8U && bpp != 24U && bpp != 32U) ||
         (u32)width > PNG_MAX_WIDTH || height > PNG_MAX_HEIGHT ||
@@ -1162,7 +1162,7 @@ static int browser_ico_decode(const struct KernelApi* api, const u8* data,
             u32 candidate_size = read_le32(entry + 8U);
             u32 candidate_offset = read_le32(entry + 12U);
             u32 area = candidate_width * candidate_height;
-            if ((usize)candidate_offset + candidate_size <= size &&
+            if (candidate_offset <= size && candidate_size <= size - candidate_offset &&
                 candidate_size > 0U && area > chosen_area &&
                 area <= PNG_MAX_PIXELS) {
                 chosen = i;
@@ -1177,7 +1177,8 @@ static int browser_ico_decode(const struct KernelApi* api, const u8* data,
         payload_size = read_le32(entry + 8U);
         payload_offset = read_le32(entry + 12U);
     }
-    if ((usize)payload_offset + payload_size > size || payload_size < 8U) return -3;
+    if (payload_offset > size || payload_size > size - payload_offset ||
+        payload_size < 8U) return -3;
     if (data[payload_offset] == 137U && data[payload_offset + 1U] == 'P' &&
         data[payload_offset + 2U] == 'N' && data[payload_offset + 3U] == 'G') {
         return browser_png_decode(api, data + payload_offset, payload_size, out);
@@ -1217,6 +1218,7 @@ static int browser_ico_decode(const struct KernelApi* api, const u8* data,
             usize dst = (usize)y * width + x;
             if (bpp == 8U) {
                 usize palette_at = (usize)payload_offset + dib_size + (usize)row[x] * 4U;
+                if (row[x] >= palette_count) goto ico_failure;
                 b = data[palette_at];
                 g = data[palette_at + 1U];
                 r = data[palette_at + 2U];

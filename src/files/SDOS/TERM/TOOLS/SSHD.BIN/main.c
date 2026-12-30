@@ -218,7 +218,8 @@ static void message(struct Conn* c,struct Channel* list,int type,struct UserInfo
         if(ch->kind==KIND_NONE)consumed(c,ch,ch->in_n);
     }else if(type==96)ch->eof_in=1;
     else if(type==97){channel_close(c,ch,0);api->mem_free(ch->in);ch->used=0;}
-    else if(type==98){channel_request(c,ch);if(ch->sftp)ch->sftp->user=user;}
+    /* What starts in a closed channel would never be ended. */
+    else if(type==98&&!ch->sent_close){channel_request(c,ch);if(ch->sftp)ch->sftp->user=user;}
 }
 
 static void srv_client(u32 handle,const u8* peer){

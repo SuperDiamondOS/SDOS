@@ -27,7 +27,8 @@ static int exports_valid(const struct Image64* image) {
    after them, then a small GOT for GOTPCREL relocations. The entry point is
    the global _start symbol. They always run at ring 3. */
 static const char* rel_name(const u8* file,usize length,const Elf64_Shdr* strings,u32 offset) {
-    if(!strings || offset>=strings->sh_size || !fits(strings->sh_offset,strings->sh_size,length))return "?";
+    if(!strings || offset>=strings->sh_size || !fits(strings->sh_offset,strings->sh_size,length) ||
+       file[strings->sh_offset+strings->sh_size-1])return "?";
     return (const char*)file+strings->sh_offset+offset;
 }
 static int load_rel64(const u8* file,usize length,struct Image64* out) {
@@ -48,7 +49,9 @@ static int load_rel64(const u8* file,usize length,struct Image64* out) {
         const Elf64_Shdr* s=&sections[i];place[i]=0;
         if(!(s->sh_flags&SHF_ALLOC) || !s->sh_size)continue;
         usize a=s->sh_addralign?s->sh_addralign:1;
-        if((a&(a-1)) || a>65536 || (s->sh_flags&SHF_TLS) || (s->sh_type!=SHT_NOBITS && !fits(s->sh_offset,s->sh_size,length)))goto invalid;
+        /* The size of a NOBITS section is not limited by the file: without this check the sum wraps
+           around, and the image is smaller than what is copied and relocated in it. */
+        if((a&(a-1)) || a>65536 || s->sh_size>LIMIT || (s->sh_flags&SHF_TLS) || (s->sh_type!=SHT_NOBITS && !fits(s->sh_offset,s->sh_size,length)))goto invalid;
         size=(size+a-1)&~(a-1);place[i]=size;size+=s->sh_size;if(a>alignment)alignment=a;
         if(size>LIMIT)goto invalid;
     }
@@ -118,6 +121,7 @@ static int load_rel64(const u8* file,usize length,struct Image64* out) {
         const Elf64_Sym* sym=&symbols[i];const char* n=rel_name(file,length,names,sym->st_name);
         if(ELF64_ST_BIND(sym->st_info)==STB_GLOBAL && sym->st_shndx && sym->st_shndx<h->e_shnum &&
            n[0]=='_' && n[1]=='s' && n[2]=='t' && n[3]=='a' && n[4]=='r' && n[5]=='t' && !n[6]) {
+            if(!fits(place[sym->st_shndx],1,size) || !fits(sym->st_value,1,size-place[sym->st_shndx]))goto invalid_loaded;
             out->entry=out->base+place[sym->st_shndx]+sym->st_value;break;
         }
     }

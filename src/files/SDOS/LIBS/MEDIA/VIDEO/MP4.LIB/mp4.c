@@ -75,6 +75,11 @@ static int atom(const u8* data, usize available, u32* size, usize* header) {
     return *size >= *header && *size <= available;
 }
 
+/* A table of count entries behind its head. The product can be too large for 32 bits. */
+static int table_fits(usize size, usize head, u32 count, u32 entry) {
+    return size >= head && count <= (size - head) / entry;
+}
+
 static void memory_zero(void* data, usize size) {
     u8* p = (u8*)data;
     usize i;
@@ -358,7 +363,7 @@ static int sample_size_at(const struct Mp4Track* track, u32 index,
         *out_size = fixed;
         return 1;
     }
-    if (track->stsz_size < 12U + (usize)count * 4U) return 0;
+    if (!table_fits(track->stsz_size, 12U, count, 4U)) return 0;
     *out_size = read_be32(track->stsz + 12U + (usize)index * 4U);
     return *out_size != 0U;
 }
@@ -371,7 +376,7 @@ static int sample_timing_at(const struct Mp4Track* track, u32 index,
     u32 decode_time = 0U;
     if (!track || !track->stts || track->stts_size < 8U) return 0;
     entries = read_be32(track->stts + 4U);
-    if (track->stts_size < 8U + (usize)entries * 8U) return 0;
+    if (!table_fits(track->stts_size, 8U, entries, 8U)) return 0;
     for (entry = 0U; entry < entries; entry++) {
         u32 count = read_be32(track->stts + 8U + (usize)entry * 8U);
         u32 duration = read_be32(track->stts + 12U + (usize)entry * 8U);
@@ -392,7 +397,7 @@ static int sample_is_keyframe(const struct Mp4Track* track, u32 index) {
     if (!track->stss) return 1;
     if (track->stss_size < 8U) return 0;
     entries = read_be32(track->stss + 4U);
-    if (track->stss_size < 8U + (usize)entries * 4U) return 0;
+    if (!table_fits(track->stss_size, 8U, entries, 4U)) return 0;
     for (entry = 0U; entry < entries; entry++) {
         if (read_be32(track->stss + 8U + (usize)entry * 4U) == index + 1U) {
             return 1;
@@ -405,7 +410,7 @@ static int chunk_offset_at(const struct Mp4Track* track, u32 index,
                            u32* out_offset, u32* out_count) {
     if (track->stco && track->stco_size >= 8U) {
         u32 count = read_be32(track->stco + 4U);
-        if (track->stco_size < 8U + (usize)count * 4U || index >= count) return 0;
+        if (!table_fits(track->stco_size, 8U, count, 4U) || index >= count) return 0;
         *out_offset = read_be32(track->stco + 8U + (usize)index * 4U);
         *out_count = count;
         return 1;
@@ -413,7 +418,7 @@ static int chunk_offset_at(const struct Mp4Track* track, u32 index,
     if (track->co64 && track->co64_size >= 8U) {
         u32 count = read_be32(track->co64 + 4U);
         const u8* value;
-        if (track->co64_size < 8U + (usize)count * 8U || index >= count) return 0;
+        if (!table_fits(track->co64_size, 8U, count, 8U) || index >= count) return 0;
         value = track->co64 + 8U + (usize)index * 8U;
         if (read_be32(value) != 0U) return 0;
         *out_offset = read_be32(value + 4U);
@@ -434,7 +439,7 @@ static int locate_sample(const struct Mp4Track* track, u32 wanted,
     if (!track || !track->stsc || track->stsc_size < 20U ||
         !chunk_offset_at(track, 0U, &ignored_offset, &chunk_count)) return 0;
     entries = read_be32(track->stsc + 4U);
-    if (entries == 0U || track->stsc_size < 8U + (usize)entries * 12U) return 0;
+    if (entries == 0U || !table_fits(track->stsc_size, 8U, entries, 12U)) return 0;
     for (chunk = 1U; chunk <= chunk_count; chunk++) {
         u32 samples_per_chunk;
         u32 chunk_offset;
