@@ -326,7 +326,9 @@ static r3_u64 rdmsr(u32 msr) {
 }
 int ring3_arch_init(void) {
     wrmsr(0xc0000080U, rdmsr(0xc0000080U) | 1U);                  /* EFER.SCE */
-    wrmsr(0xc0000081U, ((r3_u64)0x38 << 48) | ((r3_u64)0x18 << 32)); /* STAR */
+    /* STAR. With RPL 3 in it: AMD's SYSRET, unlike Intel's, does not add it to SS, and the IRETQ of the
+       next interrupt would fault. */
+    wrmsr(0xc0000081U, ((r3_u64)(0x38 | 3) << 48) | ((r3_u64)0x18 << 32));
     wrmsr(0xc0000082U, (usize)ring3_syscall_entry64);              /* LSTAR */
     wrmsr(0xc0000084U, 0x44700U);                                  /* FMASK: TF IF DF NT AC */
     return 1;
