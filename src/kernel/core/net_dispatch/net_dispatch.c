@@ -111,7 +111,8 @@ int net_bind_tcp_driver(const struct NetTcpDriverApi* driver) {
     const u8* source=(const u8*)driver;u8* destination=(u8*)&g_tcp_driver;
     usize size=driver->version==1?NET_TCP_DRIVER_V1_SIZE:
         driver->version==2?NET_TCP_DRIVER_V2_SIZE:
-        driver->size<sizeof(*driver)?NET_TCP_DRIVER_V3_SIZE:sizeof(*driver);
+        driver->size<NET_TCP_DRIVER_SERVER_SIZE?NET_TCP_DRIVER_V3_SIZE:
+        driver->size<sizeof(*driver)?NET_TCP_DRIVER_SERVER_SIZE:sizeof(*driver);
     for(usize i=0;i<size;i++)destination[i]=source[i];
     g_tcp_driver.set_clock(transport_clock);
     if(g_tcp_driver.set_memory)g_tcp_driver.set_memory(kernel_api_mem_alloc,kernel_api_mem_free);
@@ -535,7 +536,7 @@ int net_transport(u32 operation,void* request,usize size) {
     if(operation==NET_TCP_LISTEN)return tcp_listen_owned(r);
     if(operation==NET_TCP_ACCEPT)return tcp_accept_owned(r);
     if((operation>=NET_TCP_SEND&&operation<=NET_TCP_CLOSE)||operation==NET_TCP_POLL||operation==NET_TCP_SELECT||
-       (operation==NET_TCP_DRAIN||(operation==NET_TCP_SHARE&&!r->port))) {
+       (operation==NET_TCP_DRAIN||operation==NET_TCP_FINISH||(operation==NET_TCP_SHARE&&!r->port))) {
         struct TcpHandle* t=tcp_owned(r->handle);if(!t)return NET_TRANSPORT_OWNER;
         if(operation==NET_TCP_CLOSE)return tcp_drop(t);
         if(operation==NET_TCP_SHARE) {
@@ -545,6 +546,8 @@ int net_transport(u32 operation,void* request,usize size) {
         }
         if(t->listener)return NET_TRANSPORT_INVALID;
         if(operation==NET_TCP_DRAIN)return t->driver_socket?g_tcp_driver.drain(t->driver_socket):0;
+        if(operation==NET_TCP_FINISH)
+            return t->driver_socket&&g_tcp_driver.finish?g_tcp_driver.finish(t->driver_socket):NET_TRANSPORT_UNSUPPORTED;
         if(operation==NET_TCP_SELECT) {
             for(unsigned i=0;i<TCP_HANDLE_HASH;i++)for(struct TcpHandle* o=tcp_handles[i];o;o=o->next)
                 if(o->owner==t->owner)o->selected=0;
