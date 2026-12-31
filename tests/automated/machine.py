@@ -24,6 +24,12 @@ SHIFTED = {'_': 'minus', '+': 'equal', '?': 'slash', '>': 'dot', '<': 'comma', '
            '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9', ')': '0'}
 
 
+def crash_name(line):
+    """The same for every view of one crash. While the screen scrolls, a line can be there twice, once cut off."""
+    found = re.search(r'\*\*\* .*\(pid \d+\) crashed', line)
+    return found[0] if found else line
+
+
 class Failure(Exception):
     """A test did not get what it expected."""
 
@@ -250,8 +256,8 @@ class Machine:
         self.text = lines
         if not self.allow_crash:
             for line in lines:
-                if any(p.search(line) for p in CRASHES) and line not in self.reported:
-                    self.reported.add(line)
+                if any(p.search(line) for p in CRASHES) and crash_name(line) not in self.reported:
+                    self.reported.add(crash_name(line))
                     raise Crash('Exception on the screen: ' + line.strip())
         return lines
 
@@ -332,7 +338,7 @@ class Machine:
         finally:
             self.allow_crash = False
         if crash:
-            self.reported.update(l for l in lines if any(p.search(l) for p in CRASHES))
+            self.reported.update(crash_name(l) for l in lines if any(p.search(l) for p in CRASHES))
         self.log('    > %s\n%s' % (command, '\n'.join('      ' + l for l in output.split('\n'))))
         if 'Unknown command or application failed' in output:
             raise Failure('%s: this command does not exist or did not start.' % command)
