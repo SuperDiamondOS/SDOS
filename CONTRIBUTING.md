@@ -29,6 +29,8 @@ nobody works for nothing. Small fixes can go straight to a pull request.
   `arm32` if you can.
 - The `.sh` files in `tests/` run parts of the system on Linux, for example `sh tests/disk_lazy_test.sh`. Run those that
   belong to what you changed, and add a test where it makes sense.
+- GitHub builds every pull request, uses it in QEMU and comments the results. To run the same tests yourself, or to add
+  one, see [tests/automated/README.md](tests/automated/README.md).
 - Say which real hardware you used, if any. "Only in QEMU" is fine, but please say so.
 
 Try changes to disks, file systems and boot loaders in QEMU first. A mistake there can destroy the data on a real disk.

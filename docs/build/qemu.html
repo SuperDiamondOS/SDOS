@@ -137,6 +137,16 @@ python3 tests/volume_package_test.py</pre>
 <tr><td><code>rpi_smoke.ps1</code></td><td>Boots <code>dist/arm32/rpi1b+/os.img</code> in QEMU <code>raspi1ap</code>; switches such as <code>-Gui</code>, <code>-Programs</code>, <code>-Preempt</code>, <code>-Sdhc</code>, <code>-Hotplug</code>.</td></tr>
 </table>
 
+<h3>Automated tests (tests/automated)</h3>
+<p><code>python3 tests/automated/main.py</code> builds SDOS with SDC, makes a
+new image for SDFS plain, encrypted, compressed and both, without and with a
+journal, and uses each one in QEMU like a person: setup, DAK reset, desktop,
+apps, network, files, power cut and other hardware. It reads the graphical
+screen by comparing it with the font. GitHub runs it for every pull request and
+every push to <code>master</code>. It needs Linux or WSL, and is described in
+<code>tests/automated/README.md</code>.</p>
+<pre>python3 tests/automated/main.py build
+python3 tests/automated/main.py test sdfs-encrypted --journal on</pre>
 <h3>QEMU smoke tests (*.ps1)</h3>
 <p>These boot an image headless with <code>-snapshot</code> (the image is never
 modified), type commands through the QEMU monitor (<code>sendkey</code>) and

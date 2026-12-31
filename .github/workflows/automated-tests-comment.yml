@@ -1,0 +1,36 @@
+# Writes the results of "Automated tests" under the pull request or the commit, each one as soon as its job is done.
+#
+# This workflow may comment, so it must never run anything from the pull request. GitHub always takes it, and
+# .github/scripts/comment_results.py, from the main branch. The results are read as plain data.
+name: Automated tests - comments
+
+on:
+  workflow_run:
+    workflows: [Automated tests]
+    types: [in_progress]
+
+permissions: {}
+
+concurrency:
+  group: automated-tests-comment-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+
+jobs:
+  comment:
+    name: Comment
+    # A run started by hand only writes its log.
+    if: github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      actions: read           # the jobs and their results
+      contents: read          # this script, the list of changed files, comments on commits
+      pull-requests: write    # comments on pull requests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - run: python3 -u .github/scripts/comment_results.py
+        env:
+          GH_TOKEN: ${{ github.token }}

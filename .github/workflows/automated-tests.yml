@@ -1,0 +1,100 @@
+# Builds SDOS with SDC and tests it in QEMU: tests/automated/main.py does all the work, this file only starts it.
+#
+# This workflow runs the code of a pull request, which nobody may have looked at yet. So its token can only read.
+# It cannot comment: automated-tests-comment.yml does that, with the code of the main branch.
+name: Automated tests
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  # "Run workflow" on the Actions page: the results are only in the log.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: automated-tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      variants: ${{ steps.list.outputs.variants }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-multilib nasm dosfstools mtools
+      - id: list
+        run: echo "variants=$(python3 tests/automated/main.py list)" >> "$GITHUB_OUTPUT"
+      - name: Build
+        run: python3 -u tests/automated/main.py build
+      - name: Pack the result
+        # Everything the build made: images are packaged from dist/, build/ and .factory-cache/.
+        run: git ls-files --others -z | grep -zv '^build/automated/' | tar -czf /tmp/sdos.tar.gz --null -T -
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # The same name when only failed jobs run again: they then use the build of the first try.
+          name: sdos-build
+          overwrite: true
+          path: /tmp/sdos.tar.gz
+          compression-level: 0
+          retention-days: 3
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-build-${{ github.run_attempt }}
+          path: build/automated/build/results.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  test:
+    name: Test ${{ matrix.variant }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.build.outputs.variants) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc nasm dosfstools mtools qemu-system-x86 python3-numpy
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdos-build
+          path: /tmp/sdos
+      - run: tar -xzf /tmp/sdos/sdos.tar.gz
+      - name: Test
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: python3 -u tests/automated/main.py test "$VARIANT"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: build/automated/${{ matrix.variant }}/results.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screens-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: |
+            build/automated/${{ matrix.variant }}/**/*.png
+            build/automated/${{ matrix.variant }}/**/*.txt
+          if-no-files-found: ignore
+          retention-days: 7
