@@ -371,6 +371,24 @@ static void td_init(struct UhciTd* td, u8 pid, u8 address,
     td->buffer = length != 0U ? phys32(buffer) : 0U;
 }
 
+/* The controller first marks the last descriptor as done and then writes the queue head. The next
+   transfer must not be set up in between: that late write would remove it. After a short packet
+   the queue head stays as it is, so two frames (2 ms) are the limit. */
+static void wait_queue_written(void) {
+    volatile u32* element = (volatile u32*)&g_transfer_qh.element;
+    u32 start = inw((u16)(g_io_base + UHCI_FRNUM)) & 0x7FFU;
+    u32 guard;
+
+    for (guard = 0U; guard < 100000U; guard++) {
+        if ((*element & UHCI_LINK_TERMINATE) != 0U) {
+            return;
+        }
+        if (((inw((u16)(g_io_base + UHCI_FRNUM)) - start) & 0x7FFU) >= 2U) {
+            return;
+        }
+    }
+}
+
 static int run_tds(u32 count, u32* out_actual) {
     u32 guard;
     u32 i;
@@ -401,6 +419,7 @@ static int run_tds(u32 count, u32* out_actual) {
             }
         }
         if (all_done) {
+            wait_queue_written();
             break;
         }
         __asm__ volatile ("pause");
@@ -885,6 +904,10 @@ int usb_host_init_impl(void) {
         initialized_controller = 1;
         for (port_index = 0U; port_index < 2U; port_index++) {
             int low_speed = 0;
+            /* An empty port must not hide the problem of the other one. */
+            if ((inw((u16)(g_io_base + ports[port_index])) & UHCI_PORT_CONNECT) == 0U) {
+                continue;
+            }
             g_error_stage = "UHCI root-port reset";
             if (!uhci_reset_port(ports[port_index], &low_speed)) {
                 continue;
