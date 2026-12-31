@@ -75,4 +75,5 @@
 #define SD_CRC7_ERR 0x80
 #define SD_DATA_ERRORS 0x62
 #define R1_ERRORS 0xFFF98008U
+#define R1_OUT_OF_RANGE 0x80000000U
 #endif

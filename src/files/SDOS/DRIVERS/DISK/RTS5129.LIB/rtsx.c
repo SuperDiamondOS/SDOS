@@ -274,12 +274,15 @@ static int command(struct Reader* r, u8 cmd, u32 arg, u8 type, u32* response, u8
     } else if(response) *response=be32(r->response+1);
     return 0;
 }
-static int r1(struct Reader* r, u8 cmd, u32 arg, u8 type, u32* out) {
+static int r1_except(struct Reader* r, u8 cmd, u32 arg, u8 type, u32* out, u32 ignored) {
     u32 response=0;
     int e=command(r,cmd,arg,type,&response,0);
     if(e) return e;
     if(out) *out=response;
-    return (response&R1_ERRORS)?RTS_CARD:0;
+    return (response&R1_ERRORS&~ignored)?RTS_CARD:0;
+}
+static int r1(struct Reader* r, u8 cmd, u32 arg, u8 type, u32* out) {
+    return r1_except(r,cmd,arg,type,out,0);
 }
 static u32 csd_bits(const u8* csd, u32 low, u32 bits) {
     u32 value=0;
@@ -580,7 +583,11 @@ static int multi_transfer(struct Reader* r, u32 lba, u32 count, void* data, int 
     if(!e&&(data_status&(SD_DATA_ERRORS|SD_CRC7_ERR))) e=RTS_CARD;
     /* Never retry an ambiguous write. The caller offlines failed media and
      * clears the reader FSM; only completed DMA requests get a normal stop. */
-    if(!e) e=r1(r,12,0,SD_RSP_R1B,0);
+    /* A card reads ahead until it is told to stop. After its last sector it may
+     * therefore report OUT_OF_RANGE although all data is right; the SD
+     * specification says to ignore that here. The data was checked above. */
+    int at_end=!write&&(unsigned long long)lba+count==r->sectors;
+    if(!e) e=r1_except(r,12,0,SD_RSP_R1B,0,at_end?R1_OUT_OF_RANGE:0);
     if(!e) e=reg_write(r,MC_FIFO_CTL,1,1);
     if(!e&&write) e=ready_status(r);
     if(!e) e=check_card(r);
