@@ -147,6 +147,16 @@ def text_of(job, results, sha):
     return '\n'.join(lines)[:60000]
 
 
+def already_there(comments):
+    """The marks of our own comments. Only the very last line counts: the text above may come from the tested code."""
+    marks = set()
+    for entry in comments:
+        mark = re.search(r'\n<!-- automated-tests ([0-9]+ [0-9]+ [a-z0-9-]+) -->\s*\Z', entry.get('body') or '')
+        if mark and (entry.get('user') or {}).get('login') == 'github-actions[bot]':
+            marks.add(mark[1])
+    return marks
+
+
 def main():
     with open(os.environ['GITHUB_EVENT_PATH'], encoding='utf-8') as source:
         run = json.load(source)['workflow_run']
@@ -160,15 +170,21 @@ def main():
     target = 'repos/%s/issues/%d/comments' % (REPOSITORY, pull) if pull else 'repos/%s/commits/%s/comments' % (REPOSITORY, sha)
     print('Comments go to ' + target)
     sent = 0
+    # GitHub may start this workflow more than once for the same tests: an invisible last line tells what is there.
+    there = already_there(pages(target))
 
-    def comment(text):
+    def comment(text, about):
         nonlocal sent
-        if sent < MAX_COMMENTS:
-            api(target, data={'body': text})
+        key = '%d %d %s' % (run['id'], attempt, about)
+        if key in there:
+            print('Already commented: ' + key)
+        elif sent < MAX_COMMENTS:
+            api(target, data={'body': '%s\n\n<!-- automated-tests %s -->' % (text, key)})
+            there.add(key)
             sent += 1
 
-    for warning in warnings(*changed_files(run, pull)):
-        comment(warning + '\n\nCommit %s' % sha)
+    for number, warning in enumerate(warnings(*changed_files(run, pull))):
+        comment(warning + '\n\nCommit %s' % sha, 'warning-%d' % number)
 
     done = set()
     while True:
@@ -188,7 +204,7 @@ def main():
             found = [a for a in api('repos/%s/actions/runs/%d/artifacts?name=%s' % (REPOSITORY, run['id'], wanted))['artifacts']
                      if not a['expired'] and a['size_in_bytes'] < 1 << 20]
             results = read_results(api('repos/%s/actions/artifacts/%d/zip' % (REPOSITORY, found[0]['id']), raw=True)) if found else None
-            comment(text_of(job, results, sha))
+            comment(text_of(job, results, sha), 'job-%d' % job['id'])
         if state == 'completed':
             return
         time.sleep(20)
