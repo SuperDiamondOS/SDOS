@@ -145,6 +145,11 @@ apps, network, files, power cut and other hardware. It reads the graphical
 screen by comparing it with the font. GitHub runs it for every pull request and
 every push to <code>master</code>. It needs Linux or WSL, and is described in
 <code>tests/automated/README.md</code>.</p>
+<p><code>--live</code> shows the screen and the log at
+<code>http://127.0.0.1:8765/</code> while the tests run, and
+<code>--trycloudflare</code> makes that read-only page public until they end
+(GitHub does this by itself). <code>replay.zip</code> has a video, the log with
+times and <code>replay.html</code>, which plays both with a time slider.</p>
 <pre>python3 tests/automated/main.py build
 python3 tests/automated/main.py test sdfs-encrypted --journal on</pre>
 <h3>QEMU smoke tests (*.ps1)</h3>

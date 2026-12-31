@@ -112,7 +112,7 @@ struct Open { int type, refs, frozen, flags; off_t pos, *at; struct Pipe* pipe; 
 /* TCP and UDP through KernelApi. Connections to 127.x.x.x stay inside this
    program and are, like socketpair(), two pipes (Open.pipe is the one read). */
 struct Socket {
-    int kind, state, error, ended, waiting; u32 handle, receive_ms, send_ms; struct Pipe* out;
+    int kind, state, error, ended, finished, waiting; u32 handle, receive_ms, send_ms; struct Pipe* out;
     struct sockaddr_in here, there, from; struct Open* queue[16];
     char* data; size_t at, have; int full;
 };
@@ -1081,6 +1081,7 @@ static long socket_write(struct Open* o, const char* s, size_t size, const struc
     if (n->state == S_CONNECTING) { int rc = await(o, 1, n->send_ms); if (rc) return rc; }
     if (n->state == S_PAIR) return n->out ? pipe_write(n->out, s, size, none) : -EPIPE;
     if (n->state != S_NET) return n->state == S_DEAD ? -EPIPE : -ENOTCONN;
+    if (n->finished) return -EPIPE;
     size_t done = 0; unsigned long start = now_ms();
     while (done < size) {
         size_t k = size - done > NET_TCP_SEND_MAX ? NET_TCP_SEND_MAX : size - done; struct NetTransportRequest r = {.data = (void*)(s + done), .length = k};
@@ -1183,6 +1184,7 @@ static long socket_call(long n, long a, long b, long c, long d, long e, long f) 
         api->mem_free(t); return r; }
     case SYS_shutdown:
         if (b != SHUT_RD && s->out) { struct Pipe* p = s->out; s->out = 0; lock(); (void)__sync_fetch_and_sub(&p->writers, 1); pipe_drop(p); unlock(); }
+        if (b != SHUT_RD && s->state == S_NET && s->kind == SOCK_STREAM && !s->finished) { struct NetTransportRequest r = {0}; (void)net_call(s, NET_TCP_FINISH, &r); s->finished = 1; }
         if (b != SHUT_WR) s->ended = 1;
         return 0;
     case SYS_setsockopt:

@@ -21,6 +21,8 @@
 #define TCP_KEEPALIVE_LIMIT 180000U
 enum { TCP_FREE, TCP_CONFIGURING, TCP_RESOLVING, TCP_ROUTING, TCP_SYN_SENT, TCP_ESTABLISHED, TCP_FAILED,
        TCP_LISTENING, TCP_SYN_RECEIVED };
+/* Half-close: a FIN is wanted once the queue is empty, was sent (seq is past it), was acknowledged. */
+enum { TCP_FIN_NONE, TCP_FIN_WANTED, TCP_FIN_SENT, TCP_FIN_ACKNOWLEDGED };
 struct TcpContext {
     struct TcpContext *next, *port_next, *id_next;   /* next: heap contexts only */
     int id, state, error, eof, active, dns_token, ack_pending, syn_sent, fin_pending;
@@ -31,6 +33,7 @@ struct TcpContext {
     u32 advertised, advertised_edge, last_ack, peer_window, credit, window_seq, window_ack;
     u32 isn, una, seq, ack, started, timeout, last_tx, rto, tx_started;
     u32 route_retry, fin_seq;
+    int finish; /* our own FIN: see enum below */
     /* Server side: parent is the listener. An orphan has no user any more: it
        sends what is still queued, then its FIN, or is only waiting to be freed. */
     int server, accepted, orphan, parent;
@@ -379,6 +382,19 @@ static void tcp_acknowledged(struct TcpContext* c,usize n,u32 now) {
     } else if(c->cwnd<c->ssthresh)c->cwnd+=n<2U*c->mss?(u32)n:2U*c->mss;
     else if(c->cwnd<TCP_TX_RING)c->cwnd+=(u32)c->mss*c->mss/c->cwnd+1U;
 }
+/* Sends or repeats the FIN of a half-closed connection. All data was acknowledged before. */
+static void tcp_send_fin(struct TcpContext* c,u32 now) {
+    if(c->finish==TCP_FIN_WANTED) {
+        if(!tcp_segment(c,c->seq,TCP_FLAG_FIN|TCP_FLAG_ACK,0,0))return;
+        c->seq++;c->finish=TCP_FIN_SENT;c->tx_started=c->last_tx=now;return;
+    }
+    if(tcp_since(now,c->tx_started)>=TCP_TX_TIMEOUT) {
+        tcp_segment(c,c->seq,TCP_FLAG_RST|TCP_FLAG_ACK,0,0);tcp_fail(c);return;
+    }
+    if(tcp_since(now,c->last_tx)>=c->rto&&tcp_segment(c,c->seq-1U,TCP_FLAG_FIN|TCP_FLAG_ACK,0,0)) {
+        c->last_tx=now;if(c->rto<4000)c->rto*=2;
+    }
+}
 static void tcp_service_one(struct TcpContext* c,u32 now,struct TcpTotals* totals) {
     if(!c->state)return;
     if(c->state==TCP_LISTENING){(void)net_ensure_ipv4();return;} /* keeps DHCP going */
@@ -416,6 +432,8 @@ static void tcp_service_one(struct TcpContext* c,u32 now,struct TcpTotals* total
         } else if(!c->peer_window&&!c->flight) {
             if(tcp_since(now,c->last_tx)>=1000U&&tcp_segment(c,c->seq-1U,TCP_FLAG_ACK,0,0))c->last_tx=now;
         } else tcp_output(c,now);
+    } else if(c->state==TCP_ESTABLISHED&&(c->finish==TCP_FIN_WANTED||c->finish==TCP_FIN_SENT)) {
+        tcp_send_fin(c,now);
     } else if(c->state==TCP_ESTABLISHED&&c->server) {
         /* A server must notice clients that vanished without a FIN. */
         u32 idle=tcp_since(now,c->heard);
@@ -642,7 +660,9 @@ static void process_tcp(const u8* ipv4,usize ip_len,const u8 src[4],const u8 dst
     }
     if(tcp_before(c->una,ack)) {
         usize n=(u32)(ack-c->una);
-        if(n<=c->flight)tcp_acknowledged(c,n,now);
+        if(c->finish==TCP_FIN_SENT) {
+            if(ack==c->seq){c->una=ack;c->finish=TCP_FIN_ACKNOWLEDGED;c->last_tx=now;}
+        } else if(n<=c->flight)tcp_acknowledged(c,n,now);
     } else if(ack==c->una&&c->tx_len) {
         /* A peer that answers while its window is closed is only busy. */
         if(!c->peer_window)c->tx_started=now;
@@ -729,7 +749,7 @@ static int tcp_socket_send(int id,const void* data,usize size) {
     if(c->state==TCP_FAILED)return c->error;
     if(c->state==TCP_LISTENING)return NET_TRANSPORT_INVALID;
     if(c->state!=TCP_ESTABLISHED)return 2;
-    if(c->eof&&!c->server)return NET_TRANSPORT_IO;
+    if(c->finish||(c->eof&&!c->server))return NET_TRANSPORT_IO;
     if(c->tx_len&&!c->tx_heap) {
         /* The built-in buffer holds one segment; streams get a ring. */
         u8* ring=tcp_allocate&&tcp_release&&tcp_tx_heap_bytes+TCP_TX_RING<=TCP_TX_HEAP_MAX?
@@ -772,9 +792,9 @@ static void tcp_remember(const struct TcpContext* c,u32 now,int aborted) {
     struct TcpClosed* t=tcp_new_closed();
     tcp_clear_closed(t);t->used=1;t->aborted=aborted;
     memory_copy(t->peer,c->peer,4);memory_copy(t->local,c->local,4);memory_copy(t->mac,c->mac,6);
-    t->local_port=c->local_port;t->peer_port=c->peer_port;t->seq=c->seq+(aborted?0U:1U);t->ack=c->ack;
-    t->closed=t->last_tx=now;
-    if(!aborted&&!tcp_emit(t->peer,t->local,t->mac,t->local_port,t->peer_port,c->seq,t->ack,TCP_FLAG_FIN|TCP_FLAG_ACK,0,0,0,-1))
+    t->local_port=c->local_port;t->peer_port=c->peer_port;t->seq=c->seq+(aborted||c->finish>=TCP_FIN_SENT?0U:1U);t->ack=c->ack;
+    t->closed=t->last_tx=now;t->acknowledged=c->finish==TCP_FIN_ACKNOWLEDGED;
+    if(!aborted&&!t->acknowledged&&!tcp_emit(t->peer,t->local,t->mac,t->local_port,t->peer_port,t->seq-1U,t->ack,TCP_FLAG_FIN|TCP_FLAG_ACK,0,0,0,-1))
         t->last_tx=now-1000U;
 }
 /* Ends a connection and frees c: FIN when everything was sent and read. */
@@ -845,10 +865,22 @@ static int tcp_socket_drain(int id) {
     int rc=tcp_socket_poll(id);if(rc)return rc;
     struct TcpContext* c=tcp_lookup(id);return c->tx_len?2:0;
 }
+/* No more data from us, but we still receive: shutdown(SHUT_WR). */
+static int tcp_socket_finish(int id) {
+    net_poll();struct TcpContext* c=tcp_lookup(id);if(!c)return NET_TRANSPORT_OWNER;
+    if(c->state==TCP_FAILED)return c->error;
+    if(c->state==TCP_LISTENING)return NET_TRANSPORT_INVALID;
+    if(c->state!=TCP_ESTABLISHED)return 2;
+    if(!c->finish) {
+        c->finish=TCP_FIN_WANTED;
+        if(!c->tx_len)tcp_send_fin(c,tcp_now());
+    }
+    return 0;
+}
 const struct NetTcpDriverApi* net_tcp_api(void) {
     static const struct NetTcpDriverApi api={3,sizeof(api),tcp_set_clock,tcp_socket_start,
         tcp_socket_poll,tcp_socket_send,tcp_socket_recv,tcp_socket_close,tcp_socket_drain,tcp_set_memory,dns_config,
-        tcp_socket_listen,tcp_socket_accept};
+        tcp_socket_listen,tcp_socket_accept,tcp_socket_finish};
     return &api;
 }
 #endif

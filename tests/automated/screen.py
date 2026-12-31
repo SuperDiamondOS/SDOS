@@ -118,14 +118,18 @@ def read_ppm(path):
     return numpy.frombuffer(body, dtype=numpy.uint8, count=width * height * 3).reshape(height, width, 3)
 
 
-def write_png(path, picture):
+def png(picture, level=6):
     height, width, _ = picture.shape
     raw = b''.join(b'\0' + picture[y].tobytes() for y in range(height))
 
     def chunk(name, data):
         return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
-    Path(path).write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) +
-                           chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b''))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)) +
+            chunk(b'IDAT', zlib.compress(raw, level)) + chunk(b'IEND', b''))
+
+
+def write_png(path, picture):
+    Path(path).write_bytes(png(picture))
 
 
 def vga_text(memory):

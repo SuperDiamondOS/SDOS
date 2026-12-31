@@ -4,11 +4,12 @@
 screen. GitHub runs it for every pull request and every push to `master`, and comments the results.
 
 ```sh
-sudo apt install gcc-multilib nasm dosfstools mtools qemu-system-x86 python3-numpy
+sudo apt install gcc-multilib nasm dosfstools mtools qemu-system-x86 python3-numpy ffmpeg
 python3 tests/automated/main.py                        # build and all variations
 python3 tests/automated/main.py build                  # only the build
 python3 tests/automated/main.py test sdfs-encrypted    # one variation of the finished build
 python3 tests/automated/main.py test sdfs --journal on
+python3 tests/automated/main.py test sdfs --live       # watch it at http://127.0.0.1:8765/
 ```
 
 `test` packages new images from `dist/x86_64`. Your own `dist/x86_64/os.img` stays as it is.
@@ -37,6 +38,23 @@ restart that nobody asked for.
 
 Results are in `build/automated/NAME/`: `results.json`, and a picture and the text of the screen for every failure.
 
+## Watching and replaying
+
+`watch.py` looks at the screen through a second connection to QEMU. It never types, and if it fails, the tests go on.
+
+After the tests `build/automated/NAME/replay.zip` has:
+
+- `replay.html`: the screen and the log together, with a time slider and a list of the tests. Unpack all files first.
+- `replay.mp4`: the screen in real time, 10 pictures a second (needs `ffmpeg`).
+- `log.log`: the log, each line with the time of day and the seconds since the start, which are also the time in the video.
+
+`--no-replay` leaves it out.
+
+`--live [PORT]` shows the screen and the log in the browser while the tests run, on this computer only.
+`--trycloudflare` also makes that page public, at a random address of `trycloudflare.com` that is written to the log and
+ends with the tests. It needs `cloudflared` in the `PATH` or in `CLOUDFLARED`, but no account. Everyone who knows the address
+can watch. Nobody can type or click: the server only answers `GET` for the page, the screen and the log.
+
 ## Reading the screen
 
 In text mode the characters come from the video memory. In graphics mode `screen.py` compares the pixels with the font
@@ -58,6 +76,8 @@ A new variation goes into `settings.py`; GitHub then makes a job for it by itsel
 ## On GitHub
 
 - `.github/workflows/automated-tests.yml` runs the tests. It runs the code of the pull request, so its token can only read.
+- The live view is on there. The step *Test* of each job writes its address at the start (`LIVE VIEW`). The replay is the
+  artifact `replay-NAME`, kept for 7 days. `cloudflared` is a fixed version with a fixed checksum: change both together.
 - `.github/workflows/automated-tests-comment.yml` writes the comments. It always comes from `master` and never runs
   anything from the pull request. For a pull request its token can only comment. For a push to `master` it needs
   `contents: write`, because GitHub has no smaller permission for comments on commits.

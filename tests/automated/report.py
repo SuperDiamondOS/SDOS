@@ -18,10 +18,12 @@ class Report:
         self.name, self.title = name, title
         self.checks, self.group = [], ''
         self.started = time.time()
-        self.machine = None
+        self.machine = self.watch = None
 
     def log(self, text=''):
         print(text, flush=True)
+        if self.watch:
+            self.watch.log(text)
 
     def section(self, name):
         self.group = name
@@ -31,6 +33,8 @@ class Report:
         """Runs one test. With required=True nothing after it makes sense if it fails."""
         self.log('--- ' + name)
         start, problem, picture = time.time(), None, None
+        if self.watch:
+            self.watch.check_starts(self.group, name)
         try:
             test(*arguments, **options)
         except Stop:
@@ -49,6 +53,8 @@ class Report:
         seconds = round(time.time() - start, 1)
         self.checks.append({'group': self.group, 'name': name, 'ok': problem is None, 'seconds': seconds,
                             'problem': problem and problem[:600], 'picture': picture})
+        if self.watch:
+            self.watch.check_ends(problem is None)
         self.log('%s %s (%.0f s)%s' % ('PASS' if problem is None else 'FAIL', name, seconds,
                                       '' if problem is None else ': ' + problem))
         self.write()
