@@ -19,7 +19,7 @@ struct Recorder {
     u32 before;                         /* seconds in the files before this one */
     unsigned long long before_bytes;
     short samples[AAC_FRAME*2];u32 waiting,sound_total;u8 packet[AAC_MAX_BYTES];
-    int qp;u32 second,second_bytes,last_reserve;
+    int qp;u32 second,second_bytes,last_reserve,reserve_pause;
     char reserve[524];u32 reserved;     /* a file that keeps space free for the end of the recording */
     int error;const char* why;
 };
@@ -141,10 +141,11 @@ static int begin_file(struct Recorder* r) {
     if(!r->file){drop_reserve(r);r->api->fs_delete_file(r->info.path);free_parts(r);return fail(r,"Not enough memory.");}
     r->info.sound=r->o.sound&&!sound_control(r,SOUND_CAPTURE_START,0,0);
     r->start=now(r);r->frames=r->last_key=r->last_shot=r->waiting=r->sound_total=r->second=r->second_bytes=0;
-    r->updates=~updates(r);r->qp=base_qp[r->o.quality];r->last_lazy=r->start-1000U;r->last_reserve=r->start;
+    r->updates=~updates(r);r->qp=base_qp[r->o.quality];r->last_lazy=r->start-1000U;r->last_reserve=r->start;r->reserve_pause=100;
     return 0;
 }
 static u32 frames_in(u32 ms,u32 fps){return ms/1000U*fps+ms%1000U*fps/1000U;}
+static u32 frames_limit(const struct Recorder* r){return !r->o.seconds?~0U:r->before<r->o.seconds?(r->o.seconds-r->before)*r->o.fps:0;}
 /* late: only so that the time is right. */
 static int picture(struct Recorder* r,const u32* pixels,int key,int late) {
     const u8* data;int was_key=0,n=late?h264enc_same(r->video,&data):h264enc_frame(r->video,pixels,(int)r->info.width,key,r->qp,&data,&was_key);
@@ -173,6 +174,10 @@ static int listen(struct Recorder* r,int last,u32 end) {
     }
 }
 static int end_file(struct Recorder* r) {
+    /* Sound that was heard since the last picture belongs to it. */
+    u32 heard=r->sound_total/48000U*r->o.fps+r->sound_total%48000U*r->o.fps/48000U,limit=frames_limit(r);
+    if(heard>limit)heard=limit;
+    if(r->file)while(!r->error&&r->frames&&r->frames<heard&&!picture(r,0,0,1)){}
     int rc=r->error?-1:0;
     if(r->file&&!rc) {
         u32 ms=r->frames/r->o.fps*1000U+r->frames%r->o.fps*1000U/r->o.fps,end=r->frames/r->o.fps*48000U+r->frames%r->o.fps*48000U/r->o.fps;
@@ -186,7 +191,7 @@ static int end_file(struct Recorder* r) {
             }
         }
         drop_reserve(r);
-        if(r->error||mp4_end(r->file,r->sound_total)){fail(r,"The end of the file could not be written.");rc=-1;}
+        if(r->error||mp4_end(r->file,r->sound_total<end?r->sound_total:end)){fail(r,"The end of the file could not be written.");rc=-1;}
         r->before+=ms/1000U;r->before_bytes+=mp4_size(r->file);
     }
     if(r->info.sound)sound_control(r,SOUND_CAPTURE_STOP,0,0);
@@ -196,9 +201,10 @@ static int end_file(struct Recorder* r) {
 int record_step(struct Recorder* r) {
     if(r->error)return -1;
     if(r->info.full)return 0;
-    u32 elapsed=now(r)-r->start,due=frames_in(elapsed,r->o.fps)+1;
+    u32 elapsed=now(r)-r->start,due=frames_in(elapsed,r->o.fps)+1,limit=frames_limit(r);
+    if(r->frames>=limit)return 0;
+    if(due>limit)due=limit;
     if(listen(r,0,0))return -1;
-    if(r->o.seconds&&r->before+r->frames/r->o.fps>=r->o.seconds)return 0;
     if(r->frames>=due)return 1;
     /* Pictures that were missed look like the one before. */
     if(r->frames)while(r->frames+1<due){if(picture(r,0,0,1))return -1;}
@@ -221,9 +227,11 @@ int record_step(struct Recorder* r) {
     if(r->api->fs_lazy_writes&&now(r)-r->last_lazy>=1000U) {
         r->last_lazy=now(r);r->api->fs_lazy_writes(1);
     }
-    if(!r->info.full&&r->reserved<needed(elapsed)&&now(r)-r->last_reserve>=100U) {
+    if(!r->info.full&&r->reserved<needed(elapsed)&&now(r)-r->last_reserve>=r->reserve_pause) {
+        u32 from=now(r);
         if(keep_free(r)==STORAGE_NO_SPACE)r->info.full=1;     /* it has taken the rest of the disk: enough for the end */
-        r->last_reserve=now(r);
+        r->last_reserve=now(r);u32 took=r->last_reserve-from;    /* a slow disk has more important things to write */
+        r->reserve_pause=took>25U?took*4U:100U;
     }
     if(mp4_size(r->file)>FILE_LIMIT&&(end_file(r)||begin_file(r)))return -1;
     return r->info.full?0:1;
