@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS tests - live</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #0d1117; color: #d7dde5; font: 14px system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: baseline; padding: 10px 16px; background: #161b22; }
+h1 { font-size: 16px; margin: 0; }
+a { color: #79c0ff; }
+#test { flex: 1; min-width: 200px; color: #9fb0c3; }
+.ok { color: #56d364; } .bad { color: #ff7b72; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 12px; padding: 12px; }
+#place { display: flex; align-items: center; justify-content: center; background: #000; min-height: 0; }
+img { max-width: 100%; max-height: 100%; }
+#log { margin: 0; overflow: auto; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: #010409; padding: 8px; }
+#log i { color: #6e7b8b; font-style: normal; user-select: none; }
+@media (max-width: 800px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 45% minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">SDOS tests</h1>
+  <span id="test">Connecting...</span>
+  <span id="results"></span>
+  <span id="time"></span>
+  <a href="/log.log">Whole log</a>
+</header>
+<main>
+  <div id="place"><img id="screen" alt="Screen of the virtual machine"></div>
+  <div id="log" tabindex="0" aria-label="Log"></div>
+</main>
+<script>
+'use strict';
+const at = id => document.getElementById(id);
+const clock = s => [s / 3600, s / 60 % 60, s % 60].map(v => String(Math.floor(v)).padStart(2, '0')).join(':');
+let next = 0, shown = -1, failures = 0;
+
+function add(lines) {
+  const log = at('log'), down = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  for (const [time, text] of lines) {
+    const line = document.createElement('div'), stamp = document.createElement('i');
+    stamp.textContent = clock(time) + '  ';
+    if (/^PASS /.test(text)) line.className = 'ok';
+    if (/^(FAIL|NOT RUN)/.test(text)) line.className = 'bad';
+    line.append(stamp, text);
+    log.append(line);
+  }
+  while (log.childElementCount > 5000) log.firstChild.remove();
+  if (down) log.scrollTop = log.scrollHeight;
+}
+
+function load(number) {
+  return new Promise(done => {
+    const picture = at('screen');
+    picture.onload = picture.onerror = done;
+    picture.src = '/screen.png?' + number;
+  });
+}
+
+async function follow() {
+  try {
+    const answer = await fetch('/state?after=' + next, {signal: AbortSignal.timeout(15000)});
+    if (!answer.ok) throw new Error(answer.status);
+    const state = await answer.json();
+    failures = 0;
+    next = state.next;
+    document.title = at('title').textContent = state.title;
+    at('test').textContent = state.check ? state.check.join(': ') : 'Between two tests';
+    at('results').textContent = state.passed + ' passed, ' + state.failed + ' failed';
+    at('results').className = state.failed ? 'bad' : 'ok';
+    at('time').textContent = clock(state.seconds);
+    add(state.lines);
+    at('screen').style.visibility = state.picture ? 'visible' : 'hidden';
+    if (state.picture && state.picture !== shown) {
+      shown = state.picture;
+      await load(shown);
+    }
+  } catch (error) {
+    if (++failures > 3) at('test').textContent = 'No answer. The tests have probably ended: the replay is in the artifacts of the run.';
+  }
+  setTimeout(follow, failures ? 3000 : document.hidden ? 2000 : 200);
+}
+follow();
+</script>
+</body>
+</html>

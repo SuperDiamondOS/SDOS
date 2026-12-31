@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDOS tests - replay</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #0d1117; color: #d7dde5; font: 14px system-ui, sans-serif; }
+header, footer { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 10px 16px; background: #161b22; }
+h1 { font-size: 16px; margin: 0; }
+#test { flex: 1; min-width: 200px; color: #9fb0c3; }
+.ok { color: #56d364; } .bad { color: #ff7b72; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 12px; padding: 12px; }
+#place { display: flex; align-items: center; justify-content: center; background: #000; min-height: 0; }
+video { max-width: 100%; max-height: 100%; }
+#log { margin: 0; overflow: auto; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: #010409; padding: 8px; }
+#log div { cursor: pointer; } #log div:hover { background: #161b22; } #log .later { display: none; }
+#log i { color: #6e7b8b; font-style: normal; user-select: none; }
+button, select { font: inherit; color: inherit; background: #30363d; border: 1px solid #484f58; border-radius: 6px; padding: 5px 12px; }
+#jump { max-width: 320px; }
+#bar { position: relative; flex: 1 1 300px; }
+#bar input { width: 100%; margin: 0; display: block; }
+#marks { position: relative; height: 6px; margin: 0 8px; }
+#marks span { position: absolute; top: 0; height: 6px; min-width: 2px; background: #238636; border-right: 1px solid #161b22; }
+#marks .bad { background: #f85149; z-index: 1; }
+#time { font-variant-numeric: tabular-nums; }
+@media (max-width: 800px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 45% minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <span id="test"></span>
+  <span id="results"></span>
+  <select id="jump" aria-label="Go to a test"></select>
+</header>
+<main>
+  <div id="place"><video id="video" src="replay.mp4" preload="auto" muted playsinline></video></div>
+  <div id="log" tabindex="0" aria-label="Log"></div>
+</main>
+<footer>
+  <button id="play">Play</button>
+  <div id="bar"><div id="marks"></div><input id="slider" type="range" min="0" step="0.1" value="0" aria-label="Time"></div>
+  <span id="time"></span>
+  <select id="speed" aria-label="Speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option><option value="16">16x</option></select>
+</footer>
+<script id="data" type="application/json">"REPLAY DATA"</script>
+<script>
+'use strict';
+const at = id => document.getElementById(id);
+const data = JSON.parse(at('data').textContent), video = at('video'), slider = at('slider'), log = at('log');
+const clock = s => [s / 3600, s / 60 % 60, s % 60].map(v => String(Math.floor(v)).padStart(2, '0')).join(':');
+let now = 0, playing = false, speed = 1, last = performance.now(), visible = 0, picture = true;
+
+const rows = data.lines.map(([time, text]) => {
+  const line = document.createElement('div'), stamp = document.createElement('i');
+  stamp.textContent = clock(time) + '  ';
+  line.className = 'later' + (/^PASS /.test(text) ? ' ok' : /^(FAIL|NOT RUN)/.test(text) ? ' bad' : '');
+  line.append(stamp, text);
+  line.onclick = () => { if (!String(getSelection())) go(time); };
+  return line;
+});
+log.append(...rows);
+const failed = data.checks.filter(c => !c.ok).length;
+document.title = at('title').textContent = data.title;
+at('results').textContent = data.checks.length - failed + ' passed, ' + failed + ' failed';
+at('results').className = failed ? 'bad' : 'ok';
+slider.max = data.seconds;
+at('jump').append(new Option('Go to a test...', ''));
+for (const check of data.checks) {
+  const mark = document.createElement('span');
+  mark.style.left = check.at / data.seconds * 100 + '%';
+  mark.style.width = (check.end - check.at) / data.seconds * 100 + '%';
+  mark.className = check.ok ? '' : 'bad';
+  at('marks').append(mark);
+  at('jump').append(new Option((check.ok ? '' : 'FAIL ') + clock(check.at) + ' ' + check.group + ': ' + check.name, check.at));
+}
+
+function show() {
+  // The log grows and shrinks with the time.
+  let count = visible;
+  while (count < rows.length && data.lines[count][0] <= now) count++;
+  while (count > 0 && data.lines[count - 1][0] > now) count--;
+  if (count !== visible) {
+    const down = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    for (let i = visible; i < count; i++) rows[i].classList.remove('later');
+    for (let i = count; i < visible; i++) rows[i].classList.add('later');
+    const back = count < visible;
+    visible = count;
+    if (down || back) log.scrollTop = log.scrollHeight;
+  }
+  const check = data.checks.find(c => c.at <= now && now < c.end);
+  at('test').textContent = check ? check.group + ': ' + check.name : '';
+  at('time').textContent = clock(now) + ' / ' + clock(data.seconds);
+  slider.value = now;
+  at('play').textContent = playing ? 'Pause' : 'Play';
+}
+
+// The clock is ours: the log also runs if the video is missing, and the video follows it.
+function go(time) {
+  now = Math.min(Math.max(0, time), data.seconds);
+  if (picture) video.currentTime = Math.min(now, video.duration || now);
+  log.scrollTop = log.scrollHeight;
+  show();
+}
+function play(on) {
+  if (on && now >= data.seconds) go(0);
+  playing = on;
+  if (picture) { if (on) video.play().catch(() => {}); else video.pause(); }
+  show();
+}
+function tick(time) {
+  const passed = (time - last) / 1000;
+  last = time;
+  if (playing) {
+    now = Math.min(now + passed * speed, data.seconds);
+    if (picture && !video.seeking && now < video.duration && Math.abs(video.currentTime - now) > .5 * Math.max(1, speed)) video.currentTime = now;
+    if (now >= data.seconds) play(false);
+    show();
+  }
+  requestAnimationFrame(tick);
+}
+video.onerror = () => { picture = false; at('place').textContent = 'replay.mp4 is missing or cannot be played. Unpack all files of the ZIP first.'; };
+slider.oninput = () => go(Number(slider.value));
+at('play').onclick = () => play(!playing);
+at('speed').onchange = event => { speed = Number(event.target.value); video.playbackRate = speed; };
+at('jump').onchange = event => { if (event.target.value) go(Number(event.target.value)); event.target.value = ''; };
+document.onkeydown = event => {
+  if (/SELECT|INPUT|BUTTON/.test(event.target.tagName)) return;
+  if (event.key === ' ') { event.preventDefault(); play(!playing); }
+  if (event.key === 'ArrowLeft') go(now - 5);
+  if (event.key === 'ArrowRight') go(now + 5);
+};
+show();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

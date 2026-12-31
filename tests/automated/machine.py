@@ -132,12 +132,14 @@ class Machine:
                 '-audiodev', 'none,id=sound', *sounds[self.sound],
                 '-netdev', 'user,id=net', '-device', self.network + ',netdev=net',
                 *disks[self.disk], *self.extra,
-                '-qmp', 'unix:%s,server=on,wait=off' % (self.folder / 'qmp')]
+                '-qmp', 'unix:%s,server=on,wait=off' % (self.folder / 'qmp'),
+                '-qmp', 'unix:%s,server=on,wait=off' % (self.folder / 'watch')]        # for watch.py
 
     def start(self, stop_on_reset=True):
         """With stop_on_reset a reset nobody asked for (a triple fault) ends QEMU and is noticed."""
         self.stop_on_reset = stop_on_reset
-        (self.folder / 'qmp').unlink(missing_ok=True)
+        for name in ('qmp', 'watch'):
+            (self.folder / name).unlink(missing_ok=True)
         arguments = self.arguments()
         self.log('    ' + ' '.join(arguments))
         self.errors = open(self.folder / 'qemu.txt', 'ab')
