@@ -100,7 +100,7 @@ dropped; its line is then <code>@ PAGE COLUMN ROW X Y PATH</code>.</p>
 
 <h2>Right-click menu, Power and Exit</h2>
 <p>A right click on the desktop opens a menu (<code>menus.h</code>) with the icon size (small, medium, large), free icon
-movement, showing the icons, anti-aliasing, arranging the icons, and Files, Terminal and Settings. On an icon it also has
+movement, showing the icons, anti-aliasing, arranging the icons, and Files, Terminal, Record screen and Settings. On an icon it also has
 <b>Open</b>. The choices are saved in <a href="../reference/config.html#desktop-cfg">DESKTOP.CFG</a>.</p>
 <p><b>Power</b> in the start menu opens a submenu with Shut down, Reboot and, on x86, Semireboot and Suspend.
 Suspend is only a standstill: the screen goes dark and the desktop waits until a key is pressed. The computer does
@@ -116,6 +116,8 @@ not enter a sleep state and memory is not saved. Hibernate is not offered, becau
 <tr><td>Tray icons</td><td>Tray slots (up to 32)</td></tr>
 <tr><td>Clipboard</td><td><code>DESK_CLIPBOARD_SET/GET/CLEAR</code></td></tr>
 <tr><td>Screen capture</td><td><code>DESK_CAPTURE</code></td></tr>
+<tr><td>Recording what programs play</td><td><code>DESK_SOUND</code> (<code>src/kernel/core/audio/sound_tap.c</code>)</td></tr>
+<tr><td>Shortcut of the screen recorder</td><td><code>DESK_HOTKEY</code></td></tr>
 <tr><td>Window list and focus for task bars</td><td><code>DESK_WINDOW_LIST</code>, <code>DESK_WINDOW_FOCUS</code></td></tr>
 <tr><td>Anti-aliasing setting</td><td><code>DESK_SMOOTH</code></td></tr>
 <tr><td>Leave the desktop for the login screen</td><td><code>DESKTOP_REQUEST_LOGIN</code>; <code>DESKTOP_EXIT_PENDING</code> then returns <code>DESKTOP_EXIT_LOGIN</code> (2) instead of 1, and EZBOOT shows its login form again</td></tr>

@@ -210,6 +210,19 @@ last matching line wins. Each file is read only if it is at most 16384 bytes.</p
 <tr><td>png, jpg, jpeg, webp, mov, mp4</td><td><code>/SDOS/GUI/APPS/MEDIAVIEW.BIN</code></td><td><code>/SDOS/GUI/APPS/MEDIAVIEW.BIN</code></td></tr>
 </table>
 
+<h2 id="recorder">RECORDER.INI</h2>
+<p><b>Path:</b> <code>~/.AppData/SDOS/settings/RECORDER.INI</code>. <b>Read and written by:</b> the screen recorder
+(<code>RECORDER.BIN</code>). One <code>key=value</code> per line.</p>
+<table>
+<tr><th>Key</th><th>Value</th></tr>
+<tr><td><code>speed</code></td><td>Pictures a second: 0 is 10, 1 is 15, 2 is 24, 3 is 30 (default), 4 is 60.</td></tr>
+<tr><td><code>quality</code></td><td>0 small files, 1 normal (default), 2 best.</td></tr>
+<tr><td><code>half</code></td><td>1: half the width and height. Default 0.</td></tr>
+<tr><td><code>sound</code></td><td>1 (default): record what programs play.</td></tr>
+<tr><td><code>hide</code></td><td>1 (default): the window closes while recording.</td></tr>
+<tr><td><code>folder</code></td><td>Where the videos go. Default <code>~/videos</code>.</td></tr>
+</table>
+
 <h2 id="displays">DISPLAYS.CFG</h2>
 <p><b>Path:</b> <code>/home/_system/.AppData/SDOS/settings/DISPLAYS.CFG</code>. <b>Written by:</b>
 Settings (Displays). <b>Read by:</b> the GUI display-settings code (<code>display_settings.h</code> in

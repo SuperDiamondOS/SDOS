@@ -11,8 +11,10 @@ static const struct {const char* label;const char* path;u8 color;} icons[]={
     {"Clock","/SDOS/GUI/APPS/CLOCK.BIN",30},{"Network","/SDOS/GUI/APPS/NET.BIN",25},
     {"Snake","/SDOS/GUI/GAMES/SNAKE.BIN",28},{"Memtest","/SDOS/GUI/APPS/MEMTEST.BIN",130},
     {"Settings","/SDOS/GUI/APPS/SETTINGS.BIN",60},{"WinTest","/SDOS/GUI/TEST/WINTEST.BIN",94},
-    {"Text mode",0,124},{"Browser","/SDOS/GUI/APPS/BROWSER.BIN",33},{"Task manager","/SDOS/GUI/APPS/TASKMGR.BIN",23}
+    {"Text mode",0,124},{"Browser","/SDOS/GUI/APPS/BROWSER.BIN",33},{"Task manager","/SDOS/GUI/APPS/TASKMGR.BIN",23},
+    {"Recorder","/SDOS/GUI/APPS/RECORDER.BIN",124}
 };
+#define RECORDER "/SDOS/GUI/APPS/RECORDER.BIN"
 #define ICON_COUNT ((int)(sizeof(icons)/sizeof(icons[0])))
 struct Bar {struct MonitorInfo monitor;struct DeskRect rect;int edge,page;};
 struct Hit {struct DeskRect r;int kind,value,bar,overflow;};
@@ -448,16 +450,19 @@ void app_main(const struct KernelApi* a){
     places_load(a);desktop_files_refresh(a);
     popup_pixels=a->mem_alloc(TRAY_POPUP_W*TRAY_POPUP_H);
     int dirty=1,previous=0,last_focus=-1,tray_rev=-1,mouse_x=-1,mouse_y=-1;
-    u32 poll=0,second=~0U,battery_time=0;
+    u32 poll=0,second=~0U,battery_time=0;int hotkeys=a->desktop_control(DESK_HOTKEY,0,0);
     for(;;){
         if(a->desktop_start(DESKTOP_EXIT_PENDING)>0)break;
         u32 now=a->uptime_ms?a->uptime_ms():0;
         if(desktop_settings_refresh(a,&revision,0)){refresh_layout(a);close_popup(a);dirty=1;}
+        int hotkey=a->desktop_control(DESK_HOTKEY,0,0);if(hotkey!=hotkeys){hotkeys=hotkey;a->proc_spawn(RECORDER,"--toggle",1);}
         if(now/1000!=second){second=now/1000;int read_battery=now-battery_time>=30000;
             if(read_battery)battery_time=now;
             status_update(a,read_battery);dirty=1;
             if(second%2==0&&icon_drag<0&&desktop_apps_changed(a)&&desktop_files_refresh(a))selected=-1;}
-        int rev=a->desktop_control(DESK_TRAY_REVISION,0,0);if(tray_rev!=rev&&drag_item<0){tray_rev=rev;refresh_tray(a);dirty=1;}
+        int rev=a->desktop_control(DESK_TRAY_REVISION,0,0);if(tray_rev!=rev&&drag_item<0){tray_rev=rev;refresh_tray(a);dirty=1;
+            int there=popup<=0;for(int i=0;i<item_count;i++)there|=items[i].id==(u32)popup;
+            if(!there)close_popup(a);}      /* the program took its icon away */
         if(dirty||now-poll>=250){
             poll=now;if(refresh_layout(a)){gui_canvas_init(&c,a,640,480);dirty=1;}
             if(refresh_windows(a))dirty=1;

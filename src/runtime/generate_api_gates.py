@@ -10,7 +10,7 @@ body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
 body = re.sub(r"//[^\n]*", "", body)
 entries = re.findall(r"([^;]+?)\(\*(\w+)\)\((.*?)\);", body, re.S)
 output = ["/* Generated from user_api.h by generate_api_gates.py. */"]
-output += [f'#include "{h}"' for h in ("users.h", "net_dispatch.h", "wifi_session.h", "wifi_hotspot.h", "desktop_api.h", "screen_capture.h", "monitor_api.h")]
+output += [f'#include "{h}"' for h in ("users.h", "net_dispatch.h", "wifi_session.h", "wifi_hotspot.h", "desktop_api.h", "screen_capture.h", "sound_capture.h", "monitor_api.h")]
 names = []
 # Rights (users_api.h): (when it is needed, which, what the program gets without it). Here and not in
 # the functions, so that it is the same for all processors and never stops the kernel itself.
@@ -28,7 +28,7 @@ RIGHTS = {
     "wifi_control": [("operation!=WIFI_CONTROL_STATUS", "USER_RIGHT_WIFI", "WIFI_HOTSPOT_PERMISSION")],
     "audio_open": [("1", "USER_RIGHT_AUDIO", "-1")],
     "audio_set_active": [("1", "USER_RIGHT_AUDIO", "-1")],
-    "desktop_control": [("operation==DESK_CAPTURE", "USER_RIGHT_SCREEN", "-1"),
+    "desktop_control": [("operation==DESK_CAPTURE||operation==DESK_SOUND", "USER_RIGHT_SCREEN", "-1"),
                         ("operation==DESK_VOLUME&&data&&size==sizeof(int)&&*(int*)data>=0", "USER_RIGHT_AUDIO", "-1")],
     "usb_control": [("1", "USER_RIGHT_USB", "-1")],
     "power_reboot": [("1", "USER_RIGHT_POWER", None)], "power_shutdown": [("1", "USER_RIGHT_POWER", None)],

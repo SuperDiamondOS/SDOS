@@ -1,7 +1,14 @@
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../src/kernel/core/audio/audio.c"
+#include "../src/kernel/core/audio/sound_tap.c"
+static u32 test_ms;static u32 uptime(void){return test_ms;}
+const struct KernelApi* kernel_api_get_table(void){static const struct KernelApi api={.uptime_ms=uptime};return &api;}
+int task_current(void){return 1;}
+void* kernel_api_mem_alloc(usize n){return malloc(n);}
+void kernel_api_mem_free(void* p){free(p);}
 static unsigned char received[8192];static usize received_bytes;
 static int capture(const void* p,usize frames){usize n=frames*g_drivers[0].channels*(g_drivers[0].bits_per_sample/8);assert(received_bytes+n<=sizeof(received));memcpy(received+received_bytes,p,n);received_bytes+=n;return (int)frames;}
 static int opened;static int open_any(u32 r,u8 c,u8 b){(void)r;(void)b;opened=c;return 0;}

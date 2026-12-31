@@ -114,7 +114,7 @@ static int scan_box(struct MediaViewer* m, u32 now) {
         mv_movie_restart(m, now);
         return 1;
     }
-    if (++m->boxes > 4096U || m->file_size - m->scan < 8U)
+    if (++m->boxes > MV_SAMPLE_LIMIT || m->file_size - m->scan < 8U)
         return mv_fail(m, "Invalid MOV/MP4: too many or truncated container boxes.");
     u8 header[16];
     if (mv_read(m, m->scan, header, 8U)) return -1;
@@ -229,7 +229,11 @@ done:
 }
 
 int mv_movie_step(struct MediaViewer* m, u32 now) {
-    if (m->state == MV_SCANNING) return scan_box(m, now);
+    if (m->state == MV_SCANNING) {
+        int rc = 0;      /* a long recording has a box for every second of it */
+        for (int i = 0; i < 32 && !rc && m->state == MV_SCANNING; i++) rc = scan_box(m, now);
+        return rc;
+    }
     if (m->state != MV_PLAYING) return 0;
     if (m->output_frame) {
         if (m->frame_ticks > 0xffffffffU / m->output_frame)

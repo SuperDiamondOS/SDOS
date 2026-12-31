@@ -24,6 +24,7 @@ int desktop_clear(void);
 int desktop_console_attach(int pid);
 int desktop_console_read(u16* cells,usize count);
 void desktop_input_key(char c);
+void desktop_hotkey(void);                  /* Ctrl+Shift+R, also while a game has the keyboard */
 int desktop_has_surface(void);
 /* Raw display/input, bypassing window virtualization. */
 int desktop_raw_mouse(struct MouseState* out);

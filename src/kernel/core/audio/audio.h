@@ -24,5 +24,6 @@ usize kernel_api_audio_buffered_frames(void);
 int kernel_api_audio_drain(void);
 usize kernel_api_audio_writable_frames(void);
 int kernel_api_audio_volume(int percent);
+int kernel_api_audio_capture(void* request, usize size);    /* sound_capture.h */
 
 #endif

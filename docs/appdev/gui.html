@@ -163,7 +163,9 @@ fills a <code>struct DesktopTheme</code> (<code>theme_api.h</code>, ABI 2;
 <tr><td><code>DESK_VOLUME</code></td><td>-1 reads, 0..100 sets the master volume.</td></tr>
 <tr><td><code>DESK_CLIPBOARD_SET</code>, <code>_GET</code>, <code>_CLEAR</code></td><td>Text and file clipboard (<code>clipboard_api.h</code>).</td></tr>
 <tr><td><code>DESK_SMOOTH</code></td><td>Without data: returns the anti-aliasing setting, 0 or 1. Only the desktop can set it.</td></tr>
-<tr><td><code>DESK_CAPTURE</code></td><td>Screen capture (<code>screen_capture.h</code>).</td></tr>
+<tr><td><code>DESK_CAPTURE</code></td><td>Screen capture (<code>screen_capture.h</code>): version 1 gives palette colours, version 2 exact colours. Needs the right to see the screen.</td></tr>
+<tr><td><code>DESK_SOUND</code></td><td>Record what programs play (<code>sound_capture.h</code>), 48 kHz stereo, silence included. Needs the same right.</td></tr>
+<tr><td><code>DESK_HOTKEY</code></td><td>Without data: how often <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> was pressed so far.</td></tr>
 <tr><td><code>DESK_POINTER_LOCK</code>, <code>DESK_POINTER_READ</code></td><td>For games: hide and hold the pointer while your window is in front, and read how far the mouse moved (<code>struct DeskPointer</code>).</td></tr>
 <tr><td><code>DESK_SURFACE_SIZE</code></td><td>After <code>desktop_start(DESKTOP_CONNECT)</code> and before the first <code>window_surface</code>: the size of your surface (<code>struct DeskRect</code>, <code>w</code> and <code>h</code>; at most the desktop, otherwise it is 520&times;380). With <code>w</code> = 0 it returns the size of the desktop.</td></tr>
 <tr><td><code>DESK_SURFACE32</code></td><td>A second surface of the same size for exact colours (<code>struct DeskSurface32</code>): pixels <code>0xffRRGGBB</code> are shown as they are; where the top byte is not 255 the 256-colour surface is seen. Returns -1 on screens with only 256 colours: dither there. Mirrored screens and screenshots show the nearest of the 256 colours.</td></tr>
