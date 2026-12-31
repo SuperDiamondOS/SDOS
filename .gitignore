@@ -33,3 +33,5 @@ src_expansions
 # Minecraft's own files, for testing the LWJGL port: never commit them.
 /minecraft is fun im getting the files here!!!/
 dont_touch_this_file_its_my_logs.txt
+notes/
+SDTEST.MOV
