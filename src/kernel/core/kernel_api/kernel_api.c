@@ -734,6 +734,10 @@ static struct Heap* heap_of(const void* pointer) {
 /* Mirrors paging_set_app_memory: UEFI relocates the i686 app slots. */
 static u32 g_app_memory_base = HIBER_APP_MEMORY_ADDRESS;
 
+#ifdef __i386__
+static int g_isa_window;                       /* from the firmware's memory map */
+int audio_isa_window_free(void) { return g_isa_window; }
+#endif
 void kernel_api_configure_heap(const struct KernelExtApi* boot) {
     if (boot && boot->app_memory_base) g_app_memory_base = boot->app_memory_base;
     if (!g_heaps_ready) {
@@ -742,7 +746,7 @@ void kernel_api_configure_heap(const struct KernelExtApi* boot) {
         heap_choose_region_from(boot, g_heap_base + g_heap_size, &g_heap_more, &g_heap_more_size);
     }
 #ifdef __i386__
-    audio_allow_isa_window(memory_is_ram(boot, AUDIO_ISA_WINDOW, AUDIO_ISA_WINDOW_END));
+    g_isa_window = memory_is_ram(boot, AUDIO_ISA_WINDOW, AUDIO_ISA_WINDOW_END);
 #else
     (void)memory_is_ram;
 #endif
@@ -3699,7 +3703,7 @@ int kernel_api_rtc_set_time(const struct RtcDateTime* in_time) {
 }
 
 int kernel_api_net_get_info(struct NetInfo* out_info) {
-    u8 mac[6];
+    u8 mac[6] = {0};
     u8 i;
 
     if (!out_info) {

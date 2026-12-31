@@ -1,3 +1,4 @@
+#include "modules.h"
 #include "kernel_ext_api.h"
 #include "kernel_boot.h"
 #include "boot_hw.h"
@@ -1078,6 +1079,9 @@ static int prepare_x86(void* context) {
 static void ready_x86(void* context) {
     const struct KernelExtApi* api=context;
     u8 boot_flag_data[32];usize boot_flag_size=0;
+    /* Before their drivers. Without them SDOS runs on, but has no network or no sound. */
+    (void)kernel_module_load("NET",api->print);
+    (void)kernel_module_load("AUDIO",api->print);
     kernel_api_fonts_init();
     textdisp_refresh();
     api->print("TEXTDISP drivers initialized.\n");

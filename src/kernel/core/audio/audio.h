@@ -6,7 +6,7 @@
 void kernel_api_audio_refresh(void);
 #define AUDIO_ISA_WINDOW 0x00900000U        /* 64 KiB for each of 4 drivers */
 #define AUDIO_ISA_WINDOW_END 0x00940000U
-void audio_allow_isa_window(int free_ram);  /* i686: from the firmware's memory map */
+int audio_isa_window_free(void);            /* i686: RAM that nothing else uses? (kernel_api.c) */
 usize kernel_api_audio_get_count(void);
 int kernel_api_audio_get_info(usize index, struct AudioInfo* out_info);
 int kernel_api_audio_set_active(const char* name);

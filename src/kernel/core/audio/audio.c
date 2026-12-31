@@ -42,8 +42,7 @@ static struct AudioDriver g_drivers[AUDIO_DRIVER_MAX];
 static usize g_driver_count;
 static int g_initialized;
 #ifdef __i386__
-static int g_isa_window;   /* AUDIO_ISA_WINDOW is RAM that nothing else uses */
-void audio_allow_isa_window(int free_ram) { g_isa_window = free_ram; }
+#define g_isa_window audio_isa_window_free()
 #elif defined(SDOS_X86_64)
 #define g_isa_window 1
 #endif

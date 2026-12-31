@@ -61,8 +61,9 @@ def kernel_glue(builder, modules):
     word, size, rel, result = x86(builder)
     label = lambda v: f'missing_{abs(v)}' + ('n' if v < 0 else '')
     out = ['section .text']
+    here = {e for m in modules for e in m[2]}   # one module calling another goes through the jump below
     for name, imports, exports, abi in modules:
-        out += [f'extern {i}' for i in imports]
+        out += [f'extern {i}' for i in imports if i not in here]
         for i, export in enumerate(exports):
             out += [f'global {export}', f'{export}: jmp [{rel}{name}_exports+{size * i}]']
     for value in sorted({v for m in modules for v in m[2].values()}):
