@@ -389,6 +389,11 @@ static void wait_queue_written(void) {
     }
 }
 
+/* A transfer is looked at often first and then once in a millisecond: counting alone gave a slow
+   stick only a fraction of a second on a fast processor. */
+#define UHCI_FAST_CHECKS 1000000U
+#define UHCI_TRANSFER_WAIT_MS 5000U
+
 static int run_tds(u32 count, u32* out_actual) {
     u32 guard;
     u32 i;
@@ -405,7 +410,7 @@ static int run_tds(u32 count, u32* out_actual) {
     g_transfer_qh.element = phys32(&g_tds[0]);
     __asm__ volatile ("" : : : "memory");
 
-    for (guard = 0U; guard < 20000000U; guard++) {
+    for (guard = 0U; guard < UHCI_FAST_CHECKS + UHCI_TRANSFER_WAIT_MS; guard++) {
         int all_done = 1;
         for (i = 0U; i < count; i++) {
             u32 status = g_tds[i].status;
@@ -422,10 +427,14 @@ static int run_tds(u32 count, u32* out_actual) {
             wait_queue_written();
             break;
         }
-        __asm__ volatile ("pause");
+        if (guard < UHCI_FAST_CHECKS) {
+            __asm__ volatile ("pause");
+        } else {
+            delay_ms(1U);
+        }
     }
     g_transfer_qh.element = UHCI_LINK_TERMINATE;
-    if (guard == 20000000U) {
+    if (guard == UHCI_FAST_CHECKS + UHCI_TRANSFER_WAIT_MS) {
         return 0;
     }
 

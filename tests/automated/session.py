@@ -52,7 +52,9 @@ class Session:
 
     def wait_start(self, *screens):
         """Waits for one of the screens; types the password of an encrypted data partition on the way."""
-        m, end = self.machine, time.time() + START
+        # An encrypted partition is read completely when it is unlocked: long on the old USB controllers.
+        slow = 4 if self.hardware.get('disk') in ('usb1', 'usb2') else 1
+        m, end = self.machine, time.time() + START * slow
         while True:
             seen = m.wait(*screens, 'SDOS_DATA unlock password', seconds=max(5, end - time.time()))
             if seen in screens:
@@ -60,7 +62,7 @@ class Session:
             if not self.data_password:
                 raise Failure('A new image asks for the password of the data partition.')
             m.type(self.data_password + '\n')
-            m.wait_gone('SDOS_DATA unlock password', 90)
+            m.wait_gone('SDOS_DATA unlock password', 90 * slow)
 
     def sign_in_text(self, user):
         """From the graphical sign-in to a terminal in text mode."""

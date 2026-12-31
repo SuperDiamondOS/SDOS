@@ -6,6 +6,7 @@
 #define WM "/SDOS/GUI/CORE/WM.BIN"
 #define GUI_TIMEOUT_MS 8000U
 #define GUI_POLL_LIMIT 100000U
+#define GUI_START_MS 90000U     /* the window manager and its files from a slow USB stick */
 #define FORM_WIDTH 640
 #define FORM_HEIGHT 480
 
@@ -105,10 +106,11 @@ static int session_wm(const struct KernelApi* a, u32 uid);
 static int connect_gui(const struct KernelApi* a) {
     if (!a->desktop_start || !a->uptime_ms) return -1;
     u32 start = a->uptime_ms();
-    for (unsigned polls = 0;; polls++) {
+    for (;;) {
         int rc = a->desktop_start(DESKTOP_CONNECT);
         if (!rc) return 0;
-        if (rc < 0 || timed_out(a, start, polls)) {
+        /* A window manager that ended gives an error at once: only a slow one is waited for. */
+        if (rc < 0 || (u32)(a->uptime_ms() - start) >= GUI_START_MS) {
             a->desktop_start(DESKTOP_DISCONNECT);
             return -1;
         }
@@ -139,6 +141,12 @@ static int close_gui(const struct KernelApi* a) {
         if (wm && a->desktop_start(DESKTOP_STATUS) <= 0) (void)a->proc_kill(wm);
         a->yield();
     }
+    /* A window manager that was stopped while it started leaves the screen in graphics mode,
+       where the text sign-in cannot be seen. */
+    struct VideoInfo video;
+    if (a->video_get_info && a->video_set_mode && a->desktop_start(DESKTOP_STATUS) <= 0 &&
+        !a->video_get_info(&video) && video.mode != VIDEO_MODE_TEXT)
+        a->video_set_mode(VIDEO_MODE_TEXT);
     return 0;
 }
 

@@ -491,6 +491,11 @@ static void async_advance(void) {
     mmio_write32(g_operational, EHCI_USBSTS, EHCI_STS_ASYNC_ADVANCE);
 }
 
+/* A transfer is looked at often first and then once in a millisecond: counting alone gave a slow
+   stick only a fraction of a second on a fast processor. */
+#define EHCI_FAST_CHECKS 1000000U
+#define EHCI_TRANSFER_WAIT_MS 5000U
+
 static int run_qh(struct EhciQh* qh, struct EhciQtd* last,
                   u32 requested, u32* out_actual) {
     u32 guard;
@@ -500,12 +505,16 @@ static int run_qh(struct EhciQh* qh, struct EhciQtd* last,
     g_async_head.horizontal = phys32(qh) | EHCI_LINK_QH;
     __asm__ volatile ("" : : : "memory");
 
-    for (guard = 0; guard < 10000000U; guard++) {
+    for (guard = 0; guard < EHCI_FAST_CHECKS + EHCI_TRANSFER_WAIT_MS; guard++) {
         token = last->token;
         if ((token & EHCI_QTD_ACTIVE) == 0U) {
             break;
         }
-        __asm__ volatile ("pause");
+        if (guard < EHCI_FAST_CHECKS) {
+            __asm__ volatile ("pause");
+        } else {
+            delay_ms(1U);
+        }
     }
 
     g_async_head.horizontal = phys32(&g_async_head) | EHCI_LINK_QH;
@@ -516,7 +525,7 @@ static int run_qh(struct EhciQh* qh, struct EhciQtd* last,
         *out_actual = remaining <= requested ?
                       requested - remaining : 0U;
     }
-    return guard < 10000000U &&
+    return guard < EHCI_FAST_CHECKS + EHCI_TRANSFER_WAIT_MS &&
            (token & (EHCI_QTD_ACTIVE | EHCI_QTD_ERROR_MASK)) == 0U;
 }
 
