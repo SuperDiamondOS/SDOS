@@ -42,7 +42,7 @@ interfaces.</p>
 <h2>Host drivers</h2>
 <table>
 <tr><th>Library</th><th>Controller</th><th>What it supports</th><th>Targets</th></tr>
-<tr><td><code>XHCI.LIB</code></td><td>xHCI (PCI class 0C0330)</td><td>Mass storage (bulk-only, SCSI) with multi-sector transfers, flush and reconnect recovery; HID mice; raw access to devices on free root ports</td><td>i686, x86_64</td></tr>
+<tr><td><code>XHCI.LIB</code></td><td>xHCI (PCI class 0C0330)</td><td>Mass storage (bulk-only, SCSI) with multi-sector transfers, flush and reconnect recovery; <a href="disk.html">more USB disks</a> beside the first; HID mice; raw access to devices on free root ports</td><td>i686, x86_64</td></tr>
 <tr><td><code>EHCI.LIB</code></td><td>EHCI (0C0320)</td><td>Mass storage (bulk-only, SCSI). No flush: a data partition with a journal is refused</td><td>i686, x86_64</td></tr>
 <tr><td><code>UHCI.LIB</code></td><td>UHCI (0C0300)</td><td>Mass storage (bulk-only, SCSI)</td><td>i686, x86_64</td></tr>
 <tr><td><code>OHCI.LIB</code></td><td>OHCI (0C0310)</td><td>Detection only. <code>host_init</code> returns -30 (<q>legacy transfer scheduler unavailable</q>)</td><td>i686</td></tr>

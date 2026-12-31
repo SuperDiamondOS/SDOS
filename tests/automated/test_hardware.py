@@ -63,23 +63,65 @@ def usb_mouse(s):
     m.wait_prompt(30)
 
 
-def second_disk(s):
-    """The empty IDE disk beside the USB stick: partition, format, write, read, unmount."""
-    s.become_root()
-    disk = s.number(r'Disk (\d+) ATA0', s.command('DISKCLI DISKS'))
-    made = s.number(r'Created partition (\d+)', s.command('DISKCLI CREATE %s MAX TESTDISK' % disk, seconds=180))
+def use_disk(s, name, label):
+    """An empty disk: partition, format, write, read. Returns the number of the volume and its folder."""
+    disk = s.number(r'(?s).*Disk (\d+) ' + name, s.command('DISKCLI DISKS'))       # the last one of that name
+    made = s.number(r'Created partition (\d+)', s.command('DISKCLI CREATE %s MAX %s' % (disk, label), seconds=180))
     s.report.log('    partition ' + made)
-    volumes = s.command('DISKCLI VOLUMES', 'TESTDISK').replace('\n', ' ')
+    volumes = s.command('DISKCLI VOLUMES', label).replace('\n', ' ')
     volume = s.number(r'Volume (\d+) \| disk %s \|' % disk, volumes)
-    if '/mnt/' not in volumes[volumes.index('TESTDISK'):][:80]:
-        s.command('DISKCLI MOUNT %s /mnt/second' % volume, 'Mounted at', seconds=60)
+    if '/mnt/' not in volumes[volumes.index(label):][:80]:
+        s.command('DISKCLI MOUNT %s /mnt/%s' % (volume, label), 'Mounted at', seconds=60)
         volumes = s.command('DISKCLI VOLUMES').replace('\n', ' ')
-    place = s.number(r'(/mnt/[\w-]+)', volumes[volumes.index('TESTDISK'):])
+    place = s.number(r'(/mnt/[\w-]+)', volumes[volumes.index(label):])
     s.command('NODE /home/automated/DATA.JS write %s/t' % place, 'DATA WRITTEN', seconds=300)
     s.command('NODE /home/automated/DATA.JS check %s/t' % place, 'DATA GOOD', seconds=300)
+    return volume, place
+
+
+def second_disk(s):
+    """The empty IDE disk beside the USB stick."""
+    s.become_root()
+    volume, _ = use_disk(s, 'ATA0', 'TESTDISK')
     s.command('CD /')
     s.command('DISKCLI UNMOUNT ' + volume, seconds=60)
     s.command('PWD')
+
+
+def blank_disk(path):
+    with open(path, 'wb') as output:
+        output.truncate(128 << 20)
+    return path
+
+
+def plug_in(s):
+    s.machine.command('device_add', driver='usb-storage', bus='stick.0', drive='later', id='later')
+    time.sleep(2)
+
+
+def usb_sticks(s):
+    """Two more USB sticks beside the one SDOS runs from: one there from the start, one plugged in now."""
+    s.become_root()
+    s.stick = use_disk(s, 'USB disk', 'STICKONE')[1]
+    s.machine.command('blockdev-add', **{'driver': 'raw', 'node-name': 'later', 'file': {
+        'driver': 'file', 'filename': str(blank_disk(s.folder / 'later.img'))}})
+    plug_in(s)
+    place = use_disk(s, 'USB disk', 'STICKTWO')[1]
+    s.command('NODE /home/automated/DATA.JS check %s/t' % s.stick, 'DATA GOOD', seconds=300)
+    s.report.log('    sticks at %s and %s' % (s.stick, place))
+
+
+def pull_out(s):
+    """Without unmounting: the volume disappears, the others stay, and it is back when the stick is."""
+    s.machine.command('device_del', id='later')
+    time.sleep(2)
+    if 'STICKTWO' in s.command('DISKCLI VOLUMES', 'STICKONE'):
+        raise Failure('The volume of a stick that was pulled out is still there.')
+    s.command('NODE /home/automated/DATA.JS check %s/t' % s.stick, 'DATA GOOD', seconds=300)
+    plug_in(s)
+    volumes = s.command('DISKCLI VOLUMES', 'STICKTWO').replace('\n', ' ')
+    place = s.number(r'(/mnt/[\w-]+)', volumes[volumes.index('STICKTWO'):])
+    s.command('NODE /home/automated/DATA.JS check %s/t' % place, 'DATA GOOD', seconds=300)
 
 
 def shutdown(s):
@@ -119,15 +161,20 @@ def run(s, r):
             r.check('The tone was heard', recorded, s, sound)
 
     r.section('Hardware: USB keyboard, USB mouse, second disk')
-    blank = s.folder / 'blank.img'
-    with open(blank, 'wb') as output:
-        output.truncate(128 << 20)
+    blank = blank_disk(s.folder / 'blank.img')
     more = ['-device', 'usb-kbd,bus=stick.0', '-device', 'usb-mouse,bus=stick.0',
             '-drive', 'if=ide,format=raw,cache=unsafe,file=%s' % blank]
     if r.check('Start', start, s, extra=more):
         r.check('USB keyboard', usb_keyboard, s)
         r.check('USB mouse on the desktop', usb_mouse, s)
         r.check('Partition and use a second disk', second_disk, s)
+
+    r.section('Hardware: three USB sticks')
+    more = ['-drive', 'if=none,id=first,format=raw,cache=unsafe,file=%s' % blank_disk(s.folder / 'first.img'),
+            '-device', 'usb-storage,bus=stick.0,drive=first']
+    if r.check('Start', start, s, extra=more):
+        if r.check('Partition and use two more sticks', usb_sticks, s):
+            r.check('Pull one out and plug it in again', pull_out, s)
 
 
 def run_old_usb(s, r):

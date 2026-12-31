@@ -343,6 +343,7 @@ static void hid_scan_port(unsigned port) {
     u32 status = mmio_read32(g_operational,0x400+(port-1)*16);
     if (!(status & XHCI_PORT_CCS)) { g_hid_seen[port] = 0; return; }
     if (g_hid_seen[port]) return;
+    vendor_port_changed(port);
     unsigned device;
     for (device=0;device<XHCI_HID_DEVICES;device++) if (!g_hid_devices[device].used) {
         unsigned i;

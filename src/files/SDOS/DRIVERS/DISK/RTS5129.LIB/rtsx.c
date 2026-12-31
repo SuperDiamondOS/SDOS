@@ -630,7 +630,7 @@ const struct DiskDriver* disk_driver(void) {
     return &driver;
 }
 int disk_usb_bind(const struct UsbDeviceHost* host) {
-    if(!host||host->version!=USB_DEVICE_HOST_VERSION||host->size<sizeof(*host)||
+    if(!host||host->version!=USB_DEVICE_HOST_VERSION||host->size<USB_DEVICE_HOST_V1_SIZE||
        !host->open||!host->control||!host->bulk||!host->present||!host->delay_ms) return 0;
     if(!lock()) return 0;
     int ok=!usb_host||usb_host==host;

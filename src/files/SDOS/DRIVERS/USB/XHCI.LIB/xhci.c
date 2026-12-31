@@ -234,6 +234,7 @@ static inline int storage_port_reserved(u32 port);
 static int xhci_hid_event(const struct XhciTrb* event);
 static int vendor_event(const struct XhciTrb* event);
 static inline int vendor_port_owned(u32 port);
+static inline void vendor_port_changed(u32 port);
 static inline int xhci_hid_busy(void);
 static inline int xhci_hid_owns_port(u32 port);
 static inline int xhci_hid_claimed_port(u32 port);

@@ -12,6 +12,15 @@ static usize handle_count;
 static const struct UsbDeviceHost* usb_hosts[DISK_USB_HOST_MAX];
 static usize usb_host_count;
 static int drivers_started;
+/* Drivers that may find more devices after boot (disk_hotplug). */
+struct Rescan {
+    const struct DiskDriver* driver;disk_hotplug_fn hotplug;disk_enumerate_fn enumerate;disk_media_fn media;
+    disk_media_state_fn state;disk_media_present_fn present;disk_flush_fn flush;
+    disk_reader_info_fn reader_info;
+};
+static struct Rescan rescans[4];
+static u32 rescan_count;
+extern void task_storage_enter(void) __attribute__((weak));
 
 int disk_usb_host_bind(const struct UsbDeviceHost* host) {
     if(!host||host->version!=USB_DEVICE_HOST_VERSION||host->size<USB_DEVICE_HOST_V1_SIZE||
@@ -98,7 +107,8 @@ int usb_api_control(u32 operation,void* request,usize size) {
 }
 void usb_api_release_owner(int task) {
     for(u32 i=0;i<USB_API_OWNED;i++)if(usb_owned[i].handle&&usb_owned[i].task==task)usb_api_drop(i);
-}static void report(void (*print)(const char*),const char* message,const char* path){
+}
+static void report(void (*print)(const char*),const char* message,const char* path){
     if(print){print(message);print(path);print("\n");}
 }
 static int valid_name(const char* name,usize capacity){
@@ -157,6 +167,18 @@ static void discover_driver(const struct DiskDriver* driver,disk_enumerate_fn en
     }
     report(print,"DISK: enumeration candidate limit reached: ",path);
 }
+int disk_hotplug_pending(void) {
+    if(rescan_count&&task_storage_enter)task_storage_enter();
+    for(u32 i=0;i<rescan_count;i++)if(rescans[i].hotplug()==1)return 1;
+    return 0;
+}
+void disk_drivers_rescan(void) {
+    if(rescan_count&&task_storage_enter)task_storage_enter();
+    for(u32 i=0;i<rescan_count;i++) {
+        const struct Rescan* r=&rescans[i];
+        discover_driver(r->driver,r->enumerate,r->media,r->state,r->present,r->flush,r->reader_info,"",0);
+    }
+}
 void disk_drivers_load(void (*print)(const char*)) {
     struct FsDirEntry entry;
     if(handle_count)return;
@@ -178,6 +200,7 @@ void disk_drivers_load(void (*print)(const char*)) {
         disk_reader_info_fn reader_info=kernel_api_lib_get_export(handle,"rtsx_info");
         disk_wraps_transport_fn wraps=kernel_api_lib_get_export(handle,"disk_wraps_transport");
         disk_enumerate_fn enumerate=kernel_api_lib_get_export(handle,"disk_enumerate");
+        disk_hotplug_fn hotplug=kernel_api_lib_get_export(handle,"disk_hotplug");
         disk_usb_bind_fn usb_bind=kernel_api_lib_get_export(handle,"disk_usb_bind");
         if(!driver||driver->version!=DISK_DRIVER_ABI||!driver->bus||
            !valid_name(driver->name,32)||(!driver->attach&&!enumerate)||
@@ -214,5 +237,7 @@ void disk_drivers_load(void (*print)(const char*)) {
             } else {report(print,"DISK: driver attach failed: ",path);}
         }
         discover_driver(driver,enumerate,media,state,present,flush,reader_info,path,print);
+        if(hotplug&&enumerate&&rescan_count<sizeof(rescans)/sizeof(*rescans))
+            rescans[rescan_count++]=(struct Rescan){driver,hotplug,enumerate,media,state,present,flush,reader_info};
     }
 }

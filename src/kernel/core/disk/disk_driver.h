@@ -34,6 +34,13 @@ struct DiskDriver {
     int (*attach)(const struct DiskBinding* device, struct DiskOps* out);
 };
 #define DISK_ENUM_MAX_CANDIDATES 32U
+/* Optional .LIB export: int disk_hotplug(void). A driver with it can find new
+   devices after boot: disk_enumerate is called again for every rescan. Returns 1
+   when something was plugged in since the last enumeration. Only a quick look:
+   it is asked whenever a program lists the disks. */
+typedef int (*disk_hotplug_fn)(void);
+int disk_hotplug_pending(void);
+void disk_drivers_rescan(void);
 struct UsbDeviceHost;
 /* Kernel-only optional USB class-driver transport. A host and its callbacks
    must remain live/pinned for the kernel lifetime. Register before loading

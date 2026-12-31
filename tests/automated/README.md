@@ -28,7 +28,7 @@ journal.
 | `test_system.py` | commands, Bash, Python, Node, compilers, crashes, users and rights |
 | `test_network.py` | ping, DNS, HTTP, HTTPS, downloads |
 | `test_storage.py` | files of many sizes, restart, wrong data password, power cut while writing (journal) |
-| `test_hardware.py` | soft restart, shutdown, IDE, USB 1/2/3, sound, USB keyboard and mouse, second disk (journal) |
+| `test_hardware.py` | soft restart, shutdown, IDE, USB 1/2/3, sound, USB keyboard and mouse, second disk, three USB sticks with plugging in and out (journal) |
 
 All passwords are random for every image and are in the log. The images are deleted after the test.
 

@@ -230,6 +230,8 @@ static void load_drivers(const char* dir,int fs){
         kernel_api_lib_close(handle);
     }
 }
+extern int disk_hotplug_pending(void) __attribute__((weak));
+extern void disk_drivers_rescan(void) __attribute__((weak));
 static int discover(void){
     struct PartitionResult* result=kernel_api_mem_alloc(sizeof(*result));if(!result)return STORAGE_LIMIT;
     int busy=0;
@@ -284,6 +286,16 @@ static int discover(void){
         if(!matched){struct StoragePartitionInfo whole={0};whole.disk_id=disk;whole.sectors=probe.sectors;whole.flags=media.flags;probe_volume(&whole);}
     }
     kernel_api_mem_free(result);return busy?STORAGE_BUSY:0;
+}
+static int rescan(void){
+    if(disk_drivers_rescan)disk_drivers_rescan();
+    return discover();
+}
+/* A USB disk that was plugged in appears by itself as soon as a program lists the disks. */
+static void look_for_new_disks(void){
+    if(!initialized||!disk_hotplug_pending||__sync_lock_test_and_set(&storage_mutating,1))return;
+    if(disk_hotplug_pending())(void)rescan();
+    __sync_lock_release(&storage_mutating);
 }
 void storage_init(void (*print)(const char*)){
     if(initialized)return;
@@ -508,6 +520,7 @@ int storage_control(u32 operation,void* data,usize size){
     if(!data||size!=sizeof(struct StorageRequest))return STORAGE_INVALID;
     struct StorageRequest* r=data;if(r->size!=sizeof(*r))return STORAGE_INVALID;
     if(operation==STORAGE_DISKS){
+        if(!r->index)look_for_new_disks();
         if(r->index>=disk_get_count())return STORAGE_END;
         (void)disk_check_media(r->index);
         if(!disk_get_info(r->index,&r->info.disk))return STORAGE_IO;
@@ -517,6 +530,7 @@ int storage_control(u32 operation,void* data,usize size){
     }
     if(operation==STORAGE_PARTITIONS){if(r->index>=part_count)return STORAGE_END;r->info.partition=partitions[r->index];return 0;}
     if(operation==STORAGE_VOLUMES){
+        if(!r->index)look_for_new_disks();
         for(u32 disk=0;disk<disk_get_count();disk++)if(disk_media_hotplug(disk))(void)disk_check_media(disk);
         u32 index=0,slot=volume_count;
         for(u32 i=0;i<volume_count;i++)if(!volumes[i].retired&&index++==r->index){slot=i;break;}
@@ -532,7 +546,7 @@ int storage_control(u32 operation,void* data,usize size){
     held=1;
     /* I/O may yield: never continue validating a caller-owned mutable request. */
     struct StorageRequest snapshot=*r;struct StorageRequest* output=r;r=&snapshot;
-    if(operation==STORAGE_RESCAN)return discover();
+    if(operation==STORAGE_RESCAN)return rescan();
     if(operation==STORAGE_PARTITION_CREATE){
         int rc=create_partition(r);if(!rc)output->info=r->info;return rc;
     }

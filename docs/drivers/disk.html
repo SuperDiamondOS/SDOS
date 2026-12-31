@@ -62,7 +62,7 @@ location. Drivers use the bus to claim disks.</p>
 <tr><th>Bus</th><th>Value</th><th>Location means</th></tr>
 <tr><td><code>DISK_BUS_VIRTIO</code></td><td>1</td><td>MMIO base address</td></tr>
 <tr><td><code>DISK_BUS_ATA</code></td><td>2</td><td>Index 0..7 in the ATA channel table</td></tr>
-<tr><td><code>DISK_BUS_USB</code></td><td>3</td><td>Host index; RTS5129 readers use <code>0x10000 | USB location</code></td></tr>
+<tr><td><code>DISK_BUS_USB</code></td><td>3</td><td>Host index; RTS5129 readers use <code>0x10000 | USB location</code>, disks of USBDISK.LIB <code>0x20000 | host &lt;&lt; 8 | port</code></td></tr>
 <tr><td><code>DISK_BUS_BCM2835_SD</code></td><td>4</td><td>Controller base address</td></tr>
 <tr><td><code>DISK_BUS_ATAPI</code></td><td>5</td><td>Optical drive location chosen by ATAPI.LIB</td></tr>
 </table>
@@ -110,6 +110,7 @@ it returns 0, and registers each new device it reports.</li>
 <tr><td class="sig"><code>int disk_media(u32 location, struct DiskMedia* out)</code></td><td>Refresh media presence and capacity on rescan.</td></tr>
 <tr><td class="sig"><code>disk_media_state</code></td><td>Report a media epoch so the kernel can detect a card or disc change.</td></tr>
 <tr><td class="sig"><code>disk_media_present</code></td><td>Cheap presence check without issuing device commands.</td></tr>
+<tr><td class="sig"><code>int disk_hotplug(void)</code></td><td>For drivers that find more devices after boot. Returns 1 when something was plugged in since the last <code>disk_enumerate</code>, which the kernel then calls again. It is asked every time a program lists the disks or volumes, so it must be quick.</td></tr>
 <tr><td class="sig"><code>int disk_flush(u32 location)</code></td><td>Flush the device write cache. Returning <code>DISK_FLUSH_UNSUPPORTED</code> (-95) means the device rejected the flush.</td></tr>
 <tr><td class="sig"><code>int disk_wraps_transport(const struct DiskBinding* previous, const struct DiskOps* replacement)</code></td><td>Return 1 when the replacement forwards every write to the previous callbacks unchanged, so the kernel keeps the existing flush callback.</td></tr>
 <tr><td class="sig"><code>rtsx_info</code></td><td>Card-reader diagnostics used by <code>DISKCLI READER</code>.</td></tr>
@@ -144,6 +145,23 @@ transfers (bulk-only transport and SCSI); this library attaches to disks on
 callbacks, and keeps the already running controller as is. It exports
 <code>disk_wraps_transport</code> so the host's flush callback stays in place.
 Targets: i686, x86_64.</p>
+
+<h3>USBDISK.LIB</h3>
+<p>Every USB stick, hard disk and card reader besides the one USB.LIB drives: up to
+eight at once. It speaks SCSI over the bulk-only transport through
+<code>open_storage</code> of the xHCI <code>UsbDeviceHost</code>, on a device slot of
+its own, so the boot disk is not touched.</p>
+<ul>
+<li>A stick that is plugged in while SDOS runs appears as soon as a program lists
+the disks (Files, <code>DISKCLI</code>, <code>MOUNT</code>), and its volumes are mounted
+under <code>/mnt</code>. When it is pulled out, its volumes disappear. Unmount it
+first if something was written.</li>
+<li>A disk is named after its port and keeps its number: the next stick in the
+same port is a new medium of the same disk.</li>
+<li>Limits: only at an xHCI (USB 3) controller, not behind a hub, the first unit
+(LUN) of a device, 512-byte sectors, 2 TiB.</li>
+</ul>
+<p>Targets: i686, x86_64.</p>
 
 <h3>RTS5129.LIB</h3>
 <p>Driver for the Realtek RTS5129 USB SD card reader (VID 0bda, PID 0129),

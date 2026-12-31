@@ -43,7 +43,16 @@ struct UsbDeviceHost {
        received, or < 0. OUT endpoints behave like bulk(). */
     int (*bulk_poll)(u32 handle, u8 endpoint, void* data, u32 bytes, u32 wait_ms);
     void (*close)(u32 handle);
+    /* For the disk driver of the kernel only (DRIVERS/DISK/USBDISK.LIB): opens
+       the bulk-only SCSI interface (08/06/50) on a root port. Programs cannot
+       reach it through open_port. Returns 1, 0 (no such device there), or -1
+       (failed, or busy). A bulk transfer that such a device refuses with a
+       STALL returns USB_BULK_STALL; the endpoint is usable again by then. */
+    int (*open_storage)(u32 port, struct UsbDeviceInfo* out);
+    /* Only looks at the port: 1 something is connected, 0 not, -1 no such port. */
+    int (*connected)(u32 port);
 };
+#define USB_BULK_STALL (-2)
 /* Hosts built before the appended calls stop here; check each pointer. */
 #define USB_DEVICE_HOST_V1_SIZE __builtin_offsetof(struct UsbDeviceHost, ports)
 #endif
