@@ -59,6 +59,7 @@ A new variation goes into `settings.py`; GitHub then makes a job for it by itsel
 
 - `.github/workflows/automated-tests.yml` runs the tests. It runs the code of the pull request, so its token can only read.
 - `.github/workflows/automated-tests-comment.yml` writes the comments. It always comes from `master` and never runs
-  anything from the pull request.
+  anything from the pull request. For a pull request its token can only comment. For a push to `master` it needs
+  `contents: write`, because GitHub has no smaller permission for comments on commits.
 
 If a pull request changes this folder, a comment says so before the results come: the tests may have been changed to pass.

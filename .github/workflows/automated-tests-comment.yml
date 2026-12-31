@@ -15,16 +15,36 @@ concurrency:
   group: automated-tests-comment-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
 
 jobs:
-  comment:
-    name: Comment
-    # A run started by hand only writes its log.
-    if: github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push'
+  # A run started by hand only writes its log: neither job starts then.
+  pull-request:
+    name: Comment on the pull request
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
       actions: read           # the jobs and their results
-      contents: read          # this script, the list of changed files, comments on commits
-      pull-requests: write    # comments on pull requests
+      contents: read          # this script, the list of changed files
+      pull-requests: write    # the comments
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - run: python3 -u .github/scripts/comment_results.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  commit:
+    name: Comment on the commit
+    if: github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      actions: read           # the jobs and their results
+      # GitHub has no smaller permission for comments on commits. So this job is apart: it only runs after a push
+      # to the main branch, by someone who may write to the repository anyway.
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

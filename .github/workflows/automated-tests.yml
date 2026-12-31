@@ -32,7 +32,7 @@ jobs:
       - name: Install the tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-multilib nasm dosfstools mtools
+          sudo apt-get install -y --no-install-recommends gcc-multilib nasm dosfstools mtools python3-numpy
       - id: list
         run: echo "variants=$(python3 tests/automated/main.py list)" >> "$GITHUB_OUTPUT"
       - name: Build
