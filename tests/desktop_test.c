@@ -53,6 +53,7 @@ int volume_readlink(const char* link,char* target,usize cap){
     assert(!"unexpected clipboard symlink lookup");return -1;
 }
 int kernel_api_audio_volume(int value){return value<0?100:value;}
+int kernel_api_audio_capture(void* request,usize size){(void)request;(void)size;return -1;}
 int task_capacity(void){return capacity;}
 int task_reserve(int id){if(id<0||id>=MOCK_SLOTS)return -1;while(id>=capacity)capacity*=2;return 0;}
 void* task_data(int id,unsigned key){return id>=0&&id<capacity&&key<TASK_DATA_COUNT?sidecars[id][key]:0;}

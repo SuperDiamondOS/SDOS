@@ -2,6 +2,8 @@
 #include "fat32.h"
 #include "kernel_api.h"
 #include "driver_api.h"
+#include "sound_tap.h"
+#include "task.h"
 
 #define AUDIO_DRIVERS_DIR "/SDOS/DRIVERS/AUDIO"
 #define AUDIO_DRIVER_MAX 4U
@@ -47,6 +49,13 @@ static int g_initialized;
 #define g_isa_window 1
 #endif
 static int master_volume=100;
+/* A program that plays while somebody records and no device is there: recorded, not heard. */
+static struct SoundFormat silent;
+static int silent_open;
+static u32 clock_ms(void){const struct KernelApi* api=kernel_api_get_table();return api&&api->uptime_ms?api->uptime_ms():0;}
+int kernel_api_audio_capture(void* request,usize size) {
+    return request&&size==sizeof(struct SoundCapture)?sound_tap_control(request,task_current(),clock_ms()):-2;
+}
 int kernel_api_audio_volume(int percent){if(percent<-1||percent>100)return -1;if(percent>=0)master_volume=percent;return master_volume;}
 
 static int lower_char(int c) {
@@ -245,7 +254,13 @@ int kernel_api_audio_open(u32 sample_rate, u8 channels,
     int result;
     if (!g_initialized) kernel_api_audio_refresh();
     index = active_index();
-    if (index < 0) return -1;
+    if (index < 0) {
+        if (!sound_tap_on(clock_ms()) || sample_rate < 4000U || sample_rate > 192000U || !channels ||
+            channels > 8U || (bits_per_sample != 8U && bits_per_sample != 16U)) return -1;
+        silent = (struct SoundFormat){sample_rate, channels, bits_per_sample};
+        silent_open = 1;
+        return 0;
+    }
     if (channels > 2U && channels > g_drivers[index].max_channels) return -2;
     result = g_drivers[index].open(sample_rate, channels, bits_per_sample);
     if (result == 0) {
@@ -257,12 +272,20 @@ int kernel_api_audio_open(u32 sample_rate, u8 channels,
     return result;
 }
 
-int kernel_api_audio_write(const void* pcm, usize frame_count) {
-    int index = active_index();
-    if (index < 0 || !g_drivers[index].write) return -1;
-    if(!pcm)return -1;
-    if(master_volume==100)return g_drivers[index].write(pcm, frame_count);
-    struct AudioDriver* d=&g_drivers[index];
+/* Disabled while a program plays: it goes on with what it opened. */
+static int silent_ready(void) {
+    for (usize i = 0U; i < g_driver_count && !silent_open; i++)
+        if (g_drivers[i].off && g_drivers[i].opened) {
+            silent = (struct SoundFormat){g_drivers[i].sample_rate, g_drivers[i].channels, g_drivers[i].bits_per_sample};
+            silent_open = 1;
+        }
+    return silent_open && sound_tap_on(clock_ms());
+}
+static usize silent_queued(void) {
+    return (usize)(sound_tap_ahead(clock_ms()) / 48U) * silent.rate / 1000U;
+}
+static int device_write(struct AudioDriver* d, const void* pcm, usize frame_count) {
+    if(master_volume==100)return d->write(pcm, frame_count);
     if((d->bits_per_sample!=8&&d->bits_per_sample!=16)||!d->channels||d->channels>8)return -1;
     /* Per-call storage: no shared scratch buffer when writers yield in a driver. */
     u16 samples[512];usize done=0,bytes=d->channels*(d->bits_per_sample/8);
@@ -274,11 +297,32 @@ int kernel_api_audio_write(const void* pcm, usize frame_count) {
         int rc=d->write(samples,n);if(rc<0)return rc;done+=n; /* drivers return how many they took */
     }return (int)frame_count;
 }
+int kernel_api_audio_write(const void* pcm, usize frame_count) {
+    int index = active_index();
+    if (!pcm) return -1;
+    if (index < 0) {
+        if (!silent_ready()) return -1;
+        if (silent_queued() >= 4U * silent.rate) return 0;
+        sound_tap_write(&silent, pcm, frame_count, TAP_NEXT, clock_ms());
+        return (int)frame_count;
+    }
+    struct AudioDriver* d = &g_drivers[index];
+    if (!d->write) return -1;
+    int done = device_write(d, pcm, frame_count);
+    if (done > 0 && sound_tap_on(clock_ms())) {
+        struct SoundFormat format = {d->sample_rate, d->channels, d->bits_per_sample};
+        usize queued = d->buffered_frames ? d->buffered_frames() : TAP_NEXT;
+        sound_tap_write(&format, pcm, (usize)done, queued, clock_ms());
+    }
+    return done;
+}
 
 void kernel_api_audio_stop(void) {
     int index = active_index();
     if (index >= 0 && g_drivers[index].stop) g_drivers[index].stop();
     for (usize i = 0U; i < g_driver_count; i++) g_drivers[i].opened = 0;
+    sound_tap_stop(silent_open == 2, clock_ms());
+    silent_open = 0;
 }
 
 void kernel_api_audio_poll(void) {
@@ -288,6 +332,7 @@ void kernel_api_audio_poll(void) {
 
 usize kernel_api_audio_buffered_frames(void) {
     int index = active_index();
+    if (index < 0 && silent_ready()) return silent_queued();
     if (index < 0 || !g_drivers[index].buffered_frames) return 0U;
     return g_drivers[index].buffered_frames();
 }
@@ -295,6 +340,11 @@ usize kernel_api_audio_buffered_frames(void) {
 usize kernel_api_audio_writable_frames(void) {
     int index = active_index();
     if (index < 0) {
+        if (silent_ready()) {
+            usize queued = silent_queued(), most = silent.rate / 4U;
+            return queued < most ? most - queued : 0U;
+        }
+        if (silent_open) return 2048U;
         /* Disabled while a program plays: it writes, is told that this failed,
            and its sounds pass by. Waiting for room it would stop at this place. */
         for (usize i = 0U; i < g_driver_count; i++) if (g_drivers[i].off && g_drivers[i].opened) return 2048U;
@@ -308,7 +358,11 @@ usize kernel_api_audio_writable_frames(void) {
 
 int kernel_api_audio_drain(void) {
     int index = active_index();
-    if (index < 0) return -1;
+    if (index < 0) {
+        if (!silent_ready()) return -1;
+        silent_open = 2;                /* all of it is to be heard: the stop that follows drops nothing */
+        return 0;
+    }
     if (!g_drivers[index].drain) return 0;
     return g_drivers[index].drain();
 }
@@ -327,6 +381,13 @@ static int start_again(struct AudioDriver* driver) {
     ask_channels(driver);
     if (!driver->available) { driver->opened = 0; return DRIVER_NOT_STARTED; }
     if (active_index() < 0) driver->active = 1;
+    if (silent_open && !driver->opened) {
+        driver->sample_rate = silent.rate;
+        driver->channels = silent.channels;
+        driver->bits_per_sample = silent.bits;
+        driver->opened = 1;
+    }
+    silent_open = 0;
     /* A program still plays: with the same settings again. */
     if (driver->opened && driver->open(driver->sample_rate, driver->channels, driver->bits_per_sample) != 0)
         driver->opened = 0;

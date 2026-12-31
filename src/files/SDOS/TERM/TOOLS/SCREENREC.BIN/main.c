@@ -5,7 +5,11 @@
 #include "storage_api.h"
 
 static void help(const struct KernelApi* api) {
-    api->print("SCREENREC -o /path/clip.gif [options]\n"
+    api->print("SCREENREC -o /path/clip.mp4 [options]   video with sound, until it is stopped\n"
+        "  --fps 5..60, --scale 1 or 2, --quality small|normal|best, --no-sound,\n"
+        "  --seconds n, --delay 0..30, --overwrite\n"
+        "SCREENREC STOP     ends it, like Ctrl+Shift+R and the red icon in the taskbar\n\n"
+        "SCREENREC -o /path/clip.gif [options]   short animation without sound\n"
         "  --seconds 1..120   duration (default 10)\n"
         "  --fps 1..30        maximum sample rate (default 10)\n"
         "  --delay 0..30      wait before capture (default 0)\n"
@@ -14,13 +18,13 @@ static void help(const struct KernelApi* api) {
         "  --max-mib 1..1024  output budget (default 128 MiB)\n"
         "  --overwrite       explicitly allow replacing the output\n"
         "  --foreground      do not launch a background process\n"
-        "Absolute .gif path required; quote paths containing spaces.\n"
+        "Absolute path required; quote paths containing spaces.\n"
         "Example: SCREENREC -o /radeon.gif --delay 5 --seconds 15 --fps 10\n"
         "Then: GPU OPENGL 2D RADEON (repeat with SOFTWARE and a new file).\n"
-        "GIF89a, no audio. Records composed desktop/cursor, not physical scanout.\n"
+        "Records composed desktop/cursor, not physical scanout.\n"
         "Requires DESK_CAPTURE kernel support. Extended monitors share one canvas.\n"
-        "Output is limited to 1280x1024; increase downscale for larger desktops.\n"
-        "Recording adds CPU/disk load. Stops automatically; never consumes keys.\n");
+        "A GIF is limited to 1280x1024; increase downscale for larger desktops.\n"
+        "Recording adds CPU/disk load. A GIF stops automatically; never consumes keys.\n");
 }
 static void decimal(const struct KernelApi* api,unsigned n) {
     char b[11];unsigned i=10;b[i]=0;do {b[--i]=(char)('0'+n%10U);n/=10U;}while(n);
@@ -122,10 +126,46 @@ cleanup:
     if(writer)api->mem_free(writer);
     if(pixels)api->mem_free(pixels);
 }
+static void add(char* out,const char* text) {
+    unsigned n=0;while(out[n])n++;
+    while(*text&&n+1<PROC_ARGS_MAX)out[n++]=*text++;
+    out[n]=0;
+}
+static void add_number(char* out,unsigned v) {
+    char t[11];unsigned i=10;t[i]=0;do{t[--i]=(char)('0'+v%10U);v/=10U;}while(v);
+    add(out,t+i);
+}
+/* The program with the window writes MP4 files: it goes on after this one has ended. */
+static int recorder(const struct KernelApi* api,const char* args) {
+    if(api->proc_spawn&&api->desktop_start&&api->desktop_start(DESKTOP_STATUS)&&api->proc_spawn("/SDOS/GUI/APPS/RECORDER.BIN",args,1)>=0)return 0;
+    api->print("SCREENREC: the recorder did not start. It needs the graphical desktop (GUI).\n");return -1;
+}
+static void record_mp4(const struct KernelApi* api,const struct RecOptions* o) {
+    static const char* const quality[]={"small","normal","best"};
+    static char args[PROC_ARGS_MAX];
+    add(args,"--record -o \"");add(args,o->path);add(args,"\"");
+    if(o->fps){add(args," --fps ");add_number(args,o->fps);}
+    if(o->seconds){add(args," --seconds ");add_number(args,o->seconds);}
+    if(o->quality>=0){add(args," --quality ");add(args,quality[o->quality]);}
+    if(o->scale==2)add(args," --half");
+    if(o->no_sound)add(args," --no-sound");
+    if(o->overwrite)add(args," --overwrite");
+    if(o->delay&&api->uptime_ms&&api->yield)pause_until(api,api->uptime_ms(),o->delay*1000U);
+    if(recorder(api,args))return;
+    api->print("SCREENREC: recording to ");api->print(o->path);
+    api->print(o->seconds?".\n":" until SCREENREC STOP or Ctrl+Shift+R.\n");
+}
+static int is_stop(const char* s) {
+    static const char stop[]="stop";unsigned i=0;while(*s==' ')s++;
+    for(;stop[i];i++)if((s[i]|32)!=stop[i])return 0;
+    s+=i;while(*s==' ')s++;return !*s;
+}
 void app_main(const struct KernelApi* api) {
     struct RecOptions o;const char* args=api->get_command_line();
+    if(args&&is_stop(args)){recorder(api,"--stop");return;}
     int rc=rec_options(args?args:"",&o);
     if(rc){if(rc<0)api->print("SCREENREC: invalid arguments.\n");help(api);return;}
+    if(o.mp4){record_mp4(api,&o);return;}
     if(!o.foreground) {
         char command[PROC_ARGS_MAX];unsigned n=0;
         while(args[n]){if(n+15U>=sizeof(command)){api->print("SCREENREC: command line too long.\n");return;}command[n]=args[n];n++;}

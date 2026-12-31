@@ -5,6 +5,7 @@
 #include "monitors.h"
 #include "desktop_api.h"
 #include "screen_capture.h"
+#include "sound_capture.h"
 #include "audio.h"
 #include "desktop_color.h"
 #include "shutdown_screen.h"
@@ -140,6 +141,8 @@ static void queue(int id,char key) {
     struct Window* w=window_find(id);if(!w)return;
     if(w->write-w->read<sizeof(w->keys))w->keys[w->write++%sizeof(w->keys)]=key;
 }
+static int hotkeys;
+void desktop_hotkey(void){if(active)hotkeys=(hotkeys+1)&0x7fffffff;}
 void desktop_input_key(char c){if(active && c && !media_overlay_mask && !media_wait_mask())queue(focus,c);}
 static void cursor_pixel(int x,int y,u8 color) {
     if(x>=x0 && y>=y0 && x<x1 && y<y1)plot((usize)y*width+x,color);
@@ -278,17 +281,31 @@ static void compose(void) {
 static int desktop_capture(void* data,usize size) {
     if(!data || size!=sizeof(struct ScreenCapture))return -2;
     struct ScreenCapture* out=data;
-    if(out->size!=sizeof(*out) || out->version!=SCREEN_CAPTURE_VERSION || out->flags)return -2;
+    if(out->size!=sizeof(*out) || (out->version!=SCREEN_CAPTURE_VERSION&&out->version!=SCREEN_CAPTURE_TRUE_COLOR) || out->flags)return -2;
+    int exact=out->version==SCREEN_CAPTURE_TRUE_COLOR;
     if(!active || !frame || (!frame_ready&&!(media_overlay_mask&&media_overlay)) || busy || width<=0 || height<=0)return -1;
     u32 w=out->width,h=out->height,stride=out->stride,capacity=out->capacity;
     u8* pixels=out->pixels;
-    if(pixels && (!w || !h || w>SCREEN_CAPTURE_MAX_WIDTH || h>SCREEN_CAPTURE_MAX_HEIGHT ||
-       w>(u32)width || h>(u32)height || stride<w || stride>capacity/h ||
+    u32 most_w=exact?SCREEN_CAPTURE_TRUE_MAX_WIDTH:SCREEN_CAPTURE_MAX_WIDTH,most_h=exact?SCREEN_CAPTURE_TRUE_MAX_HEIGHT:SCREEN_CAPTURE_MAX_HEIGHT;
+    if(pixels && (!w || !h || w>most_w || h>most_h || (exact&&(stride|(u32)(usize)pixels)&3U) ||
+       w>(u32)width || h>(u32)height || stride<(exact?w*4U:w) || stride>capacity/h ||
        (usize)pixels>~(usize)0-(usize)capacity))return -2;
     /* The desktop_control API gate defers preemption. This path never yields;
        busy also excludes reentrant capture during composition/resize. */
     const u8* source=media_overlay_mask&&media_overlay?media_overlay:frame;
-    if(pixels)for(u32 y=0;y<h;y++) {
+    monitors_current_palette(out->palette);
+    if(pixels&&exact) {
+        u32 color[256],step=(u32)width/w,rest=(u32)width%w;
+        for(int i=0;i<256;i++)color[i]=(u32)out->palette[3*i]<<16|(u32)out->palette[3*i+1]<<8|out->palette[3*i+2];
+        for(u32 y=0;y<h;y++) {
+            usize at=(usize)((y*(u32)height)/h)*(u32)width;u32 part=0;
+            u32* dest=(u32*)(void*)(pixels+(usize)y*stride);const u32* deep=source==frame?canvas:0;
+            for(u32 x=0;x<w;x++) {
+                dest[x]=deep&&deep[at]?deep[at]&0xffffffU:color[source[at]];
+                at+=step;part+=rest;if(part>=w){part-=w;at++;}
+            }
+        }
+    } else if(pixels)for(u32 y=0;y<h;y++) {
         const u8* row=source+(usize)((y*(u32)height)/h)*(u32)width;
         u8* dest=pixels+(usize)y*stride;
         for(u32 x=0;x<w;x++)dest[x]=row[(x*(u32)width)/w];
@@ -296,7 +313,6 @@ static int desktop_capture(void* data,usize size) {
     out->source_width=(u32)width;out->source_height=(u32)height;
     const struct KernelApi* api=kernel_api_get_table();
     out->timestamp_ms=api&&api->uptime_ms?api->uptime_ms():0;
-    monitors_current_palette(out->palette);
     return 0;
 }
 int desktop_active(void){return active;}
@@ -671,23 +687,23 @@ int desktop_share_console(int child,int parent) {
     w->console=p->console;w->parent=parent;
     return 0;
 }
+/* Gives the keyboard of the console to the program that started this one, or if that has ended to another one there. */
+static void console_leave(struct Window* w) {
+    struct Window* c=w->console?window_find(w->console-1):0;
+    if(!c||c->reader!=w->id)return;
+    c->reader=0;
+    struct Window* p=window_find(w->parent);
+    if(p&&w->parent>0&&task_live(w->parent)&&p->console==w->console)c->reader=w->parent;
+    else for(struct Window* other=window_list;other;other=other->next)
+        if(other->id>0&&other!=w&&other->console==w->console&&task_live(other->id)){c->reader=other->id;break;}
+}
 void desktop_release(int id) {
     if(pointer_lock==id)pointer_lock=-1;
     for(int i=0;i<DESK_TRAY_MAX;i++)if(tray[i].item.id&&tray[i].owner==id){
         if(tray[i].popup)kernel_api_mem_free(tray[i].popup);
         tray[i]=(struct TraySlot){0};tray_revision++;}
     struct Window* w=window_find(id);if(!w)return;
-    if(w->console){
-        struct Window* c=window_find(w->console-1);
-        if(c&&c->reader==id){
-            c->reader=0;
-            struct Window* p=window_find(w->parent);
-            if(p&&w->parent>0&&task_live(w->parent)&&p->console==w->console)c->reader=w->parent;
-            else for(struct Window* other=window_list;other;other=other->next)
-                if(other->id>0&&other!=w&&other->console==w->console&&task_live(other->id)){c->reader=other->id;break;}
-        }
-    }
-    close_surface(id);
+    console_leave(w);close_surface(id);
     if(w->cells){
         if(desktop_focus_cells==(usize)w->cells)desktop_focus_cells=0;
         kernel_api_mem_free(w->cells);
@@ -706,17 +722,14 @@ void desktop_release(int id) {
 
 int desktop_control(u32 op,void* data,usize size){
     if(op==DESK_CAPTURE)return desktop_capture(data,size);
+    if(op==DESK_SOUND)return kernel_api_audio_capture(data,size);
+    if(op==DESK_HOTKEY)return hotkeys;
     if(op>=DESK_CLIPBOARD_SET&&op<=DESK_CLIPBOARD_CLEAR)
         return clipboard_control(op,data,size);
     int caller=task_current();
     if(op==DESK_DETACH_CONSOLE){
         struct Window* w=window_find(caller);if(!w)return 0;
-        if(w->console){struct Window* parent=window_find(w->console-1);
-            if(parent&&parent->reader==caller){parent->reader=0;
-                struct Window* p=window_find(w->parent);
-                if(p&&w->parent>0&&task_live(w->parent)&&p->console==w->console)parent->reader=w->parent;}
-            w->console=0;}
-        return 0;
+        console_leave(w);w->console=0;return 0;
     }
     if(op==DESK_REVISION)return (int)config_revision;
     if(op==DESK_TRAY_REVISION)return (int)tray_revision;

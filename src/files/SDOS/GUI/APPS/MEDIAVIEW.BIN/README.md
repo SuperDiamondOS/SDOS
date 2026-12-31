@@ -68,7 +68,7 @@ input; decoded image output is at most 1920x1080. That output bound does not
 limit JPEG source dimensions to 1920x1080. PNG retains its existing source
 limits. MOV/MP4 reads metadata and one
 sample at a time, never the entire media payload: files below 4 GiB, metadata
-at most 32 MiB, at most 4096 root boxes, one million samples, and at most 4 MiB
+at most 32 MiB, at most one million root boxes and as many samples, and at most 4 MiB
 per compressed/converted sample. H.264 owns its bounded frame buffers. The
 viewer copies each decoded frame into a dynamically allocated indexed bitmap.
 No large media arrays are placed in the application BSS or stack.

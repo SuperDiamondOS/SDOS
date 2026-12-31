@@ -86,6 +86,7 @@ fi</code></pre>
 <tr><td><code>SDOS_RING</code></td><td><code>0</code> (default) or <code>3</code>. See <a href="rings.html">Ring 3 and ring 0 apps</a>. x86 only; arm32 ignores it.</td></tr>
 <tr><td><code>SDOS_I_LOVE_BSODS</code></td><td><code>1</code> for a ring 0 app: a CPU fault in the app halts the machine with the kernel exception screen instead of stopping only the app. Rejected with <code>SDOS_RING=3</code>.</td></tr>
 <tr><td><code>SDOS_CFLAGS</code>, <code>SDOS_CXXFLAGS</code>, <code>SDOS_NASM_FLAGS</code>, <code>SDOS_LDFLAGS</code></td><td>Extra flags, added after the target flags.</td></tr>
+<tr><td><code>SDOS_FAST</code></td><td>C files that need an optimizing compiler, such as a video encoder: built with gcc (arm32: clang) and not with SDC.</td></tr>
 <tr><td><code>SDOS_NO_SIMD</code></td><td>i686: <code>1</code> adds <code>-mno-mmx -mno-sse -mno-sse2 -msoft-float</code>.</td></tr>
 <tr><td><code>SDOS_MAX_SIZE</code></td><td>Fail the build if the output is larger than this many bytes.</td></tr>
 <tr><td><code>SDOS_EXCLUDE_SOURCES</code></td><td>Package-relative sources not to compile (for example host test files).</td></tr>

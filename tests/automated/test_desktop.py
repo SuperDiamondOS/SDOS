@@ -74,6 +74,18 @@ def terminal_command(s):
     m.wait_gone('SDOS Terminal', 30)
 
 
+def recording(s):
+    """The shortcut starts a screen recording and ends it; the recorder says what it saved."""
+    m = s.machine
+    m.key('ctrl', 'shift', 'r')
+    time.sleep(6)
+    m.key('ctrl', 'shift', 'r')
+    m.wait('Saved', seconds=60, unwanted=('Recording failed', 'Not started'))
+    m.save('recorder')
+    m.key('esc')
+    m.wait_gone('Screen recorder', 30)
+
+
 def browser(s):
     m = s.machine
     m.key('b')
@@ -114,6 +126,7 @@ def run(s, r):
     for key, name, text in APPS:
         r.check('App: ' + name, app, s, key, text)
     r.check('Command in the terminal window', terminal_command, s)
+    r.check('Screen recording', recording, s)
     if r.check('Browser opens example.com', browser, s):
         r.check('Close the browser with the mouse', close_browser, s)
     r.check('From the desktop to text mode', text_mode, s)

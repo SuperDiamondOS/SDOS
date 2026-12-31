@@ -25,7 +25,7 @@ SDOS_OUTPUT_FORMAT SDOS_OUTPUT_ALIASES SDOS_CFLAGS SDOS_NASM_FLAGS SDOS_LDFLAGS
 SDOS_VENDOR SDOS_EXTRA_INPUTS SDOS_NO_SIMD SDOS_MAX_SIZE SDOS_USB_HOST_PROGIF
 SDOS_USB_HOST_NAME SDOS_ARM_EXPORTS SDOS_ARM_DISABLED SDOS_HEADER
 SDOS_EXCLUDE_SOURCES SDOS_OPTIMIZE SDOS_BOARDS SDOS_CXXFLAGS
-SDOS_POSTLINK SDOS_POSTLINK_INPUTS SDOS_GENERATOR SDOS_RING SDOS_CAN_RING_3_IMPORT SDOS_I_LOVE_BSODS'''.split()
+SDOS_POSTLINK SDOS_POSTLINK_INPUTS SDOS_GENERATOR SDOS_RING SDOS_CAN_RING_3_IMPORT SDOS_I_LOVE_BSODS SDOS_FAST'''.split()
 
 # Privilege metadata (x86). Libraries carry it in every KLIB export entry's
 # flags word; x86_64 ELF apps in e_flags; i686 flat apps use a tagged entry.
@@ -187,6 +187,7 @@ class Builder:
         self.sdc_strict = os.environ.get('SDC_STRICT') == '1'
         self.sdc_off = None   # reason, while a unit is rebuilt without SDC (size limit)
         self.sdc_kernel_off = set()   # kernel sources moved to gcc to fit BOOT2
+        self.sdc_fast = set()         # SDOS_FAST of the units: sources that need an optimizing compiler
         self.compiled = {}            # object path -> compile() arguments
         self.env = dict(os.environ, ARCH=arch, BOARD=self.board or '', SCRIPT_DIR=str(ROOT),
                         VENDOR_DIR=str(ROOT / 'vendor'), VENDOR_BUILD_DIR=str(ROOT / 'build/vendor'))
@@ -374,6 +375,8 @@ class Builder:
         off = self.sdc_off or (f'SDC_EXCLUDE matches {excluded}' if excluded else None)
         if str(source) in self.sdc_kernel_off:
             off = 'the SDC kernel exceeded the BOOT2 load limit; this object (one of the largest) uses gcc'
+        if not off and source in self.sdc_fast:
+            off = 'SDOS_FAST: speed matters here and SDC does not optimize; this file uses gcc'
         if not off and self.arch == 'x86_64' and '-m32' in command and source.suffix == '.c':
             off = 'the x86_64 BOOT2 holds the USB drivers and has no room for larger code; its C files use gcc'
         fallback = 'clang' if self.arch == 'arm32' else 'gcc'
@@ -743,6 +746,10 @@ class Builder:
         if cfg.get('SDOS_USB_HOST_NAME'):
             flags += ['-DUSB_HOST_PROGIF=' + cfg['SDOS_USB_HOST_PROGIF'], '-DUSB_HOST_NAME="' + cfg['SDOS_USB_HOST_NAME'] + '"']
         exclude = words(cfg.get('SDOS_EXCLUDE_SOURCES'))
+        for name in words(cfg.get('SDOS_FAST')):
+            if not (unit / name).is_file():
+                raise ValueError(f'{relative}: SDOS_FAST names {name}, which does not exist')
+            self.sdc_fast.add(unit / name)
         sources = [s for s in sorted(unit.rglob('*')) if not in_licenses(s) and s.suffix in ('.c', '.cpp', '.cc', '.cxx', '.asm', '.S') and s.relative_to(unit).as_posix() not in exclude]
         # Only the selected target/family may contribute architecture-specific files.
         sources = [s for s in sources if 'arch_specific' not in s.parts or s.parts[s.parts.index('arch_specific')+1] in (self.arch, self.target['family'])]

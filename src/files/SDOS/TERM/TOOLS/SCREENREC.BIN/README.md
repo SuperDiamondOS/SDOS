@@ -1,5 +1,16 @@
 # SCREENREC
 
+## MP4 with sound
+
+`SCREENREC -o /path/clip.mp4` records until `SCREENREC STOP`, Ctrl+Shift+R or the
+red icon in the taskbar ends it. SCREENREC only checks the options (`--fps 5..60`,
+`--quality small|normal|best`, `--scale 1|2`, `--seconds`, `--delay`, `--no-sound`,
+`--overwrite`) and hands them to `/SDOS/GUI/APPS/RECORDER.BIN`; its README says more.
+
+Everything below is about GIF files.
+
+## GIF
+
 Bounded, background desktop recording to GIF89a. This package uses the
 `DESK_CAPTURE` operation implemented in the desktop compositor. Its shared ABI
 is `src/files/SDOS/LIBS/KERNEL.LIB/screen_capture.h`. Older kernels report an

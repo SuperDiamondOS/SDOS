@@ -1848,7 +1848,15 @@ static u8 bin_to_bcd(u8 v) {
 
 static char decode_keyboard_scancode(u8 scancode) {
     char c;
+    int held = g_keyboard.held[sd_key_scancode('r')];
     keyboard_feed(&g_keyboard, scancode);
+    if (!held && g_keyboard.held[sd_key_scancode('r')] && desktop_active()) {
+        u32 with = keyboard_modifiers(&g_keyboard);
+        if (with & 0xC0U && with & 3U && !(with & 0x300U)) {          /* SDL: Ctrl, Shift, not Alt */
+            desktop_hotkey();
+            return 0;
+        }
+    }
     if (g_keyboard_owner >= 0) return 0;
 
     if (scancode == 0xE0) {

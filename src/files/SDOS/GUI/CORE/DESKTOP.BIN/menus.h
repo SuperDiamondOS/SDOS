@@ -1,6 +1,6 @@
 /* The right-click menu of the desktop, and what the start menu offers below Power. Included by main.c. */
 enum {MENU_NONE,MENU_OPEN,MENU_SMALL,MENU_MEDIUM,MENU_LARGE,MENU_FREE,MENU_HIDE,MENU_SMOOTH,MENU_ARRANGE,MENU_REFRESH,
-      MENU_FILES,MENU_TERMINAL,MENU_PERSONAL,MENU_DISPLAY,MENU_SETTINGS,
+      MENU_FILES,MENU_TERMINAL,MENU_RECORD,MENU_PERSONAL,MENU_DISPLAY,MENU_SETTINGS,
       MENU_POWER,MENU_SHUTDOWN,MENU_REBOOT,MENU_SEMIREBOOT,MENU_SUSPEND,MENU_HIBERNATE,MENU_EXIT};
 struct MenuItem {const char* label;int action;};
 static const struct MenuItem desktop_menu[]={
@@ -8,7 +8,7 @@ static const struct MenuItem desktop_menu[]={
     {"Small icons",MENU_SMALL},{"Medium icons",MENU_MEDIUM},{"Large icons",MENU_LARGE},{0,0},
     {"Free icon movement",MENU_FREE},{"Show desktop icons",MENU_HIDE},{"Anti-aliasing",MENU_SMOOTH},{0,0},
     {"Arrange icons",MENU_ARRANGE},{"Refresh",MENU_REFRESH},{0,0},
-    {"Files",MENU_FILES},{"Terminal",MENU_TERMINAL},{0,0},
+    {"Files",MENU_FILES},{"Terminal",MENU_TERMINAL},{"Record screen",MENU_RECORD},{0,0},
     {"Personalization",MENU_PERSONAL},{"Display",MENU_DISPLAY},{"Settings",MENU_SETTINGS}};
 #define DESKTOP_MENU_COUNT ((int)(sizeof(desktop_menu)/sizeof(desktop_menu[0])))
 /* Only what this computer can do: see kernel_api_power_... */
@@ -81,6 +81,7 @@ static int menu_action(const struct KernelApi* a,int action){
     else if(action==MENU_REFRESH){if(desktop_files_refresh(a))selected=-1;}
     else if(action==MENU_FILES)a->proc_spawn("/SDOS/GUI/APPS/FILES.BIN","",1);
     else if(action==MENU_TERMINAL)a->proc_spawn("/SDOS/GUI/CORE/GUI_TERM.BIN","",1);
+    else if(action==MENU_RECORD)a->proc_spawn(RECORDER,"",1);
     else if(action==MENU_PERSONAL)a->proc_spawn(settings,"personalization",1);
     else if(action==MENU_DISPLAY)a->proc_spawn(settings,"display",1);
     else if(action==MENU_SETTINGS)a->proc_spawn(settings,"",1);

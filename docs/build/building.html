@@ -253,6 +253,7 @@ development: project layout</a>.</p>
 <tr><td><code>SDOS_FIRST_OBJECT</code>, <code>SDOS_HEADER</code></td><td>Source placed first in the link (x86 KLIB export table).</td></tr>
 <tr><td><code>SDOS_ARM_EXPORTS</code></td><td>ARM library export table.</td></tr>
 <tr><td><code>SDOS_CFLAGS</code>, <code>SDOS_CXXFLAGS</code>, <code>SDOS_NASM_FLAGS</code>, <code>SDOS_LDFLAGS</code></td><td>Extra tool flags.</td></tr>
+<tr><td><code>SDOS_FAST</code></td><td>C files that need an optimizing compiler, such as a video encoder: built with gcc (arm32: clang) and not with SDC.</td></tr>
 <tr><td><code>SDOS_OPTIMIZE</code>, <code>SDOS_NO_SIMD</code></td><td>i686 size flags for kernel components; i686 no-SIMD flags.</td></tr>
 <tr><td><code>SDOS_EXTRA_CORE</code></td><td>Kernel core components compiled into the unit.</td></tr>
 <tr><td><code>SDOS_VENDOR</code></td><td>Vendor recipe (<code>vendor/&lt;name&gt;/build/recipe.py</code>).</td></tr>
