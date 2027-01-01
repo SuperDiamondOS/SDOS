@@ -22,7 +22,7 @@ void app_main(const struct KernelApi* a){
                 if(gui_in_rect(x,y,12,218,300,24)){textmode=!textmode;dirty=1;}
                 if(gui_in_rect(x,y,12,c.view_h-36,120,24))open=1;
             }previous=m.buttons;}
-        if(browse){if(gui_pick_file(a,&c,"Choose a .BIN application","/SDOS",program,sizeof(program),1)){
+        if(browse){if(gui_open_file(a,&c,"Choose a .BIN application",*program?program:"/SDOS","bin",program,sizeof(program))){
             const char* prefix="/SDOS/TERM/";int i=0;while(prefix[i]&&prefix[i]==program[i])i++;textmode=!prefix[i];}
             previous=MOUSE_BTN_LEFT;dirty=1;}
         if(open&&*program){assoc_copy(handler,textmode?"terminal:":"",sizeof(handler));assoc_copy(handler+assoc_len(handler),program,sizeof(handler)-assoc_len(handler));
