@@ -4,7 +4,7 @@
 static const char* theme_name(const char* path){if(!*path)return "None";const char* n=path;for(;*path;path++)if(*path=='/')n=path+1;return n;}
 static void desktop_settings(const struct KernelApi* a,struct GuiCanvas* c){
     struct DesktopConfig cfg;desk_load(a,&cfg);struct MonitorLayout l={0};a->monitor_control(MONITOR_LAYOUT_GET,&l,sizeof(l));
-    int page=0,monitor=0,previous=MOUSE_BTN_LEFT,dirty=1,selected=0,scroll=0,editing=0;
+    int page=0,monitor=0,previous=MOUSE_BTN_LEFT,dirty=1,selected=0,scroll=0;
     const char* message="Apply saves settings and refreshes the desktop.";
     for(u32 n=0;n<DESK_TRAY_MAX;n++){struct TrayItem t={.id=n};if(a->desktop_control(TRAY_LIST,&t,sizeof(t)))break;
         int old=cfg.tray_count,i=desk_tray_index(&cfg,t.key);if(i>=old&&i>=0)cfg.trays[i].hidden=!(t.key[0]=='s'&&t.key[1]=='d'&&t.key[2]=='o'&&t.key[3]=='s'&&t.key[4]=='.');}
@@ -41,8 +41,8 @@ static void desktop_settings(const struct KernelApi* a,struct GuiCanvas* c){
             }else{
                 gui_draw_text(c,12,62,231,"Window manager theme");button(c,12,78,480,theme_name(cfg.wm_theme),24);
                 gui_draw_text(c,12,112,231,"Desktop / taskbar theme");button(c,12,128,480,theme_name(cfg.desktop_theme),24);
-                gui_draw_text(c,12,166,231,"Wallpaper: absolute PNG/JPEG file path");
-                gui_fill_rect(c,12,184,380,24,editing?238:236);
+                gui_draw_text(c,12,166,231,"Wallpaper: a PNG or JPEG picture");
+                gui_fill_rect(c,12,184,380,24,236);
                 usize n=0;while(cfg.wallpaper[n])n++;const char* shown=cfg.wallpaper+(n>44?n-44:0);gui_draw_text(c,18,192,231,shown);
                 button(c,400,184,92,"Browse...",24);
                 button(c,12,220,120,"No wallpaper",24);button(c,140,220,120,"Built-in waves",24);
@@ -56,19 +56,14 @@ static void desktop_settings(const struct KernelApi* a,struct GuiCanvas* c){
             button(c,12,c->view_h-36,130,"Apply + save",34);button(c,152,c->view_h-36,130,"Defaults",124);button(c,292,c->view_h-36,200,"Back",24);gui_present(c);dirty=0;
         }
         int save=0,back=0;char key=a->read_char_nonblock();if(key==27)back=1;
-        if(editing&&page==2){usize n=0;while(cfg.wallpaper[n])n++;
-            if(key==8&&n)cfg.wallpaper[n-1]=0;
-            else if((u8)key>=32&&(u8)key<127&&n+1<sizeof(cfg.wallpaper)){cfg.wallpaper[n]=key;cfg.wallpaper[n+1]=0;}
-            else if(key=='\n'||key=='\r')save=1;
-            if(key)dirty=1;}
         struct GuiMouseInput mouse;if(!gui_mouse_sample(c,a,previous,&mouse)){
             if(mouse.left_pressed){int x=mouse.view_x,y=mouse.view_y;
                 if(hit(x,y,c->view_w-18,2,16)||hit(x,y,292,c->view_h-36,200))back=1;
                 else if(hit(x,y,12,c->view_h-36,130))save=1;
                 else if(hit(x,y,152,c->view_h-36,130)){desk_defaults(&cfg);message="Defaults selected. Apply to save.";}
-                else if(hit(x,y,12,26,150)){page=0;editing=0;}
-                else if(hit(x,y,170,26,150)){page=1;editing=0;}
-                else if(hit(x,y,328,26,164)){page=2;editing=0;}
+                else if(hit(x,y,12,26,150))page=0;
+                else if(hit(x,y,170,26,150))page=1;
+                else if(hit(x,y,328,26,164))page=2;
                 else if(page==0){
                     if(hit(x,y,12,58,216)&&l.count)monitor=(monitor+1)%l.count;
                     else if(hit(x,y,12,86,240))cfg.all_displays=!cfg.all_displays;
@@ -90,10 +85,9 @@ static void desktop_settings(const struct KernelApi* a,struct GuiCanvas* c){
                 }else{
                     if(hit(x,y,12,78,480))save=choose_theme(a,c,"/SDOS/THEMES/WM",THEME_WM,cfg.wm_theme);
                     else if(hit(x,y,12,128,480))save=choose_theme(a,c,"/SDOS/THEMES/DESKTOP",THEME_DESKTOP,cfg.desktop_theme);
-                    else if(hit(x,y,400,184,92)){gui_pick_file(a,c,"Choose PNG/JPEG wallpaper","/",cfg.wallpaper,sizeof(cfg.wallpaper),0);editing=0;previous=MOUSE_BTN_LEFT;}
-                    else if(gui_in_rect(x,y,12,184,380,24))editing=1;
-                    else if(hit(x,y,12,220,120)){cfg.wallpaper[0]=0;editing=0;}
-                    else if(hit(x,y,140,220,120)){desk_copy(cfg.wallpaper,"@waves",256);editing=0;}
+                    else if(hit(x,y,400,184,92)){gui_open_file(a,c,"Choose a wallpaper",cfg.wallpaper[0]=='/'?cfg.wallpaper:SDOS_HOME "/pictures","png jpg jpeg",cfg.wallpaper,sizeof(cfg.wallpaper));previous=MOUSE_BTN_LEFT;}
+                    else if(hit(x,y,12,220,120))cfg.wallpaper[0]=0;
+                    else if(hit(x,y,140,220,120))desk_copy(cfg.wallpaper,"@waves",256);
                     else if(hit(x,y,268,220,224))cfg.wallpaper_mode=(cfg.wallpaper_mode+1)%3;
                     else if(hit(x,y,12,250,156))cfg.text_aa=!cfg.text_aa;
                     else if(hit(x,y,176,250,140))cfg.icon_size=(cfg.icon_size+1)%3;

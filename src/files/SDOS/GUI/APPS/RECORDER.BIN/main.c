@@ -2,6 +2,7 @@
 #include "../../CORE/GUI.BIN/gui_common.h"
 #include "ipc_api.h"
 #include "user_home.h"
+#include "file_picker.h"
 
 /* RECORDER.BIN                window with the settings
    RECORDER.BIN --toggle       starts a recording, or ends the one that runs (Ctrl+Shift+R)
@@ -22,7 +23,7 @@ static const char* const quality_words[]={"small","normal","best"};
 struct Settings {u32 speed,quality,half,sound,hide;char folder[FOLDER_MAX];};
 static struct {
     const struct KernelApi* api;struct Settings set;struct Recorder* rec;struct RecordInfo info;
-    struct GuiCanvas canvas;int window,typing,dirty,quit;u8 buttons;
+    struct GuiCanvas canvas;int window,dirty,quit;u8 buttons;
     u32 tray;struct TrayItem item;u8* popup;int popup_open;u32 shown;
     char message[160],saved[520];struct IpcMessage* call;int port;
 } app;
@@ -120,7 +121,7 @@ static void window_open(void) {
         label.icon[y*DESK_ICON_SIDE+x]=d<=300?0xffe03030U:d<=900&&d>640?0xfff0f0f0U:0;
     }
     app.api->desktop_control(DESK_LABEL,&label,sizeof(label));
-    app.window=app.dirty=1;app.buttons=0xff;app.typing=0;
+    app.window=app.dirty=1;app.buttons=0xff;
 }
 static void window_close(void) {
     if(!app.window)return;
@@ -145,9 +146,9 @@ static void draw(void) {
         if(i==ROW_HIDE)add(text,sizeof(text),app.set.hide?"Hide while recording":"Keep open");
         gui_draw_text(c,16,row_y(i)+7,busy?244:250,names[i]);
         if(i==ROW_FOLDER) {
-            int columns=(c->view_w-176-16)/8;add(text,sizeof(text),app.set.folder);if(app.typing)add(text,sizeof(text),"_");
+            int columns=(c->view_w-176-16)/8;add(text,sizeof(text),app.set.folder);
             u32 n=length_of(text);const char* end=text+(n>(u32)columns?n-(u32)columns:0);
-            gui_fill_rect(c,168,row_y(i),c->view_w-184,22,app.typing?17:232);gui_draw_text(c,176,row_y(i)+7,busy?244:231,end);
+            gui_fill_rect(c,168,row_y(i),c->view_w-184,22,busy?237:60);gui_draw_text(c,176,row_y(i)+7,busy?244:231,end);
         } else button(c,168,row_y(i),c->view_w-184,22,busy?237:60,text);
     }
     int y=row_y(ROWS)+6;
@@ -199,7 +200,7 @@ static void stop(void) {
 static void start(struct RecordOptions* o) {
     const char* why="";
     if(app.rec){say("A recording runs already.","");return;}
-    app.typing=0;app.saved[0]=0;
+    app.saved[0]=0;
     if(!o->path[0]&&file_name(o->path,sizeof(o->path))){say("The folder needs a full path.","");window_open();return;}
     if(app.set.hide)window_close();                       /* before the first picture is taken */
     if(app.set.hide){u32 from=app.api->uptime_ms();while(app.api->uptime_ms()-from<150U)gui_idle(app.api);}
@@ -276,26 +277,19 @@ static void click(int x,int y) {
         folder[n>1?n-1:1]=0;app.api->proc_spawn("/SDOS/GUI/APPS/FILES.BIN",folder,1);return;
     }
     for(int i=0;i<ROWS;i++)if(gui_in_rect(x,y,168,row_y(i),w-184,22))row=i;
-    if(row!=ROW_FOLDER&&app.typing){app.typing=0;settings_save();}
     if(row<0)return;
     if(row==ROW_SIZE)app.set.half^=1;
     if(row==ROW_SPEED)app.set.speed=(app.set.speed+1)%(sizeof(speeds)/sizeof(speeds[0]));
     if(row==ROW_QUALITY)app.set.quality=(app.set.quality+1)%3;
     if(row==ROW_SOUND)app.set.sound^=1;
     if(row==ROW_HIDE)app.set.hide^=1;
-    if(row==ROW_FOLDER){app.typing=1;return;}
+    if(row==ROW_FOLDER){gui_pick_folder(app.api,&app.canvas,"Folder for recordings",app.set.folder,app.set.folder,FOLDER_MAX);app.buttons=0xff;}
     settings_save();
 }
 static void leave_window(void){if(app.rec)window_close();else app.quit=1;}
 static void key(char k) {
     if(!k)return;
-    app.dirty=1;u32 n=length_of(app.set.folder);
-    if(app.typing) {
-        if(k=='\r'||k=='\n'||k==27){app.typing=0;settings_save();}
-        else if(k=='\b'){if(n)app.set.folder[n-1]=0;}
-        else if((u8)k>=32&&(u8)k<127&&k!='"'&&n+1<FOLDER_MAX){app.set.folder[n]=k;app.set.folder[n+1]=0;}
-        return;
-    }
+    app.dirty=1;
     if(k==27||k=='q'||k=='Q')leave_window();
     else if(k=='r'||k=='R'||k=='\r'||k=='\n')click(20,row_y(ROWS)+10);
 }

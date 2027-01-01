@@ -21,7 +21,7 @@ static const int sizes[]={1,3,6,12,24};
 #define SIZES ((int)(sizeof(sizes)/sizeof(sizes[0])))
 enum Action { NEW, OPEN, SAVE, SAVE_AS, UNDO, REDO, ACTIONS };
 static const char* const actions[ACTIONS]={"New","Open","Save","Save as","Undo","Redo"};
-enum Question { NOTHING, ASK_NAME, ASK_REPLACE, ASK_LOSE };
+enum Question { NOTHING, ASK_LOSE };
 struct Step { struct Picture picture; };
 
 static struct {
@@ -163,15 +163,6 @@ static void suggest_name(void) {
 }
 static void act(int action);
 static void saved(void){int next=app.after;app.after=-1;if(next==ACTIONS)app.quit=1;else if(next>=0)act(next);}
-static void name_done(void) {
-    char path[512];usize n=assoc_len(app.name);
-    if(!n)return;
-    if(!ends_with(app.name,".png")&&n+5<sizeof(app.name))assoc_copy(app.name+n,".png",sizeof(app.name)-n);
-    if(sdos_expand_home_for(app.api,app.name,path,sizeof(path))||path[0]!='/'){say("The name needs its full path, like ~/pictures/cat.png","");return;}
-    if(app.question==ASK_NAME&&!assoc_equal(path,app.path)&&app.api->fs_is_file(path)){app.question=ASK_REPLACE;app.dirty=1;return;}
-    app.question=NOTHING;
-    if(!save_picture(path))saved();
-}
 /* Something that loses the picture: asks first when it is not saved. */
 static int may_lose(int action) {
     if(!app.changed)return 1;
@@ -185,11 +176,14 @@ static void act(int action) {
     if(action==NEW&&may_lose(NEW))new_picture();
     if(action==OPEN&&may_lose(OPEN)) {
         char path[512];
-        if(gui_pick_file(app.api,&app.canvas,"Open a picture",app.api->fs_is_dir(SDOS_HOME "/pictures")?SDOS_HOME "/pictures":SDOS_HOME,path,sizeof(path),0))open_picture(path);
+        if(gui_open_file(app.api,&app.canvas,"Open a picture",app.path[0]?app.path:SDOS_HOME "/pictures","png jpg jpeg webp",path,sizeof(path)))open_picture(path);
         app.buttons=0xff;app.dirty=1;
     }
-    if(action==SAVE&&app.path[0]){if(!save_picture(app.path))saved();}
-    else if(action==SAVE||action==SAVE_AS){suggest_name();app.question=ASK_NAME;}
+    if(action==SAVE||action==SAVE_AS) {
+        char path[512];int ask=action==SAVE_AS||!app.path[0],chosen=1;
+        if(ask){suggest_name();chosen=gui_save_file(app.api,&app.canvas,"Save the picture as",app.name,"png",path,sizeof(path));app.buttons=0xff;app.dirty=1;}
+        if(!chosen||save_picture(ask?path:app.path))app.after=-1;else saved();
+    }
 }
 
 /* ---- window ---- */
@@ -198,17 +192,10 @@ static void button(int x,int y,int w,int h,u8 color,const char* text) {
 }
 static void question_place(int* x,int* y,int* w){*w=gui_min_int(app.canvas.view_w-40,600);*x=(app.canvas.view_w-*w)/2;*y=app.canvas.view_h/2-50;}
 static void draw_question(void) {
-    static const char* const titles[]={"","Save the picture as","This file exists already. Replace it?","The picture is not saved."};
     struct GuiCanvas* c=&app.canvas;int x,y,w;question_place(&x,&y,&w);
-    gui_fill_rect(c,x-2,y-2,w+4,104,250);gui_fill_rect(c,x,y,w,100,236);gui_draw_text(c,x+12,y+14,231,titles[app.question]);
-    if(app.question!=ASK_LOSE) {
-        int columns=(w-40)/8;usize n=assoc_len(app.name);
-        gui_fill_rect(c,x+12,y+32,w-24,20,232);
-        const char* end=app.name+(n>(usize)columns-1?n-(usize)columns+1:0);gui_draw_text(c,x+18,y+38,231,end);
-        if(app.question==ASK_NAME)gui_draw_text(c,x+18+(int)assoc_len(end)*8,y+38,231,"_");
-    }
-    button(x+12,y+66,110,24,28,app.question==ASK_REPLACE?"Replace":"Save");
-    if(app.question==ASK_LOSE)button(x+134,y+66,120,24,124,"Don't save");
+    gui_fill_rect(c,x-2,y-2,w+4,104,250);gui_fill_rect(c,x,y,w,100,236);gui_draw_text(c,x+12,y+14,231,"The picture is not saved.");
+    button(x+12,y+66,110,24,28,"Save");
+    button(x+134,y+66,120,24,124,"Don't save");
     button(x+w-122,y+66,110,24,60,"Cancel");
 }
 static void draw(void) {
@@ -301,10 +288,8 @@ static void click(int x,int y,int second) {
 }
 static void question_click(int px,int py) {
     int x,y,w;question_place(&x,&y,&w);app.dirty=1;
-    if(gui_in_rect(px,py,x+12,y+66,110,24)) {
-        if(app.question==ASK_LOSE){int next=app.after;app.question=NOTHING;act(SAVE);if(app.question==ASK_NAME)app.after=next;}
-        else name_done();
-    } else if(app.question==ASK_LOSE&&gui_in_rect(px,py,x+134,y+66,120,24)) {app.question=NOTHING;app.changed=0;saved();}
+    if(gui_in_rect(px,py,x+12,y+66,110,24)){app.question=NOTHING;act(SAVE);}
+    else if(gui_in_rect(px,py,x+134,y+66,120,24)){app.question=NOTHING;app.changed=0;saved();}
     else if(gui_in_rect(px,py,x+w-122,y+66,110,24)){app.question=NOTHING;app.after=-1;}
 }
 
@@ -320,11 +305,8 @@ static void edit(char* text,usize room,char k) {
 static void key(char k) {
     app.dirty=1;
     if(app.question) {
-        int enter=k=='\r'||k=='\n';
         if(k==27){app.question=NOTHING;app.after=-1;}
-        else if(app.question==ASK_LOSE){if(enter){int x,y,w;question_place(&x,&y,&w);question_click(x+20,y+70);}}
-        else if(enter)name_done();
-        else if(app.question==ASK_NAME)edit(app.name,sizeof(app.name)-5,k);
+        else if(k=='\r'||k=='\n'){app.question=NOTHING;act(SAVE);}
         return;
     }
     if(k==26)act(UNDO);
