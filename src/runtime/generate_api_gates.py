@@ -75,7 +75,7 @@ OPTIONAL = {
     ("driver_control", "request"), ("env_control", "request"), ("ipc_control", "message"),
 }
 # Requests that lead to more addresses.
-REQUESTS = {"net_transport", "pty_control", "usb_control", "desktop_control"}
+REQUESTS = {"storage_control", "net_transport", "pty_control", "usb_control", "desktop_control"}
 # These answer 1 for yes, so that -1 would be a yes too.
 YES_OR_NO = {"fs_is_dir", "fs_is_file", "fs_list_dir", "fs_get_mount_info", "proc_list", "textdisp_get_info"}
 used = set()

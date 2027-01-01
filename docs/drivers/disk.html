@@ -149,6 +149,12 @@ needs it, so the boot loader loads both drivers into memory first. If neither US
 the disk SDOS was started from, the kernel starts them from there, before it mounts anything
 (<code>disk_drivers_boot()</code>). That disk stays writable; the other SATA and NVMe disks
 follow <code>INTERNAL_DISKS</code>.</p>
+
+<p>Whole disks, sector by sector, are only for the <a href="../build/packaging.html#installer">installer</a>:
+<code>STORAGE_DISK_CLEAR</code>, <code>STORAGE_DISK_READ</code> and
+<code>STORAGE_DISK_WRITE</code> in <code>storage_api.h</code> work after a start with
+<code>INSTALLER=1</code> in <code>KERNEL.INI</code>, for superadmins, and never on the disk
+SDOS runs from.</p>
 <p>Targets: i686, x86_64. Tested with QEMU's ICH9 AHCI and NVMe controllers.</p>
 
 <h3>ATAPI.LIB</h3>

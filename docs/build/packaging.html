@@ -42,6 +42,7 @@ It needs <code>python3</code>, <code>mkfs.fat</code>, <code>mcopy</code> and
 <tr><th>Option</th><th>Targets</th><th>Output</th><th>Boot method</th></tr>
 <tr><td><code>--mbr-img</code></td><td>i686, x86_64</td><td><code>dist/&lt;arch&gt;/os.img</code></td><td>BIOS: MBR boot record plus BOOT2 in sectors 1 to 127.</td></tr>
 <tr><td><code>--efi-img</code></td><td>i686</td><td><code>dist/i686/os-efi.img</code></td><td>UEFI only, without BIOS boot code. Rarely needed: <code>os.img</code> has the same UEFI loaders (<code>EFI/BOOT/BOOTX64.EFI</code>, and for i686 <code>BOOTIA32.EFI</code>). Rejected for x86_64.</td></tr>
+<tr><td><code>--installer-img</code></td><td>i686, x86_64</td><td><code>dist/&lt;arch&gt;/installer.img</code></td><td>The <a href="#installer">installer</a>. The same as <code>./package_installer.sh</code>.</td></tr>
 <tr><td><code>--virt-img</code></td><td>arm32, <code>BOARD=virt</code></td><td><code>dist/arm32/virt/os.img</code></td><td>Storage disk only; QEMU loads <code>bootldr/virt/kernel.elf</code> directly.</td></tr>
 <tr><td><code>--rpi-img</code></td><td>arm32, <code>BOARD=rpi1b+</code></td><td><code>dist/arm32/rpi1b+/os.img</code></td><td>Pi firmware files, <code>kernel.img</code> loader and <code>config.txt</code> in the root of the system volume. Image size is rounded up to a power of two.</td></tr>
 </table>
@@ -57,6 +58,35 @@ matching the board. Each image type is described by a
 required build files, files copied into the system volume); the generic writer
 in <code>src/build/volume_layout.py</code> reads them through
 <code>src/build/package_profiles.py</code>.</p>
+
+<h2 id="installer">The installer</h2>
+<p><code>package_installer.sh</code> makes a medium that installs SDOS on a disk
+inside a computer:</p>
+<pre>ARCH=x86_64 ./build.sh
+ARCH=x86_64 ./package_installer.sh</pre>
+<p>It writes only the file <code>dist/&lt;arch&gt;/installer.img</code>. Put that on a USB
+stick like any other image and start the computer from it. Instead of SDOS the
+installer appears, in text mode. It lists the disks with what is on them, and
+wants the word <code>ERASE</code> before it changes anything.</p>
+<div class="warn">The installer erases the <b>whole</b> disk you choose, with every other
+system and all files on it. It cannot install beside another system, and there
+is no way back. So far it has been tested only in QEMU, not on a real internal
+disk.</div>
+<ul>
+<li>SATA, NVMe and IDE disks with 512-byte sectors work (USB disks as the target are not tested). The installed disk starts
+with BIOS and with UEFI (Secure Boot must be off).</li>
+<li>The system volume has 512 MiB, or more if the system needs it;
+<code>SDOS_FS_SIZE_MB</code> sets another size. SDOS_DATA is SDFS and gets the rest of the
+disk, up to the 2 TiB limit of an MBR. It has a journal if the disk can confirm
+that data is written. Encryption cannot be chosen.</li>
+<li>The medium is checked before the disk is touched, and everything on the disk is read
+back afterwards. The boot sector comes last: after an interruption the disk does
+not start, and you can install again.</li>
+</ul>
+<p>The medium is a small SDOS with <code>INSTALLER=1</code> in its
+<code>KERNEL.INI</code>. Its two payload files are described in
+<code>src/files/SDOS/SETUP/INSTALL.BIN/README.md</code>. The folder
+<code>SDOS/SETUP</code> is left out of all other images.</p>
 
 <h2>Disk layout</h2>
 <p>Every image has an MBR partition table with exactly two partitions:</p>
@@ -153,7 +183,7 @@ size and filesystem of both volumes.</p>
 
 <p class="sources">Source: package.sh, src/build/source_tree.py,
 src/build/volume_layout.py, src/build/package_profiles.py,
-src/build/sdfs_image.py (validate_password, validate_host_tools),
+src/build/installer_image.py, src/build/sdfs_image.py (validate_password, validate_host_tools),
 src/bootldr/{mbr,efi,virt,rpi1}/package.json.</p>
 </div>
 </div>

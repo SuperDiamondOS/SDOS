@@ -117,6 +117,8 @@ def include_path(relative, licenses):
     key = relative.casefold()
     if key == 'noinclude' or key.startswith('noinclude/'):
         return False
+    if key == 'sdos/setup' or key.startswith('sdos/setup/'):
+        return False                # only on the medium of installer_image.py
     return licenses or not any(key == prefix or key.startswith(prefix + '/') for prefix in
                               ('sdos/licenses', 'sdos/programs/sdnode/licenses'))
 

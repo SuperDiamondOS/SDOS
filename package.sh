@@ -31,10 +31,11 @@ if [ "$ARCH" = arm32 ]; then
 fi
 
 usage() {
-    echo "Usage: ./package.sh --mbr-img | --efi-img | --virt-img | --rpi-img"
+    echo "Usage: ./package.sh --mbr-img | --efi-img | --installer-img | --virt-img | --rpi-img"
     echo ""
     echo "  --mbr-img  Package a disk image for BIOS and 64-bit UEFI computers."
     echo "  --efi-img  Package a disk image for UEFI only (i686)."
+    echo "  --installer-img Package a medium that installs SDOS on a disk; same as ./package_installer.sh."
     echo "  --virt-img Package an ARM32 virt disk (kernel loaded by QEMU)."
     echo "  --rpi-img  Package an ARM32 Raspberry Pi 1 B+ SD-card image."
     echo ""
@@ -65,6 +66,9 @@ case "${1:-}" in
     --mbr-img)
         [ "$#" -eq 1 ] || { usage >&2; exit 1; }
         PACKAGE_MODE=mbr ;;
+    --installer-img)
+        [ "$#" -eq 1 ] && [ "$ARCH" != arm32 ] || { usage >&2; exit 1; }
+        PACKAGE_MODE=installer ;;
     --efi-img)
         if [ "$ARCH" = x86_64 ]; then echo 'error: for x86_64 use --mbr-img: that image starts on UEFI computers too' >&2; exit 1; fi
         [ "$#" -eq 1 ] || { usage >&2; exit 1; }
@@ -82,6 +86,13 @@ for tool in python3 mkfs.fat mcopy mmd; do
         exit 1
     fi
 done
+
+# The medium of the installer: the sizes are those of the installed system.
+if [ "$PACKAGE_MODE" = installer ]; then
+    python3 "$SOURCE_DIR/build/installer_image.py" --dist "$DIST_DIR" --check
+    python3 "$SOURCE_DIR/build/licenses.py" --arch "$ARCH"
+    exec python3 "$SOURCE_DIR/build/installer_image.py" --dist "$DIST_DIR" --system-size-mb "${SDOS_FS_SIZE_MB:-0}"
+fi
 
 # Check inputs before refreshing notices or creating any image.
 set -- --dist "$DIST_DIR" --mode "$PACKAGE_MODE" \

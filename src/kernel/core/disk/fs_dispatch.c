@@ -391,6 +391,50 @@ static int create_partition(struct StorageRequest* r){
     partition_generation[r->id]=generation;r->info.partition=added;
     return STORAGE_OK;
 }
+extern int disk_installer(void) __attribute__((weak));
+/* STORAGE_DISK_CLEAR, _READ and _WRITE: see storage_api.h. */
+static int clear_disk(u32 disk){
+    for(u32 i=0;i<volume_count;i++){
+        struct Volume* v=&volumes[i];
+        if(v->retired||v->info.disk_id!=disk)continue;
+        if(v->fat_index>=0){
+            (void)fat32_set_mount_path((usize)v->fat_index,"",0);
+            if(!fat32_forget_volume||fat32_forget_volume((usize)v->fat_index))return STORAGE_BUSY;
+        }else if(v->context&&v->driver&&v->driver->close)v->driver->close(v->context);
+        v->context=0;v->info.mount_path[0]=0;v->retired=1;
+    }
+    u32 n=0;for(u32 i=0;i<part_count;i++)if(partitions[i].disk_id!=disk)partitions[n++]=partitions[i];
+    part_count=n;disk_tables[disk][0]=0;disk_table_status[disk]=1;
+    return STORAGE_OK;
+}
+static int raw_disk(unsigned operation,const struct StorageRawRequest* request){
+    const struct StorageRawRequest r=*request;
+    if(!disk_installer||!disk_installer())return STORAGE_UNSUPPORTED;
+    u32 uid=0,groups=0;if(!users_identity(&uid,&groups)||!(groups&1U))return STORAGE_DENIED;
+    if(r.size!=sizeof(r)||r.reserved||r.disk>=disk_get_count()||
+       r.flags!=(operation==STORAGE_DISK_READ?0:STORAGE_CONFIRM_WRITE))return STORAGE_INVALID;
+    int held __attribute__((cleanup(mutation_leave)))=0;
+    if(__sync_lock_test_and_set(&storage_mutating,1))return STORAGE_BUSY;
+    held=1;
+    if(disk_usage(r.disk)&STORAGE_PROTECTED)return STORAGE_DENIED;
+    if(operation==STORAGE_DISK_CLEAR){int rc=clear_disk(r.disk);if(rc)return rc;}
+    int rc=mutation_extent(r.disk,r.generation,0,0);if(rc)return rc;
+    struct DiskMedia media;
+    if(!disk_get_media(r.disk,&media)||!(media.flags&STORAGE_CAPACITY_KNOWN)||media.native_sector_bytes!=512)return STORAGE_UNSUPPORTED;
+    if(operation==STORAGE_DISK_CLEAR)return STORAGE_OK;
+    if(!r.count){
+        if(operation!=STORAGE_DISK_WRITE)return STORAGE_OK;
+        return !disk_flush_supported(r.disk)?STORAGE_UNSUPPORTED:disk_flush(r.disk)?STORAGE_OK:STORAGE_IO;
+    }
+    if(!r.data||r.count>65536U||r.sector>=media.sectors||r.count>media.sectors-r.sector||r.sector+r.count>0x100000000ULL)return STORAGE_INVALID;
+    for(u32 done=0;done<r.count;){
+        u32 part=r.count-done<DISK_BATCH_SECTORS?r.count-done:DISK_BATCH_SECTORS,at=(u32)r.sector+done;
+        u8* data=(u8*)r.data+(usize)done*512U;
+        if(!(operation==STORAGE_DISK_READ?disk_read_sectors(r.disk,at,part,data):disk_write_sectors(r.disk,at,part,data)))return STORAGE_IO;
+        done+=part;
+    }
+    return STORAGE_OK;
+}
 static int fat_label(const char* s,usize cap){
     usize n=0;while(n<cap&&s[n])n++;
     if(!n||n>11||s[0]==' '||s[n-1]==' ')return 0;
@@ -517,6 +561,8 @@ int storage_control(u32 operation,void* data,usize size){
            disk/partition-management branch below. */
         return fat32_metadata(request->path,&request->info,request->fields,operation==STORAGE_FS_METADATA_SET);
     }
+    if(operation>=STORAGE_DISK_CLEAR&&operation<=STORAGE_DISK_WRITE)
+        return data&&size==sizeof(struct StorageRawRequest)?raw_disk(operation,data):STORAGE_INVALID;
     if(!data||size!=sizeof(struct StorageRequest))return STORAGE_INVALID;
     struct StorageRequest* r=data;if(r->size!=sizeof(*r))return STORAGE_INVALID;
     if(operation==STORAGE_DISKS){
