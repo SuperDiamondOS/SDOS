@@ -12,6 +12,7 @@ int kernel_api_audio_get_info(usize index, struct AudioInfo* out_info);
 int kernel_api_audio_set_active(const char* name);
 int kernel_api_audio_open(u32 sample_rate, u8 channels, u8 bits_per_sample);
 int kernel_api_audio_write(const void* pcm, usize frame_count);
+usize kernel_api_audio_frame_bytes(void);      /* of what is open now */
 void kernel_api_audio_stop(void);
 /* DRIVER RESET (driver_api.h). A program that is playing goes on. */
 int audio_has_driver(const char* path);

@@ -80,10 +80,11 @@ static int port_open(const char* name) {
     p->next=ports;ports=p;port_count++;
     return 0;
 }
-static int call_port(struct IpcMessage* m) {
+/* capacity: as it was checked. The program could change it while this waits. */
+static int call_port(struct IpcMessage* m,u32 capacity) {
     struct Port* p=port_named(m->port);u32 groups,start=task_millis(),timeout=m->timeout_ms;
     if(!p)return IPC_NO_PORT;
-    if(m->length>m->capacity)return IPC_INVALID;
+    if(m->length>capacity)return IPC_INVALID;
     struct Call* c=call_count<CALL_MAX?kernel_api_mem_alloc(sizeof(*c)):0;
     if(!c)return IPC_FULL;
     *c=(struct Call){.port=p,.task=task_current(),.id=++next_id,.length=m->length};
@@ -105,12 +106,12 @@ static int call_port(struct IpcMessage* m) {
     }
     if(!result) {
         m->length=c->length;m->id=c->id;
-        if(c->length>m->capacity)result=IPC_SMALL;else copy(m->data,c->data,c->length);
+        if(c->length>capacity)result=IPC_SMALL;else copy(m->data,c->data,c->length);
     }
     call_drop(c);
     return result;
 }
-static int receive(struct IpcMessage* m) {
+static int receive(struct IpcMessage* m,u32 capacity) {
     u32 start=task_millis(),timeout=m->timeout_ms;char name[IPC_NAME_MAX];
     copy(name,m->port,sizeof(name));
     for(;;) {
@@ -118,7 +119,7 @@ static int receive(struct IpcMessage* m) {
         if(!p||p->task!=program(task_current()))return IPC_NO_PORT;
         for(struct Call* c=calls;c;c=c->next)if(c->port==p&&c->state==WAITING) {
             m->length=c->length;m->id=c->id;m->pid=c->pid;m->uid=c->uid;m->owner=c->owner;m->superadmin=c->superadmin;
-            if(c->length>m->capacity)return IPC_SMALL;
+            if(c->length>capacity)return IPC_SMALL;
             copy(m->data,c->data,c->length);c->state=TAKEN;
             return 0;
         }
@@ -145,8 +146,8 @@ int ipc_control(u32 operation,void* message,usize size) {
     if(operation==IPC_REPLY)return reply(m);
     if(!name_ok(m->port))return IPC_INVALID;
     if(operation==IPC_OPEN)return port_open(m->port);
-    if(operation==IPC_CALL)return call_port(m);
-    if(operation==IPC_RECEIVE)return receive(m);
+    if(operation==IPC_CALL)return call_port(m,m->capacity);
+    if(operation==IPC_RECEIVE)return receive(m,m->capacity);
     if(operation!=IPC_CLOSE)return IPC_INVALID;
     struct Port* p=port_named(m->port);
     if(!p||p->task!=program(task_current()))return IPC_NO_PORT;

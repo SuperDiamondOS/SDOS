@@ -535,6 +535,10 @@ void desktop_region(int x,int y,int ww,int hh) {
         if(!w->resized){w->w=ww;w->h=hh;}bounds(w);
     }
 }
+usize desktop_present_size(int stride) {
+    struct Window* w=active?window_find(task_current()):0;
+    return !w||!w->front||stride<w->width||w->height<=0?0:(usize)stride*(usize)(w->height-1)+(usize)w->width;
+}
 void desktop_present(const u8* pixels,int stride) {
     if(!active || !pixels)return;
     int id=task_current();struct Window* w=window_find(id);if(!w)return;

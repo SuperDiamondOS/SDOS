@@ -11,6 +11,8 @@
 /* Of one function, set in header.asm of such a library: */
 #define KLIB_EXPORT_KERNEL_TABLE 0x0004U /* its first argument is a KernelApi*: always the kernel's own */
 #define KLIB_EXPORT_KERNEL_ONLY  0x0008U /* not for ring 3 */
+#define KLIB_EXPORT_OUTPUT 0x0010U       /* its third argument leads to memory that it writes, the fourth is the size:
+                                            checked for ring 3. Other addresses it has to check by itself */
 #define SDOS_ELF_RING_MAGIC    0x53440000U
 #define SDOS_ELF_RING_MASK     0xffff0000U
 #define SDOS_ELF_RING3         0x0001U
@@ -33,6 +35,7 @@ struct Ring3Fault {
 
 /* One synchronous excursion into CPL 3, nested per task (an app may run_bin
    another). saved_sp/kstack_top are written by the arch entry code. */
+#define RING3_USED_MAX 6U
 struct Ring3Frame {
     usize saved_sp;      /* kernel context to resume on exit or fault */
     usize kstack_top;    /* TSS stack for interrupts/syscalls from CPL 3 */
@@ -43,7 +46,24 @@ struct Ring3Frame {
     usize args_area;                 /* ring 3: get_command_line copy (user memory) */
     usize fault_handler;             /* x86_64 ring 3: KernelApi.thread_set_fault_handler */
     usize syscall_handler;           /* the same for thread_set_syscall_handler */
+    int user_call;                   /* the API function called next gets its arguments from ring 3 */
+    int refused;                     /* the message about a wrong address was shown */
+    unsigned used_count;             /* memory of the program that the kernel uses in this call */
+    struct { usize start, end; } used[RING3_USED_MAX];
 };
+
+/* Addresses from ring 3, for the API gates (kernel_api/user_requests.h). A gate asks first
+   if its caller is a ring 3 program (ring3_user_call), and says when the call is over. Until
+   then the memory that the two checks allowed stays the program's (ring3_in_use). */
+#define RING3_READ 0
+#define RING3_WRITE 1
+#define RING3_SHORT 2                /* not used any more when the call waits */
+int ring3_user_call(void);
+void ring3_user_done(void);
+int ring3_user_range(const void* address, usize size, int how);
+int ring3_user_string(const char* text);      /* 0 is allowed */
+int ring3_in_use(usize start, usize size);
+void ring3_refused(const char* function);
 
 /* Runs entry(api) at CPL 3 on a private user stack. Returns 0 when the app
    returns, or a negative value when a CPU fault terminated it. *stack_slot

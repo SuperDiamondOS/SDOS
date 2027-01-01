@@ -16,6 +16,24 @@ static int equal(const char* a, const char* b) {
 static unsigned cpl(void) {
     unsigned short cs;__asm__ volatile("mov %%cs,%0":"=r"(cs));return cs&3U;
 }
+/* The kernel must not write for a program where the program itself cannot. */
+static void addresses(void) {
+    struct {unsigned short limit;usize base;} __attribute__((packed)) idt;
+    struct RtcDateTime time;usize got=0;int length=0;
+    __asm__ volatile("sidt %0":"=m"(idt));
+    k->print("  (one message about a wrong address follows)\n");
+    check("a result is not written into the kernel",k->rtc_get_time((struct RtcDateTime*)idt.base)!=0);
+    check("a file is not read into the kernel",k->fs_read_file("/dev/zero",(void*)idt.base,8,&got)!=0);
+    check("no result without an address",k->fs_get_file_size("/SDOS/TERM/TEST/R3TEST.BIN",0)!=0);
+    check("own memory still works",k->rtc_get_time(&time)==0);
+    /* A text that ends with its page. */
+    char* page=k->mem_alloc(8192);
+    if(page) {
+        char* at=(char*)(((usize)page+4095)&~(usize)4095)+4096;
+        *--at=0;*--at='/';length=k->fs_is_dir(at);
+        check("a text at the end of a page",length==1);k->mem_free(page);
+    }
+}
 /* What a hostile program would try to get into ring 0 (x86: the ring is in CS). */
 static int spy_ring=-1;
 static int spy_rtc(struct RtcDateTime* t){(void)t;spy_ring=(int)cpl();return -1;}
@@ -49,7 +67,7 @@ static void attacks(void) {
 /* Another program must not see the memory of this one (separate page tables). */
 static int running(int pid) {
     static struct ProcessInfo info;
-    for(usize i=0;!k->proc_list(i,&info);i++)if(info.pid==pid)return 1;
+    for(usize i=0;k->proc_list(i,&info);i++)if(info.pid==pid)return 1;
     return 0;
 }
 static void peer(void) {
@@ -66,7 +84,9 @@ static void peer(void) {
     k->mem_free((void*)page);
 }
 static void peer_read(const char* hex) {
-    usize at=0;while(*hex){at=at*16+(usize)(*hex<='9'?*hex-'0':(*hex|32)-'a'+10);hex++;}
+    usize at=0,got=0;while(*hex){at=at*16+(usize)(*hex<='9'?*hex-'0':(*hex|32)-'a'+10);hex++;}
+    check("the kernel does not read it for us",k->fs_write_file("/home/r3test.tmp",(const void*)at,8)!=0);
+    check("the kernel does not write it for us",k->fs_read_file("/dev/zero",(void*)at,8,&got)!=0);
     k->print("R3TEST: reading the memory of another program (must fault)...\n");
     k->print(*(volatile unsigned long*)at==0x1234567890abcdefUL?"R3TEST: FAILED, it is readable!\n":"R3TEST: FAILED, no fault!\n");
 }
@@ -138,6 +158,7 @@ void app_main(const struct KernelApi* api) {
         api->lib_close(libc);
     }
     check("random numbers",random_print());
+    addresses();
     attacks();
     api->print(failures?"R3TEST: FAILED\n":"R3TEST: all checks passed\n");
 }

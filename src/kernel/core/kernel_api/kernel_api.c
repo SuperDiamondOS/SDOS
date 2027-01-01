@@ -649,6 +649,7 @@ static void memory_copy(void* dst_ptr, const void* src_ptr, usize size);
 #include "heap_core.h"
 #ifdef SDOS_X86_64
 #define UP_CHANGED(r, at, pages) paging_view_changed((r)->base + (usize)(at) * UP_PAGE, (usize)(pages) * UP_PAGE)
+#define UP_IN_USE(r, at, pages) ring3_in_use((r)->base + (usize)(at) * UP_PAGE, (usize)(pages) * UP_PAGE)
 #endif
 #include "user_pages.h"
 /* Owners below 0: memory that the kernel frees, but that the program -owner-1 may use (its image,
@@ -1035,7 +1036,7 @@ static void* api_mem_reserve(usize size,usize align){
 }
 static int api_mem_alias(void* address,void* memory,usize size){
 #ifdef SDOS_X86_64
-    return paging_reserve_alias(g_current_pid,address,memory,size);
+    return ring3_in_use((usize)address,size)?-1:paging_reserve_alias(g_current_pid,address,memory,size);
 #else
     (void)address;(void)memory;(void)size;return -1;
 #endif
@@ -1049,7 +1050,8 @@ static int api_mem_present(const void* address,usize size,usize* run){
 }
 static int api_mem_release(void* address,usize size,u32 mode){
 #ifdef SDOS_X86_64
-    return mode>MEM_RELEASE_ADDRESSES?-1:paging_reserve_change(g_current_pid,address,size,mode==MEM_RELEASE_ADDRESSES);
+    /* Not under a call of another thread that still uses it. */
+    return mode>MEM_RELEASE_ADDRESSES||ring3_in_use((usize)address,size)?-1:paging_reserve_change(g_current_pid,address,size,mode==MEM_RELEASE_ADDRESSES);
 #else
     (void)address;(void)size;(void)mode;return -1;
 #endif
@@ -3576,6 +3578,9 @@ static int kernel_api_mem_protect(void* address,usize size,u32 mode) {
     for(usize i=g_blocked_count;i--;)
         if(g_blocked[i].page>=start&&g_blocked[i].page<end&&block_owner(g_blocked[i].block)==g_current_pid)blocked_remove(i);
     if(mode==MEM_PROTECT_NONE||!size)return 0;
+#ifdef SDOS_X86_64
+    if(ring3_in_use(start,size))return -1;
+#endif
     if(size>BLOCKED_BYTES_MAX||g_current_pid<=0)return -1;
     struct UserPages* r=user_region(address);void* block;usize room;
     if(r){block=up_run_of(r,address);room=up_size(r,block);}
@@ -3678,6 +3683,21 @@ int kernel_api_program_page(unsigned long address,int pid) {
     return 0;
 }
 #endif
+void kernel_api_page_aliased(unsigned long address,int change) {
+#ifdef SDOS_X86_64
+    for(unsigned h=0;h<USER_REGIONS;h++)
+        if(up_contains(&g_user[h],(const void*)address))g_user[h].page[(address-g_user[h].base)/UP_PAGE].aliases+=(u32)change;
+#else
+    (void)address;(void)change;
+#endif
+}
+void kernel_api_memory_kept(void) {
+    static u32 last;
+    u32 now=task_millis();
+    /* Looking through the whole table is slow; while something waits for a long call, not each time. */
+    if(now-last<50U)return;
+    for(unsigned h=0;h<USER_REGIONS;h++)if(g_user[h].kept){last=now;up_kept(&g_user[h]);}
+}
 void kernel_api_mem_release_owner(int pid) {
     if(pid<=0)return;
     heaps_init();given_inherit(pid);
@@ -3694,7 +3714,7 @@ void kernel_api_mem_release_owner(int pid) {
     }
 #endif
     for(unsigned h=0;h<HEAP_COUNT;h++)heap_release_owner_core(heap_at(h),pid);
-    for(unsigned h=0;h<USER_REGIONS;h++)up_release_owner(&g_user[h],pid);
+    for(unsigned h=0;h<USER_REGIONS;h++){up_release_owner(&g_user[h],pid);if(g_user[h].kept)up_kept(&g_user[h]);}
 }
 /* Memory CPL 3 code may use (see heaps_init). */
 static void* low_alloc(usize size) {
@@ -3734,7 +3754,14 @@ void* kernel_api_user_alloc(usize size) {
 static int user_may_free(void* pointer) {
     if(!task_in_user_api()||g_current_pid<=0)return 1;
     struct UserPages* r=user_region(pointer);
-    if(r)return up_size(r,pointer)&&up_owner(r,pointer)>0;
+    if(r) {
+        if(!up_size(r,pointer)||up_owner(r,pointer)<=0)return 0;
+#ifdef SDOS_X86_64
+        /* Ring 0 programs run drivers' code too, which frees what it got while another one ran. */
+        if(ring3_task_active())return kernel_api_program_page((unsigned long)pointer,g_current_pid);
+#endif
+        return 1;
+    }
     struct HeapBlock* b=heap_find_pointer(heap_of(pointer),pointer);
     return b&&!g_user[0].count&&b->owner_pid>0;
 }

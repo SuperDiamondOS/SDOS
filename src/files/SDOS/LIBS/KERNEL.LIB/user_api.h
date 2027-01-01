@@ -416,8 +416,8 @@ struct KernelApi {
        mem_reserve of this process. */
     int (*mem_release)(void* address,usize size,u32 mode);
     /* Pages of a reservation show the memory at memory (from mem_alloc) from now on:
-       the same bytes at a second address. Whole pages. The memory must not be freed
-       before they are released. 0 or -1. */
+       the same bytes at a second address. Whole pages. Freed earlier, the memory is kept
+       until they are released. 0 or -1. */
     int (*mem_alias)(void* address,void* memory,usize size);
     /* Memory of this process (from mem_alloc) belongs to the process pid from now on
        and everybody can use it as before. When that one ends, one of the programs that it

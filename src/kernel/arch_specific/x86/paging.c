@@ -313,6 +313,20 @@ void paging_switch_context(int context_id) {
 int paging_get_current_context(void) {
     return g_current_context;
 }
+int paging_user_range(unsigned long address, unsigned long size, int write) {
+    const u32 wanted = PAGE_PRESENT | PAGE_USER | (write ? PAGE_RW : 0U);
+    unsigned long last = address + size - 1UL;
+    if (!size || last < address) return 0;
+    for (unsigned long at = address & ~4095UL;;) {
+        u32 entry, step;
+        if (at < 0x400000UL) { entry = kernel_low_page_table[at >> 12]; step = PAGE_SIZE; }
+        else if (pae_directory) { entry = (u32)pae_directory[at >> 21]; step = 0x200000U; }
+        else { entry = kernel_page_directory[at >> 22]; step = 0x400000U; }
+        if ((entry & wanted) != wanted) return 0;
+        at = (at & ~(unsigned long)(step - 1U)) + step;
+        if (!at || at > last) return 1;
+    }
+}
 int paging_write_combine(unsigned long address, unsigned long size) {
     unsigned long first = address >> 22, last = (address + size - 1UL) >> 22;
     if (!size || address + size < address || first < 4UL) return -1;

@@ -24,6 +24,13 @@
 #define UP_CHANGED(r, at, pages) ((void)0)
 #endif
 
+/* Is any of these pages still in use, although it is freed now? Then it is nobody's from now
+   on, but not free yet: up_kept() looks again. */
+#ifndef UP_IN_USE
+#define UP_IN_USE(r, at, pages) 0
+#endif
+#define UP_KEPT (-1)         /* group of such a run; its owner is 0 */
+
 enum { UP_FREE, UP_FREE_BODY, UP_RUN, UP_RUN_BODY, UP_SMALL_PAGE };
 
 struct UserPage {
@@ -33,11 +40,13 @@ struct UserPage {
     u16 kind;
     u8 size_class, left;     /* small page: free pieces */
     unsigned long long free[2];
+    u32 aliases, reserved;   /* other addresses that show this page (KernelApi.mem_alias) */
 };
 struct UserPages {
     usize base;              /* of the first page for programs */
     u32 count;               /* 0: no such region */
     u32 free_pages;
+    u32 kept;                /* runs that wait in up_kept() */
     struct UserPage* page;
     u32 bins[UP_BINS], bin_map;
     u32 room[UP_CLASSES][UP_HASH];
@@ -90,8 +99,8 @@ static int up_start(struct UserPages* r, usize base, usize size, usize align) {
     r->count = 0;
     if (((base | size) & (UP_PAGE - 1U)) || align < UP_PAGE || table >= size || size / UP_PAGE >= 0x7fffffffU) return -1;
     r->page = (struct UserPage*)base; r->base = base + table;
-    r->count = r->free_pages = (u32)((size - table) / UP_PAGE);
-    for (u32 i = 0; i < r->count; i++) { r->page[i].kind = UP_FREE_BODY; r->page[i].run = 0; r->page[i].owner = -1; r->page[i].group = 0; }
+    r->count = r->free_pages = (u32)((size - table) / UP_PAGE); r->kept = 0;
+    for (u32 i = 0; i < r->count; i++) { r->page[i].kind = UP_FREE_BODY; r->page[i].run = 0; r->page[i].owner = -1; r->page[i].group = 0; r->page[i].aliases = 0; }
     for (unsigned i = 0; i < UP_BINS; i++) r->bins[i] = UP_NONE;
     for (unsigned c = 0; c < UP_CLASSES; c++) for (unsigned i = 0; i < UP_HASH; i++) r->room[c][i] = UP_NONE;
     r->bin_map = 0;
@@ -124,6 +133,13 @@ static u32 up_take_run(struct UserPages* r, u32 pages, int owner) {
 }
 static void up_give_run(struct UserPages* r, u32 at, u32 pages) {
     UP_CHANGED(r, at, pages);
+    int keep = UP_IN_USE(r, at, pages);
+    for (u32 i = 0; i < pages && !keep; i++) keep = r->page[at + i].aliases != 0;
+    if (keep) {
+        for (u32 i = 0; i < pages; i++) { r->page[at + i].kind = UP_RUN_BODY; r->page[at + i].run = i; r->page[at + i].owner = 0; r->page[at + i].group = UP_KEPT; }
+        r->page[at].kind = UP_RUN; r->page[at].run = pages; r->kept++;
+        return;
+    }
     r->free_pages += pages;
     for (u32 i = 0; i < pages; i++) { r->page[at + i].kind = UP_FREE_BODY; r->page[at + i].run = 0; r->page[at + i].owner = -1; r->page[at + i].group = 0; }
     if (at + pages < r->count && r->page[at + pages].kind == UP_FREE) {
@@ -247,6 +263,20 @@ static void* up_run_of(const struct UserPages* r, const void* address) {
 /* Whose page it is; -1: nobody's. */
 static int up_owner(const struct UserPages* r, const void* pointer) {
     return up_contains(r, pointer) ? r->page[((usize)pointer - r->base) / UP_PAGE].owner : -1;
+}
+/* Frees the kept runs that nothing uses any more. */
+static void up_kept(struct UserPages* r) {
+    u32 left = r->kept;
+    for (u32 at = 0; left && at < r->count;) {
+        struct UserPage* p = &r->page[at];
+        u32 pages = up_length(r, at), next = at + pages;
+        if (p->kind == UP_RUN && !p->owner && p->group == UP_KEPT) {
+            if (next < r->count && r->page[next].kind == UP_FREE) next += r->page[next].run;
+            left--; r->kept--;
+            up_give_run(r, at, pages);       /* counts it again if it is still in use */
+        }
+        at = next;
+    }
 }
 /* All blocks of a program that has ended. */
 static void up_release_owner(struct UserPages* r, int owner) {

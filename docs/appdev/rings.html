@@ -54,7 +54,7 @@ SDCASM always run in ring 3.</p>
 <tr><th></th><th>Ring 3</th><th>Ring 0</th></tr>
 <tr><td>Bad pointer into kernel memory</td><td>x86_64: page fault, only the app stops. i686: the kernel image and the low 4 MiB are read-only, so writes there fault.</td><td>Silently corrupts the kernel.</td></tr>
 <tr><td>CPU fault in the app's own code</td><td>Only the app stops; a crash report is printed.</td><td>Only the app stops; a crash report is printed (unless built with <code>SDOS_I_LOVE_BSODS=1</code>).</td></tr>
-<tr><td>Fault inside kernel code the app called</td><td colspan="2">Kernel code always runs in ring 0. A fault there is a kernel fault and halts the machine, so pass the API valid pointers and sizes.</td></tr>
+<tr><td>Fault inside kernel code the app called</td><td colspan="2">Kernel code always runs in ring 0. A fault there is a kernel fault and halts the machine. From ring 3, a call with an address that is not the app's memory does nothing and returns an error (i686: only for the kernel image). From ring 0 nothing is checked.</td></tr>
 <tr><td>Port I/O, <code>cli</code>, privileged instructions</td><td>Fault: the app stops.</td><td>Allowed.</td></tr>
 <tr><td>Libraries it can open</td><td>Ring 3 libraries, and ring 0 libraries built with <code>SDOS_CAN_RING_3_IMPORT=1</code>. Others: <code>lib_open</code> returns -7.</td><td>All libraries.</td></tr>
 <tr><td>Stack</td><td>A private 512 KiB user stack.</td><td>The process stack (128 KiB).</td></tr>
@@ -63,10 +63,11 @@ SDCASM always run in ring 3.</p>
 
 <div class="warn"><b>What is still open.</b> On x86_64 a ring 3 app cannot reach
 the memory of other apps (<a href="../internals/memory.html#views">views</a>); on i686
-it can, and ring 0 apps can everywhere. Ring 3 does not
-hold a program that attacks the kernel on purpose: the
-kernel does not check every pointer that a program passes to it, and on i686
-programs and kernel share one heap.</div>
+it can, and ring 0 apps can everywhere. On i686 programs and kernel also share
+one heap. On x86_64 the kernel checks the addresses that ring 3 apps
+<a href="../internals/ring3.html#addresses">pass to it</a>, but not what they lead to
+afterwards: a second thread can still change a text while a call waits. Apps can read the kernel's
+code, but not its heap.</div>
 
 <p>Administrators can say who may run a ring 0 program or load a ring 0 library, for example
 <code>PERM /SDOS/LIBS/BATTERY.LIB EVERYONE -ring0</code>; see <a href="../internals/appusers.html#ring0">ring 0 rules</a>.

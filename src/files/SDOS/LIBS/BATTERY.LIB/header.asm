@@ -11,7 +11,7 @@ dw 1,0
 dd battery_api-$$
 db 'battery_api',0
 times 24-12 db 0
-dw 2,4                      ; 4: the first argument is the KernelApi (ring3.h)
+dw 2,20                     ; 4: the first argument is the KernelApi, 16: the third is written, size in the fourth (ring3.h)
 dd battery_read-$$
 db 'battery_read',0
 times 24-13 db 0

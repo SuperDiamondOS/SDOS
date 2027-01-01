@@ -25,6 +25,8 @@ int paging_guard_page(unsigned long address, int guard);
 int paging_write_combine(unsigned long address, unsigned long size);
 /* x86_64: 1 if CPL 3 code may write all of [address, address + size). */
 int paging_user_writable(unsigned long address, unsigned long size);
+/* x86: may the program that runs read (or write) all of [address, address + size) itself? */
+int paging_user_range(unsigned long address, unsigned long size, int write);
 /* x86_64: address space without memory for KernelApi.mem_reserve (reserve.h). The
    fault handler asks paging_reserve_fault first; 1: repeat the access. */
 void* paging_reserve(int pid, usize size, usize align);
