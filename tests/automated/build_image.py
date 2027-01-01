@@ -66,16 +66,21 @@ def compiled_by_sdc(log):
             raise machine.Failure('SDC compiled only %s of %s %s files.' % (done, total, language))
 
 
-def package(settings, target, log):
+def package_installer(target, log):
+    """The medium that installs SDOS on a disk."""
+    package({}, target, log, 'installer.img', ['package_installer.sh'])
+
+
+def package(settings, target, log, name='os.img', script=('package.sh', '--mbr-img')):
     """Makes an image with these settings and moves it to target."""
     started = time.time()
     # An image that is already there belongs to the person who made it: it comes back afterwards.
-    image, aside = DIST / 'os.img', DIST / 'os.img.before-tests'
+    image, aside = DIST / name, DIST / (name + '.before-tests')
     if image.exists():
         image.replace(aside)
     try:
-        run(['sh', 'package.sh', '--mbr-img'], log, {
-            'SDOS_DATA_FS': 'sdfs', 'SDOS_FS_SIZE_MB': str(SYSTEM_MB), 'SDOS_DATA_SIZE_MB': str(DATA_MB), **settings}, quiet=True)
+        sizes = {} if name == 'installer.img' else {'SDOS_FS_SIZE_MB': str(SYSTEM_MB), 'SDOS_DATA_SIZE_MB': str(DATA_MB)}
+        run(['sh', *script], log, {'SDOS_DATA_FS': 'sdfs', **sizes, **settings}, quiet=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(image), str(target))
     finally:

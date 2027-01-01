@@ -24,6 +24,14 @@
    of the system disk are not. */
 #define STORAGE_PARTITION_DELETE 31U
 #define STORAGE_PARTITION_FORMAT 32U
+/* For an installer: whole disks, sector by sector (struct StorageRawRequest). Only if SDOS was
+   started from a medium with INSTALLER=1 in its KERNEL.INI, only for superadmins, and never for
+   the disks with the running system and its data. CLEAR comes first: it unmounts all volumes of
+   the disk and forgets its partitions, and writes nothing. WRITE with count 0 makes everything
+   written before permanent (STORAGE_UNSUPPORTED: this disk cannot do that). CLEAR and WRITE need flags=STORAGE_CONFIRM_WRITE. */
+#define STORAGE_DISK_CLEAR 33U
+#define STORAGE_DISK_READ 34U
+#define STORAGE_DISK_WRITE 35U
 #define STORAGE_CONFIRM_WRITE 0x80000000U
 #define STORAGE_BLOCK 1U
 #define STORAGE_REMOVABLE 2U
@@ -52,6 +60,12 @@
 #define STORAGE_NO_SPACE -7
 #define STORAGE_EXISTS -8
 #define STORAGE_MEDIA_READ_ONLY -9
+struct StorageRawRequest {
+    unsigned int size, disk, generation, flags;     /* generation: from STORAGE_DISKS */
+    unsigned long long sector;
+    unsigned int count, reserved;
+    void* data;                                     /* count * 512 bytes */
+};
 struct StorageDiskInfo {
     unsigned int id, disk_class, medium, flags, native_sector_bytes, bus, location;
     unsigned long long sectors;

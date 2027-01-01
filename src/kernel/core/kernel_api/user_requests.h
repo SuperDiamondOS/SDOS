@@ -14,6 +14,7 @@
 #include "net_dispatch.h"
 #include "transport.h"
 #include "usb_api.h"
+#include "storage_api.h"
 #include "pty_api.h"
 #include "desktop_api.h"
 #include "screen_capture.h"
@@ -107,6 +108,14 @@ static int user_usb_control(u32 operation, void* request, usize size) {
         return result;
     }
     return g_kernel_api.usb_control(operation, request, size);
+}
+static int user_storage_control(u32 operation, void* request, usize size) {
+    struct StorageRawRequest r;
+    if (!request || (operation != STORAGE_DISK_READ && operation != STORAGE_DISK_WRITE) || size != sizeof(r))
+        return g_kernel_api.storage_control(operation, request, size);
+    r = *(struct StorageRawRequest*)request;
+    if (r.count && !ring3_user_range(r.data, user_times(r.count, 512U), operation == STORAGE_DISK_READ ? RING3_WRITE : RING3_READ)) return STORAGE_INVALID;
+    return g_kernel_api.storage_control(operation, &r, size);
 }
 static int user_desktop_control(u32 operation, void* data, usize size) {
     int result;

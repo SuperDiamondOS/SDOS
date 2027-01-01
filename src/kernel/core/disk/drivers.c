@@ -140,25 +140,33 @@ static int registered(u32 bus,u32 location){
 }
 /* SATA and NVMe disks are built into the computer and usually hold another system: programs
    can only read them until KERNEL.INI says INTERNAL_DISKS=write. */
-static int internal_writable;
+static int internal_writable,installer;
+int disk_installer(void){return installer;}
 static char boot_drivers[2][64];   /* loaded by disk_drivers_boot */
 static u32 boot_driver_count;
-static void internal_setting(void){
-    static const char key[]="internal_disks=write";
-    char text[4096];usize size=0;
-    if(fat32_read_file("/SDOS/CONFIG/KERNEL.INI",text,sizeof(text)-1U,&size)||size>=sizeof(text))return;
-    text[size]=0;
+/* Whether one line of text is "key", without regard to case and spaces. */
+static int setting(const char* text,const char* key){
+    usize length=0;
+    while(key[length])length++;
     for(const char* p=text;*p;){
         usize n=0;
         for(;*p&&*p!='\n'&&*p!='\r';p++){
             char c=*p;
             if(c==' '||c=='\t')continue;
             if(c>='A'&&c<='Z')c=(char)(c+32);
-            n=n<sizeof(key)-1U&&c==key[n]?n+1U:sizeof(key);
+            n=n<length&&c==key[n]?n+1U:length+1U;
         }
-        if(n==sizeof(key)-1U)internal_writable=1;
+        if(n==length)return 1;
         while(*p=='\n'||*p=='\r')p++;
     }
+    return 0;
+}
+static void internal_setting(void){
+    char text[4096];usize size=0;
+    if(fat32_read_file("/SDOS/CONFIG/KERNEL.INI",text,sizeof(text)-1U,&size)||size>=sizeof(text))return;
+    text[size]=0;
+    internal_writable=setting(text,"internal_disks=write");
+    installer=setting(text,"installer=1");
 }
 static void discover_driver(const struct DiskDriver* driver,disk_enumerate_fn enumerate,
                             disk_media_fn media,disk_media_state_fn state,disk_media_present_fn present,
