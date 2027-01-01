@@ -34,6 +34,14 @@ int paging_reserve_present(int pid, const void* address, usize size, usize* run)
 void paging_reserve_release_owner(int pid);
 usize paging_reserve_used(int pid);
 int paging_reserve_fault(unsigned long address);
+/* x86_64: page tables of their own for ring 3 programs (views.h). 0: no memory for them.
+   show: in use from now on, 0: those of the kernel. changed: pages were freed or have
+   another owner. paging_fault gets every page fault first; 1: repeat the access. */
+void* paging_view_create(int pid);
+void paging_view_show(void* view);
+void paging_view_destroy(void* view);
+void paging_view_changed(unsigned long start, unsigned long size);
+int paging_fault(unsigned long address, unsigned code);
 /* x86_64: the addresses 4-8 MiB show the 4 MiB at memory (a multiple of 2 MiB) from now
    on; 0: what is really there. The scheduler calls it for the process that runs next. */
 void paging_window(unsigned long memory);

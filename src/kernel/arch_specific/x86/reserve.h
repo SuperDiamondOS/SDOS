@@ -33,6 +33,8 @@ struct RvPool { struct RvChunk* chunks; unsigned hint, pages; };   /* no chunk b
 static struct RvPool rv_data = {0, 0, RV_CHUNK_PAGES}, rv_tables = {0, 0, RV_TABLE_PAGES};
 static struct RvRegion rv_regions[RV_REGIONS];
 
+static void views_forget(unsigned long address);
+
 static rv_u64 rv_entry(const struct RvPool* p, unsigned chunk, unsigned page) {
     return (p->chunks[chunk].base + page * 4096UL) | 7ULL | ((rv_u64)(chunk & 0x3ffU) << 52) | ((rv_u64)(chunk >> 10) << 9);
 }
@@ -127,20 +129,23 @@ static void rv_release(struct RvRegion* r) {
         if (!top || !(*top & 1ULL)) continue;
         volatile rv_u64* directory = (volatile rv_u64*)(unsigned long)(*top & RV_ADDRESS);
         for (unsigned i = 0; i < 512U; i++) if (directory[i] & 1ULL) rv_give(&rv_tables, directory[i]);
-        rv_give(&rv_tables, *top); *top = 0;
+        rv_give(&rv_tables, *top); *top = 0; views_forget(at);
     }
     usize cr3; __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
     r->span = 0;
 }
+static int rv_start(void) {
+    if (rv_data.chunks) return 0;                    /* both lists */
+    struct RvChunk* c = kernel_api_table_alloc(2U * RV_CHUNKS * sizeof(*c));
+    if (!c) return -1;
+    kernel_api_mem_disown(c);
+    for (unsigned i = 0; i < 2U * RV_CHUNKS; i++) { c[i].raw = 0; c[i].left = 0; }
+    rv_data.chunks = c; rv_tables.chunks = c + RV_CHUNKS;
+    return 0;
+}
 void* paging_reserve(int pid, usize size, usize align) {
     if (!size || size > RV_LAST - RV_FIRST || (align & (align - 1UL)) || align > RV_LAST - RV_FIRST) return 0;
-    if (!rv_data.chunks) {                           /* both lists */
-        struct RvChunk* c = kernel_api_table_alloc(2U * RV_CHUNKS * sizeof(*c));
-        if (!c) return 0;
-        kernel_api_mem_disown(c);
-        for (unsigned i = 0; i < 2U * RV_CHUNKS; i++) { c[i].raw = 0; c[i].left = 0; }
-        rv_data.chunks = c; rv_tables.chunks = c + RV_CHUNKS;
-    }
+    if (rv_start()) return 0;
     if (align < RV_GIGA) align = RV_GIGA;            /* so that page directories have one owner */
     unsigned long span = (size + RV_GIGA - 1UL) & ~(RV_GIGA - 1UL), at = (RV_FIRST + align - 1UL) & ~(align - 1UL);
     usize flags = rv_lock();

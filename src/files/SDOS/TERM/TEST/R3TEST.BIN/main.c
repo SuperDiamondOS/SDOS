@@ -1,5 +1,5 @@
 /* Ring 3 self-test. R3TEST            run the checks
-                     R3TEST CLI|IO|NULL|KWRITE|TABLES  provoke a CPU fault; only this
+                     R3TEST CLI|IO|NULL|KWRITE|TABLES|PEER  provoke a CPU fault; only this
                                         app must stop, the shell continues. */
 #include "user_api.h"
 #include "../../../LIBS/BATTERY.LIB/battery.h"
@@ -45,6 +45,32 @@ static void attacks(void) {
     for(int i=1;i<=8;i++)closed+=!k->lib_close(sizeof(usize)==8?128+i:256+i);
     check("libraries of the kernel cannot be closed",!closed);
 }
+#ifdef SDOS_X86_64
+/* Another program must not see the memory of this one (separate page tables). */
+static int running(int pid) {
+    static struct ProcessInfo info;
+    for(usize i=0;!k->proc_list(i,&info);i++)if(info.pid==pid)return 1;
+    return 0;
+}
+static void peer(void) {
+    volatile unsigned long* page=k->mem_alloc(4096);char args[32]="READ ";
+    if(!page)return;
+    page[0]=0x1234567890abcdefUL;
+    for(int i=0;i<16;i++)args[5+i]="0123456789abcdef"[(usize)page>>(60-4*i)&15];
+    args[21]=0;
+    int pid=k->proc_spawn("/SDOS/TERM/TEST/R3TEST.BIN",args,0);
+    u32 start=k->uptime_ms();
+    while(pid>0&&running(pid)&&k->uptime_ms()-start<10000)k->yield();
+    check("the other program has ended",pid>0&&!running(pid));
+    check("memory unchanged",page[0]==0x1234567890abcdefUL);
+    k->mem_free((void*)page);
+}
+static void peer_read(const char* hex) {
+    usize at=0;while(*hex){at=at*16+(usize)(*hex<='9'?*hex-'0':(*hex|32)-'a'+10);hex++;}
+    k->print("R3TEST: reading the memory of another program (must fault)...\n");
+    k->print(*(volatile unsigned long*)at==0x1234567890abcdefUL?"R3TEST: FAILED, it is readable!\n":"R3TEST: FAILED, no fault!\n");
+}
+#endif
 static int random_print(void) {
     unsigned char a[16],b[16];usize n=0,m=0;int same=0;char hex[33];
     if(k->fs_read_file("/dev/urandom",a,16,&n)||k->fs_read_file("/dev/urandom",b,16,&m)||n!=16||m!=16)return 0;
@@ -66,6 +92,8 @@ void app_main(const struct KernelApi* api) {
         *(volatile u32*)(idt.base+0x80*8+4)=0;api->print("R3TEST: kernel write did not fault!\n");return;
     }
 #ifdef SDOS_X86_64
+    if(equal(cmd,"PEER")){peer();return;}
+    if(cmd[0]=='R'&&cmd[1]=='E'&&cmd[2]=='A'&&cmd[3]=='D'&&cmd[4]==' '){peer_read(cmd+5);return;}
     if(equal(cmd,"TABLES")){
         /* The top table (8 MiB) can be read but not written; the ones it leads to are the kernel's. */
         volatile unsigned char* room=api->mem_reserve?api->mem_reserve(1UL<<31,0):0;

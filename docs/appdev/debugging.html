@@ -162,9 +162,11 @@ for your app when it closes.</li>
 
 <h3>Memory</h3>
 <ul>
-<li>All apps share one address space. A pointer from <code>mem_alloc</code>
-is valid in every process, but it is freed when the owning process
-exits.</li>
+<li>A pointer from <code>mem_alloc</code> is only for the process that got it, and
+it is freed when that process exits. On x86_64 a ring 3 program that uses a
+pointer of another program is stopped. To share memory, call
+<code>mem_give(pointer, own pid)</code> before starting the other program, or send
+data with <code>ipc_control</code>.</li>
 <li>Do not use memory or library pointers of a process after it
 exits.</li>
 <li>Check optional <code>KernelApi</code> members for <code>NULL</code>.</li>

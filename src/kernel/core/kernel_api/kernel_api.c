@@ -632,6 +632,7 @@ struct KernelProcess {
     /* Current directory (KernelApi.cwd_set); empty means the user's home.
        Children inherit it; threads use their owner's. */
     char cwd[SDOS_CWD_MAX];
+    void* view;                 /* x86_64, ring 3: its page tables (views.h) */
     usize window;               /* KernelApi.mem_window: what it has at 4 MiB, or 0 */
     struct EnvBlock* env;       /* its variables (kernel_env.h); 0: those of the system */
 };
@@ -646,7 +647,14 @@ static u32 g_heap_more, g_heap_more_size;      /* a second region, for programs 
 static void memory_copy(void* dst_ptr, const void* src_ptr, usize size);
 #define HEAP_COPY(d, s, n) memory_copy((d), (s), (n))
 #include "heap_core.h"
+#ifdef SDOS_X86_64
+#define UP_CHANGED(r, at, pages) paging_view_changed((r)->base + (usize)(at) * UP_PAGE, (usize)(pages) * UP_PAGE)
+#endif
 #include "user_pages.h"
+/* Owners below 0: memory that the kernel frees, but that the program -owner-1 may use (its image,
+   stack, window), or every program. 0: for the kernel only. */
+#define UP_EVERYONE ((int)0x80000000U)
+#define UP_HELD(pid) ((pid) > 0 ? -(pid) - 1 : 0)
 
 /* x86_64 splits the chosen region. The kernel heap (low part) is
    supervisor-only, so a ring 3 app cannot overwrite driver, file
@@ -2243,7 +2251,7 @@ int kernel_api_power_semireboot(u32 flags) {
     }
     (void)video_set_mode_physical(VIDEO_MODE_TEXT, 0, 0);
 #ifdef SDOS_X86_64
-    paging_window(0);
+    paging_view_show(0);paging_window(0);
 #endif
     soft_restart_run();
 }
@@ -3043,12 +3051,21 @@ static int launch_binary_internal(const char* path, const char* args, int reload
         process_at(target_slot)->image_relocatable=relocatable;
         process_at(target_slot)->image_ring3=ring3;process_at(target_slot)->image_bsod=bsod;
     }
+    int memory_view=1;
+#ifdef SDOS_X86_64
+    if(ring3&&target_slot>=0) {
+        struct KernelProcess* p=process_at(target_slot);
+        if(!p->view)p->view=paging_view_create(p->pid);
+        memory_view=p->view!=0;
+        paging_view_show(p->view);
+    }
+#endif
     task_app_enter();
     if(ring3) {
         /* SDOS_RING=3 apps run at CPL 3 and reach the kernel by syscall. */
         void* local_stack=0;
         struct Ring3Fault fault;
-        int rc=ring3_run(entry,target_slot>=0?&process_at(target_slot)->user_stack:&local_stack,&fault);
+        int rc=!memory_view?-2:ring3_run(entry,target_slot>=0?&process_at(target_slot)->user_stack:&local_stack,&fault);
         task_app_leave();
         if(rc==-1||rc==-2){terminal_print("Cannot start ring 3 app: ");terminal_print(path);terminal_print("\n");}
         if(rc<=-100&&fault.vector!=0xffffffffU)crash_report(path,pid_for_run>0?pid_for_run:g_current_pid,0,&fault,image_base,image_size,relocatable,3);
@@ -3096,6 +3113,7 @@ void task_select(int id) {
     paging_switch_context(thread?p->page_context:id);
 #ifdef SDOS_X86_64
     struct KernelProcess* owner=thread?process_at(p->page_context-1):p;
+    paging_view_show(owner?owner->view:0);
     paging_window(owner?owner->window:0);
 #endif
     ring3_task_switched(id);
@@ -3301,6 +3319,9 @@ int kernel_api_proc_spawn(const char* path, const char* args, int background) {
     string_copy(p->cwd,parent_cwd&&!detached?parent_cwd:"",sizeof(p->cwd));
     struct KernelProcess* starter=current_process_record();
     env_drop(p->env);p->env=starter&&!detached?starter->env:0;env_keep(p->env);
+    /* A C library program hands its arguments and open files over in its own memory
+       (vendor/musl, posix.c): from then on the two share memory, as after mem_give. */
+    if(starter&&!detached&&!starter->mem_group&&args&&args[0]=='@'&&args[1]=='s'&&args[2]=='d'&&args[3]=='x'&&args[4]==':')starter->mem_group=starter->pid;
     if(starter&&!detached)p->mem_group=starter->mem_group;
     /* Detached WM.BIN outlives the capturing command; it must neither write
        into its buffer nor keep term_exec_capture waiting. */
@@ -3324,6 +3345,7 @@ int users_spawn_as(const char* path,const char* args,u32 uid) {
         int slot=find_process_slot_by_pid(pid);
         if(slot>=0){
             struct KernelProcess* p=process_at(slot);
+            p->mem_group=0;  /* another user's program sees no memory of this one */
             p->cwd[0]=0;  /* starts in the new user's home, with the variables of the system */
             env_drop(p->env);p->env=0;
         }
@@ -3616,6 +3638,46 @@ static void given_inherit(int pid) {
     for(unsigned h=0;h<USER_REGIONS;h++)for(u32 at=0;at<g_user[h].count;at+=up_length(&g_user[h],at))
         if(g_user[h].page[at].kind!=UP_FREE&&g_user[h].page[at].owner==pid&&g_user[h].page[at].group==group)up_page_owner(&g_user[h],at,heir,group);
 }
+#ifdef SDOS_X86_64
+int kernel_api_shares_memory(int pid,int owner) {
+    if(owner<-1)owner=owner==UP_EVERYONE?pid:-owner-1;
+    if(pid<=0||owner<=0)return 0;
+    if(pid==owner)return 1;
+    int a=find_process_slot_by_pid(pid),b=find_process_slot_by_pid(owner);
+    return a>=0&&b>=0&&process_at(a)->mem_group&&process_at(a)->mem_group==process_at(b)->mem_group;
+}
+int kernel_api_program_chunk(unsigned long address) {
+    for(unsigned h=0;h<USER_REGIONS;h++)
+        if(g_user[h].count&&address+0x200000UL>g_user[h].base&&address<g_user[h].base+(usize)g_user[h].count*UP_PAGE)return 1;
+    return 0;
+}
+unsigned kernel_api_program_seen(unsigned long address,int pid,unsigned long long seen[8]) {
+    unsigned count=0;int last=0,last_group=0,may=0;
+    int slot=find_process_slot_by_pid(pid),group=slot>=0?process_at(slot)->mem_group:0;
+    for(unsigned i=0;i<8U;i++)seen[i]=0;
+    for(unsigned h=0;h<USER_REGIONS;h++) {
+        const struct UserPages* r=&g_user[h];
+        for(unsigned i=0;r->count&&i<512U;i++) {
+            unsigned long at=address+i*4096UL;
+            if(!up_contains(r,(const void*)at))continue;
+            const struct UserPage* p=&r->page[(at-r->base)/UP_PAGE];
+            /* Given memory says itself which group may use it, also when its owner has just ended. */
+            if(p->owner!=last||p->group!=last_group){last=p->owner;last_group=p->group;may=kernel_api_shares_memory(pid,last)||(last>0&&last_group&&last_group==group);}
+            if(may){seen[i/64U]|=1ULL<<(i%64U);count++;}
+        }
+    }
+    return count;
+}
+int kernel_api_program_page(unsigned long address,int pid) {
+    int slot=find_process_slot_by_pid(pid),group=slot>=0?process_at(slot)->mem_group:0;
+    for(unsigned h=0;h<USER_REGIONS;h++) {
+        if(!up_contains(&g_user[h],(const void*)address))continue;
+        const struct UserPage* p=&g_user[h].page[(address-g_user[h].base)/UP_PAGE];
+        return kernel_api_shares_memory(pid,p->owner)||(p->owner>0&&p->group&&p->group==group);
+    }
+    return 0;
+}
+#endif
 void kernel_api_mem_release_owner(int pid) {
     if(pid<=0)return;
     heaps_init();given_inherit(pid);
@@ -3624,7 +3686,9 @@ void kernel_api_mem_release_owner(int pid) {
     paging_reserve_release_owner(pid);
     for(int i=0;i<PROCESS_CAPACITY;i++) {
         struct KernelProcess* p=process_at(i);
-        if(!p||!p->window||p->pid!=pid)continue;
+        if(!p||p->pid!=pid)continue;
+        if(p->view){paging_view_destroy(p->view);p->view=0;}
+        if(!p->window)continue;
         if(paging_window_shown()==p->window)paging_window(0);
         p->window=0;
     }
@@ -3651,14 +3715,16 @@ static void* kernel_api_owned_alloc(usize size,int owner) {
     if(p&&owner>0)((struct HeapBlock*)p-1)->owner_pid=owner;
     return p;
 }
-void* kernel_api_user_mem_alloc(usize size) {return kernel_api_owned_alloc(size,0);}
+/* For the kernel, to be used by the program that runs. */
+void* kernel_api_user_mem_alloc(usize size) {return kernel_api_owned_alloc(size,UP_HELD(g_current_pid));}
+void* kernel_api_shared_mem_alloc(usize size) {return kernel_api_owned_alloc(size,UP_EVERYONE);}
 /* Code and data of a program or library, below 2 GiB (see g_xheap). */
 void* kernel_api_image_alloc(usize size) {
     heaps_init();
 #ifndef SDOS_X86_64
     return low_alloc(size);
 #else
-    return g_user[0].count?up_alloc(&g_user[0],size,0):heap_alloc_core(&g_kheap,size);
+    return g_user[0].count?up_alloc(&g_user[0],size,UP_HELD(g_current_pid)):heap_alloc_core(&g_kheap,size);
 #endif
 }
 void* kernel_api_user_alloc(usize size) {

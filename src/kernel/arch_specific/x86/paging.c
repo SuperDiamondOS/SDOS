@@ -50,15 +50,20 @@ static volatile unsigned long long* pd64(unsigned long address) {
 /* The two entries for 4-8 MiB (SDOS itself keeps nothing there) show the memory of the
    process that runs, see paging.h. No other entry of the tables is ever different. */
 static unsigned long window_now;
+struct PagingView;
+static struct PagingView* view_now;       /* views.h; 0: the kernel's own tables */
+static void views_sync(unsigned long address);
+static void view_window(void);
 void paging_window(unsigned long memory) {
     static unsigned long long plain[2];
     volatile unsigned long long* pd = (volatile unsigned long long*)PD64_BASE + 2;
-    if (memory == window_now) return;
+    if (memory == window_now) { view_window(); return; }
     if (!window_now) { plain[0] = pd[0]; plain[1] = pd[1]; }
     pd[0] = memory ? memory | 0x87ULL : plain[0];            /* present, writable, user, 2 MiB */
     pd[1] = memory ? (memory + 0x200000UL) | 0x87ULL : plain[1];
     window_now = memory;
     __asm__ volatile("invlpg (%0); invlpg (%1)" :: "r"(0x400000UL), "r"(0x600000UL) : "memory");
+    view_window();
 }
 unsigned long paging_window_shown(void) { return window_now; }
 int paging_map_ram(unsigned long address, unsigned long long physical, unsigned long size) {
@@ -104,12 +109,14 @@ int paging_guard_page(unsigned long address, int guard) {
         unsigned long cr3;
         __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
         entry = pd[index];
+        views_sync(address);
     }
     {
         volatile unsigned long long* pt = (volatile unsigned long long*)(unsigned long)(entry & 0x000ffffffffff000ULL);
         unsigned long slot = (address >> 12) & 511UL;
         if (guard) pt[slot] &= ~PTE_PRESENT; else pt[slot] |= PTE_PRESENT;
         __asm__ volatile("invlpg (%0)" :: "r"(address) : "memory");
+        views_sync(address);
     }
 done:
     __asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
@@ -117,12 +124,21 @@ done:
 }
 
 #include "reserve.h"
+#include "views.h"
+/* 4-8 MiB in the view that is in use: as in the kernel's tables. */
+static void view_window(void) {
+    for (unsigned long at = 0x400000UL; view_now && at < 0x800000UL; at += VIEW_TWO) {
+        *view_entry(view_now, at) = *pd64(at);
+        __asm__ volatile("invlpg (%0)" :: "r"(at) : "memory");
+    }
+}
 
 int paging_user_writable(unsigned long address, unsigned long size) {
     const unsigned long long wanted = 7ULL;   /* present, writable, user */
     unsigned long end = address + size;
     if (!size || end < address) return 0;
     for (unsigned long at = address & ~4095UL; at < end; at += 4096UL) {
+        if (!view_allows(at)) return 0;
         if (at >= RV_FIRST) { if (!rv_user_page(at)) return 0; continue; }
         volatile unsigned long long* pd = pd64(at);
         unsigned long long entry = pd ? *pd : 0;
@@ -165,7 +181,7 @@ int paging_write_combine(unsigned long address, unsigned long size) {
     __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
     int done = pat_write_combining();
     if (done) {
-        for (unsigned long i = first; i <= last; i++) pd[i] |= 8ULL;
+        for (unsigned long i = first; i <= last; i++) { pd[i] |= 8ULL; views_sync(i << 21); }
         unsigned long cr3;
         __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3; wbinvd" : "=r"(cr3) :: "memory");
     }
