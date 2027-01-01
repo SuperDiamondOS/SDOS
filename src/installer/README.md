@@ -12,7 +12,8 @@ own, without a data volume (`NO_DATA=1`). This folder says what it is made of:
 | `src/engine/` | what every installer does, without a screen |
 
 A change of `keep_list.txt` or `static_files` needs only `package_installer.sh`; a change of `src`
-needs `build.sh` first. The packaging adds `SYSTEM.PAK` and `DATA.PAK`.
+needs `build.sh` first. The packaging adds `SYSTEM.PAK` and `DATA.PAK`. `MEDIA_TYPE=iso` puts the same
+medium into an image for CDs (`src/build/iso_image.py`).
 
 ## What an installation does
 

@@ -390,13 +390,13 @@ def progress(label, current, total):
           f'{current * 100 // total:3d}%', end='\n' if current == total else '', flush=True)
 
 
-def populate(image, volume, size, start, label):
+def populate(image, volume, size, start, label, reserved=None):
     progress(label + ' allocation', 0, 1)
     with image.open('xb') as output:
         output.truncate(size * SECTOR_SIZE)
     progress(label + ' allocation', 1, 1)
     progress(label + ' FAT32 format', 0, 1)
-    run('mkfs.fat', '-F', '32', '-n', label, '-h', start, image)
+    run('mkfs.fat', '-F', '32', '-n', label, '-h', start, *(('-R', reserved) if reserved else ()), image)
     progress(label + ' FAT32 format', 1, 1)
     directories = sorted(filter(None, volume.directories.values()), key=lambda p: (p.count('/'), p.casefold()))
     progress(label + ' directories', 0, len(directories))

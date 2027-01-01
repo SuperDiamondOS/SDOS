@@ -68,6 +68,13 @@ MBR with only that partition at 0x7C00, as the UEFI loader does. A partition is 
 first sector and a number: the signature of the MBR, or the first 4 bytes of its GUID in a GPT
 (<code>core/disk/boot_table.h</code>).</p>
 
+<p>A third one (<code>-DCDROM</code>, tag <code>SDC1</code>) starts from a CD with El Torito and reads
+sectors of 2048 bytes. BOOT2 and the UEFI loader then copy the whole image to the end of the memory
+below 4 GiB. The memory map says so with an entry of type 2 whose attributes are
+<code>KERNEL_MEMORY_RAM_DISK</code>, and the kernel registers it as the disk <code>RAM-DISK</code>
+before all others, so no driver for the CD drive is needed. <code>src/build/iso_image.py</code>
+describes the image.</p>
+
 <h2>Stage 2: BOOT2 (x86)</h2>
 <p>BOOT2 (<code>src/bootldr/mbr/boot2/</code>) is a small 32-bit C program. Its
 <code>build.conf</code> links the kernel's own terminal, disk, ATA and FAT32 code

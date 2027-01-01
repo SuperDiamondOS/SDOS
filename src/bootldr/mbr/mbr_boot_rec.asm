@@ -15,6 +15,7 @@ SMAP_MAGIC equ 0x534D4150
 
 ; With VOLUME this is the boot sector of the system volume, and /SDOS/BOOTLDR.BIN: an MBR of someone
 ; else or GRUB loads it to the same address. Its first 90 bytes describe the FAT32 volume.
+; With CDROM the BIOS loads it from a CD (El Torito, no emulation), whose sectors have 2048 bytes.
 start:
 %ifdef VOLUME
     jmp short begin
@@ -142,6 +143,13 @@ payload_table:
     dw KERNEL_SEG, KERNEL_SECTORS
     dd 1            ; where BOOT2 is on the disk; the installer puts it into the volume
 db 'SDV1'           ; BOOT2 reads this (core/boot/soft_boot.h)
+dw 0
+%elifdef CDROM
+times 496 - ($ - $$) db 0
+payload_table:
+    dw KERNEL_SEG, (KERNEL_SECTORS + 3) / 4
+    dd 1            ; in sectors of the CD; src/build/iso_image.py puts it in
+db 'SDC1'
 dw 0
 %else
 times 424 - ($ - $$) db 0

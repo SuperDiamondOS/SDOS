@@ -314,6 +314,30 @@ def unlock(s):
         s.data_password = before
 
 
+def compact_disc(s):
+    """The same as an .iso: it starts from a CD and from a USB stick, with BIOS and with UEFI."""
+    s.off()
+    s.image = s.folder / 'installer.iso'
+    build_image.package_installer(s.image, s.report.log, 'iso')
+    with open(s.target, 'wb') as disk:
+        disk.truncate(700 * MIB)
+    target = ['-drive', 'if=none,id=target,format=raw,cache=unsafe,file=%s' % s.target, '-device', 'nvme,serial=target,drive=target']
+    for drive, uefi in (('usb3', False), ('usb3', True), ('cd', True), ('cd', False)):
+        s.report.log('    %s, %s' % (drive, 'UEFI' if uefi else 'BIOS'))
+        m = s.on(disk=drive, uefi=uefi, extra=target)
+        text_installer(m)
+        m.wait('QEMU NVMe')
+        m.wait('the installer itself')
+        m.save('disks')
+    choose(m, number_of(m, 'QEMU NVMe'))
+    m.type('ERASE\n')
+    m.wait('SDOS is installed', seconds=900, unwanted=('NOT INSTALLED',))
+    s.off()
+    s.image = s.target
+    s.on(disk='nvme', uefi=True)
+    s.wait_start('Make yourself at home')
+
+
 def run(s, r):
     image = s.image
     r.section('Installer')
@@ -326,6 +350,7 @@ def run(s, r):
                     r.check('The same disk as NVMe with UEFI', again, s)
             if r.check('Graphical installer on two screens', graphical, s):
                 r.check('Start from the encrypted disk', unlock, s)
+            r.check('From a CD, and from its image on a USB stick', compact_disc, s)
     finally:
         s.off()
         s.image = image

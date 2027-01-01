@@ -50,6 +50,7 @@ extern const u8 stub_start[], stub_end[];
 #define MODULES_END 0x1000000U
 #define PROGRAMS 0x1000000U
 #define PROGRAMS_SIZE 0x900000U
+#define RAM_DISK 0x4B534452U             /* KERNEL_MEMORY_RAM_DISK */
 #define LOW_END 0x4000000U              /* everything above may hold our own copies */
 
 #define PATH_SIZE 40U
@@ -75,13 +76,14 @@ static const struct Guid loaded_image_guid = {0x5B1B31A1U, 0x9562, 0x11D2, {0x8E
 static const struct Guid file_system_guid = {0x964E5B22U, 0x6459, 0x11D2, {0x8E, 0x39, 0, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
 static const struct Guid file_info_guid = {0x09576E92U, 0x6D3F, 0x11D2, {0x8E, 0x39, 0, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
 static const struct Guid device_path_guid = {0x09576E91U, 0x6D3F, 0x11D2, {0x8E, 0x39, 0, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
+static const struct Guid block_io_guid = {0x964E5B21U, 0x6459, 0x11D2, {0x8E, 0x39, 0, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
 static const struct Guid graphics_guid = {0x9042A9DEU, 0x23DC, 0x4A38, {0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A}};
 static const struct Guid acpi2_guid = {0x8868E871U, 0xE4F1, 0x11D3, {0xBC, 0x22, 0, 0x80, 0xC7, 0x3C, 0x88, 0x81}};
 static const struct Guid acpi1_guid = {0xEB9D2D30U, 0x2D88, 0x11D3, {0x9A, 0x16, 0, 0x90, 0x27, 0x3F, 0xC1, 0x4D}};
 
 /* Offsets in the firmware's tables (64-bit). */
 enum { S_CONSOLE_HANDLE = 56, S_CONSOLE = 64, S_BOOT = 96, S_TABLE_COUNT = 104, S_TABLES = 112 };
-enum { B_ALLOCATE_PAGES = 40, B_MEMORY_MAP = 56, B_HANDLE_PROTOCOL = 152, B_EXIT = 232, B_STALL = 248,
+enum { B_ALLOCATE_PAGES = 40, B_MEMORY_MAP = 56, B_HANDLE_PROTOCOL = 152, B_LOCATE_PATH = 184, B_EXIT = 232, B_STALL = 248,
        B_WATCHDOG = 256, B_LOCATE_PROTOCOL = 320 };
 enum { F_OPEN = 8, F_CLOSE = 16, F_READ = 32, F_INFO = 64 };
 
@@ -169,6 +171,40 @@ static void boot_sector(void* device, u8* sector) {
         }
         node += length;
     }
+}
+
+/* ---- CD ---------------------------------------------------------------- */
+/* Started from a CD, or from a USB stick that holds the same image: its first sector has the partition
+   table. A CD goes into memory as a whole, because SDOS runs from a disk that it can write to. */
+static u8* cd;
+static u32 cd_size;
+static const char* read_cd(void* device, u8* sector) {
+    static u8 parent[1024]; u8 *path = 0, *to = parent, *io = 0; void* handle = 0; u32 at = 0, length;
+    if (FAILED(efi_call(AT(boot, B_HANDLE_PROTOCOL, void*), (u64)device, (u64)&device_path_guid, (u64)&path, 0, 0)) || !path) return 0;
+    for (;; at += length) {
+        length = path[at + 2U] | (u32)path[at + 3U] << 8;
+        if (path[at] == 0x7FU || length < 4U || at + length + 4U > sizeof(parent)) return 0;
+        if (path[at] == 4U && path[at + 1U] == 2U) break;
+    }
+    copy(parent, path, at); parent[at] = 0x7F; parent[at + 1U] = 0xFF; parent[at + 2U] = 4; parent[at + 3U] = 0;
+    if (FAILED(efi_call(AT(boot, B_LOCATE_PATH, void*), (u64)&block_io_guid, (u64)&to, (u64)&handle, 0, 0)) ||
+        FAILED(efi_call(AT(boot, B_HANDLE_PROTOCOL, void*), (u64)handle, (u64)&block_io_guid, (u64)&io, 0, 0)) || !io) return "the CD cannot be read.";
+    u8* media = AT(io, 8, u8*); u32 id = AT(media, 0, u32), block = AT(media, 12, u32); u8* first = allocate(4096, 2);
+    if (!first || (block != 512U && block != 2048U) || FAILED(efi_call(AT(io, 24, void*), (u64)io, id, 0, 2048, (u64)first)) ||
+        first[510] != 0x55U || first[511] != 0xAAU || first[450] != 0x0CU) return "the CD cannot be read.";
+    copy(sector + 440, first + 440, 22);        /* signature and first partition */
+    if (block != 2048U) return 0;
+    u32 sectors = (AT(first, 454, u32) + AT(first, 458, u32) + 3U) & ~3U;
+    if (sectors >= 0x400000U || (cd = allocate(sectors * 512ULL + 0x200000U, 0)) == 0) return "not enough memory: the whole CD is copied into it.";
+    cd = (u8*)(((u64)cd + 0x1FFFFFU) & ~0x1FFFFFULL); cd_size = sectors * 512U;
+    print("Reading the CD ");
+    for (u32 done = 0, step = (cd_size / 32U + 0x10000U) & ~0xFFFFU; done < cd_size; done += step) {
+        u32 n = cd_size - done < step ? cd_size - done : step;
+        if (FAILED(efi_call(AT(io, 24, void*), (u64)io, id, done / 2048U, n, (u64)(cd + done)))) return "the CD cannot be read.";
+        print(".");
+    }
+    print(" done\n");
+    return 0;
 }
 
 /* ---- picture ---------------------------------------------------------- */
@@ -272,7 +308,7 @@ static u32 convert(u64 size, u64 step, struct MemoryRange* out) {
             count--;
         } else i++;
     }
-    while (count > MEMORY_MAX) {                /* without the smallest, other kinds first */
+    while (count > MEMORY_MAX - (cd ? 1U : 0U)) {                /* without the smallest, other kinds first */
         u32 worst = 0; u64 least = ~0ULL;
         for (u32 i = 0; i < count; i++) {
             u64 length = (u64)ranges[i].length_high << 32 | ranges[i].length_low;
@@ -455,6 +491,7 @@ u64 loader_main(void* image, u8* system) {
     copy(tables + (LOW_GDT_POINTER - LOW_TABLES) + 2, &(u32){LOW_GDT}, 4);
     move(tables, LOW_TABLES, 4096);
     boot_sector(device, sector); move(sector, BOOT_SECTOR, 512);
+    if ((problem = read_cd(device, sector)) != 0) return stop(problem, "");
     /* The font of the system has all 256 characters. */
     u8* text_font = load(root, "/SDOS/FONTS/TEXT.FNT", 8192, &size);
     if (text_font && size == 8192U) glyphs = text_font; else font(glyphs);
@@ -484,6 +521,7 @@ u64 loader_main(void* image, u8* system) {
     /* From here on the computer is ours. */
     cpu_irq_off();
     u32 count = convert(map_size, step, (struct MemoryRange*)(low + (MEMORY_MAP - BIOS_DATA)));
+    if (cd) ((struct MemoryRange*)(low + (MEMORY_MAP - BIOS_DATA)))[count++] = (struct MemoryRange){(u32)(u64)cd, 0, cd_size, 0, 2, RAM_DISK};
     AT(low, MEMORY_COUNT - BIOS_DATA, u16) = (u16)count; AT(low, MEMORY_MAGIC - BIOS_DATA, u32) = 0x534D4150U;
     api->memory_map = MEMORY_MAP; api->memory_count = count;
     old_interrupts(acpi);

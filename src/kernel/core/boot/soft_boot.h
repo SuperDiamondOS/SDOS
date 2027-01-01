@@ -25,6 +25,9 @@
 #define BOOT_VOLUME_PLACE 500U
 #define BOOT_VOLUME_TAG_OFFSET 504U
 #define BOOT_VOLUME_TAG 0x31564453U        /* "SDV1" */
+/* The boot sector of a CD has the same form with this tag, and the place counts sectors of 2048 bytes.
+   BOOT2 then copies the CD into memory (KERNEL_MEMORY_RAM_DISK). */
+#define BOOT_CD_TAG 0x31434453U            /* "SDC1" */
 
 /* Physical 32-64 MiB: above everything BOOT2 loads, below the kernel heap. */
 #define SOFT_IMAGE_ADDRESS 0x02000000U
