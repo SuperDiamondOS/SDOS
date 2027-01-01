@@ -65,6 +65,8 @@ location. Drivers use the bus to claim disks.</p>
 <tr><td><code>DISK_BUS_USB</code></td><td>3</td><td>Host index; RTS5129 readers use <code>0x10000 | USB location</code>, disks of USBDISK.LIB <code>0x20000 | host &lt;&lt; 8 | port</code></td></tr>
 <tr><td><code>DISK_BUS_BCM2835_SD</code></td><td>4</td><td>Controller base address</td></tr>
 <tr><td><code>DISK_BUS_ATAPI</code></td><td>5</td><td>Optical drive location chosen by ATAPI.LIB</td></tr>
+<tr><td><code>DISK_BUS_AHCI</code></td><td>6</td><td><code>controller &lt;&lt; 8 | port</code></td></tr>
+<tr><td><code>DISK_BUS_NVME</code></td><td>7</td><td><code>controller &lt;&lt; 8 | namespace</code></td></tr>
 </table>
 
 <h3>Bootstrap disks</h3>
@@ -126,6 +128,23 @@ issues FLUSH CACHE after every completed write batch. As a library it
 re-attaches the bootstrap ATA disks (<code>DISK_BUS_ATA</code>) and exports
 <code>disk_flush</code> and <code>disk_media</code>, which gives the size from
 IDENTIFY. Targets: i686, x86_64.</p>
+
+<h3 id="internal">AHCI.LIB and NVME.LIB</h3>
+<p>The disks inside newer computers: <code>AHCI.LIB</code> drives SATA hard disks and SSDs,
+<code>NVME.LIB</code> NVMe SSDs. Both use DMA, one command at a time and no interrupts, and
+find their disks with <code>disk_enumerate</code>.</p>
+<div class="warn">These disks are read-only until <code>KERNEL.INI</code> says
+<code>INTERNAL_DISKS=write</code>, because they usually hold another system. The kernel
+enforces it in <code>drivers.c</code>: such a disk has no write callbacks.</div>
+<ul>
+<li>Limits: sectors of 512 bytes, the first 2 TiB, controllers whose registers are below 4 GiB.</li>
+<li><code>AHCI.LIB</code> leaves CD and DVD drives to <code>ATAPI.LIB</code>. It never resets the
+controller; after an error it restarts only the port.</li>
+<li><code>NVME.LIB</code> resets the controller when it starts. After a command without an
+answer it switches the controller off until the next start.</li>
+<li>SDOS does not boot from these disks yet.</li>
+</ul>
+<p>Targets: i686, x86_64. Tested with QEMU's ICH9 AHCI and NVMe controllers.</p>
 
 <h3>ATAPI.LIB</h3>
 <p>Read-only CD/DVD driver with native IDE PIO and AHCI PACKET transports. It

@@ -124,6 +124,40 @@ def pull_out(s):
     s.command('NODE /home/automated/DATA.JS check %s/t' % place, 'DATA GOOD', seconds=300)
 
 
+INTERNAL = (('SATA TEST', 'SATATEST'), ('QEMU NVMe', 'NVMETEST'))
+
+
+def internal_read_only(s):
+    """Disks inside the computer usually hold another system: nothing may write to them unless KERNEL.INI says so."""
+    s.become_root()
+    disks = s.command('DISKCLI DISKS')
+    for name, label in INTERNAL:
+        disk = s.number(r'(?s).*Disk (\d+) ' + name, disks)
+        if 'Created partition' in s.command('DISKCLI CREATE %s MAX %s' % (disk, label), seconds=60):
+            raise Failure('A partition was made on %s, which must be read-only.' % name)
+
+
+def internal_allow(s):
+    s.command("NODE -e \"const f=require('fs'),p='/SDOS/CONFIG/KERNEL.INI';f.writeFileSync(p,f.readFileSync(p,'utf8')"
+              ".replace('INTERNAL_DISKS=read','INTERNAL_DISKS=write'));console.log(f.readFileSync(p,'utf8').match(/INTERNAL_DISKS=w.*/)[0])\"",
+              'INTERNAL_DISKS=write', seconds=60)
+    shutdown(s)
+
+
+def internal_disks(s):
+    s.become_root()
+    s.places = [use_disk(s, name, label)[1] for name, label in INTERNAL]
+
+
+def internal_restart(s):
+    """NVMe controllers write to memory by themselves: SEMIREBOOT has to stop them first."""
+    soft_restart(s)
+    s.become_root()      # the files are root's
+    s.command('DISKCLI DISKS', 'ATAPI')      # the CD drive on the same controller is still there
+    for place in s.places:
+        s.command('NODE /home/automated/DATA.JS check %s/t' % place, 'DATA GOOD', seconds=300)
+
+
 def shutdown(s):
     s.terminal().type('POWER SHUTDOWN\n')
     if not s.machine.wait_end(90):
@@ -168,6 +202,17 @@ def run(s, r):
         r.check('USB keyboard', usb_keyboard, s)
         r.check('USB mouse on the desktop', usb_mouse, s)
         r.check('Partition and use a second disk', second_disk, s)
+
+    r.section('Hardware: SATA (AHCI) and NVMe disks')
+    more = ['-device', 'ich9-ahci,id=ahci',
+            '-drive', 'if=none,id=sata,format=raw,cache=unsafe,file=%s' % blank_disk(s.folder / 'sata.img'),
+            '-device', 'ide-hd,bus=ahci.0,drive=sata,model=SATA TEST', '-device', 'ide-cd,bus=ahci.1',
+            '-drive', 'if=none,id=nvme,format=raw,cache=unsafe,file=%s' % blank_disk(s.folder / 'nvme.img'),
+            '-device', 'nvme,drive=nvme,serial=1']
+    if r.check('Start', start, s, extra=more):
+        if r.check('They are read-only', internal_read_only, s) and r.check('Allow writing', internal_allow, s):
+            if r.check('Start again', start, s, extra=more) and r.check('Partition and use both', internal_disks, s):
+                r.check('Files are there after SEMIREBOOT', internal_restart, s)
 
     r.section('Hardware: three USB sticks')
     more = ['-drive', 'if=none,id=first,format=raw,cache=unsafe,file=%s' % blank_disk(s.folder / 'first.img'),
