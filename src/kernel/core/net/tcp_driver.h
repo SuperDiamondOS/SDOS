@@ -28,10 +28,13 @@ struct NetTcpDriverApi {
     int (*accept)(int listener,int* socket,u8 address[4],u16* port);
     /* Ends our direction only: queued data, then a FIN. Receiving goes on. 2 while not connected yet. */
     int (*finish)(int socket);
+    /* The IPv6 address behind 240.x.x.x as text; address 0: this computer's own, one per line. */
+    int (*ipv6)(const u8 address[4],char* text,usize size);
 };
 #define NET_TCP_DRIVER_V1_SIZE (8U + 7U * sizeof(void*))
 #define NET_TCP_DRIVER_V2_SIZE (8U + 8U * sizeof(void*))
 #define NET_TCP_DRIVER_V3_SIZE (8U + 9U * sizeof(void*))
 #define NET_TCP_DRIVER_SERVER_SIZE (8U + 11U * sizeof(void*))
+#define NET_TCP_DRIVER_FINISH_SIZE (8U + 12U * sizeof(void*))
 const struct NetTcpDriverApi* net_tcp_api(void);
 #endif

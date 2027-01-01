@@ -230,21 +230,22 @@ static int tcp_emit(const u8 peer[4],const u8 local[4],const u8 mac[6],
                     const u8* payload,usize length,int scale) {
     u8 packet[1500];
     usize header=(flags&TCP_FLAG_SYN)?(scale>=0?28U:24U):20U;
-    usize size=20U+header+length;
+    usize net=ip6_is(peer)?40U:20U,size=net+header+length;
     if(!g_net.ready||size>sizeof(packet))return 0;
-    memory_set(packet,0,20U+header);
+    memory_set(packet,0,net+header);
     packet[0]=0x45;write_be16(packet+2,(u16)size);
     packet[8]=64;packet[9]=IP_PROTO_TCP;
     memory_copy(packet+12,local,4);memory_copy(packet+16,peer,4);
     write_be16(packet+10,checksum16(packet,20));
-    u8* tcp=packet+20;
+    u8* tcp=packet+net;
     write_be16(tcp,source);write_be16(tcp+2,destination);
     write_be32(tcp+4,seq);write_be32(tcp+8,ack);
     tcp[12]=(u8)((header/4U)<<4);tcp[13]=flags;write_be16(tcp+14,window);
-    if(flags&TCP_FLAG_SYN){tcp[20]=2;tcp[21]=4;write_be16(tcp+22,NET_TCP_SEND_MAX);}
+    if(flags&TCP_FLAG_SYN){tcp[20]=2;tcp[21]=4;write_be16(tcp+22,net==40U?IP6_TCP_MAX:NET_TCP_SEND_MAX);}
     if(header==28){tcp[24]=1;tcp[25]=3;tcp[26]=3;tcp[27]=(u8)scale;}
     if(length)memory_copy(tcp+header,payload,length);
     write_be16(tcp+16,tcp_checksum_ipv4(local,peer,tcp,header+length));
+    if(net==40U)return ip6_frame_handles(packet,local,peer,mac,IP_PROTO_TCP,header+length);
     /* The route was resolved once at start. Never enter blocking ARP here. */
     return send_ethernet_frame(mac,ETH_TYPE_IPV4,packet,size);
 }
@@ -295,11 +296,13 @@ static int tcp_free_port(struct TcpContext* c,u32 now);
 static void tcp_setup(struct TcpContext* c,u32 now) {
     if(tcp_since(now,c->started)>=c->timeout){tcp_fail(c);return;}
     if(c->state==TCP_CONFIGURING) {
-        int ready=net_ensure_ipv4();if(!ready)return;
+        int ready=net_ensure_ipv4();
+        if(ready<=0&&(net_without_ipv4()||(parse_address(c->host,c->peer)&&ip6_is(c->peer))))ready=1;
+        if(!ready)return;
         if(ready<0){tcp_fail(c);return;}
         memory_copy(c->local,g_net.ip,4);
         c->state=TCP_ROUTING;c->route_retry=now-250U;
-        if(!parse_ipv4_string(c->host,c->peer)) {
+        if(!parse_address(c->host,c->peer)) {
             c->dns_token=dns_begin(c->host);
             /* All lookup slots busy: wait for one, up to the timeout. */
             if(c->dns_token==-2){c->dns_token=0;c->state=TCP_CONFIGURING;return;}
@@ -316,6 +319,7 @@ static void tcp_setup(struct TcpContext* c,u32 now) {
     if(c->state!=TCP_ROUTING||tcp_since(now,c->route_retry)<250U)return;
     c->route_retry=now;
     if(!resolve_arp(c->peer,c->mac,0))return;
+    if(ip6_is(c->peer)&&!ip6_source_handle(c->peer,c->local))return;
     if(!tcp_free_port(c,now)){tcp_fail(c);c->error=NET_TRANSPORT_LIMIT;return;}
     c->isn=tcp_isn(c->local,c->local_port,c->peer,c->peer_port,now);
     c->una=c->isn;c->seq=c->isn+1U;c->state=TCP_SYN_SENT;c->rto=500;
@@ -544,6 +548,7 @@ static void tcp_options(struct TcpContext* c,const u8* p,usize header) {
         n+=p[n+1];
     }
     if(!scaling)c->receive_scale=c->peer_scale=0;
+    if(ip6_is(c->peer)&&c->mss>IP6_TCP_MAX)c->mss=IP6_TCP_MAX;
 }
 static void tcp_adopt(struct TcpContext* c) {
     if(c<tcp_contexts||c>=tcp_contexts+NET_TCP_SOCKETS){c->next=tcp_extra;tcp_extra=c;}
@@ -552,7 +557,7 @@ static void tcp_adopt(struct TcpContext* c) {
 }
 static void tcp_incoming(struct TcpContext* listener,const u8 src[4],const u8 dst[4],const u8* p,usize header) {
     u32 now=tcp_now();unsigned half=0,waiting=0;struct TcpContext* oldest=0;int parent=listener->id;
-    if(!tcp_frame_mac||!bytes_equal(dst,g_net.ip,4)||!src[0]||src[0]>=224)return;
+    if(!tcp_frame_mac||(!ip6_is(dst)&&(!bytes_equal(dst,g_net.ip,4)||!src[0]||src[0]>=224)))return;
     TCP_EACH(c) {
         if(c->state==TCP_SYN_RECEIVED) {
             half++;if(!oldest||tcp_before(c->started,oldest->started))oldest=c;
@@ -880,7 +885,7 @@ static int tcp_socket_finish(int id) {
 const struct NetTcpDriverApi* net_tcp_api(void) {
     static const struct NetTcpDriverApi api={3,sizeof(api),tcp_set_clock,tcp_socket_start,
         tcp_socket_poll,tcp_socket_send,tcp_socket_recv,tcp_socket_close,tcp_socket_drain,tcp_set_memory,dns_config,
-        tcp_socket_listen,tcp_socket_accept,tcp_socket_finish};
+        tcp_socket_listen,tcp_socket_accept,tcp_socket_finish,ip6_describe};
     return &api;
 }
 #endif

@@ -39,7 +39,7 @@ To use TCP, UDP or HTTP from an application, see
 <h2>Structure</h2>
 <p>An SDOS network driver is more than a NIC driver: each Ethernet library
 links its own copy of the shared protocol stack,
-<code>src/kernel/core/net/net.c</code> (ARP, IPv4, ICMP echo, DHCP, DNS, UDP and
+<code>src/kernel/core/net/net.c</code> (ARP, IPv4, IPv6, ICMP echo, DHCP, DNS, UDP and
 TCP). The library exports that stack through a table of functions. The kernel
 side, <code>src/kernel/core/net_dispatch/</code>, chooses which driver is the
 active uplink, owns application socket handles, and runs the Wi-Fi hotspot
@@ -51,6 +51,25 @@ router.</p>
 <tr><td>Dispatcher</td><td><code>net_dispatch/net_dispatch.c</code></td><td>Holds the bound driver tables, switches between wired and Wi-Fi, implements <code>KernelApi.net_transport</code> and <code>wifi_control</code>.</td></tr>
 <tr><td>Router</td><td><code>net_dispatch/hotspot_router.c</code></td><td>DHCP, NAT and policies for the Wi-Fi hotspot and LAN ports.</td></tr>
 </table>
+
+<h2 id="ipv6">IPv6</h2>
+<p><code>net6.h</code> is part of <code>net.c</code>, so every network card has it. SDOS makes
+itself an address as soon as a router announces a prefix (SLAAC); the last half is random, so the
+MAC address is not shown to the Internet. Each address is checked for duplicates first.</p>
+<ul>
+<li><b>Programs see 4 bytes.</b> All network calls of SDOS carry IPv4 addresses. An IPv6 address
+therefore gets a stand-in number <code>240.x.x.x</code>, which works everywhere an address is
+accepted. <code>NET_IPV6_TEXT</code> (<code>transport.h</code>) gives the real address as text. The
+last 128 addresses are remembered.</li>
+<li><b>Names</b> lead to IPv4 first and to IPv6 if the name has no IPv4 address, or if the network
+has none. The DNS server comes from DHCP or else from the router's announcement.</li>
+<li><b>In text</b> an address can be written directly: <code>NET PING 2001:db8::1</code>, and with
+brackets in web addresses: <code>CURL http://[2001:db8::1]:8080/</code>.</li>
+<li><b>Servers</b> on SDOS can be reached over IPv6 only from the same network. With IPv4 the home
+router usually blocks the Internet; IPv6 has no such barrier, so SDOS makes one.</li>
+<li><b>Not included:</b> DHCPv6, IPv6 fragments, IPv6 for clients of the SDOS hotspot, and
+<code>AF_INET6</code> sockets of Linux programs.</li>
+</ul>
 
 <h2>Ethernet drivers</h2>
 <table>
@@ -188,7 +207,7 @@ changing the middle of an existing file is refused.</li>
 <h2>Tools</h2>
 <table>
 <tr><th>Command</th><th>Does</th></tr>
-<tr><td><code>NET</code></td><td>Shows driver, link, MAC, IPv4 settings and packet counts.</td></tr>
+<tr><td><code>NET</code></td><td>Shows driver, link, MAC, IPv4 settings and packet counts. <code>NET DEBUG</code> also shows the IPv6 addresses.</td></tr>
 <tr><td><code>NET PING [-n count] [-w ms] &lt;host&gt;</code>, <code>NET DNS &lt;host&gt;</code></td><td>ICMP echo and name lookup.</td></tr>
 <tr><td><code>NET SETDNS &lt;IPv4 | AUTO&gt;</code></td><td>Override or restore the DHCP DNS server.</td></tr>
 <tr><td><code>NET DEBUG</code>, <code>NET SENDTEST</code>, <code>NET CURL</code></td><td>Driver diagnostics, a raw test frame, an HTTP(S) fetch.</td></tr>

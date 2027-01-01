@@ -120,7 +120,7 @@ int ethernet_init(u8 mac[6]) {
     hw.imt=200; hw.dma_chnl=hw.max_dma_chnl=4; hw.ith_tpd=8; hw.smb_timer=400;
     hw.link_speed=SPEED_UNKNOWN; hw.duplex=DUPLEX_UNKNOWN;
     hw.rx_ctrl=ALX_MAC_CTRL_WOLSPED_SWEN|ALX_MAC_CTRL_MHASH_ALG_HI5B|
-        ALX_MAC_CTRL_BRD_EN|ALX_MAC_CTRL_PCRCE|ALX_MAC_CTRL_CRCE|
+        ALX_MAC_CTRL_BRD_EN|ALX_MAC_CTRL_MULTIALL_EN|ALX_MAC_CTRL_PCRCE|ALX_MAC_CTRL_CRCE|   /* multicast: IPv6 */
         (7U<<ALX_MAC_CTRL_PRMBLEN_SHIFT);
     int started=0;
     for(u32 attempt=0;attempt<3&&!started;attempt++) {

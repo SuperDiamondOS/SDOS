@@ -213,7 +213,7 @@ and networking</a>), which are built on these calls.</p>
 <table>
 <tr><th>Member</th><th>Description</th></tr>
 <tr><td><code>net_get_info</code>, <code>net_get_debug</code></td><td>NIC presence, MAC, counters; driver name, IP, subnet, gateway, DNS, DHCP state, link speed.</td></tr>
-<tr><td><code>net_resolve_host</code></td><td>DNS lookup to an IPv4 address.</td></tr>
+<tr><td><code>net_resolve_host</code></td><td>DNS lookup to an IPv4 address. An IPv6 address comes as the stand-in <code>240.x.x.x</code>, see <a href="../drivers/network.html#ipv6">IPv6</a>.</td></tr>
 <tr><td><code>net_ping_host</code></td><td>ICMP echo: <code>NET_PING_OK</code>, <code>_TIMEOUT</code>, <code>_RESOLVE_FAILED</code>, <code>_NO_NIC</code>.</td></tr>
 <tr><td><code>net_poll</code>, <code>net_send_test</code></td><td>Process received packets now; send a test frame.</td></tr>
 <tr><td><code>net_transport</code></td><td>Owned TCP/UDP sockets and DNS settings (<code>NET/TCP.LIB/transport.h</code>). Servers use <code>NET_TCP_LISTEN</code> and <code>NET_TCP_ACCEPT</code>; <code>NET_TCP_SHARE</code> lets all threads of the program use a handle, <code>NET_TCP_DRAIN</code> tells whether everything sent was acknowledged, <code>NET_TCP_FINISH</code> ends only the sending direction (<code>shutdown</code>); ports below 1024 need superadmin.</td></tr>

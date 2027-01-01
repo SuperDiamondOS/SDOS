@@ -22,11 +22,19 @@ static int net_dhcp(void);
 static void dhcp_service(void);
 static void dhcp_begin(void);
 static void process_dhcp(const u8* ipv4,usize size);
-static int dhcp_state;
+static int dhcp_state,dhcp_failed;
 static int dhcp_active,dhcp_last_state;
 static u32 dhcp_last,dhcp_started,dhcp_attempts;
 #endif
 static int net_ensure_ipv4(void);
+/* IPv6 (net6.h): its addresses look like 240.x.x.x here. */
+#define SDOS_IPV6 1
+static int ip6_is(const u8 address[4]);
+static u16 ip6_checksum(const u8 from[4],const u8 to[4],u8 proto,const u8* data,usize size);
+static int ip6_resolve(const u8 to[4],u8 mac[6],u32 timeout);
+static int ip6_send(const u8 to[4],u8 proto,const u8* data,usize size,u8 hops);
+static int ip6_usable(void);
+static int net_without_ipv4(void);
 
 #define RTL8139_VENDOR_ID 0x10ECU
 #define RTL8139_DEVICE_ID 0x8139U
@@ -35,6 +43,7 @@ static int net_ensure_ipv4(void);
 #define PCI_CONFIG_DATA 0xCFC
 
 #define REG_IDR0 0x00
+#define REG_MAR0 0x08
 #define REG_TSD0 0x10
 #define REG_TSAD0 0x20
 #define REG_RBSTART 0x30
@@ -232,6 +241,12 @@ static void rx_ring_copy(u32 ring_offset, void* dst_ptr, usize size) {
     }
 }
 
+/* IPv6 asks for neighbours and routers by multicast. */
+static void accept_multicast(u16 io_base) {
+    outl((u16)(io_base + REG_MAR0), 0xFFFFFFFFU);
+    outl((u16)(io_base + REG_MAR0 + 4U), 0xFFFFFFFFU);
+}
+
 static void recover_rx_ring(void) {
     u16 io_base = g_net.io_base;
     u8 config1 = inb((u16)(io_base + REG_CONFIG1));
@@ -262,6 +277,7 @@ static void recover_rx_ring(void) {
     outb((u16)(io_base + REG_CR), CR_RE | CR_TE);
     /* TCR writes require TX enabled. Restore the working configuration. */
     outl((u16)(io_base + REG_TCR), tx_config);
+    accept_multicast(io_base);
     /* Keep WRAP/RxNoWrap clear. rx_ring_copy() expects packets crossing the
        32 KiB boundary to continue at offset zero, not past the allocation. */
     outl((u16)(io_base + REG_RCR),
@@ -335,6 +351,7 @@ static u16 udp_checksum_ipv4(const u8 src_ip[4], const u8 dst_ip[4], const u8* u
     u32 sum = 0;
     usize i;
 
+    if (ip6_is(dst_ip) || ip6_is(src_ip)) return ip6_checksum(src_ip, dst_ip, IP_PROTO_UDP, udp, udp_len);
     sum += ((u32)src_ip[0] << 8) | src_ip[1];
     sum += ((u32)src_ip[2] << 8) | src_ip[3];
     sum += ((u32)dst_ip[0] << 8) | dst_ip[1];
@@ -358,6 +375,7 @@ static u16 tcp_checksum_ipv4(const u8 src_ip[4], const u8 dst_ip[4], const u8* t
     u32 sum = 0;
     usize i;
 
+    if (ip6_is(dst_ip) || ip6_is(src_ip)) return ip6_checksum(src_ip, dst_ip, IP_PROTO_TCP, tcp, tcp_len);
     sum += ((u32)src_ip[0] << 8) | src_ip[1];
     sum += ((u32)src_ip[2] << 8) | src_ip[3];
     sum += ((u32)dst_ip[0] << 8) | dst_ip[1];
@@ -521,6 +539,7 @@ static int resolve_arp(const u8 dst_ip[4], u8 out_mac[6], u32 timeout_ms) {
     u8 query_ip[4];
     u32 i;
 
+    if (ip6_is(dst_ip)) return ip6_resolve(dst_ip, out_mac, timeout_ms);
     if (!same_subnet(g_net.ip, dst_ip, g_net.subnet)) {
         query_ip[0] = g_net.gateway[0];
         query_ip[1] = g_net.gateway[1];
@@ -563,6 +582,7 @@ static int send_ipv4_packet(const u8 dst_ip[4], u8 proto, const u8* l4, usize l4
     usize total_len = 20U + l4_len;
     static u16 ip_ident = 0x0100;
 
+    if (ip6_is(dst_ip)) return ip6_send(dst_ip, proto, l4, l4_len, ttl);
     if (total_len > sizeof(pkt)) {
         return 0;
     }
@@ -701,12 +721,21 @@ static void process_icmp(const u8* ipv4, usize ip_len, const u8 src_ip[4], const
 
 static usize string_length(const char* s);
 #include "net_random.h"
+static int parse_address(const char* text,u8 out[4]);
+static void ip6_handle(const u8 address[16],u8 handle[4]);
+static int ip6_describe(const u8 address[4],char* out,usize size);
+static int ip6_dns_handle(u8 handle[4]);
+static int ip6_source_handle(const u8 to[4],u8 handle[4]);
+static int ip6_frame_handles(u8* packet,const u8 from[4],const u8 to[4],const u8 mac[6],u8 proto,usize size);
+#define IP6_TCP_MAX 1220U
 #include "dns_engine.h"
 
 static int dns_manual;
 static u8 dns_manual_address[4],dns_automatic_address[4];
 static void dns_apply(void) {
     const u8* address=dns_manual?dns_manual_address:dns_automatic_address;
+    u8 six[4];          /* the router's IPv6 resolver, if DHCP gave none */
+    if(!dns_manual&&!(address[0]|address[1]|address[2]|address[3])&&ip6_dns_handle(six))address=six;
     if(!bytes_equal(g_net.dns,address,4)) {
         memory_copy(g_net.dns,address,4);
         dns_invalidate();
@@ -733,6 +762,8 @@ static int net_udp_open_unrouted(u16* port);
 #define net_udp_open net_udp_open_unrouted
 #include "udp_engine.h"
 #undef net_udp_open
+
+#include "net6.h"
 
 int net_udp_open(u16* port) {
     if (!port_host_mode()) return NET_TRANSPORT_IO;
@@ -879,6 +910,8 @@ static void process_ipv4(const u8* eth, const u8* ipv4, usize ip_len) {
         }
     }
 
+    if (ipv4[12] >= 240U) return;   /* no such sender: these numbers stand for IPv6 */
+
     if (route_receive && !route_in_callback && !route_host_packet(ipv4, total_len)) {
         NetRouteReceive callback = route_receive;
         route_in_callback = 1;
@@ -925,6 +958,7 @@ static void receive_port_frame(const u8* frame, u32 length) {
     u16 type = read_be16(frame + 12);
     if (type == ETH_TYPE_ARP) process_arp(frame, frame + 14, length - 14);
     else if (type == ETH_TYPE_IPV4) process_ipv4(frame, frame + 14, length - 14);
+    else if (type == ETH_TYPE_IPV6 && frame == g_rx_frame) process_ipv6(frame, g_rx_frame + 14, length - 14);
 }
 
 void net_poll(void) {
@@ -1008,6 +1042,7 @@ void net_poll(void) {
 #ifdef SDOS_EXTERNAL_NIC
     dhcp_service();
 #endif
+    ip6_service();
     dns_service();
     tcp_service();
     net_in_poll=0;
@@ -1016,12 +1051,15 @@ void net_poll(void) {
 
 int net_resolve_host(const char* host, u8 out_ip[4]) {
     if (!port_host_mode()) return -1;
-#ifdef SDOS_EXTERNAL_NIC
-    if(!g_net.ready || (dhcp_state!=3 && !net_dhcp())) return -1;
-#endif
     if (!g_net.ready || !host || !out_ip) {
         return -1;
     }
+    if (parse_address(host, out_ip) && ip6_is(out_ip)) {
+        return 0;
+    }
+#ifdef SDOS_EXTERNAL_NIC
+    if (dhcp_state!=3 && !net_without_ipv4() && !net_dhcp() && !net_without_ipv4()) return -1;
+#endif
     if (parse_ipv4_string(host, out_ip)) {
         return 0;
     }
@@ -1036,13 +1074,14 @@ void net_init(void) {
     route_arp_pending = 0;
     tcp_reset();
     dns_invalidate();
+    ip6_reset();
     memory_set(arp_cache,0,sizeof(arp_cache));memory_set(arp_pending,0,sizeof(arp_pending));
     udp_reset();
 #ifdef SDOS_EXTERNAL_NIC
     memory_set(&g_net,0,sizeof(g_net));
     memory_set(dns_automatic_address,0,sizeof(dns_automatic_address));
     dns_apply();
-    dhcp_state=0;
+    dhcp_state=0;dhcp_failed=0;
     dhcp_active=0;dhcp_attempts=0;
     g_net.ready=ethernet_init(g_net.mac);
     g_net.ping_seq=1;
@@ -1122,6 +1161,7 @@ void net_init(void) {
          RCR_APM | RCR_AM | RCR_AB | RCR_RBLEN_32K |
          (port_mode == NET_PORT_LAN || port_mode == NET_PORT_BRIDGE ? RCR_AAP : 0U));
     outb((u16)(io_base + REG_CR), CR_RE | CR_TE);
+    accept_multicast(io_base);
 
     for (i = 0; i < 6; i++) {
         g_net.mac[i] = inb((u16)(io_base + REG_IDR0 + i));
@@ -1685,7 +1725,7 @@ static void dhcp_service(void) {
     if(dhcp_state!=1&&dhcp_state!=2){dhcp_active=0;return;}
     if(dhcp_last_state!=dhcp_state){dhcp_last_state=dhcp_state;dhcp_attempts=0;dhcp_last=now-1000U;}
     if((u32)(now-dhcp_last)<1000U)return;
-    if(dhcp_attempts>=3||(u32)(now-dhcp_started)>=6000U){dhcp_state=0;dhcp_active=0;return;}
+    if(dhcp_attempts>=3||(u32)(now-dhcp_started)>=6000U){dhcp_state=0;dhcp_active=0;dhcp_failed=1;return;}
     dhcp_send(dhcp_state==1?1:3);dhcp_attempts++;dhcp_last=now;
 }
 static int net_dhcp(void) {
@@ -1699,6 +1739,14 @@ static int net_dhcp(void) {
     return dhcp_state==3;
 }
 #endif
+/* DHCP was asked in vain, but IPv6 leads to the Internet. */
+static int net_without_ipv4(void) {
+#ifdef SDOS_EXTERNAL_NIC
+    return dhcp_state!=3&&dhcp_failed&&ip6_usable();
+#else
+    return 0;
+#endif
+}
 static int net_ensure_ipv4(void) {
     if(!g_net.ready || !port_host_mode())return -1;
 #ifdef SDOS_EXTERNAL_NIC

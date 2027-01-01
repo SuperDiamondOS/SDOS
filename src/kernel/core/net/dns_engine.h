@@ -10,6 +10,7 @@ struct DnsQuery {
     u16 id,port,references,aliases;
     u32 started,last_sent,expires,used,attempts,alias_ttl;
     int edns;
+    u16 type;                               /* 1: A, 28: AAAA */
 };
 static struct DnsQuery dns_queries[DNS_QUERIES];
 static u32 dns_generation;
@@ -59,7 +60,10 @@ static int dns_begin(const char* host) {
     available->token=(int)dns_generation;available->state=DNS_PENDING;available->references=1;
     memory_copy(available->name,name,string_length(name)+1);
     memory_copy(available->canonical,name,string_length(name)+1);
-    available->alias_ttl=300;available->edns=1;
+    available->alias_ttl=300;available->edns=1;available->type=1;
+#ifdef SDOS_IPV6
+    if(net_without_ipv4())available->type=28;
+#endif
     memory_copy(available->server,g_net.dns,4);memory_copy(available->local,g_net.ip,4);
     /* Random ID and source port (40000-44095, private to DNS), unique among
        pending queries, so off-path replies must guess about 28 bits. */
@@ -85,6 +89,16 @@ static void dns_finish(struct DnsQuery* q,int success,u32 ttl) {
     q->state=success?DNS_OK:DNS_FAILED;
     if(ttl>300U)ttl=300U;
     q->expires=tcp_now()+ttl*1000U;
+}
+/* The name exists but has no IPv4 address: ask for an IPv6 address, if that helps. */
+static void dns_nothing(struct DnsQuery* q) {
+#ifdef SDOS_IPV6
+    if(q->type==1&&ip6_usable()) {
+        q->type=28;q->aliases=0;q->alias_ttl=300;q->attempts=0;q->started=tcp_now();q->id=(u16)net_random32();
+        memory_copy(q->canonical,q->name,string_length(q->name)+1);return;
+    }
+#endif
+    dns_finish(q,0,2);
 }
 /* Compression changes where labels are read, not how many bytes the caller
    consumes. Bound pointer hops so malformed replies cannot trap the poller. */
@@ -126,7 +140,7 @@ static void process_dns_udp(const u8* ip,usize length,const u8 source[4],const u
     if(!(flags&0x8000U)||(flags&0x7800U)||read_be16(packet+4)!=1||answers>64)return;
     usize pos=12;char owner[DNS_NAME_MAX],wanted[DNS_NAME_MAX];
     if(!dns_name(packet,size,&pos,owner)||!dns_equal(owner,q->canonical)||pos+4>size||
-       read_be16(packet+pos)!=1||read_be16(packet+pos+2)!=1)return;
+       read_be16(packet+pos)!=q->type||read_be16(packet+pos+2)!=1)return;
     pos+=4;
     /* Old resolvers may reject OPT. Retry once without it. Truncation is not
        NXDOMAIN and must not poison the negative cache. */
@@ -144,7 +158,14 @@ static void process_dns_udp(const u8* ip,usize length,const u8 source[4],const u
             u32 life=read_be32(packet+pos+4);pos+=10;if(n>size-pos)return;
             if(cls==1&&dns_equal(owner,wanted)) {
                 if(life<ttl)ttl=life;
-                if(type==1&&n==4){memory_copy(q->address,packet+pos,4);dns_finish(q,1,ttl);return;}
+                if(type==1&&type==q->type&&n==4) {
+                    memory_copy(q->address,packet+pos,4);dns_finish(q,q->address[0]<240U,ttl);return;
+                }
+#ifdef SDOS_IPV6
+                if(type==28&&type==q->type&&n==16&&packet[pos]!=0xffU) {
+                    ip6_handle(packet+pos,q->address);dns_finish(q,1,ttl);return;
+                }
+#endif
                 if(type==5){usize next=pos;if(!dns_name(packet,size,&next,wanted)||next!=pos+n)return;
                     if(++q->aliases>16){dns_finish(q,0,2);return;}followed=1;break;}
             }
@@ -155,7 +176,7 @@ static void process_dns_udp(const u8* ip,usize length,const u8 source[4],const u
                 memory_copy(q->canonical,wanted,string_length(wanted)+1);
                 q->alias_ttl=ttl;q->attempts=0;return;
             }
-            dns_finish(q,0,2);return;
+            dns_nothing(q);return;
         }
     }
     dns_finish(q,0,2);
@@ -173,7 +194,7 @@ static void dns_service(void) {
             usize n=at-start;packet[pos++]=(u8)n;memory_copy(packet+pos,q->canonical+start,n);pos+=n;
             if(q->canonical[at])at++;
         }
-        packet[pos++]=0;write_be16(packet+pos,1);pos+=2;write_be16(packet+pos,1);pos+=2;
+        packet[pos++]=0;write_be16(packet+pos,q->type);pos+=2;write_be16(packet+pos,1);pos+=2;
         if(q->edns){
             write_be16(packet+18,1);packet[pos++]=0;write_be16(packet+pos,41);pos+=2;
             write_be16(packet+pos,1232);pos+=2;memory_set(packet+pos,0,6);pos+=6;

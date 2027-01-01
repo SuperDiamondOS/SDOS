@@ -143,7 +143,7 @@ int http_async_open_impl(const struct KernelApi* api,const char* url,const char*
     for(usize i=0;r->parsed.host[i];i++) {
         u8 c=(u8)r->parsed.host[i];
         if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||
-             c=='.'||c=='-'||c=='_'))goto fail;
+             c=='.'||c=='-'||c=='_'||(r->parsed.host[0]=='['&&(c=='['||c==':'||c==']'))))goto fail;
     }
     rc=HTTP_ERR_BAD_ARGS;
     if(!async_headers(headers,r->extra)||!async_build_request(r))goto fail;
