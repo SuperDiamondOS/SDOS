@@ -31,7 +31,7 @@ journal.
 | `test_network.py` | ping, DNS, HTTP, HTTPS, downloads |
 | `test_storage.py` | files of many sizes, restart, wrong data password, power cut while writing (journal) |
 | `test_hardware.py` | soft restart, shutdown, IDE, USB 1/2/3, sound, USB keyboard and mouse, second disk, three USB sticks with plugging in and out (journal) |
-| `test_installer.py` | the installer: a used SATA disk gets SDOS and starts by itself, then again as NVMe with UEFI (only `sdfs`, journal) |
+| `test_installer.py` | the installer: a used SATA disk gets SDOS and starts by itself, then again as NVMe with UEFI; the graphical one with mouse and keyboard on two screens, to an encrypted disk (only `sdfs`, journal) |
 
 All passwords are random for every image and are in the log. The images are deleted after the test.
 
