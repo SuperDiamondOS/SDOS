@@ -62,6 +62,16 @@ static inline void outsw(u16 port, const void* data, usize count) {
 }
 #endif
 
+/* About a microsecond between two looks at a disk that is still busy. A virtual machine
+   that only reads the status keeps its host from finishing the transfer. */
+static void ata_rest(usize looks) {
+#ifndef SDOS_ATA_TEST
+    if (looks > 8U) for (u32 i = 0; i < 20U; i++) __asm__ volatile ("pause");
+#else
+    (void)looks;
+#endif
+}
+
 static void ata_delay(u16 control_port) {
     (void)inb(control_port);
     (void)inb(control_port);
@@ -138,6 +148,7 @@ static int ata_wait_ready(const struct AtaDisk* disk) {
         if ((status & ATA_STATUS_BSY) == 0U) {
             return 1;
         }
+        ata_rest(i);
     }
     return 0;
 }
@@ -155,6 +166,7 @@ static int ata_wait_drq(const struct AtaDisk* disk) {
             (status & ATA_STATUS_DRQ) != 0U) {
             return 1;
         }
+        ata_rest(i);
     }
     return 0;
 }
@@ -173,6 +185,7 @@ static int ata_wait_idle(const struct AtaDisk* disk, usize limit) {
         if ((status & (ATA_STATUS_BSY | ATA_STATUS_DRQ)) == 0U) {
             return 1;
         }
+        ata_rest(i);
     }
     return 0;
 }

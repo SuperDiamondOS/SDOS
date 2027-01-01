@@ -37,7 +37,8 @@ struct Disk {
     int used, failed, lba48, flush;
     volatile u32* port;
     struct Dma* dma;
-    u32 location, sectors;
+    u32 location, sectors;              /* sectors: those that can be used, size: all */
+    unsigned long long size;
     char name[DISK_NAME_MAX];
 };
 static struct Dma dma_memory[DISKS];
@@ -134,6 +135,7 @@ static int identify(struct Disk* d){
     if(d->lba48)sectors=w[102]||w[103]?0xffffffffU:(u32)w[101]<<16|w[100];
     d->flush=d->lba48&&(w[83]&0x2000U)?0xea:0xe7;
     d->sectors=sectors;
+    d->size=d->lba48?(unsigned long long)((u32)w[103]<<16|w[102])<<32|((u32)w[101]<<16|w[100]):sectors;
     u32 n=0;                                                                    /* the model, as far as it fits */
     for(u32 i=0;i<40U&&n+1U<DISK_NAME_MAX;i++){
         char c=(char)(i&1U?w[27U+i/2U]:w[27U+i/2U]>>8);
@@ -213,7 +215,7 @@ int disk_enumerate(u32 index,struct DiskBinding* out,struct DiskMedia* media,cha
         out->id=DISK_ID_INVALID;out->bus=DISK_BUS_AHCI;out->location=d->location;
         out->ops=(struct DiskOps){read_one,write_one,read_many,write_many,d};
         media->disk_class=STORAGE_BLOCK;media->medium=STORAGE_MEDIUM_UNKNOWN;
-        media->flags=STORAGE_CAPACITY_KNOWN;media->native_sector_bytes=512;media->sectors=d->sectors;
+        media->flags=STORAGE_CAPACITY_KNOWN;media->native_sector_bytes=512;media->sectors=d->size;
         for(u32 c=0;c<DISK_NAME_MAX;c++)name[c]=d->name[c];
         return 1;
     }

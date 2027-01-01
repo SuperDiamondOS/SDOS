@@ -13,7 +13,16 @@ E820_BUFFER equ 0x0600
 E820_MAX_ENTRIES equ 32
 SMAP_MAGIC equ 0x534D4150
 
+; With VOLUME this is the boot sector of the system volume, and /SDOS/BOOTLDR.BIN: an MBR of someone
+; else or GRUB loads it to the same address. Its first 90 bytes describe the FAT32 volume.
+; With CDROM the BIOS loads it from a CD (El Torito, no emulation), whose sectors have 2048 bytes.
 start:
+%ifdef VOLUME
+    jmp short begin
+    nop
+    times 90 - ($ - $$) db 0
+begin:
+%endif
     cli
     xor ax, ax
     mov ds, ax
@@ -118,11 +127,6 @@ boot_drive db 0
 loading_msg db 'SDOSBootLDR Stage-1', 13, 10, 0
 disk_error_msg db 'Disk read error.', 13, 10, 0
 
-PAYLOAD_COUNT equ 1
-payload_table:
-    dw KERNEL_SEG, KERNEL_SECTORS
-    dd 1
-
 dap:
     db 0x10
     db 0x00
@@ -132,12 +136,32 @@ dap_segment dw 0
 dap_lba_low dd 0
 dap_lba_high dd 0
 
+PAYLOAD_COUNT equ 1
+%ifdef VOLUME
+times 496 - ($ - $$) db 0
+payload_table:
+    dw KERNEL_SEG, KERNEL_SECTORS
+    dd 1            ; where BOOT2 is on the disk; the installer puts it into the volume
+db 'SDV1'           ; BOOT2 reads this (core/boot/soft_boot.h)
+dw 0
+%elifdef CDROM
+times 496 - ($ - $$) db 0
+payload_table:
+    dw KERNEL_SEG, (KERNEL_SECTORS + 3) / 4
+    dd 1            ; in sectors of the CD; src/build/iso_image.py puts it in
+db 'SDC1'
+dw 0
+%else
+times 424 - ($ - $$) db 0
+payload_table:
+    dw KERNEL_SEG, KERNEL_SECTORS
+    dd 1
 ; Read by the kernel for SEMIREBOOT (core/boot/soft_boot.h).
-times 432 - ($ - $$) db 0
 db 'SDR1'
 dw KERNEL_SECTORS
 dw 0
 dd 0 ; Image packager supplies the disk signature used for boot-volume matching.
 dw 0
 times 64 db 0
+%endif
 dw 0xAA55

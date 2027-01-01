@@ -72,6 +72,14 @@ typedef int (*sdfs_list_fn)(void *, const char *name, sdfs_size name_length,
    pending replay then returns NEEDS_REPLAY. */
 int sdfs_format(const struct SdfsIo *, const struct SdfsFormat *);
 int sdfs_mount(const struct SdfsIo *, struct Sdfs **out);
+/* Gives a volume that is not mounted another size. sector_count is the larger of
+   both sizes. NO_SPACE, and every other refusal, comes before the first write; a
+   power cut at the end of the work destroys the volume, see sdfs_size.h. */
+int sdfs_set_size(const struct SdfsIo *, sdfs_u64 sectors, void *context,
+                  void (*progress)(void *, sdfs_u64 done, sdfs_u64 all));
+/* Which pages are in use, a bit for each. bits has room for sector_count/8
+   pages, or is 0. Checks the volume like a mount. */
+int sdfs_used_pages(const struct SdfsIo *, sdfs_u8 *bits, sdfs_u64 *pages);
 void sdfs_unmount(struct Sdfs *);
 int sdfs_sync(struct Sdfs *);
 /* on: finished changes may stay in memory and go to the drive together, in one

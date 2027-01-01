@@ -2,13 +2,15 @@
 #include "kernel_boot.h"
 #include "fat32.h"
 #include "disk.h"
+#include "boot_table.h"
 #include "modules.h"
 
 int sdfs_module_prepare(void (*print)(const char*)){
-    struct FsMountInfo root;u8 mbr[512];
-    if(fat32_get_mount_info(0,&root)&&disk_read_sector(root.disk_id,0,mbr)&&mbr[510]==0x55&&mbr[511]==0xaa){
+    struct FsMountInfo root;u8 sector[512];struct BootPart parts[BOOT_PARTS];int count=-1;
+    if(fat32_get_mount_info(0,&root))count=boot_table(disk_read_sector,root.disk_id,sector,parts);
+    if(count>=0){
         int found=0;
-        for(u32 i=0;i<4;i++)if(mbr[446+16*i+4]==0x7f)found=1;
+        for(int i=0;i<count;i++)if(parts[i].type==BOOT_PART_SDFS)found=1;
         if(!found)return 0;
     }
     /* Unreadable partition table: the module reports that itself. */

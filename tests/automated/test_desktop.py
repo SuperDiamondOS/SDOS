@@ -87,7 +87,7 @@ def recording(s):
 
 
 def paint(s):
-    """Draws a dot with the pencil and saves the picture as PNG."""
+    """Draws a dot with the pencil, saves the picture as PNG, replaces the file and opens it again."""
     m = s.machine
     open_start_menu(m)
     m.type('paint')
@@ -100,10 +100,34 @@ def paint(s):
     m.mouse(click=True)                         # a dot, with the pencil
     m.wait('new picture*', seconds=20)
     m.key('ctrl', 's')
+    m.wait('New folder', seconds=20)
     m.wait('drawing-1.png', seconds=20)
+    m.save('save-as')
     m.key('ret')
     m.wait('Saved', seconds=30, unwanted=('Not saved',))
     m.save('paint')
+    # The same name again: the dialog asks first, and no means no.
+    m.look()
+    y, x = next((y, x + 8 * text.index('As...')) for y, x, text in m.places if 'As...' in text)
+    point(m, x + 16, y + 3)
+    m.mouse(click=True)
+    m.wait('Save the picture as', seconds=20)
+    m.key('ret')
+    m.wait('Replace it?', seconds=20)
+    m.save('replace')
+    m.key('esc')
+    m.wait_gone('Replace it?', 20)
+    m.key('ret')
+    m.wait('Replace it?', seconds=20)
+    m.key('ret')
+    m.wait_gone('New folder', 20)
+    m.wait('Saved', seconds=30, unwanted=('Not saved',))
+    m.key('ctrl', 'o')
+    m.wait('Open a picture', seconds=20)
+    m.wait('drawing-1.png', seconds=20)
+    m.save('open')
+    m.key('ret')
+    m.wait('Opened', seconds=30, unwanted=('Cannot', 'Not enough memory'))
     m.key('esc')
     m.wait_gone('Eraser', 30)
 

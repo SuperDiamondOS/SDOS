@@ -90,7 +90,7 @@ To use a real computer, write `os.img` to a USB stick (this erases the stick) an
 a BIOS or a 64-bit UEFI (Secure Boot off): see [docs/build/hardware.html](docs/build/hardware.html).
 
 To install SDOS on a disk inside a computer, make the installer with `ARCH=x86_64 ./package_installer.sh` and
-write `dist/x86_64/installer.img` to the stick instead. It erases the whole disk you choose there, and it has
+write `dist/x86_64/installer.img` to the stick instead (`MEDIA_TYPE=iso` at the end makes `installer.iso`, for a CD too). It erases the disk or the partitions you choose there, and it has
 been tested only in QEMU so far: see [docs/build/packaging.html](docs/build/packaging.html#installer).
 
 ## Other machines

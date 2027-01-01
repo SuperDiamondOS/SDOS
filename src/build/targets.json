@@ -4,7 +4,7 @@
     "DESKTOP": {"sources": ["core/desktop/desktop.c", "core/monitors/monitors.c"],
       "missing": {"desktop_start": -1, "desktop_control": -1, "desktop_surface": -1, "desktop_console_read": -1, "desktop_console_attach": -1, "desktop_can_terminate": 1, "monitor_control": -1}},
     "SDFS": {"sources": ["core/sdfs/sdfs.c", "core/sdfs/sdfs_mount.c", "core/sdfs/read_cache.c", "core/sdfs/crypto.c", "core/sdfs/crypto_runtime.c", "core/sdfs/encrypted_io.c", "core/sdfs/encrypted_io_v2.c", "core/sdfs/secure_random.c", "core/sdfs/secure_mount.c", "core/encryption/provider.c"],
-      "bearssl": true, "missing": {"sdfs_data_security": -5, "storage_crypto_control": -5}},
+      "bearssl": true, "missing": {"sdfs_set_size": -5, "sdfs_used_pages": -5, "sdfs_data_security": -5, "storage_crypto_control": -5}},
     "NET": {"sources": ["core/net_dispatch/net_dispatch.c"], "archs": ["i686", "x86_64"],
       "missing": {"net_get_debug": -1, "net_http_get": -1, "net_ping_host": -3, "net_port_register": -1, "net_resolve_host": -1, "net_send_test_frame": -1, "net_tcp_close": -23, "net_tcp_connect": -23, "net_tcp_recv": -23, "net_tcp_send": -23, "net_transport": -23, "net_wifi_control": -1}},
     "AUDIO": {"sources": ["core/audio/audio.c", "core/audio/sound_tap.c"], "archs": ["i686", "x86_64"],

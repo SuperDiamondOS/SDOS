@@ -117,8 +117,6 @@ def include_path(relative, licenses):
     key = relative.casefold()
     if key == 'noinclude' or key.startswith('noinclude/'):
         return False
-    if key == 'sdos/setup' or key.startswith('sdos/setup/'):
-        return False                # only on the medium of installer_image.py
     return licenses or not any(key == prefix or key.startswith(prefix + '/') for prefix in
                               ('sdos/licenses', 'sdos/programs/sdnode/licenses'))
 
@@ -392,13 +390,13 @@ def progress(label, current, total):
           f'{current * 100 // total:3d}%', end='\n' if current == total else '', flush=True)
 
 
-def populate(image, volume, size, start, label):
+def populate(image, volume, size, start, label, reserved=None):
     progress(label + ' allocation', 0, 1)
     with image.open('xb') as output:
         output.truncate(size * SECTOR_SIZE)
     progress(label + ' allocation', 1, 1)
     progress(label + ' FAT32 format', 0, 1)
-    run('mkfs.fat', '-F', '32', '-n', label, '-h', start, image)
+    run('mkfs.fat', '-F', '32', '-n', label, '-h', start, *(('-R', reserved) if reserved else ()), image)
     progress(label + ' FAT32 format', 1, 1)
     directories = sorted(filter(None, volume.directories.values()), key=lambda p: (p.count('/'), p.casefold()))
     progress(label + ' directories', 0, len(directories))
@@ -421,8 +419,8 @@ def write_disk(image, partitions, total, partition_images, dist, mode, data_conf
     data_config = DataFilesystem() if data_config is None else data_config
     if not isinstance(data_config, DataFilesystem):
         raise ValueError('Expected validated data-filesystem configuration')
-    if len(partitions) != 2 or len(partition_images) != 2:
-        raise ValueError('Expected exactly one system partition and one data partition')
+    if len(partitions) not in (1, 2) or len(partition_images) != len(partitions):
+        raise ValueError('Expected one system partition and at most one data partition')
     for (start, size), source in zip(partitions, partition_images):
         if start < 1 or size < 1 or start + size > total:
             raise ValueError('Partition lies outside the disk image')

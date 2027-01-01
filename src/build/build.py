@@ -18,6 +18,8 @@ from source_tree import apply_deletions, read_deletions, expansion_names
 from build_paths import build_root, cache_root, dist_root, toolchain
 
 ROOT = Path(__file__).resolve().parents[2]
+PROGRAMS = Path('src/files')            # below it, every program has the path it has in SDOS
+INSTALLER = Path('src/installer/src')   # the same for what is only on the medium of the installer
 OPT = shlex.split('-Os -fno-builtin -ffunction-sections -fdata-sections')
 NO_SIMD = shlex.split('-mno-mmx -mno-sse -mno-sse2 -msoft-float -fno-tree-vectorize -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0')
 KEYS = '''SDOS_MODE SDOS_ARCHS SDOS_LINKER SDOS_FIRST_OBJECT SDOS_EXTRA_CORE
@@ -207,13 +209,13 @@ class Builder:
         self.headers = sorted(p for p in Path('src').rglob('*.h') if not in_licenses(p))
         self.includes = ['-I' + str(p) for p in sorted({h.parent for h in self.headers})]
         self.includes += ['-I' + str(self.out / 'generated')]
-        self.units = []
+        self.units, self.installer_units = [], []
         self.license_inputs = set()
         self.kernel_license_inputs = set()
         self.use_licenses = licenses_enabled()
         self.symbol_rules = path_rules(os.environ.get('SYMBOLS'), {'ON', 'NONE'}, 'SYMBOLS')
         self.source_rules = path_rules(os.environ.get('SOURCE_INCLUDE', '/SDOS/*:H'), {'ALL', 'H', 'NONE'}, 'SOURCE_INCLUDE')
-        for unit in sorted(Path('src/files').rglob('*')):
+        for unit in [*sorted(PROGRAMS.rglob('*')), *sorted(INSTALLER.rglob('*'))]:
             if in_licenses(unit) or not unit.is_dir() or unit.suffix not in ('.BIN', '.LIB'):
                 continue
             cfg = configuration(unit / 'build.conf', self.env)
@@ -224,7 +226,7 @@ class Builder:
             if arch == 'arm32' and cfg.get('SDOS_BOARDS') and self.board not in words(cfg['SDOS_BOARDS']):
                 continue
             if cfg.get('SDOS_MODE') != 'kernel':
-                self.units.append((unit, cfg))
+                (self.installer_units if unit.is_relative_to(INSTALLER) else self.units).append((unit, cfg))
         if not plan:
             self.out.mkdir(parents=True, exist_ok=True)
             self.cache.mkdir(parents=True, exist_ok=True)
@@ -684,9 +686,15 @@ class Builder:
         self.cached_command(mbr, [source, *tools], command, 'Building MBR')
         if mbr.stat().st_size != 512:
             raise RuntimeError('Invalid MBR size')
-        self.boot_outputs.update({'mbr/boot2.bin': binary, 'mbr/mbr_boot_rec.bin': mbr})
+        volume = self.cache / 'bootldr/mbr/volume_boot_rec.bin'
+        command, tools = self.with_sdc(['nasm', '-f', 'bin', '-DVOLUME', f'-DKERNEL_SECTORS={sectors}', str(source), '-o', str(volume)], volume, source)
+        self.cached_command(volume, [source, *tools], command, 'Building the boot sector of the system volume')
+        cdrom = self.cache / 'bootldr/mbr/cd_boot_rec.bin'
+        command, tools = self.with_sdc(['nasm', '-f', 'bin', '-DCDROM', f'-DKERNEL_SECTORS={sectors}', str(source), '-o', str(cdrom)], cdrom, source)
+        self.cached_command(cdrom, [source, *tools], command, 'Building the boot sector of a CD')
+        self.boot_outputs.update({'mbr/boot2.bin': binary, 'mbr/mbr_boot_rec.bin': mbr, 'mbr/cd_boot_rec.bin': cdrom})
         # POWER SEMIREBOOT starts these copies, so the loader can be updated as files.
-        self.installed.update({'SDOS/BOOT/BOOT2.BIN': binary, 'SDOS/BOOT/MBR.BIN': mbr})
+        self.installed.update({'SDOS/BOOT/BOOT2.BIN': binary, 'SDOS/BOOT/MBR.BIN': mbr, 'SDOS/BOOTLDR.BIN': volume})
         if 'efi' in self.target['bootloaders']:
             source = Path('src/bootldr/efi/i686/boot.c')
             # PE firmware rejects ELF-only sections with RVAs outside the image.
@@ -736,10 +744,12 @@ class Builder:
 
     def unit(self, unit, cfg):
         self.license_inputs.add(unit)
-        relative = unit.relative_to('src/files').as_posix()
+        relative = unit.relative_to(INSTALLER if unit.is_relative_to(INSTALLER) else PROGRAMS).as_posix()
         mode = cfg.get('SDOS_MODE') or ('app' if unit.suffix == '.BIN' else 'library')
-        work = self.out / 'units' / relative
-        output = self.cache / relative
+        # SDOS and the medium of the installer can have different programs of the same name.
+        own = 'installer' if unit.is_relative_to(INSTALLER) else ''
+        work = self.out / 'units' / own / relative
+        output = self.cache / own / relative
         print(f'Package [{self.arch}] {relative}', flush=True)
         image = '/' + relative
         symbols = self.symbols_enabled(image)
@@ -917,6 +927,8 @@ class Builder:
         self.license_inputs.update(self.boot_outputs.values())
         self.install_licenses()
         self.stage(tree, self.dist / 'filesystem', self.out / 'filesystem-manifest.json')
+        if self.installer_units:
+            self.stage(self.installer_files, self.dist / 'installer', self.out / 'installer-manifest.json')
         for name, source in self.boot_outputs.items(): self.copy(source, self.dist / 'bootldr' / name)
         self.finish_filesystem()
         self.install_artifacts()
@@ -999,6 +1011,9 @@ class Builder:
             return
         self.bootloaders()
         for unit, cfg in self.units: self.unit(unit, cfg)
+        system, self.installed = self.installed, {}
+        for unit, cfg in self.installer_units: self.unit(unit, cfg)
+        self.installer_files, self.installed = self.installed, system
         self.generated_files()
         self.install()
         self.write_sdc_report()
@@ -1016,7 +1031,7 @@ def main():
     if args.arch not in ('i686','x86_64','arm32'): parser.error('Unsupported ARCH')
     builder = Builder(args.arch, args.plan, args.board)
     if args.plan:
-        print(json.dumps({'arch': args.arch, 'board': builder.board, 'output': str(builder.dist), 'expansions': expansion_names(os.environ.get('EXPANSIONS', '')), 'cflags': builder.flags, 'kernel': builder.kernel_sources(), 'packages': [str(p) for p, _ in builder.units], 'filesystem_source': 'src/files', 'static_source': 'src/static_files', 'bootloaders': builder.target['bootloaders']}, indent=2))
+        print(json.dumps({'arch': args.arch, 'board': builder.board, 'output': str(builder.dist), 'expansions': expansion_names(os.environ.get('EXPANSIONS', '')), 'cflags': builder.flags, 'kernel': builder.kernel_sources(), 'packages': [str(p) for p, _ in builder.units], 'installer': [str(p) for p, _ in builder.installer_units], 'filesystem_source': 'src/files', 'static_source': 'src/static_files', 'bootloaders': builder.target['bootloaders']}, indent=2))
     elif args.expansion_only:
         builder.build_expansion()
     else:

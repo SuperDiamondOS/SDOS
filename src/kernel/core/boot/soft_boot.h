@@ -18,6 +18,16 @@
    BOOT2 starts at LBA 1. Both are also in /SDOS/BOOT, which SEMIREBOOT prefers. */
 #define SOFT_TAG_OFFSET 432U
 #define SOFT_TAG 0x31524453U               /* "SDR1" */
+/* Both boot sectors have the place of BOOT2 as an absolute sector (u32), which the installer changes:
+   in the MBR at 428, in the boot sector of the system volume (/SDOS/BOOTLDR.BIN) at 500. The latter
+   has this tag at 504 instead, and no partition table. */
+#define BOOT_MBR_PLACE 428U
+#define BOOT_VOLUME_PLACE 500U
+#define BOOT_VOLUME_TAG_OFFSET 504U
+#define BOOT_VOLUME_TAG 0x31564453U        /* "SDV1" */
+/* The boot sector of a CD has the same form with this tag, and the place counts sectors of 2048 bytes.
+   BOOT2 then copies the CD into memory (KERNEL_MEMORY_RAM_DISK). */
+#define BOOT_CD_TAG 0x31434453U            /* "SDC1" */
 
 /* Physical 32-64 MiB: above everything BOOT2 loads, below the kernel heap. */
 #define SOFT_IMAGE_ADDRESS 0x02000000U

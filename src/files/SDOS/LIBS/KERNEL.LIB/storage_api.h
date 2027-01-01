@@ -15,15 +15,31 @@
    DISKS returns the media generation in request.flags (not disk.flags).
    CREATE: id=disk ID (zero valid), index=that generation,
    partition.first_sector/start + sectors/count,
-   partition.type="0C". Creates an unformatted MBR primary entry only.
+   partition.type="0C". Creates an unformatted primary entry of an MBR, or an
+   entry "basic data" of a GPT; a disk without a table gets an MBR.
    RENAME: id=volume ID, volume.label=NUL-terminated FAT32 label.
    DELETE, FORMAT: id=partition ID, index=its disk's generation; FORMAT also
    partition.label=FAT32 label, for type 0B/0C only, and mounts the new volume.
    All require superadmin. The range or volume must not be mounted, and the
    system, data and any bootable partition are always refused; other partitions
-   of the system disk are not. */
+   of the system disk are not. In a GPT, EFI system partitions count as bootable.
+   DISK_TABLE: id=disk ID, index=its generation, disk.table="MBR" or "GPT": an
+   empty partition table. Everything on the disk is lost, so nothing on it may be
+   mounted, and it is never done to the disk with the system or its data. */
 #define STORAGE_PARTITION_DELETE 31U
 #define STORAGE_PARTITION_FORMAT 32U
+#define STORAGE_DISK_TABLE 36U
+/* Moves a partition and changes its size, with the volume in it: FAT32, or SDFS without a password
+   (with one it can only be moved). id=partition ID, index=its disk's generation,
+   partition.first_sector and sectors=the new place, where nothing else may be. Superadmins only, and
+   not mounted; what computers start from is refused, but an installer may change its size. The
+   volume is mounted again afterwards.
+   The call returns when everything is done, which can take hours. Other programs run meanwhile, so
+   call it from a thread. A POWER CUT CAN DESTROY THE VOLUME; SDOS refuses to switch off or restart.
+   PLACE_PROGRESS: STORAGE_END if nothing is moved, otherwise id=partition ID, index=percent and
+   partition.label=what happens now. */
+#define STORAGE_PARTITION_PLACE 37U
+#define STORAGE_PLACE_PROGRESS 38U
 /* For an installer: whole disks, sector by sector (struct StorageRawRequest). Only if SDOS was
    started from a medium with INSTALLER=1 in its KERNEL.INI, only for superadmins, and never for
    the disks with the running system and its data. CLEAR comes first: it unmounts all volumes of
@@ -60,6 +76,8 @@
 #define STORAGE_NO_SPACE -7
 #define STORAGE_EXISTS -8
 #define STORAGE_MEDIA_READ_ONLY -9
+/* The volume has errors. PARTITION_PLACE has changed nothing then. */
+#define STORAGE_DAMAGED -10
 struct StorageRawRequest {
     unsigned int size, disk, generation, flags;     /* generation: from STORAGE_DISKS */
     unsigned long long sector;

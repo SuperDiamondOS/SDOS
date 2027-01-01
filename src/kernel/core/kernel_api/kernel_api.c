@@ -558,6 +558,7 @@ static void video_draw_char_8x8(int x, int y, u8 color, char c) {
 
 static char g_current_cmdline[CMDLINE_MAX];
 #include "random.h"
+void kernel_api_random(void* out, usize size) { random_bytes(out, size); }
 #include "pty_api.h"
 static int g_current_pid = 0;
 static int g_next_pid = 1;
@@ -992,8 +993,13 @@ static int remote_refused(const char* what){
     if(!pty_active())return 0;
     (void)pty_print(what);(void)pty_print(": only available at the computer itself.\n");return 1;
 }
-static int remote_power(void){
+extern int storage_placing(void) __attribute__((weak));
+/* 1: not now, and the person knows why. */
+static int power_refused(void){
     u32 uid,groups;
+    if(storage_placing&&storage_placing()){
+        kernel_api_print_impl("POWER: a partition is being moved. Without power its files would be lost, so the computer stays on until that is done.\n");return 1;
+    }
     if(!pty_active()||(users_identity(&uid,&groups)&&(groups&1U)))return 0;
     (void)pty_print("POWER: administrators only.\n");return 1;
 }
@@ -1006,8 +1012,8 @@ static int api_fs_lazy_writes(int on){
     int held=fat32_data_hold&&(on==2||!on)?fat32_data_hold(on):0,rc=disk_lazy?disk_lazy(on!=0):-1;
     return !on&&held?-1:rc;
 }
-static void api_shutdown(void){if(!remote_power()){power_off();kernel_api_power_shutdown();}}
-static void api_reboot(void){if(!remote_power()){(void)api_fs_lazy_writes(0);driver_shutdown_all();kernel_api_power_reboot();}}
+static void api_shutdown(void){if(!power_refused()){power_off();kernel_api_power_shutdown();}}
+static void api_reboot(void){if(!power_refused()){(void)api_fs_lazy_writes(0);driver_shutdown_all();kernel_api_power_reboot();}}
 static int api_thread_set_tls(void* base){
 #ifdef SDOS_X86_64
     if((usize)base>>47)return -1;                /* not canonical: would fault here */
@@ -1097,9 +1103,9 @@ static int api_fs_write_area(const char* path,usize offset,const void* data,usiz
     return fat32_write_area(path,offset,data,size);
 }
 static int api_thread_wake(const volatile u32* word,int count){return task_wake((usize)word,(u32)g_current_pid,count);}
-static int api_semireboot(u32 flags){return remote_power()?-1:kernel_api_power_semireboot(flags);}
-static void api_suspend(void){if(!remote_refused("SUSPEND"))kernel_api_power_suspend();}
-static void api_hibernate(void){if(!remote_refused("HIBERNATE"))kernel_api_power_hibernate();}
+static int api_semireboot(u32 flags){return power_refused()?-1:kernel_api_power_semireboot(flags);}
+static void api_suspend(void){if(!remote_refused("SUSPEND")&&!power_refused())kernel_api_power_suspend();}
+static void api_hibernate(void){if(!remote_refused("HIBERNATE")&&!power_refused())kernel_api_power_hibernate();}
 static int api_video_mode(int mode){return remote_refused("Graphics")?-1:kernel_api_video_set_mode(mode);}
 static int api_video_mode_ex(int mode,int w,int h){return remote_refused("Graphics")?-1:kernel_api_video_set_mode_ex(mode,w,h);}
 static int api_desktop_start(int enabled){return remote_refused("The desktop")?-1:desktop_start(enabled);}

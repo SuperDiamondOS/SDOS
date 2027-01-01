@@ -1,5 +1,6 @@
 #include "viewer.h"
 #include "../../CORE/GUI.BIN/gui_common.h"
+#include "file_picker.h"
 
 static void text_lines(struct GuiCanvas* c, int x, int y, int width,
                        int lines, u8 color, const char* text) {
@@ -74,8 +75,19 @@ static void draw(struct GuiCanvas* c, const struct GuiWindowFrame* w,
         gui_draw_text(c, x0 + 4, w->y + w->h - 21, 231,
                       m->state == MV_PLAYING ? "Pause" : m->state == MV_ENDED ? "Replay" : "Resume");
     }
+    if (m->state != MV_LOADING) {
+        gui_fill_rect(c, x0 + 104, w->y + w->h - 24, 96, 16, 24);
+        gui_draw_text(c, x0 + 108, w->y + w->h - 21, 231, "Open...");
+    }
     gui_draw_text(c, w->x + w->w - 104, w->y + w->h - 21, 245, "Esc: close");
     gui_present(c);
+}
+
+/* The command line for a file that the user chooses; 0: none. */
+static int choose(struct GuiCanvas* c, const struct KernelApi* a, const char* now, char args[520]) {
+    char path[512];
+    return gui_open_file(a, c, "Open a picture or a video", now && *now ? now : SDOS_HOME "/pictures",
+                         "png jpg jpeg webp mov mp4", path, sizeof(path)) && !assoc_quote(args, path, 520);
 }
 
 void app_main(const struct KernelApi* a) {
@@ -109,6 +121,12 @@ void app_main(const struct KernelApi* a) {
     gui_window_init_centered(&w, &c, 12, 12, 240, 180, "Media Viewer", 232, 24);
     w.w = gui_min_int(w.w, 960); w.h = gui_min_int(w.h, 640);
     w.x = (c.view_w - w.w) / 2; w.y = (c.view_h - w.h) / 2;
+    const char* args = a->get_command_line ? a->get_command_line() : "";
+    char chosen[520];
+    if (!args || !*args) {
+        if (!choose(&c, a, 0, chosen)) { gui_canvas_close(&c); a->desktop_start(DESKTOP_DISCONNECT); return; }
+        args = chosen;
+    }
     struct MediaViewer m;
     mv_zero(&m, sizeof(m));
     m.state = MV_LOADING;
@@ -116,12 +134,13 @@ void app_main(const struct KernelApi* a) {
     draw(&c, &w, &m);
     struct LoadingView loading = {&c, &w};
     struct MvOpenOptions options = {(u32)(w.w - 16), (u32)(w.h - 112), loading_progress, &loading};
-    mv_open_ex(&m, a, a->get_command_line ? a->get_command_line() : "", &options);
+    mv_open_ex(&m, a, args, &options);
     int dirty = 1, dragging = 0, dx = 0, dy = 0;
     u8 previous = 0;
     while (a->desktop_start(DESKTOP_EXIT_PENDING) <= 0) {
         u32 now = a->uptime_ms ? a->uptime_ms() : 0;
         char key = a->read_char_nonblock();
+        int other = key == 'o' || key == 'O';
         if (key == 27 || key == 'q' || key == 'Q') break;
         if (key == ' ') { mv_movie_toggle(&m, now); dirty = 1; }
         if ((key == 'r' || key == 'R') &&
@@ -137,13 +156,18 @@ void app_main(const struct KernelApi* a) {
                     dragging = 1; dx = x - w.x; dy = y - w.y;
                 } else if (gui_in_rect(x, y, w.x + 8, w.y + w.h - 24, 96, 16)) {
                     mv_movie_toggle(&m, now); dirty = 1;
-                }
+                } else if (gui_in_rect(x, y, w.x + 112, w.y + w.h - 24, 96, 16)) other = 1;
             }
             if (!(input.buttons & MOUSE_BTN_LEFT)) dragging = 0;
             if (dragging) {
                 w.x = x - dx; w.y = y - dy; gui_window_clamp_frame(&c, &w); dirty = 1;
             }
             previous = input.buttons;
+        }
+        if (other) {
+            if (m.state == MV_PLAYING) mv_movie_toggle(&m, now);
+            if (choose(&c, a, m.path, chosen)) { mv_close(&m); mv_open_ex(&m, a, chosen, &options); }
+            previous = MOUSE_BTN_LEFT; dragging = 0; dirty = 1; now = a->uptime_ms ? a->uptime_ms() : 0;
         }
         if (mv_movie_step(&m, now)) dirty = 1;
         if (dirty) { draw(&c, &w, &m); dirty = 0; }

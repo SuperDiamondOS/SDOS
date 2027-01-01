@@ -4,6 +4,8 @@
 #include "storage_api.h"
 void storage_init(void (*print)(const char*));
 int storage_control(u32 operation,void* request,usize size);
+/* A partition is being moved (STORAGE_PARTITION_PLACE): the computer must stay on. */
+int storage_placing(void);
 /* 1 means this read-only external/virtual path is handled by dispatch. */
 int fs_dispatch_path(const char* path);
 int fs_dispatch_metadata(const char* path);

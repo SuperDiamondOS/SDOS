@@ -1,6 +1,8 @@
 #include "sdfs_mount.h"
 #include "sdfs.h"
 #include "fat32.h"
+#include "types.h"
+#include "boot_table.h"
 #include "disk.h"
 #include "kernel_api.h"
 #include "read_cache.h"
@@ -498,20 +500,22 @@ int sdfs_mount_boot(void (*print)(const char*)){
     usize root_index=0;const char* root_inner;
     if(fat32_path_volume("/",&root_index,&root_inner)||root_index)return STORAGE_IO;
     u32 epoch=disk_media_generation(root.disk_id);
-    u8 mbr[512];if(!disk_read_sector(root.disk_id,0,mbr)||mbr[510]!=0x55||mbr[511]!=0xaa)
+    u8 sector[512];struct BootPart parts[BOOT_PARTS];
+    int count=boot_table(disk_read_sector,root.disk_id,sector,parts);
+    if(count<0)
         return fail(print,"cannot read system disk partition table",STORAGE_IO);
     u32 lba=0,sectors=0,found=0;
-    for(u32 i=0;i<4;i++){
-        const u8* e=mbr+446+16*i;if(e[4]!=0x7f)continue;
-        found++;lba=get32(e+8);sectors=get32(e+12);
+    for(int i=0;i<count;i++){
+        if(parts[i].type!=BOOT_PART_SDFS)continue;
+        found++;lba=parts[i].first;sectors=parts[i].sectors;
     }
     if(!found)return STORAGE_OK;
     if(found!=1||!lba||!sectors||sectors-1U>0xffffffffU-lba)
         return fail(print,"ambiguous or invalid experimental partition",STORAGE_INVALID);
-    for(u32 i=0;i<4;i++){
-        const u8* e=mbr+446+16*i;if(!e[4]||e[4]==0x7f)continue;
-        sdfs_u64 first=get32(e+8),count=get32(e+12);
-        if(count&&first<(sdfs_u64)lba+sectors&&(sdfs_u64)lba<first+count)
+    for(int i=0;i<count;i++){
+        if(parts[i].type==BOOT_PART_SDFS)continue;
+        sdfs_u64 first=parts[i].first;
+        if(first<(sdfs_u64)lba+sectors&&(sdfs_u64)lba<first+parts[i].sectors)
             return fail(print,"data partition overlaps another partition",STORAGE_INVALID);
     }
     for(usize i=0;i<fat32_get_mount_count();i++){
@@ -595,7 +599,8 @@ int sdfs_mount_boot(void (*print)(const char*)){
     char uuid[FS_PART_UUID_MAX];static const char hex[]="0123456789abcdef";
     for(u32 i=0;i<sizeof(uuid)-1;i++)uuid[i]=hex[(info.uuid[i/2]>>((i&1)?0:4))&15];
     uuid[sizeof(uuid)-1]=0;
-    struct FsDataBackendMount description={root.disk_id,lba,sectors,get32(mbr+440),get32(info.uuid),0,
+    u32 signature,root_lba;fat32_root_identity(&signature,&root_lba);
+    struct FsDataBackendMount description={root.disk_id,lba,sectors,signature,get32(info.uuid),0,
         info.label,uuid,&backend,m};
     if(m->encrypted){
         rc=sdfs_secure_bind?sdfs_secure_bind(m->encrypted,m->fs,"/data",backend_read_only,m):STORAGE_UNSUPPORTED;

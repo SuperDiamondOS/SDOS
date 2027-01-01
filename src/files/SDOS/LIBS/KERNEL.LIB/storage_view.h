@@ -69,6 +69,7 @@ static inline const char* diskui_error(int status){
         case STORAGE_NO_SPACE:return "No free space";
         case STORAGE_EXISTS:return "Already exists";
         case STORAGE_MEDIA_READ_ONLY:return "Media is read-only";
+        case STORAGE_DAMAGED:return "This volume has errors";
         default:return "Invalid request, path or volume ID";
     }
 }
@@ -94,15 +95,87 @@ static inline int diskui_partition(const struct KernelApi* api,u32 operation,u32
     if(label)diskui_copy(r.info.partition.label,label,sizeof(r.info.partition.label));
     return api->storage_control?api->storage_control(operation,&r,sizeof(r)):STORAGE_UNSUPPORTED;
 }
+/* An empty partition table, "MBR" or "GPT". */
+static inline int diskui_table(const struct KernelApi* api,u32 disk,u32 generation,const char* table){
+    struct StorageRequest r={.size=sizeof(r),.id=disk,.index=generation,.flags=STORAGE_CONFIRM_WRITE};
+    diskui_copy(r.info.disk.table,table,sizeof(r.info.disk.table));
+    return api->storage_control?api->storage_control(STORAGE_DISK_TABLE,&r,sizeof(r)):STORAGE_UNSUPPORTED;
+}
+static inline int diskui_query(const struct KernelApi* api,u32 kind,u32 index,struct StorageRequest* r){
+    *r=(struct StorageRequest){.size=sizeof(*r),.index=index};
+    return api->storage_control?api->storage_control(kind,r,sizeof(*r)):STORAGE_UNSUPPORTED;
+}
+/* Moving a partition and changing its size. */
+#define DISKUI_MIB 2048U
+/* The place that a partition can have: from *from up to *to. Whole MiB, except where it is now. */
+static inline void diskui_room(const struct KernelApi* api,const struct StorageDiskInfo* d,const struct StoragePartitionInfo* p,unsigned long long* from,unsigned long long* to){
+    unsigned long long end=d->sectors>0x100000000ULL?0x100000000ULL:d->sectors,first=DISKUI_MIB,here=p->first_sector+p->sectors;struct StorageRequest r;
+    if(diskui_equal(d->table,"GPT")&&end>33)end-=33;
+    for(u32 i=0;i<65536U&&!diskui_query(api,STORAGE_PARTITIONS,i,&r);i++){
+        const struct StoragePartitionInfo* o=&r.info.partition;
+        if(o->disk_id!=d->id||o->id==p->id)continue;
+        if(o->first_sector<p->first_sector){if(o->first_sector+o->sectors>first)first=o->first_sector+o->sectors;}
+        else if(o->first_sector<end)end=o->first_sector;
+    }
+    first=(first+DISKUI_MIB-1U)&~(unsigned long long)(DISKUI_MIB-1U);end&=~(unsigned long long)(DISKUI_MIB-1U);
+    *from=first<p->first_sector?first:p->first_sector;*to=end>here?end:here;
+}
+/* It runs in a thread of its own, while the program shows how far it is. */
+struct DiskuiPlace {const struct KernelApi* api;struct StorageRequest request,now;volatile int done;int result,thread;};
+static inline void diskui_place_thread(void* job){
+    struct DiskuiPlace* j=job;j->result=j->api->storage_control(STORAGE_PARTITION_PLACE,&j->request,sizeof(j->request));
+    __sync_synchronize();j->done=1;
+}
+static inline void diskui_place_start(struct DiskuiPlace* j,const struct KernelApi* api,u32 id,u32 generation,unsigned long long first,unsigned long long sectors){
+    *j=(struct DiskuiPlace){.api=api,.request={.size=sizeof(j->request),.id=id,.index=generation,.flags=STORAGE_CONFIRM_WRITE},.thread=-1};
+    j->request.info.partition.first_sector=first;j->request.info.partition.sectors=sectors;
+    if(api->thread_create)j->thread=api->thread_create(diskui_place_thread,j,0);
+    if(j->thread<0)diskui_place_thread(j);
+}
+/* 1: still at it; now.index is the percent and now.info.partition.label what happens. 0: see result. */
+static inline int diskui_place_running(struct DiskuiPlace* j){
+    if(j->done){if(j->thread>=0)(void)j->api->thread_join(j->thread,0xffffffffU);j->thread=-1;return 0;}
+    struct StorageRequest r={.size=sizeof(r)};
+    if(!j->api->storage_control(STORAGE_PLACE_PROGRESS,&r,sizeof(r)))j->now=r;
+    return 1;
+}
+/* In text mode, before the question. */
+static inline void diskui_place_warning(const struct KernelApi* api){
+    static const char* const lines[]={
+        "****************************************************************",
+        "*                          WARNING !                           *",
+        "*                                                              *",
+        "*   IF THE POWER FAILS OR THE COMPUTER IS SWITCHED OFF WHILE   *",
+        "*   THIS RUNS, EVERYTHING ON THIS PARTITION CAN BE LOST.       *",
+        "*                                                              *",
+        "*   Make a backup first, and connect a laptop to its charger.  *",
+        "*   It can take hours on a large disk. It cannot be stopped.   *",
+        "****************************************************************"};
+    u8 color=api->get_color?api->get_color():7;
+    for(u32 i=0;i<sizeof(lines)/sizeof(*lines);i++){
+        if(api->set_color)api->set_color(0x4f);
+        api->print(lines[i]);if(api->set_color)api->set_color(color);api->print("\n");
+    }
+}
+static inline const char* diskui_place_error(int rc){
+    switch(rc){
+        case STORAGE_OK:return "The partition was changed.";
+        case STORAGE_IO:return "The disk has reported an error. The volume may be damaged.";
+        case STORAGE_NO_SPACE:return "Too small for its files, or for FAT32 (often 260 MiB). Nothing was changed.";
+        case STORAGE_DAMAGED:return "The volume has errors. Nothing was changed.";
+        case STORAGE_UNSUPPORTED:return "Only FAT32 and SDFS. Encrypted SDFS can be moved, but keeps its size.";
+        case STORAGE_DENIED:return "Denied: not superadmin, or a system needs this partition where it is.";
+        case STORAGE_BUSY:return "It is mounted, or the disk has changed. Nothing was changed.";
+        case STORAGE_LIMIT:return "Not enough memory. Nothing was changed.";
+        case STORAGE_INVALID:return "There is no room for it at that place.";
+        default:return diskui_error(rc);
+    }
+}
 static inline int diskui_rename(const struct KernelApi* api,u32 volume,const char* label){
     struct StorageRequest r={.size=sizeof(r),.id=volume,.flags=STORAGE_CONFIRM_WRITE};
     usize n=0;if(!label||!*label)return STORAGE_INVALID;
     while(label[n]){if(n>=11)return STORAGE_INVALID;r.info.volume.label[n]=label[n];n++;}
     return api->storage_control?api->storage_control(STORAGE_VOLUME_RENAME,&r,sizeof(r)):STORAGE_UNSUPPORTED;
-}
-static inline int diskui_query(const struct KernelApi* api,u32 kind,u32 index,struct StorageRequest* r){
-    *r=(struct StorageRequest){.size=sizeof(*r),.index=index};
-    return api->storage_control?api->storage_control(kind,r,sizeof(*r)):STORAGE_UNSUPPORTED;
 }
 static inline int diskui_change(const struct KernelApi* api,u32 operation,u32 id,const char* path,int readonly){
     if(operation!=STORAGE_MOUNT&&operation!=STORAGE_UNMOUNT&&operation!=STORAGE_RESCAN)return STORAGE_INVALID;
