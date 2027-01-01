@@ -10,6 +10,7 @@ python3 tests/automated/main.py build                  # only the build
 python3 tests/automated/main.py test sdfs-encrypted    # one variation of the finished build
 python3 tests/automated/main.py test sdfs --journal on
 python3 tests/automated/main.py test sdfs --live       # watch it at http://127.0.0.1:8765/
+ARCH=i686 python3 tests/automated/main.py              # the 32-bit system (GitHub only tests x86_64)
 ```
 
 `test` packages new images from `dist/x86_64`. Your own `dist/x86_64/os.img` stays as it is.

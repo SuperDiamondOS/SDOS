@@ -43,9 +43,8 @@ ARM; ARM apps run like ring 0 apps.
 How app authors choose a ring is in <a href="../appdev/rings.html">Rings</a>.</p>
 
 <div class="warn">Ring 3 stops apps from executing privileged instructions, touching
-the kernel heap (x86_64) and writing the kernel image. On x86_64 a ring 3 app cannot
-reach the memory of other apps either (<a href="memory.html#views">views</a>). On i686 it
-still can. Addresses that an app passes to the kernel are <a href="#addresses">checked</a>.</div>
+the kernel heap, writing the kernel image and reaching the memory of other apps
+(<a href="memory.html#views">views</a>). On i686 the processor needs PAE for that. Addresses that an app passes to the kernel are <a href="#addresses">checked</a>.</div>
 
 <h2>How the ring is chosen</h2>
 <p>The build stamps the ring into the binary (<code>SDOS_RING</code> in a unit's
@@ -144,7 +143,7 @@ third argument checked, with the fourth as the size. A library that takes other 
 ring 3 has to check them itself.</li>
 <li>Calls from ring 0 programs, libraries and drivers are not checked.</li>
 </ul>
-<p>i686 has one heap for programs and kernel, so the check only protects the kernel image there.</p>
+<p>An i686 processor without PAE has one heap for programs and kernel, so the check only protects the kernel image there.</p>
 <p>A thunk call replaces any argument equal to <code>g_syscall_api</code> with the real
 gated table, so a ring 0 library called from ring 3 receives a kernel API it can
 call directly.</p>

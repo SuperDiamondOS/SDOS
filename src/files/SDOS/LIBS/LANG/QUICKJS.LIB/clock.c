@@ -3,9 +3,8 @@
 static struct PyGuiClock clock_state;
 void node_clock_reset(void){unsigned char* p=(unsigned char*)&clock_state;for(unsigned i=0;i<sizeof(clock_state);i++)p[i]=0;}
 unsigned node_milliseconds(void) {
-#ifdef SDOS_ARM32
+    /* The clock chip cannot be read for about 2 ms of every second. */
     if(node_api && node_api->uptime_ms)return node_api->uptime_ms();
-#endif
     unsigned second=PY_CLOCK_UNAVAILABLE;
     unsigned long long cycles=sdos_cycles();
     if(clock_state.phase<3 || cycles-clock_state.last_poll>=(unsigned long long)clock_state.cycles_per_ms*20U) {

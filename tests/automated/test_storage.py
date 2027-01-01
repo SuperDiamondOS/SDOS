@@ -2,6 +2,7 @@
 import time
 
 from session import Failure
+from settings import ARCH
 
 
 def data(s, mode, folder='~/data'):
@@ -23,7 +24,10 @@ def random_file(s):
 
 def folders(s):
     s.command('NODE -e "require(\'fs\').mkdirSync(\'/home/automated/a/b/c\', {recursive: true})"', seconds=60)
-    s.command('BASH -c "cd ~/a/b/c; echo deep > x.txt; read t < x.txt; echo got-$t"', 'got-deep', seconds=120)
+    if ARCH == 'i686':          # no BASH on these images
+        s.command('NODE -e "require(\'fs\').writeFileSync(\'/home/automated/a/b/c/x.txt\', \'deep\')"', seconds=60)
+    else:
+        s.command('BASH -c "cd ~/a/b/c; echo deep > x.txt; read t < x.txt; echo got-$t"', 'got-deep', seconds=120)
     s.command('DIR ~/a/b/c', 'x.txt')
 
 

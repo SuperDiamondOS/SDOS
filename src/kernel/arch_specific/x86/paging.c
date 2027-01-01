@@ -313,7 +313,12 @@ void paging_switch_context(int context_id) {
 int paging_get_current_context(void) {
     return g_current_context;
 }
-int paging_user_range(unsigned long address, unsigned long size, int write) {
+#ifdef SDOS_PAGING_HOST_TEST
+#define paging_plain_range paging_user_range
+#else
+static
+#endif
+int paging_plain_range(unsigned long address, unsigned long size, int write) {
     const u32 wanted = PAGE_PRESENT | PAGE_USER | (write ? PAGE_RW : 0U);
     unsigned long last = address + size - 1UL;
     if (!size || last < address) return 0;
@@ -327,6 +332,28 @@ int paging_user_range(unsigned long address, unsigned long size, int write) {
         if (!at || at > last) return 1;
     }
 }
+#ifndef SDOS_PAGING_HOST_TEST
+/* Separate memory for programs (views.h) needs PAE: 2 MiB pages and room for marks. Without
+   it, in processors before the Pentium Pro, programs and kernel share one heap. */
+typedef unsigned long long rv_u64;
+#define PTE_PRESENT 1ULL
+#define PTE_SIZE 0x80ULL
+#define RV_ADDRESS 0x000ffffffffff000ULL
+static volatile rv_u64* pd64(unsigned long address) { return pae_directory ? &pae_directory[address >> 21] : 0; }
+static usize rv_lock(void) { usize flags; __asm__ volatile("pushfl; pop %0; cli" : "=r"(flags) :: "memory"); return flags; }
+static void rv_unlock(usize flags) { __asm__ volatile("push %0; popfl" :: "r"(flags) : "memory", "cc"); }
+struct PagingView;
+static struct PagingView* view_now;       /* 0: the kernel's own tables */
+#include "views.h"
+int paging_kernel_only(unsigned long start, unsigned long end) {
+    if (((start | end) & 0x1fffffUL) || end <= start || start >> 21 < 8UL || pae_start()) return -1;
+    usize flags = rv_lock();
+    for (unsigned long at = start; at < end; at += 0x200000UL) view_set(&pae_directory[at >> 21], pae_directory[at >> 21] & ~(Entry64)PAGE_USER);
+    view_flush();
+    rv_unlock(flags);
+    return 0;
+}
+#endif
 int paging_write_combine(unsigned long address, unsigned long size) {
     unsigned long first = address >> 22, last = (address + size - 1UL) >> 22;
     if (!size || address + size < address || first < 4UL) return -1;
@@ -340,7 +367,10 @@ int paging_write_combine(unsigned long address, unsigned long size) {
     if (done) {
         for (unsigned long i = first; i <= last; i++) {
             kernel_page_directory[i] |= 8U;
-            if (pae_directory) { pae_directory[i * 2U] |= 8U; pae_directory[i * 2U + 1U] |= 8U; }
+            if (pae_directory) {
+                pae_directory[i * 2U] |= 8U; pae_directory[i * 2U + 1U] |= 8U;
+                views_sync(i << 22); views_sync((i << 22) + 0x200000UL);
+            }
         }
         __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3; wbinvd" : "=r"(cr3) :: "memory");
     }

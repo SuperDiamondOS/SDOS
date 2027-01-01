@@ -12,6 +12,7 @@ global ring3_fault_stubs
 extern ring3_activate
 extern ring3_syscall32
 extern ring3_fault
+extern paging_fault
 extern ring3_old_fault_handlers
 
 %define USER_CS (0x18 | 3)
@@ -210,9 +211,27 @@ R3FAULT 31, 0
 ; [esp+20]=user esp, [esp+24]=ss (always a CPL 3 frame here)
 r3fault_common:
     pushad                      ; user registers for the crash report
+    mov edi, ds
+    mov ebp, es
     mov ax, 0x10
     mov ds, ax
     mov es, ax
+    cmp dword [esp + 32], 14
+    jne .report
+    mov eax, cr2                ; a page of its own that its tables do not show yet (views.h)?
+    push dword [esp + 36]
+    push eax
+    cld
+    call paging_fault
+    add esp, 8
+    test eax, eax
+    jz .report
+    mov ds, edi
+    mov es, ebp
+    popad
+    add esp, 8                  ; vector, error
+    iretd
+.report:
     mov esi, esp                ; regs: edi esi ebp esp ebx edx ecx eax
     mov eax, [esp + 32]
     mov ecx, [esp + 36]

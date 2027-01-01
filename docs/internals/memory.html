@@ -38,7 +38,7 @@
 
 <p>SDOS uses one address space for everything. On x86, physical memory below
 4 GiB is identity-mapped: a virtual address equals its physical address. Paging is
-used for protection: user/supervisor bits, guard pages and, on x86_64, page tables for each
+used for protection: user/supervisor bits, guard pages and, on x86, page tables for each
 ring 3 program (<a href="#views">views</a>). An address means the same everywhere; what differs
 is who may use it.</p>
 
@@ -73,8 +73,8 @@ the heap is 0x02000000 bytes at 0x02000000.</p>
                 supervisor-only                          user accessible
 </pre>
 <p>The split happens only if the user part keeps at least 16 MiB and
-<code>paging_kernel_only()</code> succeeds. That function exists only on x86_64. On
-i686 and ARM there is one shared heap. On x86_64 a second region below 4 GiB and the
+<code>paging_kernel_only()</code> succeeds. On i686 that needs PAE, which processors have had since
+1995. Without it, and on ARM, there is one shared heap. On x86 a second region below 4 GiB and the
 RAM above 4 GiB hold more pages of programs, each region with its own table.</p>
 
 <table>
@@ -86,7 +86,7 @@ RAM above 4 GiB hold more pages of programs, each region with its own table.</p>
 <tr><td><code>kernel_api_mem_release_owner(pid)</code></td><td>Frees every block a pid owns, in all regions, when the process exits</td></tr>
 </table>
 
-<h3>Pages of programs (x86_64)</h3>
+<h3>Pages of programs (x86)</h3>
 <p><code>kernel_api/user_pages.h</code> gives out whole 4 KiB pages. Each page has exactly one
 owner, so it never holds data of two programs. Page tables can only keep programs apart
 when that is true.</p>
@@ -105,7 +105,7 @@ in use, or that belongs to another program, is refused.</li>
 </ul>
 <p><code>tests/user_pages_test.sh</code> compares the allocator with a simple model, in 32 and 64 bit.</p>
 
-<h3 id="views">Views: who sees which page (x86_64)</h3>
+<h3 id="views">Views: who sees which page (x86)</h3>
 <p>Each ring 3 program has page tables of its own (<code>arch_specific/x86/views.h</code>). They show the
 same memory at the same addresses as the kernel's tables, but the pages of other programs are
 supervisor-only in them. The kernel, ring 0 apps and drivers see everything.</p>
@@ -123,10 +123,12 @@ each other, see each other's pages. Children join the group of their parent, exc
 run as another user.</li>
 <li><b>Switching:</b> <code>task_select</code> loads the view of the next program. Threads use that of their process.</li>
 </ul>
+<p>On i686 a view has its own four page directories and sets <code>CR3</code> to them; the 4 KiB tables
+come from the kernel heap. Turning on PAE happens once, when the heaps are set up.</p>
 <p><code>R3TEST PEER</code> starts a second program that reads a page of the first one and must be stopped.</p>
 
 <h3>Heap allocator</h3>
-<p><code>kernel_api/heap_core.h</code> manages the kernel heap, and the shared heaps of i686. Every block has a
+<p><code>kernel_api/heap_core.h</code> manages the kernel heap, and the shared heap of ARM and of i686 without PAE. Every block has a
 16-byte-aligned header <code>{magic 0x53444850, used, size, owner_pid, next, prev}</code>.
 Blocks form an address-ordered list for merging, and free blocks are also kept in
 40 size bins (bin <i>k</i> holds sizes in [16&lt;&lt;<i>k</i>, 32&lt;&lt;<i>k</i>)) with
@@ -155,7 +157,9 @@ pages, all present, writable and user. The first 4 MiB uses a 4 KiB table instea
 </ul>
 <p><code>paging_init</code> first turns off paging and PAE (UEFI can leave PAE paging on).
 <code>CR0.WP</code> is clear, so ring 0 can write read-only pages. Paging contexts are
-bookkeeping only; every task uses the same directory.</p>
+bookkeeping only. These tables are used until the heaps are set up. Then the kernel switches
+to PAE tables with the same contents (if the processor can), and ring 3 programs get
+<a href="#views">views</a>.</p>
 
 <h3>x86_64</h3>
 <p><code>start.asm</code> maps 0-4 GiB with 2 MiB pages (present, writable, user):
@@ -181,7 +185,7 @@ kernel heap (<code>kernel_api_table_alloc</code>). That includes the tables for 
 programs reserve with <code>mem_reserve</code> (<code>reserve.h</code>); the RAM behind those
 addresses comes from the pages of programs. When the kernel heap is full, the program that needed
 a new table gets a page fault. <code>R3TEST TABLES</code> tries to write one and must be stopped.
-On i686 the PAE tables, used with RAM above 4 GiB, are part of the kernel's BSS.</p>
+On i686 the kernel's PAE tables are part of the kernel's BSS.</p>
 
 <h2>Stacks</h2>
 <table>
