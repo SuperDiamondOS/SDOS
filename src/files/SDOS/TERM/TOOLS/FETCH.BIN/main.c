@@ -24,7 +24,9 @@ void app_main(const struct KernelApi* a) {
     n=0;while(*p&&*p!=' '&&n+1<sizeof(out))out[n++]=*p++;out[n]=0;
     if(!prefix(url,"http://")||!out[0]){api->print("Usage: FETCH http://host[:port]/path OUTPUT\n");return;}
     const char* h=url+7;u32 port=80;n=0;
-    while(*h&&*h!='/'&&*h!=':'&&n+1<sizeof(host))host[n++]=*h++;host[n]=0;
+    int six=*h=='[';                        /* [IPv6 address] */
+    while(*h&&*h!='/'&&(six||*h!=':')&&n+1<sizeof(host)){if(*h==']')six=0;host[n++]=*h++;}
+    host[n]=0;
     if(*h==':'){port=0;h++;while(*h>='0'&&*h<='9')port=port*10+(u32)(*h++-'0');}
     n=0;if(*h!='/')path[n++]='/';while(*h&&n+1<sizeof(path))path[n++]=*h++;path[n]=0;
     if(!host[0]||!port||port>65535||!api->net_transport){api->print("FETCH: bad URL or no network API\n");return;}

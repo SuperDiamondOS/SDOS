@@ -70,7 +70,7 @@ static int user_net_transport(u32 operation, void* request, usize size) {
     r = *(struct NetTransportRequest*)request;
     if ((operation == NET_TCP_OPEN || operation == NET_TCP_START || operation == NET_UDP_SEND) && !ring3_user_string(r.host)) return NET_TRANSPORT_INVALID;
     if ((operation == NET_TCP_SEND || operation == NET_UDP_SEND) && !ring3_user_range(r.data, r.length, RING3_READ)) return NET_TRANSPORT_INVALID;
-    if ((operation == NET_TCP_RECV || operation == NET_UDP_RECV) && !ring3_user_range(r.data, r.length, RING3_WRITE)) return NET_TRANSPORT_INVALID;
+    if ((operation == NET_TCP_RECV || operation == NET_UDP_RECV || operation == NET_IPV6_TEXT) && !ring3_user_range(r.data, r.length, RING3_WRITE)) return NET_TRANSPORT_INVALID;
     int result = g_kernel_api.net_transport(operation, &r, size);
     *(struct NetTransportRequest*)request = r;
     return result;

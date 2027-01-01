@@ -19,8 +19,12 @@ enum NetTransportOperation {
     NET_TCP_START, NET_TCP_POLL, NET_TCP_SELECT,
     NET_DNS_GET, NET_DNS_SET, NET_DNS_AUTO,
     NET_TCP_LISTEN, NET_TCP_ACCEPT,
-    NET_TCP_SHARE, NET_TCP_DRAIN, NET_TCP_FINISH
+    NET_TCP_SHARE, NET_TCP_DRAIN, NET_TCP_FINISH,
+    NET_IPV6_TEXT
 };
+/* IPv6 addresses look like 240.x.x.x to programs; a host may also be given as an IPv6 address
+   in text. IPV6_TEXT writes the real address behind such a number to data (48 bytes are enough).
+   With address 0.0.0.0: this computer's IPv6 addresses, gateway and DNS, one per line. */
 /* SHARE hands a connection or UDP socket to the whole program: every thread may
    use it, it outlives the thread that opened it, and SEND no longer waits (2 =
    try again). DRAIN returns 2 while sent data is not yet acknowledged.

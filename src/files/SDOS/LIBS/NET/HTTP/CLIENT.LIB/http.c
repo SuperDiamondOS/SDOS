@@ -171,6 +171,14 @@ static int parse_url(const char* url, struct ParsedUrl* out) {
     }
 
     host_begin = p;
+    if (*p == '[') {                /* an IPv6 address: its colons do not start the port */
+        for (p++; *p != ']'; p++) {
+            char c = *p;
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == ':' || c == '.')) return 0;
+        }
+        p++;
+        if (*p && *p != ':' && *p != '/' && *p != '?' && *p != '#') return 0;
+    }
     while (*p && *p != '/' && *p != '?' && *p != '#' &&
            *p != ' ' && *p != '\t') {
         if(*p=='@')return 0;

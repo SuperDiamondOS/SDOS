@@ -179,6 +179,14 @@ static void show_dns_help(const struct KernelApi* api) {
     api->print("Usage: NET DNS <host>\n");
 }
 
+/* 240.x.x.x stands for an IPv6 address. */
+static void print_address(const struct KernelApi* api,const u8 ip[4]) {
+    char text[64];struct NetTransportRequest r={.version=NET_TRANSPORT_VERSION,.data=text,.length=sizeof(text)};
+    for(unsigned i=0;i<4;i++)r.address[i]=ip[i];
+    if(ip[0]==240U&&api->net_transport&&!api->net_transport(NET_IPV6_TEXT,&r,sizeof(r)))api->print(text);
+    else print_ipv4(api,ip);
+}
+
 static void show_setdns_help(const struct KernelApi* api) {
     api->print("Usage: NET SETDNS <IPv4 resolver | AUTO>\n");
     api->print("  Admin required. Applies until reboot, including adapter changes.\n");
@@ -289,7 +297,7 @@ static void show_debug(const struct KernelApi* api) {
     }
     api->print("IP: "); print_ipv4(api,dbg.ip);
     api->print("  Gateway: "); print_ipv4(api,dbg.gateway);
-    api->print("\nDNS: "); print_ipv4(api,dbg.dns); api->print("\n");
+    api->print("\nDNS: "); print_address(api,dbg.dns); api->print("\n");
     struct NetTransportRequest dns={.version=NET_TRANSPORT_VERSION};
     if(api->net_transport&&!api->net_transport(NET_DNS_GET,&dns,sizeof(dns)))
         api->print(dns.handle==NET_DNS_MANUAL?"DNS mode: manual\n":"DNS mode: automatic (DHCP or static default)\n");
@@ -297,6 +305,9 @@ static void show_debug(const struct KernelApi* api) {
     else if(dbg.ipv4_configuration==1) api->print("IPv4: static configuration (DHCP not required).\n");
     else if(dbg.ip[0]) api->print("IPv4: configured (driver did not report address source).\n");
     else api->print("IPv4: not configured yet. The next PING/DNS/HTTP request retries DHCP.\n");
+    char six[320]="";struct NetTransportRequest own={.version=NET_TRANSPORT_VERSION,.data=six,.length=sizeof(six)};
+    if(api->net_transport&&!api->net_transport(NET_IPV6_TEXT,&own,sizeof(own)))
+        api->print(six[0]?six:"IPv6: no address yet.\n");
 }
 
 static void print_tls_error_hint(const struct KernelApi* api, int tls_err, const char* url) {
@@ -483,7 +494,7 @@ void app_main(const struct KernelApi* api) {
                 api->print("Pinging ");
                 api->print(host);
                 api->print(" [");
-                print_ipv4(api, ip);
+                print_address(api, ip);
                 api->print("] with 32 bytes of data:\n");
                 shown_header = 1;
             }
@@ -499,7 +510,7 @@ void app_main(const struct KernelApi* api) {
                 sum_rtt += rtt;
 
                 api->print("Reply from ");
-                print_ipv4(api, ip);
+                print_address(api, ip);
                 api->print(": bytes=32 time=");
                 if (rtt <= 1U) {
                     api->print("<1ms");
@@ -567,7 +578,7 @@ void app_main(const struct KernelApi* api) {
         api->print("Resolved ");
         api->print(host);
         api->print(" -> ");
-        print_ipv4(api, ip);
+        print_address(api, ip);
         api->print("\n");
         return;
     }

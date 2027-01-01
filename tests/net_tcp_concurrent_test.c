@@ -3,6 +3,9 @@
 #include <string.h>
 #include "types.h"
 #define SDOS_EXTERNAL_NIC 1
+#ifndef SDOS_TEST_WITH_IPV6
+#define SDOS_TEST_WITHOUT_IPV6
+#endif
 #define SDOS_DRIVER_PCI_H
 static u32 now_ms,delays;
 static u32 receive_cost,send_cost;

@@ -112,7 +112,8 @@ int net_bind_tcp_driver(const struct NetTcpDriverApi* driver) {
     usize size=driver->version==1?NET_TCP_DRIVER_V1_SIZE:
         driver->version==2?NET_TCP_DRIVER_V2_SIZE:
         driver->size<NET_TCP_DRIVER_SERVER_SIZE?NET_TCP_DRIVER_V3_SIZE:
-        driver->size<sizeof(*driver)?NET_TCP_DRIVER_SERVER_SIZE:sizeof(*driver);
+        driver->size<NET_TCP_DRIVER_FINISH_SIZE?NET_TCP_DRIVER_SERVER_SIZE:
+        driver->size<sizeof(*driver)?NET_TCP_DRIVER_FINISH_SIZE:sizeof(*driver);
     for(usize i=0;i<size;i++)destination[i]=source[i];
     g_tcp_driver.set_clock(transport_clock);
     if(g_tcp_driver.set_memory)g_tcp_driver.set_memory(kernel_api_mem_alloc,kernel_api_mem_free);
@@ -527,6 +528,13 @@ int net_transport(u32 operation,void* request,usize size) {
             for(unsigned i=0;i<4;i++)dns_override[i]=r->address[i];
         }
         return 0;
+    }
+    if(operation==NET_IPV6_TEXT) {
+        prefer_wired();
+        if(!r->data||!r->length)return NET_TRANSPORT_INVALID;
+        if(!g_driver_bound||!g_tcp_driver.ipv6)return NET_TRANSPORT_UNSUPPORTED;
+        int any=0;for(unsigned i=0;i<4;i++)any|=r->address[i];
+        return g_tcp_driver.ipv6(any?r->address:0,r->data,r->length);
     }
     if(operation==NET_TCP_OPEN||operation==NET_TCP_START) {
         if(!valid_host(r->host)||!r->port)return NET_TRANSPORT_INVALID;
