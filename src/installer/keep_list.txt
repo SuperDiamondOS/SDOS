@@ -1,0 +1,24 @@
+# What of SDOS is on the medium of the installer. It is not a list of what gets installed: that is
+# all of SDOS, in /SDOS/INSTALLER/SYSTEM.PAK and DATA.PAK, which the packaging makes by itself.
+#
+#   /FOLDER/   the folder with everything in it
+#   /FILE      one file; * and ? stand for other characters
+#
+# A line for something that SDOS does not have stops the packaging.
+
+# The kernel and the loaders of BIOS and UEFI
+/SDOS/KERNEXT.BIN
+/SDOS/BOOT/
+/EFI/
+
+# Disks, screens, keyboards
+/SDOS/DRIVERS/
+/SDOS/MODULES/DESKTOP.LIB
+
+# What programs need to run
+/SDOS/LIBS/KERNEL.LIB
+/SDOS/LIBS/USER.LIB
+/SDOS/FONTS/
+
+# The licenses have to go with the files
+/SDOS/LICENSES/
