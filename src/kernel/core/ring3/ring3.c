@@ -43,7 +43,7 @@ typedef r3_u64 (*r3_call_fn)(usize, usize, usize, usize, usize, usize, usize,
 int kernel_api_lib_open_ring3(const char* path, int owner);
 int kernel_api_lib_owner(int handle);
 int kernel_api_lib_export_flags(int handle, const void* symbol);
-struct Ring3Thunk { void* target; int handle, owner, table; };
+struct Ring3Thunk { void* target; int handle, owner, table, output; };
 static struct Ring3Thunk g_thunks[R3_THUNK_COUNT];
 static u8* g_stub_code;          /* API stubs, exit stub, then thunks */
 static struct KernelApi* g_syscall_api;
@@ -133,12 +133,73 @@ static void* thunk_for(int handle, void* target) {
     struct Ring3Thunk* t = &g_thunks[free_slot];
     t->target = target; t->handle = handle; t->owner = owner;
     t->table = kernel_api_lib_export_flags(handle, target) & KLIB_EXPORT_KERNEL_TABLE;
+    t->output = kernel_api_lib_export_flags(handle, target) & KLIB_EXPORT_OUTPUT;
     emit_call(thunk_code((unsigned)free_slot), R3_THUNK_CALL | (u32)free_slot);
     return thunk_code((unsigned)free_slot);
 }
 
+/* ---- addresses from ring 3 ---------------------------------------------- */
+int ring3_user_call(void) {
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+    if (!frame || !frame->user_call) return 0;
+    frame->user_call = 0; frame->used_count = 0;
+    return 1;
+}
+void ring3_user_done(void) {
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+    if (!frame || !frame->used_count) return;
+    frame->used_count = 0;
+    kernel_api_memory_kept();
+}
+int ring3_user_range(const void* address, usize size, int how) {
+    if (!size) return 1;
+    if (!paging_user_range((unsigned long)address, size, how & RING3_WRITE)) return 0;
+    if (how & RING3_SHORT) return 1;
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+    if (!frame || frame->used_count == RING3_USED_MAX) return 0;
+    frame->used[frame->used_count].start = (usize)address;
+    frame->used[frame->used_count++].end = (usize)address + size;
+    return 1;
+}
+int ring3_user_string(const char* text) {
+    if (!text) return 1;
+    for (usize at = (usize)text;;) {
+        usize end = (at & ~(usize)4095U) + 4096U;
+        if (!paging_user_range(at, end - at, 0)) return 0;
+        for (; at < end; at++) if (!*(const volatile char*)at) return ring3_user_range(text, at + 1U - (usize)text, RING3_READ);
+    }
+}
+/* Does a call that is not over yet use any of this memory? Also those of programs that
+   started another one and wait for it. */
+int ring3_in_use(usize start, usize size) {
+    for (int id = 0; id < task_capacity(); id++) {
+        if (!task_live(id)) continue;
+        for (const struct Ring3Frame* f = task_data(id, TASK_DATA_RING3); f; f = f->prev)
+            for (unsigned i = 0; i < f->used_count; i++)
+                if (f->used[i].start < start + size && f->used[i].end > start) return 1;
+    }
+    return 0;
+}
+/* A mistake in the program, most likely: say so once. */
+void ring3_refused(const char* function) {
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+    if (!frame || frame->refused) return;
+    frame->refused = 1;
+    terminal_print("SDOS: "); terminal_print(function);
+    terminal_print(": an address that is not this program's memory. Nothing done.\n");
+}
+
+/* For the two library functions below, which have no gate. */
+static int ring3_text(const char* text) {
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+    if (frame) frame->used_count = 0;
+    int ok = text && ring3_user_string(text);
+    if (!ok) ring3_refused("library");
+    return ok;
+}
 static int ring3_lib_open(const char* path) {
     task_kernel_enter_named("lib_open");
+    if (!ring3_text(path)) { task_kernel_leave(); return -1; }
     /* Threads share their process' library instances and thunks. */
     int handle = kernel_api_lib_open_ring3(path, kernel_api_process_task(task_current()));
     if (handle > 0 && !(kernel_api_lib_flags(handle) & (KLIB_FLAG_RING3 | KLIB_FLAG_RING3_IMPORT))) {
@@ -147,18 +208,20 @@ static int ring3_lib_open(const char* path) {
         handle = -7;
     }
     handle = kernel_api_lib_checked(path, handle);
+    ring3_user_done();
     task_kernel_leave();
     return handle;
 }
 static void* ring3_lib_get_export(int handle, const char* name) {
     task_kernel_enter_named("lib_get_export");
     /* Only its own libraries, not those of drivers and other programs. */
-    int mine = kernel_api_lib_owner(handle) == kernel_api_process_task(task_current());
+    int mine = ring3_text(name) && kernel_api_lib_owner(handle) == kernel_api_process_task(task_current());
     void* symbol = mine ? kernel_api_lib_get_export(handle, name) : 0;
     int flags = kernel_api_lib_flags(handle);
     if (symbol && !(flags & KLIB_FLAG_RING3) && (kernel_api_lib_export_flags(handle, symbol) & KLIB_EXPORT_KERNEL_ONLY)) symbol = 0;
     if (symbol && (flags < 0 || !(flags & KLIB_FLAG_RING3)))
         symbol = flags >= 0 && (flags & KLIB_FLAG_RING3_IMPORT) ? thunk_for(handle, symbol) : 0;
+    ring3_user_done();
     task_kernel_leave();
     return symbol;
 }
@@ -186,7 +249,16 @@ r3_u64 ring3_dispatch(usize nr, const usize* a) {
         for (unsigned i = 0; i < 14; i++)
             translated[i] = a[i] == (usize)g_syscall_api ? (usize)kernel_api_user_table() : a[i];
         if (t->table) translated[0] = (usize)kernel_api_user_table();
-        return call14(t->target, translated);
+        if (!t->output) return call14(t->target, translated);
+        task_kernel_enter();
+        struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+        if (frame) frame->used_count = 0;
+        int allowed = frame && a[2] && ring3_user_range((void*)a[2], a[3], RING3_WRITE);
+        if (!allowed) ring3_refused("library function");
+        task_kernel_leave();
+        r3_u64 result = allowed ? call14(t->target, translated) : (r3_u64)-1LL;
+        task_kernel_enter(); ring3_user_done(); task_kernel_leave();
+        return result;
     }
     if (nr >= R3_API_COUNT) return 0;
     if (nr == __builtin_offsetof(struct KernelApi, lib_open) / sizeof(void*))
@@ -206,7 +278,10 @@ r3_u64 ring3_dispatch(usize nr, const usize* a) {
         return (r3_u64)(usize)copy;
     }
     const void* fn = ((const void* const*)kernel_api_user_table())[nr];
-    return fn ? call14(fn, a) : 0;
+    if (!fn) return 0;
+    struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
+    if (frame) frame->user_call = 1;       /* taken by the gate, see ring3_user_call */
+    return call14(fn, a);
 }
 
 void ring3_activate(struct Ring3Frame* frame) {
@@ -280,7 +355,7 @@ int ring3_run_arg(const void* entry, usize arg, usize stack_size, void** stack_s
     sp = (usize*)(top - 20);         /* esp = 12 mod 16 at function entry */
     sp[0] = g_exit_stub; sp[1] = arg;
 #endif
-    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault, 0, 0, args_area, 0, 0};
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING3), (usize)stack, (usize)stack + stack_size, fault, 0, 0, args_area, 0, 0, 0, 0, 0, {{0, 0}}};
     if (fault) fault->vector = 0xffffffffU;
     usize tls = task_set_tls(0);     /* a program run inside another one's task */
     usize rc = ring3_enter((usize)entry, arg, (usize)sp, &frame);
@@ -306,7 +381,7 @@ int ring0_run(const void* entry, usize arg, usize code_low, usize code_high, int
     (void)ring3_init();
     task_kernel_leave();
     if (bsod) { ((void (*)(usize))entry)(arg); return 0; }
-    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING0), 0, 0, fault, code_low, code_high, 0, 0, 0};
+    struct Ring3Frame frame = {0, 0, task_data(task_current(), TASK_DATA_RING0), 0, 0, fault, code_low, code_high, 0, 0, 0, 0, 0, 0, {{0, 0}}};
     task_set_data(task_current(), TASK_DATA_RING0, &frame);
     usize rc = ring0_enter((usize)entry, arg, &frame);
     task_set_data(task_current(), TASK_DATA_RING0, frame.prev);
@@ -378,8 +453,7 @@ r3_u64 ring3_syscall64(usize* regs) {
     }
     for (unsigned i = 0; i < 6; i++) a[i] = regs[1 + i];
     usize sp = regs[9];
-    /* Stacks of threads can lie above 4 GiB. */
-    const usize* stack = sp && (sp < 0xffffff00UL || paging_user_writable(sp + 8, 64U)) ? (const usize*)(sp + 8) : 0;
+    const usize* stack = sp && paging_user_range(sp + 8, 64U, 0) ? (const usize*)(sp + 8) : 0;
     for (unsigned i = 0; i < 8; i++) a[6 + i] = stack ? stack[i] : 0;
     return ring3_dispatch(regs[0], a);
 }
@@ -437,7 +511,8 @@ void ring3_arch_set_stack(usize top) { g_tss32.esp0 = top; }
 r3_u64 ring3_syscall32(const usize* regs) {
     usize a[14];
     const usize* stack = (const usize*)(regs[14] + 4U);
-    for (unsigned i = 0; i < 14; i++) a[i] = regs[14] < 0xffffff00U ? stack[i] : 0;
+    int readable = paging_user_range(regs[14] + 4U, 56U, 0);
+    for (unsigned i = 0; i < 14; i++) a[i] = readable ? stack[i] : 0;
     return ring3_dispatch(regs[4], a);
 }
 #endif

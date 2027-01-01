@@ -65,7 +65,7 @@ static rv_u64 rv_take(struct RvPool* p) {
     return rv_entry(p, at, page);
 }
 static void rv_give(struct RvPool* p, rv_u64 entry) {
-    if (entry & RV_ALIAS) return;
+    if (entry & RV_ALIAS) { kernel_api_page_aliased((unsigned long)(entry & RV_ADDRESS), -1); return; }
     unsigned chunk = (unsigned)(entry >> 52 & 0x3ffU) | (unsigned)(entry >> 9 & 7U) << 10;
     struct RvChunk* c = &p->chunks[chunk];
     unsigned page = (unsigned)(((unsigned long)(entry & RV_ADDRESS) - c->base) >> 12);
@@ -183,7 +183,7 @@ int paging_reserve_change(int pid, void* address, usize size, int release) {
     return result;
 }
 /* Pages from address on, in a reservation, show the RAM at memory (from the heap: it
-   lies at its own address). The caller keeps it until they are released. */
+   lies at its own address). Freed before they are released, it is kept until then. */
 int paging_reserve_alias(int pid, void* address, void* memory, usize size) {
     unsigned long at = (unsigned long)address, from = (unsigned long)memory, end = at + size;
     if (!size || end < at || ((at | from | size) & 4095UL) || from + size > RV_FIRST || from + size < from || !paging_user_writable(from, size)) return -1;
@@ -195,7 +195,7 @@ int paging_reserve_alias(int pid, void* address, void* memory, usize size) {
         for (; at < end; at += 4096UL, from += 4096UL) {
             volatile rv_u64* entry = rv_walk(at, 12U, 1);
             if (!entry) { result = -1; break; }
-            *entry = from | 7ULL | RV_ALIAS; r->pages++;
+            *entry = from | 7ULL | RV_ALIAS; r->pages++; kernel_api_page_aliased(from, 1);
         }
         if (result) rv_discard(r, (unsigned long)address, at);
     }

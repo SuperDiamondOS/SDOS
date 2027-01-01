@@ -297,6 +297,12 @@ static int device_write(struct AudioDriver* d, const void* pcm, usize frame_coun
         int rc=d->write(samples,n);if(rc<0)return rc;done+=n; /* drivers return how many they took */
     }return (int)frame_count;
 }
+usize kernel_api_audio_frame_bytes(void) {
+    int index = active_index();
+    usize bytes = index >= 0 ? (usize)g_drivers[index].channels * (g_drivers[index].bits_per_sample / 8U)
+                : silent_ready() ? (usize)silent.channels * (silent.bits / 8U) : 0U;
+    return bytes ? bytes : 4U;
+}
 int kernel_api_audio_write(const void* pcm, usize frame_count) {
     int index = active_index();
     if (!pcm) return -1;

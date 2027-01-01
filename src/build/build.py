@@ -31,7 +31,7 @@ SDOS_POSTLINK SDOS_POSTLINK_INPUTS SDOS_GENERATOR SDOS_RING SDOS_CAN_RING_3_IMPO
 # flags word; x86_64 ELF apps in e_flags; i686 flat apps use a tagged entry.
 KLIB_RING3 = 0x0001            # library code runs at the caller's ring 3
 KLIB_RING3_IMPORT = 0x0002     # ring-0 library ring 3 code may import (via syscall)
-KLIB_EXPORT_FLAGS = 0x000c     # of single functions, from header.asm (core/ring3/ring3.h)
+KLIB_EXPORT_FLAGS = 0x001c     # of single functions, from header.asm (core/ring3/ring3.h)
 ELF_RING_MAGIC = 0x53440000    # 'SD' in the high half of e_flags
 ELF_RING3 = 0x0001
 ELF_BSOD = 0x0004              # SDOS_I_LOVE_BSODS=1: faults halt the machine

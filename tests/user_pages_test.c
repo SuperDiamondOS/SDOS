@@ -3,6 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* One piece of memory that "the kernel" uses right now: freeing it must wait. */
+static unsigned long in_use_start, in_use_end;
+#define UP_IN_USE(r, at, pages) ((r)->base + (unsigned long)(at) * 4096UL < in_use_end && (r)->base + (unsigned long)((at) + (pages)) * 4096UL > in_use_start)
 #include "user_pages.h"
 
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s (step %u)\n", __LINE__, #x, step); exit(1); } } while (0)
@@ -58,6 +61,33 @@ static void whole(void) {
         }
     CHECK(room == roomy);
 }
+/* Pages that are still in use when they are freed: nobody's, not given out again, free later. */
+static void kept(void) {
+    u32 before = r.free_pages, at; unsigned char* p = up_alloc(&r, 5 * UP_PAGE, 3), *q = up_alloc(&r, 100, 3);
+    if (!p || !q) { if (p) up_free(&r, p); if (q) up_free(&r, q); return; }
+    u32 taken = before - r.free_pages;
+    in_use_start = (usize)p + 2 * UP_PAGE + 5; in_use_end = in_use_start + 10;
+    if (rnd(2)) { CHECK(!up_resize(&r, p, UP_PAGE)); CHECK(r.kept == 1 && up_owner(&r, p) == 3); CHECK(!up_free(&r, p)); }
+    else CHECK(!up_free(&r, p));
+    CHECK(r.kept == 1 && !up_owner(&r, p + 2 * UP_PAGE) && up_group(&r, p + 2 * UP_PAGE) == UP_KEPT);
+    CHECK(r.free_pages < before);
+    up_kept(&r); up_release_owner(&r, 0x7ffffff0);
+    CHECK(r.kept == 1);
+    for (int i = 0; i < 20; i++) {
+        unsigned char* other = up_alloc(&r, (1 + rnd(6)) * UP_PAGE, 4);
+        if (!other) continue;
+        usize n = up_size(&r, other);
+        CHECK((usize)other + n <= in_use_start || (usize)other >= in_use_end); CHECK(!up_free(&r, other));
+    }
+    in_use_start = in_use_end = 0;
+    /* A second address shows the page of the small block. */
+    at = (u32)(((usize)q - r.base) / UP_PAGE); r.page[at].aliases++;
+    up_kept(&r); CHECK(!r.kept);
+    int alone = up_blocks(&r, at) == 1;
+    CHECK(!up_free(&r, q)); CHECK(r.kept == (u32)alone);
+    r.page[at].aliases--; up_kept(&r);
+    CHECK(!r.kept && r.free_pages == before && taken >= 5);
+}
 static void nonsense(void) {
     int i = (int)rnd(BLOCKS); unsigned char local;
     u32 before = r.free_pages;
@@ -104,7 +134,7 @@ int main(int argc, char** argv) {
             if (all_of_it < UP_PAGE) for (int k = 0; k < BLOCKS; k++) if (blocks[k].p && (usize)blocks[k].p / UP_PAGE == page) blocks[k].owner = owner;
             CHECK(up_owner(&r, blocks[i].p) == owner);
             CHECK(up_run_of(&r, blocks[i].p + all_of_it - 1) == (all_of_it < UP_PAGE ? 0 : (void*)blocks[i].p));
-        } else nonsense();
+        } else { nonsense(); kept(); }
         if (!(step % 20011U)) {
             int owner = 1 + (int)rnd(90); up_release_owner(&r, owner);
             for (int k = 0; k < BLOCKS; k++) if (blocks[k].p && blocks[k].owner == owner) { CHECK(!up_size(&r, blocks[k].p) || up_owner(&r, blocks[k].p) != owner); blocks[k].p = 0; }

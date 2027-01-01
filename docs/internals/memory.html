@@ -94,11 +94,14 @@ when that is true.</p>
 <li><b>More than 2048 bytes:</b> a run of pages.</li>
 <li><b>Up to 2048 bytes:</b> pieces of one of 13 sizes (32 to 2048 bytes) in a page that
 belongs to that program.</li>
-<li><b>Table:</b> 40 bytes per page (about 1 %) in supervisor-only memory in front of the pages:
+<li><b>Table:</b> 48 bytes per page (about 1 %) in supervisor-only memory in front of the pages:
 owner, group, kind and which pieces are free. Nothing is read from the pages
 themselves, so a program cannot damage the lists.</li>
 <li><b>Pointers</b> from programs are looked up in the table. One that is not the start of a block
-in use is refused.</li>
+in use, or that belongs to another program, is refused.</li>
+<li><b>Freed while in use:</b> pages that a running system call still uses, or that
+<code>mem_alias</code> shows at a second address, become free when that is over
+(<a href="ring3.html#addresses">addresses from programs</a>).</li>
 </ul>
 <p><code>tests/user_pages_test.sh</code> compares the allocator with a simple model, in 32 and 64 bit.</p>
 

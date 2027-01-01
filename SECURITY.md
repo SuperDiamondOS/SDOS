@@ -27,8 +27,8 @@ Only the newest state of the `master` branch gets fixes.
 
 ## What is known already
 
-SDOS does not yet hold a program that attacks it on purpose: the kernel does not check every pointer that programs pass
-to it, and only on x86_64 they cannot reach each other's memory. The section on what is still open in `docs/appdev/rings.html` lists the known gaps.
+SDOS does not yet hold every program that attacks it on purpose: only on x86_64 programs cannot reach each other's memory
+or that of the kernel, and ring 0 programs can do everything. The section on what is still open in `docs/appdev/rings.html` lists the known gaps.
 A report is still welcome when it shows a gap that is not on that list, or a way to fix one that is.
 
 Of particular interest is everything that works **without** a hostile program already running: over the network (TLS,

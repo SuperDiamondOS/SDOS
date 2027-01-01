@@ -13,6 +13,7 @@ int desktop_dimensions(int* width,int* height);
 int desktop_surface(struct GuiSurface* out);
 void desktop_region(int x,int y,int width,int height);
 void desktop_present(const u8* pixels,int stride);
+usize desktop_present_size(int stride);     /* how many bytes of pixels it reads */
 void desktop_pump(void);
 void desktop_release(int task);
 int desktop_inherit(int child,int parent);

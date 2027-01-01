@@ -97,6 +97,10 @@ int kernel_api_program_chunk(unsigned long address);
 unsigned kernel_api_program_seen(unsigned long address, int pid, unsigned long long seen[8]);
 int kernel_api_program_page(unsigned long address, int pid);
 int kernel_api_shares_memory(int pid, int owner);
+/* One more (1) or one less (-1) address shows this page of programs' memory (reserve.h). */
+void kernel_api_page_aliased(unsigned long address, int change);
+/* A call that used memory of a program is over: free what was kept for it. */
+void kernel_api_memory_kept(void);
 void* kernel_api_mem_alloc(usize size);
 void* kernel_api_mem_realloc(void* pointer, usize size);
 void kernel_api_mem_free(void* pointer);

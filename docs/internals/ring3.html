@@ -45,7 +45,7 @@ How app authors choose a ring is in <a href="../appdev/rings.html">Rings</a>.</p
 <div class="warn">Ring 3 stops apps from executing privileged instructions, touching
 the kernel heap (x86_64) and writing the kernel image. On x86_64 a ring 3 app cannot
 reach the memory of other apps either (<a href="memory.html#views">views</a>). On i686 it
-still can. The kernel does not check all pointers that an app passes to it.</div>
+still can. Addresses that an app passes to the kernel are <a href="#addresses">checked</a>.</div>
 
 <h2>How the ring is chosen</h2>
 <p>The build stamps the ring into the binary (<code>SDOS_RING</code> in a unit's
@@ -122,6 +122,29 @@ an interrupt in ring 3 lands on the right kernel stack.</p>
 <p>Up to 14 integer arguments are passed. On x86_64 six come from registers
 (<code>r10</code> replaces <code>rcx</code>, which <code>syscall</code> overwrites) and eight
 from the user stack. On i686 all 14 come from the user stack.</p>
+<h3 id="addresses">Addresses from programs</h3>
+<p>The kernel can write everywhere, so it must not use an address from a ring 3 program before
+it knows that the program itself may. The gates check that. They are generated from
+<code>user_api.h</code> by <code>src/runtime/generate_api_gates.py</code>, which knows for each
+parameter how much memory it leads to. A new API function with an address it does not know stops the build.</p>
+<ul>
+<li><b>Check:</b> <code>paging_user_range</code> asks the page tables that are in use, as the processor
+would. Texts are followed up to their end.</li>
+<li><b>Refused:</b> the call does nothing and returns -1 (0 for counts, pointers and yes/no
+answers). The program's first one is also reported on its console.</li>
+<li><b>Requests that lead to more addresses</b> (<code>net_transport</code>, <code>pty_control</code>,
+<code>usb_control</code>, <code>desktop_control</code>) are used from a copy, so that another thread cannot
+change them after the check (<code>kernel_api/user_requests.h</code>).</li>
+<li><b>While a call runs</b>, its memory stays the program's. If another thread frees it, the pages are
+kept until the call is over (<code>up_kept</code>), and it cannot be released or blocked with
+<code>mem_release</code> or <code>mem_protect</code>. The same holds for pages that
+<code>mem_alias</code> shows at a second address.</li>
+<li><b>Libraries:</b> an export of a ring 0 library with flag 0x10 (<code>KLIB_EXPORT_OUTPUT</code>) gets its
+third argument checked, with the fourth as the size. A library that takes other addresses from
+ring 3 has to check them itself.</li>
+<li>Calls from ring 0 programs, libraries and drivers are not checked.</li>
+</ul>
+<p>i686 has one heap for programs and kernel, so the check only protects the kernel image there.</p>
 <p>A thunk call replaces any argument equal to <code>g_syscall_api</code> with the real
 gated table, so a ring 0 library called from ring 3 receives a kernel API it can
 call directly.</p>

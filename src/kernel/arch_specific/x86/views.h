@@ -160,6 +160,32 @@ int paging_fault(unsigned long address, unsigned code) {
     }
     return user && !missing && view_now ? view_fill(view_now, address) : 0;
 }
+/* As the processor would decide it, in the tables that are in use. Pages that the view
+   does not show yet are opened as by paging_fault(). */
+int paging_user_range(unsigned long address, unsigned long size, int write) {
+    unsigned long end = address + size, at = address;
+    const rv_u64 wanted = PTE_PRESENT | 4ULL | (write ? 2ULL : 0ULL);
+    if (!size || end < address) return 0;
+    usize flags = rv_lock();
+    int opened = 0;
+    while (at < end) {
+        if (at >= RV_FIRST) {                    /* reserved: pages that are missing come when they are used */
+            struct RvRegion* r = rv_find(at);
+            if (!r || (view_now && !kernel_api_shares_memory(view_now->pid, r->pid))) break;
+            at = r->high; continue;
+        }
+        volatile rv_u64* entry = view_now ? view_entry(view_now, at) : pd64(at);
+        rv_u64 leaf = entry ? *entry : 0;
+        unsigned long step = VIEW_TWO;
+        if (!(leaf & PTE_PRESENT)) break;
+        if (!(leaf & PTE_SIZE) && (leaf & 4ULL)) { leaf = view_table(leaf)[(at >> 12) & 511UL]; step = 4096UL; }
+        if ((leaf & wanted) == wanted) { at = (at & ~(step - 1UL)) + step; opened = 0; continue; }
+        if ((leaf & 4ULL) || opened || !view_now || !view_fill(view_now, at)) break;
+        opened = 1;                              /* look again, once */
+    }
+    rv_unlock(flags);
+    return at >= end;
+}
 /* May the program that runs use this page, which its tables could show? */
 static int view_allows(unsigned long address) {
     if (!view_now) return 1;
