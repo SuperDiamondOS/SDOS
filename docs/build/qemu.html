@@ -39,6 +39,7 @@ changes made inside the VM are written to the image.</p>
 <pre>ARCH=i686 ./qemu.sh            # USB storage (default)
 ARCH=i686 ./qemu.sh ide        # IDE disk
 ARCH=x86_64 ./qemu.sh
+BOOT_MODE=efi64 ARCH=x86_64 ./qemu.sh
 BOOT_MODE=efi ARCH=i686 ./qemu.sh
 ARCH=arm32 ./qemu.sh           # QEMU virt
 ./qemu.sh rpi1b+               # a board name selects ARCH=arm32</pre>
@@ -55,7 +56,7 @@ $env:ARCH='x86_64'; .\qemu.bat ide
 <tr><th>Variable</th><th>Default</th><th>Meaning</th></tr>
 <tr><td>first argument</td><td><code>usb</code></td><td><code>usb</code>: the image is a USB stick on a <code>qemu-xhci</code> controller. <code>ide</code>: the image is the first IDE disk.</td></tr>
 <tr><td><code>ARCH</code></td><td><code>i686</code></td><td><code>i686</code>, <code>x86_64</code> or <code>arm32</code>.</td></tr>
-<tr><td><code>BOOT_MODE</code></td><td><code>mbr</code></td><td><code>mbr</code> boots <code>os.img</code>; <code>efi</code> boots <code>os-efi.img</code> with IA32 OVMF firmware (i686 only).</td></tr>
+<tr><td><code>BOOT_MODE</code></td><td><code>mbr</code></td><td><code>mbr</code> boots <code>os.img</code>; <code>efi64</code> boots the same <code>os.img</code> on a computer with a 64-bit UEFI (both systems; install <code>ovmf</code>); <code>efi</code> boots <code>os-efi.img</code> with IA32 OVMF firmware on i686 and is the same as <code>efi64</code> on x86_64.</td></tr>
 <tr><td><code>RAM</code></td><td><code>4G</code></td><td>Guest memory.</td></tr>
 <tr><td><code>ACCEL</code></td><td><code>tcg</code></td><td>QEMU accelerator (for example <code>whpx</code> or <code>kvm</code>).</td></tr>
 <tr><td><code>CPU</code></td><td>QEMU default; <code>max</code> for x86_64 with TCG</td><td>Passed as <code>-cpu</code>.</td></tr>
@@ -68,7 +69,7 @@ $env:ARCH='x86_64'; .\qemu.bat ide
 <tr><td><code>QEMU_SYSTEM</code></td><td><code>qemu-system-i386</code> / <code>qemu-system-x86_64</code></td><td>qemu.sh: QEMU binary.</td></tr>
 <tr><td><code>SDOS_QEMU_EXE</code></td><td>a local QEMU install, else <code>qemu-system-x86_64.exe</code> on <code>PATH</code></td><td>qemu.bat: QEMU executable (used for both x86 targets).</td></tr>
 <tr><td><code>IRQCHIP</code></td><td>unset</td><td>qemu.bat: adds <code>kernel-irqchip=&lt;value&gt;</code> to the machine.</td></tr>
-<tr><td><code>EFI_FIRMWARE</code>, <code>EFI_VARS_TEMPLATE</code></td><td>searched</td><td>IA32 UEFI code and variable files. qemu.sh looks in <code>/usr/share/ovmf-ia32</code> and <code>/usr/share/qemu</code> (install <code>ovmf-ia32</code>). A writable copy of the variables lives in <code>build/obj/&lt;arch&gt;/edk2-i386-vars.fd</code>.</td></tr>
+<tr><td><code>EFI_FIRMWARE</code>, <code>EFI_VARS_TEMPLATE</code></td><td>searched</td><td>UEFI code and variable files. For <code>efi64</code> qemu.sh looks in <code>/usr/share/OVMF</code>, for <code>efi</code> in <code>/usr/share/ovmf-ia32</code> and <code>/usr/share/qemu</code> (install <code>ovmf-ia32</code>). A writable copy of the variables lives in <code>build/obj/&lt;arch&gt;/&lt;mode&gt;-vars.fd</code>.</td></tr>
 </table>
 <p>The x86 VM is a <code>pc</code> machine with a PS/2 controller, USB, the
 standard VGA adapter, an RTL8139 network card on QEMU user networking, and a

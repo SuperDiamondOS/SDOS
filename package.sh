@@ -33,8 +33,8 @@ fi
 usage() {
     echo "Usage: ./package.sh --mbr-img | --efi-img | --virt-img | --rpi-img"
     echo ""
-    echo "  --mbr-img  Package a BIOS/MBR disk image."
-    echo "  --efi-img  Package an IA32 UEFI disk image."
+    echo "  --mbr-img  Package a disk image for BIOS and 64-bit UEFI computers."
+    echo "  --efi-img  Package a disk image for UEFI only (i686)."
     echo "  --virt-img Package an ARM32 virt disk (kernel loaded by QEMU)."
     echo "  --rpi-img  Package an ARM32 Raspberry Pi 1 B+ SD-card image."
     echo ""
@@ -66,7 +66,7 @@ case "${1:-}" in
         [ "$#" -eq 1 ] || { usage >&2; exit 1; }
         PACKAGE_MODE=mbr ;;
     --efi-img)
-        if [ "$ARCH" = x86_64 ]; then echo 'error: x86_64 EFI loader is not implemented yet; use --mbr-img' >&2; exit 1; fi
+        if [ "$ARCH" = x86_64 ]; then echo 'error: for x86_64 use --mbr-img: that image starts on UEFI computers too' >&2; exit 1; fi
         [ "$#" -eq 1 ] || { usage >&2; exit 1; }
         PACKAGE_MODE=efi ;;
     -h|--help) usage; exit 0 ;;

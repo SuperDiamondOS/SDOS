@@ -41,7 +41,8 @@
 
 <pre>
  x86 BIOS:  MBR -&gt; BOOT2 (FAT32, modules) -&gt; KERNEXT.BIN -&gt; kext_main -&gt; kernel_boot
- x86 UEFI:  BOOTIA32.EFI (i686 only)      -&gt; KERNEXT.BIN -&gt; kext_main -&gt; kernel_boot
+ 64-bit UEFI: BOOTX64.EFI (i686, x86_64)  -&gt; KERNEXT.BIN -&gt; kext_main -&gt; kernel_boot
+ 32-bit UEFI: BOOTIA32.EFI (i686 only)    -&gt; KERNEXT.BIN -&gt; kext_main -&gt; kernel_boot
  ARM virt:  QEMU loads kernel.elf         -&gt; start.S     -&gt; arm_main  -&gt; kernel_boot
  ARM RPi1:  GPU firmware -&gt; kernel.img (SDOSLDR) -&gt; KERNEL.ELF -&gt; arm_main -&gt; kernel_boot
 </pre>
@@ -122,13 +123,38 @@ restart code's own page, and everything the firmware marks as reserved. The i686
 kernel does not clear RAM above 4 GiB, which it never uses. At least 96 MB of RAM
 is needed. A boot through UEFI cannot be restarted this way.</p>
 
-<h2>IA32 UEFI (i686 only)</h2>
+<h2 id="uefi">64-bit UEFI (i686 and x86_64)</h2>
+<p><code>src/bootldr/efi/x86_64/</code> builds <code>EFI/BOOT/BOOTX64.EFI</code>. It is in
+every x86 disk image, also in <code>os.img</code>, so the same USB stick starts with a BIOS
+and with a UEFI. One loader serves both systems, because both kernels begin in 32-bit
+protected mode: it runs in 64-bit mode as part of the firmware and goes down to 32-bit
+mode at the end. (<code>build.py</code> compiles it once per system; only the list of USB
+modules differs.)</p>
+<ol>
+<li>It reads the kernel, the USB modules and the font with the firmware's file system
+into memory of its own above 64 MiB. Nothing of the firmware is overwritten yet, so every
+problem up to here ends with a message and goes back to the firmware.</li>
+<li>It chooses a picture of 640 x 480 to 1920 x 1080 with 32 bits per pixel: the
+present one if possible. The kernel shows text in it as in BOOT2's framebuffer.</li>
+<li>It builds what BOOT2 would leave in low memory: memory map, framebuffer description,
+boot sector with the number of the disk, ACPI pointer and the table of modules.</li>
+<li>It ends the boot services. Then it masks the I/O APICs, the HPET and the timer of the
+local APIC, because SDOS uses the PIC and the PIT, and moves devices whose registers are
+above 4 GiB to a free place below.</li>
+<li><code>start.asm</code>, copied to a page of its own, leaves long mode, moves everything
+to its place and jumps to 0x200000.</li>
+</ol>
+<p>The loader gives the kernel no functions to print with. x86_64 always uses its own; the
+i686 kernel does so if the table is empty (<code>arch_specific/i686/own_start.c</code>).
+<code>src/build/make_efi.py</code> turns the linked ELF file into the PE file a UEFI
+expects. The loader is not signed: Secure Boot has to be off.</p>
+
+<h2>32-bit UEFI (i686 only)</h2>
 <p><code>src/bootldr/efi/i686/boot.c</code> builds <code>EFI/BOOT/BOOTIA32.EFI</code>.
 It allocates the kernel area at 0x200000, the BSS area 0x350000-0x400000 and a
 0x900000-byte app memory block, reads <code>\SDOS\KERNEXT.BIN</code> and the same six
 modules BOOT2 loads, exits boot services, switches to VGA text mode, installs an IDT
-and jumps to 0x200000. There is no x86_64 UEFI loader; <code>package.sh</code>
-refuses <code>--efi-img</code> for x86_64.</p>
+and jumps to 0x200000.</p>
 
 <h2 id="modules">Kernel modules</h2>
 <p>Larger parts of the kernel are separate files in <code>/SDOS/MODULES</code>. The kernel

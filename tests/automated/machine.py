@@ -98,10 +98,11 @@ def accelerator(log=print):
 
 
 class Machine:
-    def __init__(self, image, folder, *, disk='usb3', network='rtl8139', sound='hda', memory='1G', processors=4, extra=(), log=print):
+    def __init__(self, image, folder, *, disk='usb3', network='rtl8139', sound='hda', memory='1G', processors=4, uefi=False, extra=(), log=print):
         self.image, self.folder, self.log = Path(image), Path(folder), log
         self.disk, self.network, self.sound = disk, network, sound
         self.memory, self.processors, self.extra = memory, processors, list(extra)
+        self.uefi = uefi
         self.reader = screen.Reader()
         self.process = self.channel = None
         self.allow_crash = False
@@ -126,9 +127,17 @@ class Machine:
             None: [],
         }
         accel = accelerator(self.log)
+        firmware = []
+        if self.uefi:
+            code, variables = Path('/usr/share/OVMF/OVMF_CODE_4M.fd'), self.folder / 'uefi.fd'
+            if not code.is_file():
+                raise Failure('No UEFI firmware at %s: install the package ovmf.' % code)
+            shutil.copyfile(code.with_name('OVMF_VARS_4M.fd'), variables)
+            firmware = ['-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=%s' % code,
+                        '-drive', 'if=pflash,format=raw,unit=1,file=%s' % variables]
         return ['qemu-system-x86_64', '-name', 'sdos-test', '-M', 'pc,vmport=off,accel=' + accel,
                 '-cpu', 'host' if accel == 'kvm' else 'max', '-smp', str(self.processors), '-m', self.memory, '-display', 'none', '-vga', 'std',
-                *(['-no-reboot'] if self.stop_on_reset else []),
+                *(['-no-reboot'] if self.stop_on_reset else []), *firmware,
                 '-audiodev', 'none,id=sound', *sounds[self.sound],
                 '-netdev', 'user,id=net', '-device', self.network + ',netdev=net',
                 *disks[self.disk], *self.extra,
@@ -250,10 +259,13 @@ class Machine:
         self.graphics = (width, height) != screen.TEXT_SIZE
         if self.graphics:
             self.places = self.reader.lines(self.picture)
+            # After a start through UEFI text mode is a picture too, in another font: nothing is recognised there.
+            self.graphics = bool(self.places) or not self.uefi
+        if self.graphics:
             lines = [text for _, _, text in self.places]
         else:
             memory = self.folder / 'text.bin'
-            self.command('pmemsave', val=0xb8000, size=4000, filename=str(memory))
+            self.command('pmemsave', val=0x3000 if self.uefi else 0xb8000, size=4000, filename=str(memory))
             lines = screen.vga_text(memory.read_bytes())
         self.text = lines
         if not self.allow_crash:

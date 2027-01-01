@@ -695,6 +695,24 @@ class Builder:
             cmd = ['ld', '-mi386pe', '--subsystem', '10', '--entry', 'efi_main', '--image-base', '0x05000000', '--file-alignment', '0x200', '--section-alignment', '0x1000', '--stack', '0x20000', '-o', str(efi), str(obj), str(idt)]
             self.cached_command(efi, [obj, idt], cmd, 'Linking IA32 EFI loader')
             self.boot_outputs['efi/boot.efi'] = efi
+        self.efi64()
+
+    def efi64(self):
+        """The loader for computers with a 64-bit UEFI. It starts both systems."""
+        boot = Path('src/bootldr/efi/x86_64'); out = self.out / 'bootldr/efi64'
+        flags = words('-m64 -Os -ffreestanding -fpie -fno-stack-protector -fno-builtin -fno-strict-aliasing -fno-jump-tables '
+                      '-fno-tree-vectorize -fno-tree-loop-distribute-patterns -fno-unwind-tables -fno-asynchronous-unwind-tables '
+                      '-fcf-protection=none -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -mcmodel=small -fvisibility=hidden -Wall -Wextra')
+        flags += ['-DSDOS_BOOT_X64'] if self.arch == 'x86_64' else []
+        objects = [self.compile(boot / 'start.asm', out / 'start.o', bits=64), self.compile(boot / 'boot.c', out / 'boot.o', flags)]
+        elf = self.link(out / 'boot.elf', objects, boot / 'boot.ld', ldflags=['-m', 'elf_x86_64', '--emit-relocs', '--build-id=none'])
+        efi = self.cache / 'bootldr/efi/bootx64.efi'; tool = Path('src/build/make_efi.py')
+        self.cached_command(efi, [elf, tool], ['python3', str(tool), str(elf), str(efi)], 'Creating the 64-bit EFI loader')
+        self.boot_outputs['efi/bootx64.efi'] = efi
+        # In every image: a stick made for the BIOS starts on a UEFI as well.
+        self.installed['EFI/BOOT/BOOTX64.EFI'] = efi
+        if 'efi/boot.efi' in self.boot_outputs:
+            self.installed['EFI/BOOT/BOOTIA32.EFI'] = self.boot_outputs['efi/boot.efi']
 
     def arm_entry(self, unit, cfg, work):
         exports = [item.split('=', 1) for item in words(cfg.get('SDOS_ARM_EXPORTS'))]

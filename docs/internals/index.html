@@ -47,8 +47,8 @@ target. A small part in <code>src/kernel/arch_specific/</code> is different per 
 
 <table>
 <tr><th>Target</th><th>CPU mode</th><th>Boot path</th><th>Kernel image</th></tr>
-<tr><td>i686</td><td>32-bit protected mode</td><td>MBR + BOOT2, or IA32 UEFI</td><td><code>/SDOS/KERNEXT.BIN</code>, flat binary at 0x200000</td></tr>
-<tr><td>x86_64</td><td>64-bit long mode</td><td>MBR + BOOT2 only</td><td><code>/SDOS/KERNEXT.BIN</code>, flat binary at 0x200000</td></tr>
+<tr><td>i686</td><td>32-bit protected mode</td><td>MBR + BOOT2, or UEFI (64-bit and IA32)</td><td><code>/SDOS/KERNEXT.BIN</code>, flat binary at 0x200000</td></tr>
+<tr><td>x86_64</td><td>64-bit long mode</td><td>MBR + BOOT2, or 64-bit UEFI</td><td><code>/SDOS/KERNEXT.BIN</code>, flat binary at 0x200000</td></tr>
 <tr><td>arm32 <span class="arm">ARM</span></td><td>32-bit ARM, soft-float</td><td>QEMU <code>virt</code>, or Raspberry Pi 1 B+</td><td>ELF</td></tr>
 </table>
 

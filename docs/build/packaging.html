@@ -41,7 +41,7 @@ It needs <code>python3</code>, <code>mkfs.fat</code>, <code>mcopy</code> and
 <table>
 <tr><th>Option</th><th>Targets</th><th>Output</th><th>Boot method</th></tr>
 <tr><td><code>--mbr-img</code></td><td>i686, x86_64</td><td><code>dist/&lt;arch&gt;/os.img</code></td><td>BIOS: MBR boot record plus BOOT2 in sectors 1 to 127.</td></tr>
-<tr><td><code>--efi-img</code></td><td>i686</td><td><code>dist/i686/os-efi.img</code></td><td>IA32 UEFI: <code>EFI/BOOT/BOOTIA32.EFI</code> on the system volume. Rejected for x86_64 (<code>x86_64 EFI loader is not implemented yet</code>).</td></tr>
+<tr><td><code>--efi-img</code></td><td>i686</td><td><code>dist/i686/os-efi.img</code></td><td>UEFI only, without BIOS boot code. Rarely needed: <code>os.img</code> has the same UEFI loaders (<code>EFI/BOOT/BOOTX64.EFI</code>, and for i686 <code>BOOTIA32.EFI</code>). Rejected for x86_64.</td></tr>
 <tr><td><code>--virt-img</code></td><td>arm32, <code>BOARD=virt</code></td><td><code>dist/arm32/virt/os.img</code></td><td>Storage disk only; QEMU loads <code>bootldr/virt/kernel.elf</code> directly.</td></tr>
 <tr><td><code>--rpi-img</code></td><td>arm32, <code>BOARD=rpi1b+</code></td><td><code>dist/arm32/rpi1b+/os.img</code></td><td>Pi firmware files, <code>kernel.img</code> loader and <code>config.txt</code> in the root of the system volume. Image size is rounded up to a power of two.</td></tr>
 </table>
