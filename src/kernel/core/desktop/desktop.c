@@ -499,6 +499,9 @@ int desktop_surface(struct GuiSurface* out) {
             w->w=min(w->w,width);w->h=min(w->h,height);
             w->resized=w->w!=w->sw||w->h!=w->sh;
             w->x=min(w->x,width-w->w);w->y=min(w->y,height-w->h);
+            struct DeskRect area=work_area(w->x,w->y);          /* not under the taskbar */
+            if(w->w<=area.w)w->x=max(area.x,min(w->x,area.x+area.w-w->w));
+            if(w->h<=area.h)w->y=max(area.y,min(w->y,area.y+area.h-w->h));
         }
         order_insert(w,id==owner||id==shell);
         if(id!=owner&&id!=shell)focus=id;

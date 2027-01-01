@@ -1,4 +1,5 @@
 #include "browser_image.h"
+#include "../JPG.LIB/palette.h"
 
 #define PNG_MAX_WIDTH 4096U
 #define PNG_MAX_HEIGHT 8192U
@@ -313,12 +314,8 @@ static u8 paeth(u8 a, u8 b, u8 c) {
     return pa <= pb && pa <= pc ? a : (pb <= pc ? b : c);
 }
 
-static u8 rgb_index(u8 r, u8 g, u8 b) {
-    u8 ri = (u8)(((u32)r * 5U + 127U) / 255U);
-    u8 gi = (u8)(((u32)g * 5U + 127U) / 255U);
-    u8 bi = (u8)(((u32)b * 5U + 127U) / 255U);
-    return (u8)(16U + 36U * ri + 6U * gi + bi);
-}
+/* The nearest of the 256 colours: the steps of the cube are not even. */
+static u8 rgb_index(u8 r, u8 g, u8 b) { return media_palette(r, g, b); }
 
 int browser_png_decode_scaled(const struct KernelApi* api, const u8* data,
                               usize size, u32 max_width, u32 max_height,

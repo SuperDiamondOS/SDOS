@@ -12,7 +12,7 @@ static const struct {const char* label;const char* path;u8 color;} icons[]={
     {"Snake","/SDOS/GUI/GAMES/SNAKE.BIN",28},{"Memtest","/SDOS/GUI/APPS/MEMTEST.BIN",130},
     {"Settings","/SDOS/GUI/APPS/SETTINGS.BIN",60},{"WinTest","/SDOS/GUI/TEST/WINTEST.BIN",94},
     {"Text mode",0,124},{"Browser","/SDOS/GUI/APPS/BROWSER.BIN",33},{"Task manager","/SDOS/GUI/APPS/TASKMGR.BIN",23},
-    {"Recorder","/SDOS/GUI/APPS/RECORDER.BIN",124}
+    {"Recorder","/SDOS/GUI/APPS/RECORDER.BIN",124},{"Paint","/SDOS/GUI/APPS/PAINT.BIN",166}
 };
 #define RECORDER "/SDOS/GUI/APPS/RECORDER.BIN"
 #define ICON_COUNT ((int)(sizeof(icons)/sizeof(icons[0])))
