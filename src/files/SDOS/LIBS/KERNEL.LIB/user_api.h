@@ -422,8 +422,9 @@ struct KernelApi {
     /* Memory of this process (from mem_alloc) belongs to the process pid from now on
        and everybody can use it as before. When that one ends, one of the programs that it
        has started since then (or that these have started) gets the memory; it is freed
-       when none of them runs any more. 0, or -1: not ours, no such process, or pages of
-       it are blocked. NULL on arm32. */
+       when none of them runs any more. 0, or -1: not ours, no such process, pages of
+       it are blocked, or it is at most 2048 bytes and that program does not share memory
+       with this one yet (x86_64). NULL on arm32. */
     int (*mem_give)(void* memory,int pid);
     /* Do pages of a reservation have memory behind them (1) or not yet (0)? *run gets
        the number of bytes from address on, at most size, for which the answer is the

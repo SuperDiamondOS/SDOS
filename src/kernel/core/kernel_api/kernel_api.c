@@ -646,26 +646,33 @@ static u32 g_heap_more, g_heap_more_size;      /* a second region, for programs 
 static void memory_copy(void* dst_ptr, const void* src_ptr, usize size);
 #define HEAP_COPY(d, s, n) memory_copy((d), (s), (n))
 #include "heap_core.h"
+#include "user_pages.h"
 
-/* Two heaps share the chosen region. The kernel heap (low part) is
-   supervisor-only on x86_64, so a ring 3 app cannot overwrite driver, file
-   system or task memory through a stray pointer. The user heap above it
-   holds everything CPL 3 code touches: app and library images, user stacks,
+/* x86_64 splits the chosen region. The kernel heap (low part) is
+   supervisor-only, so a ring 3 app cannot overwrite driver, file
+   system or task memory through a stray pointer. The pages above it (g_user)
+   hold everything CPL 3 code touches: app and library images, user stacks,
    app allocations (KernelApi.mem_alloc), window surfaces, syscall stubs.
-   Kernel allocations fall back to the user heap when theirs is full. */
-static struct Heap g_kheap, g_uheap;
+   Kernel allocations fall back to them when their heap is full. On i686 all
+   of this shares one heap. */
+static struct Heap g_kheap;
+/* x86_64: the memory of programs in whole pages with one owner each (user_pages.h), in
+   the same three kinds of RAM as the heaps below: 0 the main region, 1 the second one
+   below 4 GiB, then those above. What the kernel knows about them, programs cannot reach. */
+#define USER_REGIONS (2U + HIGH_HEAPS)
+#define HIGH_HEAPS 4U
+static struct UserPages g_user[USER_REGIONS];
 /* A second block of RAM below 4 GiB, which many computers have behind a
    reserved piece. It lies mostly above 2 GiB, out of reach of the 32-bit signed
    addresses in program images (kernel_api_image_alloc never uses it). Large
-   data of programs goes there first and leaves the user heap to the rest. */
+   data of programs goes there first and leaves the main region to the rest. */
 static struct Heap g_xheap;
 /* RAM above 4 GiB. Only large blocks of programs: drivers hand 32-bit addresses
    to their hardware, and on i686 (PAE) the address differs from the RAM's. */
-#define HIGH_HEAPS 4U
 static struct Heap g_high[HIGH_HEAPS];
-#define HEAP_COUNT (3U + HIGH_HEAPS)
+#define HEAP_COUNT (2U + HIGH_HEAPS)
 static struct Heap* heap_at(unsigned i) {
-    return i == 0U ? &g_kheap : i == 1U ? &g_uheap : i == 2U ? &g_xheap : &g_high[i - 3U];
+    return i == 0U ? &g_kheap : i == 1U ? &g_xheap : &g_high[i - 2U];
 }
 static const struct KernelExtApi* g_boot_map;
 #define HEAP_LARGE (1024UL * 1024UL)
@@ -678,6 +685,13 @@ void mouse_driver_usb_event(int dx,int dy,u8 buttons);
 extern int remote_dbg_take_mouse(struct RemoteMouse* out) __attribute__((weak));
 #define HEAP_SPLIT_ALIGN 0x200000UL
 #define HEAP_MIB (1024UL * 1024UL)
+static int user_region_start(struct UserPages* r, usize base, usize end) {
+    base = (base + HEAP_SPLIT_ALIGN - 1U) & ~(HEAP_SPLIT_ALIGN - 1U); end &= ~(usize)(UP_PAGE - 1U);
+    if (end <= base || up_start(r, base, end - base, HEAP_SPLIT_ALIGN)) return -1;
+    if (!paging_kernel_only((unsigned long)base, (unsigned long)r->base)) return 0;
+    r->count = 0;
+    return -1;
+}
 static void high_heaps_init(void) {
     usize index = 0; unsigned count = 0;
     unsigned long long physical, size;
@@ -697,6 +711,7 @@ static void high_heaps_init(void) {
         unsigned long address = (unsigned long)physical;
 #endif
         if (size < 16U * HEAP_MIB || paging_map_ram(address, physical, (unsigned long)size)) continue;
+        if (g_user[0].count) { if (!user_region_start(&g_user[2U + count], address, address + (usize)size)) count++; continue; }
         g_high[count].base = address; g_high[count].size = (usize)size;
         heap_initialize(&g_high[count++]);
     }
@@ -714,16 +729,27 @@ static void heaps_init(void) {
     usize kbase = (base + HEAP_SPLIT_ALIGN - 1U) & ~(HEAP_SPLIT_ALIGN - 1U);
     usize split = (kbase + kernel + HEAP_SPLIT_ALIGN - 1U) & ~(HEAP_SPLIT_ALIGN - 1U);
     if (split + 16U * HEAP_MIB > end || !paging_kernel_only ||
-        paging_kernel_only((unsigned long)kbase, (unsigned long)split)) {
+        paging_kernel_only((unsigned long)kbase, (unsigned long)split) || user_region_start(&g_user[0], split, end)) {
         g_kheap.base = base; g_kheap.size = end - base;   /* one shared heap */
         g_xheap.base = g_heap_more; g_xheap.size = g_heap_more_size & ~(usize)(HEAP_ALIGNMENT - 1U);
         heap_initialize(&g_xheap); high_heaps_init();
         return;
     }
     g_kheap.base = kbase; g_kheap.size = split - kbase;
-    g_uheap.base = split; g_uheap.size = end - split;
-    g_xheap.base = g_heap_more; g_xheap.size = g_heap_more_size & ~(usize)(HEAP_ALIGNMENT - 1U);
-    heap_initialize(&g_xheap); high_heaps_init();
+    if (g_heap_more_size) (void)user_region_start(&g_user[1], g_heap_more, (usize)g_heap_more + g_heap_more_size);
+    high_heaps_init();
+}
+static struct UserPages* user_region(const void* pointer) {
+    heaps_init();
+    for (unsigned i = 0; i < USER_REGIONS; i++) if (up_contains(&g_user[i], pointer)) return &g_user[i];
+    return 0;
+}
+/* Large data goes where nothing else can live, the scarce rest stays free. */
+static void* program_alloc(usize size, int owner) {
+    void* p = 0;
+    if (size >= HEAP_LARGE) for (unsigned i = 1; !p && i < USER_REGIONS; i++) p = up_alloc(&g_user[i], size, owner);
+    if (!p) p = up_alloc(&g_user[0], size, owner);
+    return p || size >= HEAP_LARGE ? p : up_alloc(&g_user[1], size, owner);
 }
 static struct Heap* heap_of(const void* pointer) {
     heaps_init();
@@ -756,11 +782,20 @@ void kernel_api_configure_heap(const struct KernelExtApi* boot) {
    metadata. Unallocated tail memory can still be tested before the reboot. */
 void kernel_api_heap_live_range(u32* base, u32* end) {
     *base=g_heap_base; *end=g_heap_base;
-    struct Heap* heaps[3]={&g_kheap,&g_uheap,&g_xheap};
-    for(int h=0;h<3;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next) {
-        if(h==2&&!b->used&&!b->prev)continue;                  /* nothing in it yet */
+    struct Heap* heaps[2]={&g_kheap,&g_xheap};
+    for(int h=0;h<2;h++)for(struct HeapBlock* b=heaps[h]->first;b;b=b->next) {
+        if(h==1&&!b->used&&!b->prev)continue;                  /* nothing in it yet */
         u32 limit=(u32)(usize)b+sizeof(*b)+(b->used?b->size:0U);
         if(limit>*end)*end=limit;
+    }
+    for(int h=0;h<2;h++) {
+        const struct UserPages* r=&g_user[h];
+        if(!r->count||(h==1&&r->free_pages==r->count))continue;
+        if((u32)r->base>*end)*end=(u32)r->base;                /* the table in front of the pages */
+        for(u32 at=0;at<r->count;at+=up_length(r,at)) {
+            u32 limit=(u32)r->base+(at+up_length(r,at))*UP_PAGE;
+            if(r->page[at].kind!=UP_FREE&&limit>*end)*end=limit;
+        }
     }
     *end=(*end+4095U)&~4095U;
 }
@@ -1019,14 +1054,14 @@ int kernel_api_lib_checked(const char* path,int handle){
 }
 static void env_drop(struct EnvBlock* e);
 static int find_process_slot_by_pid(int pid);
+static void* kernel_api_owned_alloc(usize size,int owner);
 static int api_mem_window(void){
 #ifdef SDOS_X86_64
     int slot=find_process_slot_by_pid(g_current_pid);
     if(slot<0)return -1;
     if(process_at(slot)->window)return 0;
-    usize raw=(usize)kernel_api_user_mem_alloc(0x600000U);      /* 4 MiB on a border of 2 MiB; freed with the process */
+    usize raw=(usize)kernel_api_owned_alloc(0x600000U,g_current_pid);   /* 4 MiB on a border of 2 MiB; freed with the process */
     if(!raw)return -1;
-    ((struct HeapBlock*)raw-1)->owner_pid=g_current_pid;
     usize at=(raw+0x1fffffU)&~(usize)0x1fffffU;
     for(usize i=0;i<0x400000U/sizeof(usize);i++)((usize*)at)[i]=0;
     process_at(slot)->window=at;paging_window(at);
@@ -3418,13 +3453,24 @@ int kernel_api_system_usage(struct SystemUsage* out, usize size) {
     if(!out || size<sizeof(*out))return -1;
     if(!task_storage_busy())task_reap_resources();
     struct SystemUsage usage={0};
-    heaps_init();heap_initialize(&g_kheap);heap_initialize(&g_uheap);
+    heaps_init();heap_initialize(&g_kheap);
     for(unsigned h=0;h<HEAP_COUNT;h++)usage.heap_total+=heap_at(h)->size;
     for(unsigned h=0;h<HEAP_COUNT;h++)for(struct HeapBlock* b=heap_at(h)->first;b;b=b->next) {
         if(b->magic!=HEAP_BLOCK_MAGIC)return -1;
         usage.heap_metadata+=sizeof(*b);
         if(b->used){usage.heap_used+=b->size;usage.allocations++;}
         else {usage.heap_free+=b->size;if(b->size>usage.heap_largest_free)usage.heap_largest_free=b->size;}
+    }
+    for(unsigned h=0;h<USER_REGIONS;h++) {
+        const struct UserPages* r=&g_user[h];
+        if(!r->count)continue;
+        usize table=r->base-(usize)r->page;
+        usage.heap_total+=table+(usize)r->count*UP_PAGE;usage.heap_metadata+=table;usage.heap_free+=(usize)r->free_pages*UP_PAGE;
+        for(u32 at=0;at<r->count;at+=up_length(r,at)) {
+            const struct UserPage* p=&r->page[at];usize bytes=(usize)up_length(r,at)*UP_PAGE;
+            if(p->kind==UP_FREE){if(bytes>usage.heap_largest_free)usage.heap_largest_free=bytes;}
+            else {usage.heap_used+=bytes;usage.allocations+=up_blocks(r,at);}
+        }
     }
     for(int i=0;i<PROCESS_CAPACITY;i++)if(process_at(i)&&process_at(i)->used)usage.process_count++;
     /* Allocated slots, not a hard maximum; spawning can grow this value. */
@@ -3446,11 +3492,15 @@ int kernel_api_proc_usage(int pid,struct ProcessUsage* out,usize size) {
 }
 
 usize kernel_api_allocation_size(void* pointer) {
+    struct UserPages* r=user_region(pointer);
+    if(r)return up_size(r,pointer);
     struct HeapBlock* b=heap_find_pointer(heap_of(pointer),pointer);
     return b&&b->used?b->size:0;
 }
 /* The block outlives the program that caused it. */
 void kernel_api_mem_disown(void* pointer) {
+    struct UserPages* r=user_region(pointer);
+    if(r){(void)up_set_owner(r,pointer,0,0);return;}
     struct HeapBlock* b=heap_find_pointer(heap_of(pointer),pointer);
     if(b)b->owner_pid=0;
 }
@@ -3461,13 +3511,21 @@ void kernel_api_owned_usage(int pid,struct ProcessUsage* out) {
     for(unsigned h=0;h<HEAP_COUNT;h++)for(struct HeapBlock* b=heap_at(h)->first;b;b=b->next)if(b->used&&b->owner_pid==pid) {
         out->heap_owned_bytes+=b->size;out->heap_allocations++;
     }
+    for(unsigned h=0;h<USER_REGIONS;h++)for(u32 at=0;at<g_user[h].count;at+=up_length(&g_user[h],at))
+        if(g_user[h].page[at].kind!=UP_FREE&&g_user[h].page[at].owner==pid) {
+            out->heap_owned_bytes+=(usize)up_length(&g_user[h],at)*UP_PAGE;out->heap_allocations+=up_blocks(&g_user[h],at);
+        }
 }
 /* ---- pages a program has blocked (KernelApi.mem_protect) ---------------
    One entry per page. They are normal again before their block returns to the
    heap: its free lists and headers live in that memory. */
 #define BLOCKED_PAGES_MAX 8192U
 #define BLOCKED_BYTES_MAX (1024U*1024U)   /* larger requests are not guards */
-struct BlockedPage { usize page; struct HeapBlock* block; };
+struct BlockedPage { usize page; void* block; };
+static int block_owner(void* pointer) {
+    struct UserPages* r=user_region(pointer);
+    return r?up_owner(r,pointer):((struct HeapBlock*)pointer-1)->owner_pid;
+}
 static struct BlockedPage* g_blocked;
 static usize g_blocked_count,g_blocked_capacity;
 __attribute__((weak)) int paging_guard_page(unsigned long address,int guard);
@@ -3476,7 +3534,7 @@ static void blocked_remove(usize index) {
     g_blocked[index]=g_blocked[--g_blocked_count];
 }
 static void blocked_release(void* pointer) {
-    for(usize i=g_blocked_count;i--;)if((void*)(g_blocked[i].block+1)==pointer)blocked_remove(i);
+    for(usize i=g_blocked_count;i--;)if(g_blocked[i].block==pointer)blocked_remove(i);
 }
 static int kernel_api_mem_protect(void* address,usize size,u32 mode) {
     if(mode==MEM_PROTECT_DEVICE) {
@@ -3487,20 +3545,25 @@ static int kernel_api_mem_protect(void* address,usize size,u32 mode) {
     }
     if(!paging_guard_page||mode>MEM_PROTECT_RESUME)return -1;
     if(mode>=MEM_PROTECT_SUSPEND) {
-        for(usize i=0;i<g_blocked_count;i++)if(g_blocked[i].block->owner_pid==g_current_pid)
+        for(usize i=0;i<g_blocked_count;i++)if(block_owner(g_blocked[i].block)==g_current_pid)
             (void)paging_guard_page((unsigned long)g_blocked[i].page,mode==MEM_PROTECT_RESUME);
         return 0;
     }
     usize start=(usize)address,end=start+size;
     if(((start|size)&4095U)||end<start)return -1;
     for(usize i=g_blocked_count;i--;)
-        if(g_blocked[i].page>=start&&g_blocked[i].page<end&&g_blocked[i].block->owner_pid==g_current_pid)blocked_remove(i);
+        if(g_blocked[i].page>=start&&g_blocked[i].page<end&&block_owner(g_blocked[i].block)==g_current_pid)blocked_remove(i);
     if(mode==MEM_PROTECT_NONE||!size)return 0;
-    struct Heap* h=heap_of(address);
-    struct HeapBlock* b=h->first;
-    while(b&&b->next&&(usize)b->next<=start)b=b->next;
-    if(size>BLOCKED_BYTES_MAX||!b||!b->used||g_current_pid<=0||b->owner_pid!=g_current_pid||
-       start<(usize)(b+1)||end>(usize)(b+1)+b->size)return -1;
+    if(size>BLOCKED_BYTES_MAX||g_current_pid<=0)return -1;
+    struct UserPages* r=user_region(address);void* block;usize room;
+    if(r){block=up_run_of(r,address);room=up_size(r,block);}
+    else {
+        struct HeapBlock* b=heap_of(address)->first;
+        while(b&&b->next&&(usize)b->next<=start)b=b->next;
+        if(!b||!b->used)return -1;
+        block=b+1;room=b->size;
+    }
+    if(!block||block_owner(block)!=g_current_pid||start<(usize)block||end>(usize)block+room)return -1;
     usize pages=size/4096U;
     if(g_blocked_count+pages>g_blocked_capacity) {
         usize capacity=g_blocked_capacity?g_blocked_capacity*2U:512U;
@@ -3510,18 +3573,25 @@ static int kernel_api_mem_protect(void* address,usize size,u32 mode) {
     }
     for(usize page=start;page<end;page+=4096U) {
         if(paging_guard_page((unsigned long)page,1))return -1;
-        g_blocked[g_blocked_count++]=(struct BlockedPage){page,b};
+        g_blocked[g_blocked_count++]=(struct BlockedPage){page,block};
     }
     return 0;
 }
 
 static int kernel_api_mem_give(void* memory,int pid) {
-    struct HeapBlock* b=memory?heap_find_pointer(heap_of(memory),memory):0;
+    struct UserPages* r=memory?user_region(memory):0;
+    struct HeapBlock* b=memory&&!r?heap_find_pointer(heap_of(memory),memory):0;
     int slot=find_process_slot_by_pid(pid);
-    if(!b||!b->used||g_current_pid<=0||b->owner_pid!=g_current_pid||slot<0||process_at(slot)->thread_owner)return -1;
-    for(usize i=0;i<g_blocked_count;i++)if(g_blocked[i].block==b)return -1;
+    if((r?!up_size(r,memory):!b||!b->used)||g_current_pid<=0||block_owner(memory)!=g_current_pid||slot<0||process_at(slot)->thread_owner)return -1;
+    for(usize i=0;i<g_blocked_count;i++)if(g_blocked[i].block==memory)return -1;
     struct KernelProcess* to=process_at(slot);
+    /* A small block takes its page along, with other blocks of the giver: only to itself or
+       inside its group, where the memory stays until the last one ends. */
+    int from=find_process_slot_by_pid(g_current_pid);
+    if(r&&up_size(r,memory)<=UP_SMALL&&pid!=g_current_pid&&
+       (from<0||!to->mem_group||process_at(from)->mem_group!=to->mem_group))return -1;
     if(!to->mem_group)to->mem_group=pid;
+    if(r)return up_set_owner(r,memory,pid,to->mem_group);
     b->owner_pid=pid;b->group=to->mem_group;
     return 0;
 }
@@ -3543,11 +3613,13 @@ static void given_inherit(int pid) {
     if(!heir)return;
     for(unsigned h=0;h<HEAP_COUNT;h++)for(struct HeapBlock* b=heap_at(h)->first;b;b=b->next)
         if(b->used&&b->owner_pid==pid&&b->group==group)b->owner_pid=heir;
+    for(unsigned h=0;h<USER_REGIONS;h++)for(u32 at=0;at<g_user[h].count;at+=up_length(&g_user[h],at))
+        if(g_user[h].page[at].kind!=UP_FREE&&g_user[h].page[at].owner==pid&&g_user[h].page[at].group==group)up_page_owner(&g_user[h],at,heir,group);
 }
 void kernel_api_mem_release_owner(int pid) {
     if(pid<=0)return;
     heaps_init();given_inherit(pid);
-    for(usize i=g_blocked_count;i--;)if(g_blocked[i].block->owner_pid==pid)blocked_remove(i);
+    for(usize i=g_blocked_count;i--;)if(block_owner(g_blocked[i].block)==pid)blocked_remove(i);
 #ifdef SDOS_X86_64
     paging_reserve_release_owner(pid);
     for(int i=0;i<PROCESS_CAPACITY;i++) {
@@ -3558,42 +3630,47 @@ void kernel_api_mem_release_owner(int pid) {
     }
 #endif
     for(unsigned h=0;h<HEAP_COUNT;h++)heap_release_owner_core(heap_at(h),pid);
+    for(unsigned h=0;h<USER_REGIONS;h++)up_release_owner(&g_user[h],pid);
 }
 /* Memory CPL 3 code may use (see heaps_init). */
-static void* low_alloc(struct Heap* first,usize size) {
-    struct Heap* second=first==&g_xheap?&g_uheap:&g_xheap;
-    void* p=first->size?heap_alloc_core(first,size):0;
-    if(!p&&second->size)p=heap_alloc_core(second,size);
-    return p||g_uheap.size?p:heap_alloc_core(&g_kheap,size);
-}
-void* kernel_api_user_mem_alloc(usize size) {
-    heaps_init();
-    if(size<HEAP_LARGE)return low_alloc(&g_uheap,size);
-    /* Large data goes where nothing else can live, the scarce rest stays free. */
+static void* low_alloc(usize size) {
+    /* Never above 4 GiB: the kernel's drivers get memory here when its heap is full. */
+    if(g_user[0].count){void* low=up_alloc(&g_user[0],size,0);return low?low:up_alloc(&g_user[1],size,0);}
     void* p=g_xheap.size?heap_alloc_core(&g_xheap,size):0;
-    for(unsigned i=0;!p&&i<HIGH_HEAPS&&g_high[i].size;i++)p=heap_alloc_core(&g_high[i],size);
-    return p?p:low_alloc(&g_uheap,size);
+    return p?p:heap_alloc_core(&g_kheap,size);
 }
+static void* kernel_api_owned_alloc(usize size,int owner) {
+    heaps_init();
+    if(g_user[0].count)return program_alloc(size,owner);
+    void* p=0;
+    if(size>=HEAP_LARGE) {
+        p=g_xheap.size?heap_alloc_core(&g_xheap,size):0;
+        for(unsigned i=0;!p&&i<HIGH_HEAPS&&g_high[i].size;i++)p=heap_alloc_core(&g_high[i],size);
+    }
+    if(!p)p=low_alloc(size);
+    if(p&&owner>0)((struct HeapBlock*)p-1)->owner_pid=owner;
+    return p;
+}
+void* kernel_api_user_mem_alloc(usize size) {return kernel_api_owned_alloc(size,0);}
 /* Code and data of a program or library, below 2 GiB (see g_xheap). */
 void* kernel_api_image_alloc(usize size) {
     heaps_init();
 #ifndef SDOS_X86_64
-    return low_alloc(&g_uheap,size);
+    return low_alloc(size);
 #else
-    return heap_alloc_core(g_uheap.size?&g_uheap:&g_kheap,size);
+    return g_user[0].count?up_alloc(&g_user[0],size,0):heap_alloc_core(&g_kheap,size);
 #endif
 }
 void* kernel_api_user_alloc(usize size) {
-    void* p=kernel_api_user_mem_alloc(size);
-    struct HeapBlock* b=heap_find_pointer(heap_of(p),p);
-    if(b&&task_in_user_api())b->owner_pid=g_current_pid;
-    return p;
+    return kernel_api_owned_alloc(size,task_in_user_api()?g_current_pid:0);
 }
 /* Not the memory of the kernel, and not what it has in the heap of programs for itself. */
 static int user_may_free(void* pointer) {
     if(!task_in_user_api()||g_current_pid<=0)return 1;
-    struct Heap* h=heap_of(pointer);struct HeapBlock* b=heap_find_pointer(h,pointer);
-    return b&&!(h==&g_kheap&&g_uheap.size)&&b->owner_pid>0;
+    struct UserPages* r=user_region(pointer);
+    if(r)return up_size(r,pointer)&&up_owner(r,pointer)>0;
+    struct HeapBlock* b=heap_find_pointer(heap_of(pointer),pointer);
+    return b&&!g_user[0].count&&b->owner_pid>0;
 }
 void* kernel_api_user_realloc(void* pointer,usize size) {
     if(!pointer)return kernel_api_user_alloc(size);
@@ -3606,7 +3683,7 @@ void kernel_api_user_free(void* pointer) {
 void* kernel_api_mem_alloc(usize size) {
     heaps_init();
     void* p=heap_alloc_core(&g_kheap,size);
-    return p?p:low_alloc(&g_uheap,size);
+    return p?p:low_alloc(size);
 }
 
 void* kernel_api_table_alloc(usize size) {
@@ -3633,19 +3710,35 @@ void kernel_api_start_disk_cache(void) {
 void kernel_api_mem_free(void* pointer) {
     if(!pointer)return;
     if(g_blocked_count)blocked_release(pointer);
-    heap_free_core(heap_of(pointer),pointer);
+    struct UserPages* r=user_region(pointer);
+    if(r)(void)up_free(r,pointer);
+    else heap_free_core(heap_of(pointer),pointer);
 }
 
 void* kernel_api_mem_realloc(void* pointer, usize size) {
     if(!pointer)return kernel_api_mem_alloc(size);
     if(g_blocked_count)blocked_release(pointer);
+    struct UserPages* region=user_region(pointer);
+    if(region) {
+        usize old=up_size(region,pointer);int owner=up_owner(region,pointer),group;
+        if(!old)return 0;
+        if(!size){(void)up_free(region,pointer);return 0;}
+        if(!up_resize(region,pointer,size))return pointer;
+        void* moved=program_alloc(size,owner);
+        if(!moved)return 0;
+        group=up_group(region,pointer);
+        if(group)(void)up_set_owner(user_region(moved),moved,owner,group);
+        memory_copy(moved,pointer,old<size?old:size);
+        (void)up_free(region,pointer);
+        return moved;
+    }
     struct Heap* h=heap_of(pointer);
     void* r=heap_realloc_core(h,pointer,size);
     if(!r&&size) {
         /* Its heap is full: move the block to another one. */
         struct HeapBlock* b=heap_find_pointer(h,pointer);
-        if(b&&b->used&&(r=h==&g_kheap?low_alloc(&g_uheap,size):kernel_api_user_mem_alloc(size))!=0) {
-            ((struct HeapBlock*)r-1)->owner_pid=b->owner_pid;((struct HeapBlock*)r-1)->group=b->group;
+        if(b&&b->used&&(r=h==&g_kheap?low_alloc(size):kernel_api_user_mem_alloc(size))!=0) {
+            if(!user_region(r)){((struct HeapBlock*)r-1)->owner_pid=b->owner_pid;((struct HeapBlock*)r-1)->group=b->group;}
             memory_copy(r,pointer,b->size<size?b->size:size);
             heap_free_core(h,pointer);
         }

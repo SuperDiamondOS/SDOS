@@ -68,24 +68,43 @@ the heap is 0x02000000 bytes at 0x02000000.</p>
 <p>The region is then split in two:</p>
 <pre>
  region start                                              region end
- |-- kernel heap (size/4, 16..128 MiB) --|------ user heap ------|
-          supervisor-only on x86_64         user accessible
+ |-- kernel heap (size/4, 16..128 MiB) --|-- table --|-- pages of programs --|
+                supervisor-only                          user accessible
 </pre>
 <p>The split happens only if the user part keeps at least 16 MiB and
 <code>paging_kernel_only()</code> succeeds. That function exists only on x86_64. On
-i686 and ARM there is one shared heap.</p>
+i686 and ARM there is one shared heap. On x86_64 a second region below 4 GiB and the
+RAM above 4 GiB hold more pages of programs, each region with its own table.</p>
 
 <table>
 <tr><th>Function</th><th>Heap</th></tr>
-<tr><td><code>kernel_api_mem_alloc</code></td><td>Kernel heap, falls back to the user heap</td></tr>
+<tr><td><code>kernel_api_mem_alloc</code></td><td>Kernel heap, falls back to the pages of programs below 4 GiB</td></tr>
 <tr><td><code>kernel_api_table_alloc</code></td><td>Kernel heap only, or nothing: page tables</td></tr>
-<tr><td><code>kernel_api_user_mem_alloc</code></td><td>User heap</td></tr>
-<tr><td><code>kernel_api_user_alloc</code></td><td>User heap, tagged with the calling process's pid (this is the app's <code>mem_alloc</code>)</td></tr>
-<tr><td><code>kernel_api_mem_release_owner(pid)</code></td><td>Frees every block a pid owns, in both heaps, when the process exits</td></tr>
+<tr><td><code>kernel_api_user_mem_alloc</code></td><td>Pages of programs, without an owner</td></tr>
+<tr><td><code>kernel_api_user_alloc</code></td><td>Pages of programs, owned by the calling process (this is the app's <code>mem_alloc</code>)</td></tr>
+<tr><td><code>kernel_api_mem_release_owner(pid)</code></td><td>Frees every block a pid owns, in all regions, when the process exits</td></tr>
 </table>
 
-<h3>Allocator</h3>
-<p><code>kernel_api/heap_core.h</code> is shared by both heaps. Every block has a
+<h3>Pages of programs (x86_64)</h3>
+<p><code>kernel_api/user_pages.h</code> gives out whole 4 KiB pages. Each page has exactly one
+owner, so it never holds data of two programs. Page tables can only keep programs apart
+when that is true.</p>
+<ul>
+<li><b>More than 2048 bytes:</b> a run of pages.</li>
+<li><b>Up to 2048 bytes:</b> pieces of one of 13 sizes (32 to 2048 bytes) in a page that
+belongs to that program.</li>
+<li><b>Table:</b> 40 bytes per page (about 1 %) in supervisor-only memory in front of the pages:
+owner, group, kind and which pieces are free. Nothing is read from the pages
+themselves, so a program cannot damage the lists.</li>
+<li><b>Pointers</b> from programs are looked up in the table. One that is not the start of a block
+in use is refused.</li>
+</ul>
+<p><b>Not done yet:</b> all programs still use the same page tables, so a ring 3 program can still
+read and write the pages of another one. <code>tests/user_pages_test.sh</code> compares the allocator
+with a simple model, in 32 and 64 bit.</p>
+
+<h3>Heap allocator</h3>
+<p><code>kernel_api/heap_core.h</code> manages the kernel heap, and the shared heaps of i686. Every block has a
 16-byte-aligned header <code>{magic 0x53444850, used, size, owner_pid, next, prev}</code>.
 Blocks form an address-ordered list for merging, and free blocks are also kept in
 40 size bins (bin <i>k</i> holds sizes in [16&lt;&lt;<i>k</i>, 32&lt;&lt;<i>k</i>)) with
@@ -138,7 +157,7 @@ marks one page not present. It refuses addresses in the first 16 MiB.</li>
 <p>Every page table lies where ring 3 cannot write it: in the read-only 8-10 MiB, or in the
 kernel heap (<code>kernel_api_table_alloc</code>). That includes the tables for addresses that
 programs reserve with <code>mem_reserve</code> (<code>reserve.h</code>); the RAM behind those
-addresses comes from the user heap. When the kernel heap is full, the program that needed
+addresses comes from the pages of programs. When the kernel heap is full, the program that needed
 a new table gets a page fault. <code>R3TEST TABLES</code> tries to write one and must be stopped.
 On i686 the PAE tables, used with RAM above 4 GiB, are part of the kernel's BSS.</p>
 
@@ -146,7 +165,7 @@ On i686 the PAE tables, used with RAM above 4 GiB, are part of the kernel's BSS.
 <table>
 <tr><th>Stack</th><th>Size</th><th>Allocated by</th></tr>
 <tr><td>Process task stack (kernel code and ring 0 apps)</td><td>128 KiB</td><td><code>guarded_stack_alloc</code> in <code>kernel_api_proc_spawn</code></td></tr>
-<tr><td>Ring 3 user stack</td><td>512 KiB + 1024 bytes for the command line</td><td><code>ring3_run_arg</code>, in the user heap</td></tr>
+<tr><td>Ring 3 user stack</td><td>512 KiB + 1024 bytes for the command line</td><td><code>ring3_run_arg</code>, in the pages of programs</td></tr>
 <tr><td>Thread stack</td><td>128 KiB default, 16 KiB to 8 MiB allowed</td><td><code>kernel_api_thread_create</code></td></tr>
 <tr><td>Ring 3 thread kernel stack</td><td>64 KiB</td><td><code>kernel_api_thread_create</code></td></tr>
 <tr><td>ARM process stack <span class="arm">ARM</span></td><td>256 KiB</td><td><code>arm32/process.c</code></td></tr>
@@ -157,7 +176,7 @@ on x86_64. An overflow then faults instead of corrupting the heap
 (see <a href="crashes.html">Crash handling</a>). On i686 and ARM the stack is a plain
 allocation with no guard.</p>
 
-<p class="sources">Source: src/kernel/core/kernel_api/heap_region.h, src/kernel/core/kernel_api/heap_core.h, src/kernel/core/kernel_api/kernel_api.c, src/kernel/arch_specific/x86/paging.c,src/kernel/arch_specific/x86_64/start.asm, src/kernel/arch_specific/arm32/runtime.c, src/kernel/core/ring3/ring3.c</p>
+<p class="sources">Source: src/kernel/core/kernel_api/heap_region.h, src/kernel/core/kernel_api/heap_core.h, src/kernel/core/kernel_api/user_pages.h, src/kernel/core/kernel_api/kernel_api.c, src/kernel/arch_specific/x86/paging.c,src/kernel/arch_specific/x86_64/start.asm, src/kernel/arch_specific/arm32/runtime.c, src/kernel/core/ring3/ring3.c</p>
 </div>
 </div>
 </body>
