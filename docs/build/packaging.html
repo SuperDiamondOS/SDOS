@@ -66,8 +66,9 @@ inside a computer:</p>
 ARCH=x86_64 ./package_installer.sh</pre>
 <p>It writes only the file <code>dist/&lt;arch&gt;/installer.img</code>. Put that on a USB
 stick like any other image and start the computer from it. Instead of SDOS the
-installer appears, in text mode. It lists the disks with what is on them, and
-wants the word <code>ERASE</code> before it changes anything.</p>
+installer appears: press <kbd>C</kbd> for the one in text mode. It lists the disks
+with what is on them, asks for the size of the system partition, and wants the word
+<code>ERASE</code> before it changes anything.</p>
 <div class="warn">The installer erases the <b>whole</b> disk you choose, with every other
 system and all files on it. It cannot install beside another system, and there
 is no way back. So far it has been tested only in QEMU, not on a real internal
@@ -75,21 +76,26 @@ disk.</div>
 <ul>
 <li>SATA, NVMe and IDE disks with 512-byte sectors work (USB disks as the target are not tested). The installed disk starts
 with BIOS and with UEFI (Secure Boot must be off).</li>
-<li>The system volume has 512 MiB, or more if the system needs it;
-<code>SDOS_FS_SIZE_MB</code> sets another size. SDOS_DATA is SDFS and gets the rest of the
+<li>The system partition has 512 MiB, or more if the system needs it, unless you type
+another size. SDOS_DATA is SDFS and gets the rest of the
 disk, up to the 2 TiB limit of an MBR. It has a journal if the disk can confirm
 that data is written. Encryption cannot be chosen.</li>
-<li>The medium is checked before the disk is touched, and everything on the disk is read
+<li>The medium is checked before it asks for a disk, and everything on the disk is read
 back afterwards. The boot sector comes last: after an interruption the disk does
 not start, and you can install again.</li>
 </ul>
-<p>The medium is a small SDOS with <code>INSTALLER=1</code> in its
-<code>KERNEL.INI</code>. Its two payload files are described in
-<code>src/files/SDOS/SETUP/INSTALL.BIN/README.md</code>. The folder
-<code>SDOS/SETUP</code> is left out of all other images.</p>
+<p>The medium is a small SDOS without a data volume. The folder
+<code>src/installer</code> says what it is made of: <code>keep_list.txt</code>
+names the files of SDOS that stay, <code>static_files</code> come on top of them, such as the
+<code>KERNEL.INI</code> with <code>INSTALLER=1</code> and <code>NO_DATA=1</code>, and
+<code>src</code> has the programs of the installer. What gets installed is in
+<code>/SDOS/INSTALLER/SYSTEM.PAK</code> and <code>DATA.PAK</code>: lists of all folders and
+files with their attributes and contents, which the packaging makes by itself.
+<code>src/build/pak.py</code> shows, checks and unpacks them, and
+<code>src/installer/README.md</code> has the format.</p>
 
 <h2>Disk layout</h2>
-<p>Every image has an MBR partition table with exactly two partitions:</p>
+<p>Every image has an MBR partition table with two partitions; the medium of the installer has only the first:</p>
 <table>
 <tr><th>Partition</th><th>Label</th><th>Start</th><th>Type</th><th>Filesystem</th></tr>
 <tr><td>1 (active)</td><td><code>SDOS_SYS</code></td><td>LBA 2048</td><td><code>0x0C</code></td><td>Always FAT32.</td></tr>
@@ -183,7 +189,7 @@ size and filesystem of both volumes.</p>
 
 <p class="sources">Source: package.sh, src/build/source_tree.py,
 src/build/volume_layout.py, src/build/package_profiles.py,
-src/build/installer_image.py, src/build/sdfs_image.py (validate_password, validate_host_tools),
+src/build/installer_image.py, src/build/pak.py, src/installer, src/build/sdfs_image.py (validate_password, validate_host_tools),
 src/bootldr/{mbr,efi,virt,rpi1}/package.json.</p>
 </div>
 </div>

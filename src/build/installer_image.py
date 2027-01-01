@@ -1,26 +1,24 @@
 #!/usr/bin/env python3
 """Makes dist/<arch>/installer.img: a medium that installs SDOS on a disk of another computer.
 
-The medium is a complete SDOS that starts /SDOS/SETUP/INSTALL.BIN instead of EZBOOT. What gets
-installed lies in /INSTALL: SYSTEM.PAK (the used sectors of the system volume and the boot loader)
-and DATA.PAK (the files of the data volume). src/files/SDOS/SETUP/INSTALL.BIN/README.md has the
-format. Only regular files are written here, never a disk."""
+The medium is a small SDOS without a data volume. src/installer says what it is made of:
+keep_list.txt (what stays of SDOS), static_files (on top of that) and src (the programs of the
+installer). What gets installed is in two files of pak.py: SYSTEM.PAK and DATA.PAK. Only regular
+files are written here, never a disk."""
 import argparse
+import fnmatch
 import os
 from pathlib import Path
 import shutil
-import struct
 import sys
 import tempfile
-import zlib
 
-import sdfs_image
+import pak
 import volume_layout as layout
 
-SETUP = 'SDOS/SETUP/INSTALL.BIN'
-PIECE = 65536           # of a file in DATA.PAK
-EXTENT = 2048           # sectors in one extent of SYSTEM.PAK
-SETTINGS = {'startup': '/' + SETUP, 'internal_disks': 'write', 'installer': '1'}
+SOURCE = Path(os.environ.get('SDOS_SOURCE_ROOT', Path(__file__).resolve().parents[1])) / 'installer'
+PROGRAMS = 'SDOS/INSTALLER/'
+LOADER = PROGRAMS + 'LDR.BIN'
 
 
 def sizes(volume):
@@ -29,137 +27,71 @@ def sizes(volume):
     return total * 4096 // 1048576 + 1
 
 
-def used_sectors(image):
-    """(first, count) of the parts of a FAT32 image that matter: everything before the clusters, and used clusters."""
-    with image.open('rb') as source:
-        boot = source.read(512)
-        size, per_cluster, reserved, copies = struct.unpack_from('<HBHB', boot, 11)
-        sectors, fat_size = struct.unpack_from('<II', boot, 32)
-        if size != 512 or not per_cluster or not fat_size or boot[510:512] != b'\x55\xaa':
-            raise ValueError('Unexpected FAT32 image: ' + str(image))
-        data = reserved + copies * fat_size
-        clusters = (sectors - data) // per_cluster
-        source.seek(reserved * 512)
-        fat = struct.unpack('<%dI' % (clusters + 2), source.read((clusters + 2) * 4))
-    ranges = [[0, data]]
-    for cluster in range(2, clusters + 2):
-        if fat[cluster] & 0x0fffffff:
-            first = data + (cluster - 2) * per_cluster
-            if ranges[-1][0] + ranges[-1][1] == first:
-                ranges[-1][1] += per_cluster
-            else:
-                ranges.append([first, per_cluster])
-    return ranges
+def keep_list(path):
+    """The lines of keep_list.txt: /FOLDER/ with all that is in it, or /FILE; * and ? stand for other characters."""
+    rules = []
+    for number, line in enumerate(path.read_text(encoding='utf-8-sig').splitlines(), 1):
+        line = line.split('#')[0].strip()
+        if not line:
+            continue
+        if not line.startswith('/') or line == '/' or '..' in line.split('/') or '\\' in line:
+            raise ValueError('%s, line %d: expected /FOLDER/ or /FILE, not "%s"' % (path.name, number, line))
+        rules.append(line)
+    return rules
 
 
-def pack_system(output, image, system_sectors, data_mib, mbr, boot2):
-    """SYSTEM.PAK. The extents count from the start of the disk; the boot loader follows the boot sector."""
-    boot2 += bytes(-len(boot2) % 512)
-    extents = [(1, boot2)] if boot2 else []
-    with image.open('rb') as source, output.open('xb') as target:
-        planned = [(layout.SYSTEM_START + first + at, min(EXTENT, count - at), first + at)
-                   for first, count in used_sectors(image) for at in range(0, count, EXTENT)]
-        used = sum(count for _, count, _ in planned) + len(boot2) // 512
-        code = mbr[:440] + bytes(72)
-        target.write(b'SDOSSYS1' + struct.pack('<5I', len(planned) + len(extents), layout.SYSTEM_START, system_sectors, used, data_mib))
-        target.write(code + struct.pack('<I', zlib.crc32(code)))
+def kept(system, rules):
+    """The part of the system volume that the rules name."""
+    result = layout.Volume()
+    for rule in rules:
+        pattern = rule[1:].casefold()
+        whole, pattern = pattern.endswith('/'), pattern.rstrip('/')
 
-        def write(first, content):
-            target.write(struct.pack('<3I', first, len(content) // 512, zlib.crc32(content)) + content)
-        for first, content in extents:
-            write(first, content)
-        for first, count, place in planned:
-            source.seek(place * 512)
-            write(first, source.read(count * 512))
-
-
-def pack_data(output, volume, temporary):
-    """DATA.PAK: the import list of sdfs_image.py, with the contents of the files instead of their names."""
-    plan = temporary / 'data.manifest'
-    sdfs_image.manifest(plan, volume)
-    records, kib = 0, 0
-    with plan.open('rb') as source, output.open('xb') as target:
-        def blob():
-            return source.read(struct.unpack('<I', source.read(4))[0])
-
-        def text(value):
-            target.write(struct.pack('<I', len(value)) + value)
-        if source.read(8) != b'SDFSMAN1':
-            raise ValueError('Unexpected import list for the data volume')
-        target.write(b'SDOSDAT1' + bytes(8))
-        while (kind := source.read(1)) != b'\0':
-            if kind not in (b'\1', b'\2', b'\3'):
-                raise ValueError('Unexpected entry in the import list for the data volume')
-            target.write(kind)
-            text(blob())
-            if kind == b'\2':
-                content = Path(os.fsdecode(blob())).read_bytes()
-                pieces = [content[at:at + PIECE] for at in range(0, len(content), PIECE)]
-                target.write(struct.pack('<I', len(pieces)))
-                for piece in pieces:
-                    target.write(struct.pack('<II', len(piece), zlib.crc32(piece)) + piece)
-                    kib += (len(piece) + 1023) // 1024
-            elif kind == b'\3':
-                text(blob())
-                text(blob())
-            records += 1
-        target.seek(8)
-        target.write(struct.pack('<II', records, kib))
+        def matches(key):
+            return fnmatch.fnmatchcase(key, pattern) or whole and fnmatch.fnmatchcase(key, pattern + '/*')
+        folders = [name for key, name in system.directories.items() if whole and key and matches(key)]
+        files = [entry for key, entry in system.files.items() if matches(key)]
+        if not folders and not files:
+            raise ValueError('keep_list.txt: there is no %s in this SDOS' % rule)
+        for name in folders:
+            result.directory(name)
+        for name, source in files:
+            result.add(name, source)
+    return result
 
 
-def settings(source, target):
-    """KERNEL.INI of the medium: the one of SDOS, except for SETTINGS."""
-    lines = [line for line in source.read_text(encoding='utf-8').splitlines()
-             if line.split('=')[0].strip().lower() not in (*SETTINGS, 'remote_debug')]
-    target.write_text('\n'.join(lines + ['%s=%s' % item for item in SETTINGS.items()]) + '\n', encoding='utf-8')
+def add_folder(volume, folder):
+    for path in sorted(folder.rglob('*')):
+        if path.is_file() and not path.is_symlink():
+            volume.add(path.relative_to(folder).as_posix(), path, replace=True)
 
 
-def volumes_of(dist, selected, licenses, temporary):
-    volumes = layout.collect(dist / 'filesystem', licenses, selected.get('staging_excludes', []))
-    layout.add_metadata(volumes, temporary)
-    return volumes
-
-
-def package(dist, system_mib, licenses=True):
+def package(dist, licenses=True):
     dist = Path(dist).resolve()
     selected = layout.profile('mbr')
-    program = dist / 'filesystem' / SETUP
-    if not program.is_file():
-        raise ValueError('There is no %s: build SDOS first' % program)
     layout.check_inputs(dist, 'mbr', 64, 64, layout.DataFilesystem())
-    mbr = (dist / selected['mbr_template']).read_bytes()
-    boot2 = (dist / selected['reserved_payload']).read_bytes()
+    rules = keep_list(SOURCE / 'keep_list.txt')
     with tempfile.TemporaryDirectory(prefix='.installer-package-', dir=dist) as directory:
         temporary = Path(directory)
-        installed = volumes_of(dist, selected, licenses, temporary / 'installed')
-        needed = sizes(installed['sys'])
-        system_mib = system_mib or max(512, needed * 2)
-        if system_mib < needed + 32:
-            raise ValueError('The system needs SDOS_FS_SIZE_MB of at least %d' % (needed + 32))
-        print('The system volume on the installed disk has %d MiB, %d of them used.' % (system_mib, needed), flush=True)
-        image, sectors = temporary / 'installed.img', system_mib * layout.SECTORS_PER_MIB
-        layout.populate(image, installed['sys'], sectors, layout.SYSTEM_START, 'SDOS_SYS')
-        pack_system(temporary / 'SYSTEM.PAK', image, sectors, max(128, sizes(installed['data']) * 2), mbr, boot2)
-        image.unlink()
-        pack_data(temporary / 'DATA.PAK', installed['data'], temporary)
+        system = layout.collect(dist / 'filesystem', licenses, selected.get('staging_excludes', []))
+        medium = kept(system['sys'], rules)
+        layout.add_metadata(system, temporary / 'installed')
+        for name, file in (('sys', 'SYSTEM.PAK'), ('data', 'DATA.PAK')):
+            pak.write(temporary / file, system[name], layout.LABELS[name])
+            print('%s: %d files, %.1f MiB' % (file, len(system[name].files), (temporary / file).stat().st_size / 1048576), flush=True)
 
-        medium = volumes_of(dist, selected, licenses, temporary / 'medium')
-        medium['data'] = layout.Volume()
-        for name in ('home', 'programs', 'home/_system', 'home/root'):
-            medium['data'].directory(name)
-        layout.add_metadata(medium, temporary / 'medium-rights')
-        name, source = medium['sys'].files['sdos/config/kernel.ini']
-        settings(Path(source), temporary / 'KERNEL.INI')
-        medium['sys'].add(name, temporary / 'KERNEL.INI', replace=True)
-        medium['sys'].add(SETUP, program)
-        for name in ('SYSTEM.PAK', 'DATA.PAK'):
-            medium['sys'].add('INSTALL/' + name, temporary / name)
-        partitions, total = layout.geometry(max(64, sizes(medium['sys']) + 32), 33, 'mbr')
-        images = []
-        for (name, volume), (start, size) in zip(medium.items(), partitions):
-            images.append(temporary / (name + '.img'))
-            layout.populate(images[-1], volume, size, start, layout.LABELS[name])
-        layout.write_disk(temporary / 'installer.img', partitions, total, images, dist, 'mbr')
+        add_folder(medium, SOURCE / 'static_files')
+        add_folder(medium, dist / 'installer')
+        layout.add_metadata({'sys': medium, 'data': layout.Volume()}, temporary / 'medium')
+        for link in ('home', 'programs'):       # they lead to the data volume
+            del medium.files[('%s/links/%s.json' % (layout.METADATA_DIRECTORY, link)).casefold()]
+        medium.directory('home')
+        for file in ('SYSTEM.PAK', 'DATA.PAK'):
+            medium.add(PROGRAMS + file, temporary / file)
+        size = max(64, sizes(medium) + 16) * layout.SECTORS_PER_MIB
+        image = temporary / 'sys.img'
+        layout.populate(image, medium, size, layout.SYSTEM_START, layout.LABELS['sys'])
+        layout.write_disk(temporary / 'installer.img', [(layout.SYSTEM_START, size)], layout.SYSTEM_START + size, [image], dist, 'mbr')
         output = dist / 'installer.img'
         if output.is_symlink() or (output.exists() and not output.is_file()):
             raise ValueError('Output must be a regular file: ' + str(output))
@@ -171,16 +103,14 @@ def package(dist, system_mib, licenses=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dist', required=True, type=Path)
-    parser.add_argument('--system-size-mb', type=int, default=0, help='system volume on the installed disk; 0: by itself')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
-    if args.check:
-        if not (args.dist / 'filesystem' / SETUP).is_file():
-            raise ValueError('There is no installer in %s: build SDOS first' % args.dist)
-        if shutil.which('mkfs.fat') is None:
-            raise ValueError('mkfs.fat is missing')
-        return
-    package(args.dist, args.system_size_mb, os.environ.get('LICENSES', '1') != '0')
+    if not (args.dist / 'installer' / LOADER).is_file():
+        raise ValueError('There is no installer in %s: build SDOS first' % args.dist)
+    if shutil.which('mkfs.fat') is None:
+        raise ValueError('mkfs.fat is missing')
+    if not args.check:
+        package(args.dist, os.environ.get('LICENSES', '1') != '0')
 
 
 if __name__ == '__main__':

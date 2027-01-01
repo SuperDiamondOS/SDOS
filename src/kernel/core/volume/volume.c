@@ -320,15 +320,17 @@ int volume_init(void){
     if(recovery())return -1;
     if(initialized)return 0;char label[12],path[PATH_CAP];int needs_data=!fat32_get_volume_label(0,label)&&equal(label,"SDOS_SYS"),has_data=0;
     for(usize i=0;i<fat32_get_mount_count();i++){struct FsMountInfo m;fat32_get_mount_info(i,&m);if(equal(m.mount_path,"/data"))has_data=1;}
-    if(needs_data&&!has_data)return -1;
     char config[4096];if(!raw_read("/SDOS/CONFIG/KERNEL.INI",config,sizeof(config))){const char* p=config;
         while(*p){while(*p==' '||*p=='\t'||*p=='\r'||*p=='\n')p++;const char* first=p;while(*p&&*p!='\n'&&*p!='\r')p++;
             char line[128];usize n=(usize)(p-first);if(n>=sizeof(line))continue;for(usize i=0;i<n;i++)line[i]=first[i];line[n]=0;
             char* eq=line;while(*eq&&*eq!='=')eq++;if(!*eq)continue;*eq++=0;char* end=eq-1;while(end>line&&(end[-1]==' '||end[-1]=='\t'))*--end=0;
             while(*eq==' '||*eq=='\t')eq++;end=eq+len(eq);while(end>eq&&(end[-1]==' '||end[-1]=='\t'))*--end=0;
             if(equal(line,"VIRT_PERMS")){if(equal(eq,"0")||equal(eq,"false"))virtual_permissions=0;else if(!equal(eq,"1")&&!equal(eq,"true"))return -1;}
+            /* The medium of the installer: /home is a folder of the system volume. */
+            if(equal(line,"NO_DATA")&&equal(eq,"1"))needs_data=0;
         }
     }
+    if(needs_data&&!has_data)return -1;
     /* Only SDOS-owned volumes get initialized. Other partitions stay untouched. */
     for(usize i=0;i<fat32_get_mount_count();i++){
         struct FsMountInfo m;fat32_get_mount_info(i,&m);if(i&& !equal(m.mount_path,"/data"))continue;
