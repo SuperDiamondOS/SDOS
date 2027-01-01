@@ -6,12 +6,14 @@
 #include "storage_api.h"
 #include "pak.h"
 #include "fat_volume.h"
+#include "layout.h"
+#include "grub.h"
 
 #define INSTALL_FOLDER "/SDOS/INSTALLER/"
 #define MIB 2048U                           /* sectors */
 #define INSTALL_PASSWORD_LEAST 8U           /* characters; SDOS asks for it at every start */
 #define INSTALL_PASSWORD_MOST 127U
-#define BOOT2_MOST 65024U                   /* 127 sectors, up to the first partition */
+#define BOOT2_MOST 65024U                   /* 127 sectors: the BIOS reads them at once */
 
 struct Installer {
     const struct KernelApi* api;
@@ -27,15 +29,19 @@ struct Installer {
     struct FatVolume system, files;         /* files: the data partition, if it is FAT32 */
     u32 gathered, gather_all;               /* sectors in system.buffer that are not written yet; gather_all 0: off */
     unsigned long long gather_at;
-    u8 *work, *boot2, mbr[512];
+    u8 *work, *boot2, mbr[512], volume_code[512];
     u32 boot2_size, disk, generation, base, shown;
     const char* last;
     unsigned long long done, all;
 };
 /* How the data partition is made. journal, compress and encrypt are for SDFS only. */
 struct InstallData { int fat32, journal, compress, encrypt; char password[INSTALL_PASSWORD_MOST + 1U]; };
-/* Sectors of the disk. The whole disk is erased. */
-struct InstallPlan { u32 disk, generation, system_first, system_sectors, data_first, data_sectors; struct InstallData data; };
+/* What starts SDOS: its own loader in the first sector of the disk, a GRUB that is on this disk already,
+   or one on another disk. A GRUB gets an entry; if that fails, SDOS is installed all the same
+   (install_run returns 1, "trouble" says why). Computers with UEFI can start the system partition
+   in any case. */
+enum InstallLoader { LOADER_SDOS, LOADER_GRUB_HERE, LOADER_GRUB_THERE };
+struct InstallPlan { struct Layout* layout; struct InstallData data; enum InstallLoader loader; struct Grub grub; };
 
 /* Zero is success; otherwise trouble says why. install_open reads and checks the whole medium. */
 int install_open(struct Installer* in, const struct KernelApi* api, void (*progress)(void*, const char*, u32), void* context);
@@ -48,7 +54,7 @@ u32 install_system_most(const struct Installer* in, const struct StorageDiskInfo
 const char* install_no_encryption(void);
 /* What is wrong with a password for the data partition, or 0. */
 const char* install_bad_password(const char* password);
-/* Two partitions that fill the disk, the data partition as SDFS with a journal. */
-void install_whole_disk(const struct StorageDiskInfo* disk, u32 generation, u32 system_mib, struct InstallPlan* plan);
-int install_run(struct Installer* in, const struct InstallPlan* plan);
+/* Sectors of the disk in->disk, for layout.c and grub.c. */
+int install_raw(struct Installer* in, u32 operation, unsigned long long sector, u32 count, void* data);
+int install_run(struct Installer* in, struct InstallPlan* plan);
 #endif

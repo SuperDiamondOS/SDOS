@@ -67,6 +67,7 @@ def do_test(output, name, journals, options):
 def run_tests(report, folder, title, settings, journals):
     # Only here: the build job does not need numpy.
     import test_desktop
+    import test_grub
     import test_hardware
     import test_installer
     import test_network
@@ -96,7 +97,8 @@ def run_tests(report, folder, title, settings, journals):
                          lambda: test_storage.run(session, report, journal),
                          lambda: (test_hardware.run if journal else test_hardware.run_old_usb)(session, report),
                          # The installed system is the same for all variations.
-                         lambda: test_installer.run(session, report) if journal and report.name == 'sdfs' else None):
+                         lambda: test_installer.run(session, report) if journal and report.name == 'sdfs' else None,
+                         lambda: test_grub.run(session, report) if journal and report.name == 'sdfs' else None):
                 try:
                     part()
                 except Stop as stop:

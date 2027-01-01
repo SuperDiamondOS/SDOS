@@ -53,12 +53,20 @@
 <li>saves the BIOS boot drive at 0x0500;</li>
 <li>reads the E820 memory map (up to 32 entries of 24 bytes) to 0x600, with the
 entry count at 0x5F0 and the magic <code>'SMAP'</code> at 0x5F4;</li>
-<li>loads BOOT2 from LBA 1 to segment 0x1000 with INT 13h extended reads;</li>
+<li>loads BOOT2 to segment 0x1000 with INT 13h extended reads, from the sector named at byte 428: 1 in
+an image; on a disk the <a href="../build/packaging.html#installer">installer</a> made, BOOT2 is in the
+reserved sectors of SDOS_SYS;</li>
 <li>jumps to BOOT2, still in real mode. It prints <code>SDOSBootLDR Stage-1</code>.</li>
 </ol>
 <p>The packager writes the disk signature at byte 440. BOOT2 and the kernel use it
 to find the right system partition. Bytes 432-439 hold the tag <code>SDR1</code>
 and BOOT2's length in sectors.</p>
+<p>The same source also gives the boot sector of a volume (<code>/SDOS/BOOTLDR.BIN</code>, for the
+MBR of another system or for GRUB). It has the sector of BOOT2 at byte 500 and the tag
+<code>SDV1</code> at 504. BOOT2 then finds the volume it is in, in an MBR or a GPT, and leaves an
+MBR with only that partition at 0x7C00, as the UEFI loader does. A partition is known by its
+first sector and a number: the signature of the MBR, or the first 4 bytes of its GUID in a GPT
+(<code>core/disk/boot_table.h</code>).</p>
 
 <h2>Stage 2: BOOT2 (x86)</h2>
 <p>BOOT2 (<code>src/bootldr/mbr/boot2/</code>) is a small 32-bit C program. Its

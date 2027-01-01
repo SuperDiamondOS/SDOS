@@ -6,6 +6,8 @@ import struct
 import subprocess
 import sys
 import time
+import uuid
+import zlib
 
 import build_image
 import screen
@@ -76,9 +78,11 @@ def asked(m, text, seconds=30):
         time.sleep(.2)
 
 
-def choose(m, number, size='', data='\n'):
+def choose(m, number, size='', data='\n', table='\n'):
     asked(m, QUESTION)
     m.type(number + '\n')
+    asked(m, 'Where on this disk')
+    m.type(table)
     asked(m, 'MiB for the system partition')
     m.type(size + '\n')
     asked(m, 'O changes it')
@@ -109,6 +113,29 @@ def careful(s):
         raise Failure('The disk was changed without the word ERASE.')
 
 
+EFI, SDFS = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b', '5d053f5a-7c1e-4d8b-9e52-53444f534446'
+
+
+def gpt(path):
+    """Kind, first sector and sectors of each partition. Both copies of the table have to be right."""
+    with open(path, 'rb') as disk:
+        size = disk.seek(0, 2) // 512
+        copies = []
+        for at in (1, size - 1):
+            disk.seek(at * 512)
+            header = bytearray(disk.read(512))
+            disk.seek(struct.unpack_from('<Q', header, 72)[0] * 512)
+            entries = disk.read(128 * 128)
+            crc, header[16:20] = struct.unpack_from('<I', header, 16)[0], bytes(4)
+            if header[:8] != b'EFI PART' or zlib.crc32(header[:92]) != crc or zlib.crc32(entries) != struct.unpack_from('<I', header, 88)[0]:
+                raise Failure('A copy of the GPT is damaged.')
+            copies.append(entries)
+    if copies[0] != copies[1]:
+        raise Failure('The two copies of the GPT are different.')
+    used = [copies[0][at:at + 128] for at in range(0, 128 * 128, 128) if any(copies[0][at:at + 16])]
+    return [(str(uuid.UUID(bytes_le=e[:16])), struct.unpack_from('<Q', e, 32)[0], struct.unpack_from('<Q', e, 40)[0] - struct.unpack_from('<Q', e, 32)[0] + 1) for e in used]
+
+
 def head(path):
     with open(path, 'rb') as disk:
         return disk.read(MIB)
@@ -127,12 +154,10 @@ def install(s):
     m.key('ret')
     if not m.wait_end(60):
         raise Failure('The computer did not restart.')
-    table = head(s.target)[446:510]
-    kinds, last = [table[at + 4] for at in range(0, 64, 16)], struct.unpack_from('<II', table, 24)
-    first = struct.unpack_from('<II', table, 8)
-    s.report.log('    partitions: %s, data volume of %d MiB' % (kinds, last[1] // 2048))
-    if kinds != [0x0c, 0x7f, 0, 0] or first != (2048, SYSTEM * 2048) or last[0] != sum(first) or sum(last) != (OLD - 1) * 2048:
-        raise Failure('The partition table is not as planned: %s %s %s' % (kinds, first, last))
+    parts = gpt(s.target)
+    s.report.log('    partitions: %s' % parts)
+    if parts != [(EFI, 2048, SYSTEM * 2048), (SDFS, 2048 + SYSTEM * 2048, (OLD - 2 - SYSTEM) * 2048)]:
+        raise Failure('The partition table is not as planned: %s' % parts)
 
 
 def complete(s):
@@ -151,6 +176,12 @@ def complete(s):
              ['mcopy', '-s', '-i', part, '::/*', folder / 'disk'],
              ['diff', '-r', folder / 'pak', folder / 'disk']]
     for step in steps:
+        if step[0] == 'diff':           # this one knows the place of its partition: the boot sector of the volume
+            loaders = [folder / name / 'SDOS/BOOTLDR.BIN' for name in ('pak', 'disk')]
+            if loaders[1].read_bytes() != part.read_bytes()[:512]:
+                raise Failure('BOOTLDR.BIN is not the boot sector of the partition.')
+            for loader in loaders:
+                loader.unlink()
         result = subprocess.run(step, capture_output=True, text=True, errors='replace')
         if result.returncode:
             raise Failure('%s: %s' % (step[0], (result.stdout + result.stderr)[-500:]))
@@ -251,6 +282,9 @@ def graphical(s):
     m.wait('nobody can read DATA again')
     m.save('data')
     m.type('\t\t\n')
+    m.wait('There is no GRUB on the disks')
+    m.save('loader')
+    m.key('ret')
     m.wait('Yes, erase this disk')
     m.wait('journaled, compressed, encrypted')
     if head(s.target).strip(b'\0'):

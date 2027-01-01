@@ -29,7 +29,10 @@ struct FatVolume {
     struct FatItem *items, *last;           /* the root first, then in the order of fat_add */
     fat_u32 folders, files;
     fat_u32 sectors, hidden, per_cluster, reserved, fat, clusters, used;
+    fat_u32 serial;
     fat_u8 label[11];
+    const fat_u8 *code, *loader;            /* fat_loader */
+    fat_u32 loader_sectors;
     /* while it is written or compared */
     enum FatMode mode;
     fat_u8 *buffer, *other;
@@ -42,12 +45,17 @@ int fat_open(struct FatVolume* v, const struct FatIo* io, const char* label);
 void fat_close(struct FatVolume* v);
 /* path begins with /. attributes as on FAT; 16 is added for a folder. */
 int fat_add(struct FatVolume* v, const char* path, int folder, fat_u32 attributes, const struct FatTimes* times, fat_u64 size);
+/* The volume can start a computer: a boot loader lies between the boot sector and the tables, from
+   FAT_LOADER on, and "code" is a boot sector that loads it (soft_boot.h: BOOT_VOLUME_PLACE). Before fat_plan. */
+#define FAT_LOADER 32U
+void fat_loader(struct FatVolume* v, const fat_u8 code[512], const fat_u8* loader, fat_u32 sectors);
 /* Places everything in a volume of this size that begins at sector "hidden" of its disk. Can be called
    again with other sizes. */
-int fat_plan(struct FatVolume* v, fat_u32 sectors, fat_u32 hidden);
+int fat_plan(struct FatVolume* v, fat_u32 sectors, fat_u32 hidden, fat_u32 serial);
+void fat_boot_sector(const struct FatVolume* v, fat_u8 out[512]);       /* after fat_plan */
 fat_u32 fat_mib_needed(const struct FatVolume* v);          /* roughly, and never too little */
 int fat_begin(struct FatVolume* v, enum FatMode mode);      /* writes zeros where fat_boot writes */
 int fat_data(struct FatVolume* v, const void* data, fat_u32 size);
 int fat_end(struct FatVolume* v);
-int fat_boot(struct FatVolume* v, fat_u32 serial);          /* writes the boot sector and reads it again */
+int fat_boot(struct FatVolume* v);                          /* writes the boot sector and reads it again */
 #endif

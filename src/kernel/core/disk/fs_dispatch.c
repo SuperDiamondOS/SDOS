@@ -505,7 +505,10 @@ static int raw_disk(unsigned operation,const struct StorageRawRequest* request){
     held=1;
     if(disk_usage(r.disk)&STORAGE_PROTECTED)return STORAGE_DENIED;
     if(operation==STORAGE_DISK_CLEAR){int rc=clear_disk(r.disk);if(rc)return rc;}
-    int rc=mutation_extent(r.disk,r.generation,0,0);if(rc)return rc;
+    int rc=mutation_extent(r.disk,r.generation,0,0);
+    /* Reading harms nobody. */
+    if(rc==STORAGE_BUSY&&operation==STORAGE_DISK_READ&&r.generation==disk_media_generation(r.disk))rc=STORAGE_OK;
+    if(rc&&!(rc==STORAGE_MEDIA_READ_ONLY&&operation==STORAGE_DISK_READ))return rc;
     struct DiskMedia media;
     if(!disk_get_media(r.disk,&media)||!(media.flags&STORAGE_CAPACITY_KNOWN)||media.native_sector_bytes!=512)return STORAGE_UNSUPPORTED;
     if(operation==STORAGE_DISK_CLEAR)return STORAGE_OK;

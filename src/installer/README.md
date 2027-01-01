@@ -18,17 +18,43 @@ needs `build.sh` first. The packaging adds `SYSTEM.PAK` and `DATA.PAK`.
 
 The whole medium is read and checked before it asks for a disk. Then, in this order:
 
-1. the partition table and everything before the first partition becomes zero, and the MiB behind the last one
-2. the boot loader, SDOS_SYS (FAT32) and SDOS_DATA (SDFS, or FAT32 if that is wanted) are written
+1. with a new partition table, everything before the first partition becomes zero, and the MiB behind the
+   last one; without, the changed table is written and the first MiB of SDOS_SYS and SDOS_DATA becomes zero
+2. SDOS_SYS (FAT32) with the boot loader and SDOS_DATA (SDFS, or FAT32 if that is wanted) are written
 3. all of that is read again and compared
-4. the first sector of SDOS_SYS, and last of all the boot sector with the partition table
+4. the first sector of SDOS_SYS, then the partition table and the boot sector of the disk
+5. the entry in the menu of GRUB, if GRUB starts SDOS
 
-So an installation that was interrupted does not start. `engine/fat_volume.c` writes SDOS_SYS in
+So an installation that was interrupted does not start. `engine/layout.c` keeps the partitions in
+memory until step 4 and uses the same code as the kernel (`partition_table.h`). `engine/fat_volume.c` writes SDOS_SYS in
 one go: it knows all files beforehand (`tests/fat_volume_test.py` tests it without SDOS). Writing to
 disks needs a kernel that was started with `INSTALLER=1`.
 
 SDOS_DATA can have a journal, compression and encryption (`struct InstallData`). Encryption writes
 the whole partition once, and its keys need a processor with RDRAND, as in SDOS itself.
+
+## What starts SDOS
+
+BOOT2 is in the reserved sectors of SDOS_SYS, from sector 32 of the partition on, so nothing but the
+446 bytes of the boot sector is outside the partition. There are two boot sectors from the same source
+(`src/bootldr/mbr/mbr_boot_rec.asm`), and both know the place of BOOT2:
+
+| | |
+|---|---|
+| `MBR.BIN` | for the first sector of a disk, MBR or GPT |
+| `BOOTLDR.BIN` | for the first sector of SDOS_SYS; a copy is the file `/SDOS/BOOTLDR.BIN`, which GRUB can chainload |
+
+A UEFI starts `/EFI/BOOT/BOOTX64.EFI`: with a GPT, SDOS_SYS is the EFI system partition. The GPT also
+has the boot sector for BIOS, so the same disk starts both ways.
+
+If a GRUB starts SDOS, the first sector of the disk stays as it is. `engine/grub.c` finds the menu of
+GRUB on ext2, ext3 and ext4. It replaces the comment at the beginning of `/etc/grub.d/40_custom` (the
+standard one of GRUB), and its copy in `grub.cfg`, with an entry of exactly the same length: two or
+three sectors change, and neither a size nor the journal. Where that is not possible, nothing is
+written and `/SDOS/BOOT/GRUB.TXT` has the lines to add in Linux.
+
+Tests: `tests/installer_grub_test.py` (volumes made by mke2fs) and `tests/automated/test_grub.py`
+(a real GRUB).
 
 ## PAK files
 

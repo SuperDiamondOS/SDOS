@@ -5,8 +5,11 @@
 
 #define SHOWN 16U
 #define ON_PAGE 5U
+#define ROWS 8U
+#define GRUBS 7U
 
-enum Press { LEAVE = 1, BACK_TO, NEXT, AGAIN, MORE, LESS_SYSTEM, MORE_SYSTEM, SYSTEM_FIELD, AS_SDFS, AS_FAT32, JOURNAL, COMPRESS, ENCRYPT, PASSWORD, PASSWORD_AGAIN, SURE, INSTALL, RESTART, DISK = 100 };
+enum Press { LEAVE = 1, BACK_TO, NEXT, AGAIN, MORE, LESS_SYSTEM, MORE_SYSTEM, SYSTEM_FIELD, AS_SDFS, AS_FAT32, JOURNAL, COMPRESS, ENCRYPT, PASSWORD, PASSWORD_AGAIN, SURE, INSTALL, RESTART, WHOLE, PARTS, AS_GPT, AS_MBR,
+             USE_SYSTEM, USE_DATA, EMPTY, DELETE, NEW_MIB, NEW_PARTITION, NEW_GPT, NEW_MBR, MORE_ROWS, DISK = 100, ROW = 200, LOADER = 400 };
 struct Found { struct StorageDiskInfo disk; u32 generation; const char* no; struct Line now; };
 
 static struct Installer in;
@@ -14,6 +17,12 @@ static struct Found found[SHOWN];
 static u32 disks, first_shown;
 static int chosen = -1, sure;
 static struct InstallPlan plan;
+static struct Layout layout;
+static int whole, gpt;                      /* the whole disk, with a new GPT */
+static const char *unreadable, *refused;    /* the old table; the last change that was not possible */
+static u32 first_row; static int picked = -1;
+static char new_mib[10];
+static struct Grub grubs[GRUBS]; static u32 grub_count, loader;     /* loader: 0 SDOS, or a number in grubs + 1 */
 static char system_mib[10], password_again[INSTALL_PASSWORD_MOST + 1U];
 static const char *now_doing = "Starting", *problem;
 static u32 now_percent, now_step, drawn_at;
@@ -41,16 +50,17 @@ static void look_at_disks(void) {
         }
     }
 }
+static void set_text(char* to, u32 room, u32 value) { struct Line l = {{0}, 0}; add_number(&l, value); for (u32 i = 0; i <= l.n && i < room; i++) to[i] = l.text[i]; }
 static u32 number(const char* s) {
     u32 n = 0;
     for (; *s; s++) { if (*s < '0' || *s > '9' || n > 99999999U) return 0; n = n * 10U + (u32)(*s - '0'); }
     return n;
 }
 static void set_system(u32 mib) {
-    u32 most = install_system_most(&in, &found[chosen].disk); struct Line l = {{0}, 0};
+    u32 most = install_system_most(&in, &found[chosen].disk);
     if (mib < in.system_least) mib = in.system_least;
     if (mib > most) mib = most;
-    add_number(&l, mib); for (u32 i = 0; i <= l.n && i < sizeof(system_mib); i++) system_mib[i] = l.text[i];
+    set_text(system_mib, sizeof(system_mib), mib);
 }
 static int system_fits(void) { u32 n = number(system_mib); return n >= in.system_least && n <= install_system_most(&in, &found[chosen].disk); }
 
@@ -59,7 +69,7 @@ static int system_fits(void) { u32 n = number(system_mib); return n >= in.system
 static void warn(int y, const char* a, const char* b) { box(36, y, 568, 34, 52); frame(36, y, 568, 34, DANGER); text(48, y + 8, WARNING, a); text(48, y + 20, TEXT, b); }
 
 static void draw_disks(void) {
-    screen_begin("Install SDOS", "1 of 4");
+    screen_begin("Install SDOS", "1 of 5");
     text(36, 76, TEXT, "On which disk?");
     for (u32 i = first_shown; i < disks && i < first_shown + ON_PAGE; i++) {
         const struct Found* f = &found[i]; int y = 96 + (int)(i - first_shown) * 58; struct Line name = {{0}, 0}, more = {{0}, 0};
@@ -86,20 +96,76 @@ static void draw_bar(int y) {
     add_size(&a, (unsigned long long)number(system_mib) * MIB); text(46, y + 30, TEXT, a.text);
     add_size(&b, d->sectors - (unsigned long long)(number(system_mib) + 2U) * MIB); text(48 + w, y + 30, TEXT, b.text);
 }
-static void draw_sizes(void) {
-    struct Line l = {{0}, 0}, name = {{0}, 0};
-    screen_begin("The new partitions", "2 of 4");
-    add_size(add(add_name(&name, found[chosen].disk.name, 48), ", "), found[chosen].disk.sectors);
-    text(36, 78, TEXT, name.text); text(36, 92, QUIET, found[chosen].now.text);
-    if (system_fits()) draw_bar(114);
-    text(36, 192, TEXT, "Size of SYSTEM in MiB");
-    button(LESS_SYSTEM, 36, 210, 40, PLAIN, "-"); field(SYSTEM_FIELD, 84, 212, 110, system_mib, sizeof(system_mib), 0); button(MORE_SYSTEM, 202, 210, 40, PLAIN, "+");
+static void draw_whole(void) {
+    struct Line l = {{0}, 0};
+    if (system_fits()) draw_bar(112);
+    text(36, 180, TEXT, "Size of SYSTEM in MiB");
+    button(LESS_SYSTEM, 36, 196, 40, PLAIN, "-"); field(SYSTEM_FIELD, 84, 198, 110, system_mib, sizeof(system_mib), 0); button(MORE_SYSTEM, 202, 196, 40, PLAIN, "+");
     add_number(add(add_number(&l, in.system_least), " to "), install_system_most(&in, &found[chosen].disk));
-    text(256, 219, system_fits() ? QUIET : WARNING, l.text);
-    text(36, 256, QUIET, "SYSTEM has SDOS itself. DATA has your files, accounts and programs."); text(36, 270, QUIET, "512 MiB for SYSTEM leave room for updates.");
-    warn(330, "EVERYTHING ON THIS DISK WILL BE ERASED", "Other systems and files too. Nothing happens before page 4.");
+    text(256, 205, system_fits() ? QUIET : WARNING, l.text);
+    text(36, 232, QUIET, "SYSTEM has SDOS itself. DATA has your files, accounts and programs."); text(36, 246, QUIET, "512 MiB for SYSTEM leave room for updates.");
+    mark(AS_GPT, ITEM_CHOICE, 36, 268, 568, gpt, "GPT partition table", "For computers with UEFI and with BIOS");
+    mark(AS_MBR, ITEM_CHOICE, 36, 300, 568, !gpt, "MBR partition table", "For very old computers, and for disks over 2 TiB");
+    warn(344, "EVERYTHING ON THIS DISK WILL BE ERASED", "Other systems and files too. Nothing happens before page 5.");
+}
+static const char* use_of(u32 n) {
+    return n == layout.system ? "SYSTEM, WILL BE ERASED" : n == layout.data ? "DATA, WILL BE ERASED" : layout.format[n] ? "EMPTY, WILL BE ERASED" : layout.fresh ? "New" : "";
+}
+static void action(int id, int x, const char* label, const char* no) { if (no) no_button(x, 300, 134, label); else button(id, x, 300, 134, PLAIN, label); }
+static void draw_parts(void) {
+    struct LayoutRow r; const char* no = refused ? refused : layout.table.kind == TABLE_NONE && unreadable ? unreadable : layout_trouble(&in, &layout);
+    for (u32 i = 0; i < ROWS && layout_row(&layout, first_row + i, &r); i++) {
+        struct Line name = {{0}, 0}, size = {{0}, 0}; int y = 110 + (int)i * 22, id = ROW + (int)(first_row + i), now = picked == (int)(first_row + i);
+        item(ITEM_ROW, id, 36, y, 568, 20); box(36, y, 568, 20, now ? MAIN : PART);
+        box(40, y + 4, 12, 12, !r.number ? LINE : r.number == layout.system ? SYSTEM_PART : r.number == layout.data ? DATA_PART : layout.format[r.number] ? DANGER : QUIET - 4);
+        if (r.number) add_number(&name, r.number);
+        text(60, y + 6, TEXT, name.text); add_size(&size, r.sectors); text(92, y + 6, TEXT, size.text);
+        text(180, y + 6, r.number ? TEXT : QUIET, r.text); if (r.number) text(420, y + 6, WARNING, use_of(r.number));
+    }
+    if (picked >= 0 && layout_row(&layout, (u32)picked, &r)) {
+        if (r.number) {
+            action(USE_SYSTEM, 36, "As SYSTEM", layout_no_system(&in, &r)); action(USE_DATA, 181, "As DATA", layout_no_data(&in, &r));
+            action(EMPTY, 326, layout.format[r.number] ? "Keep it" : "Make it empty", layout_no_format(&r)); action(DELETE, 471, "Delete", 0);
+        } else {
+            struct Line l = {{0}, 0}; u32 n = number(new_mib);
+            text(36, 309, TEXT, "Size in MiB"); field(NEW_MIB, 136, 302, 110, new_mib, sizeof(new_mib), 0);
+            add_number(add(&l, "up to "), r.sectors / MIB); text(258, 309, QUIET, l.text);
+            if (n && n <= r.sectors / MIB) button(NEW_PARTITION, 444, 300, 160, PLAIN, "New partition"); else no_button(444, 300, 160, "New partition");
+        }
+    } else text(36, 309, QUIET, layout.table.kind == TABLE_NONE ? "" : "Choose a partition or free space.");
+    button(NEW_GPT, 36, 332, 134, PLAIN, "New GPT"); button(NEW_MBR, 181, 332, 134, PLAIN, "New MBR"); text(326, 341, QUIET, "A new table erases all partitions");
+    if (no) text(36, 364, WARNING, no);
+    warn(378, "SYSTEM AND DATA WILL BE ERASED", "What you delete or make empty too. Nothing happens before page 5.");
+}
+static int layout_ready(void) { return whole ? system_fits() : !layout_trouble(&in, &layout); }
+static void draw_where(void) {
+    struct Line name = {{0}, 0}; struct LayoutRow r;
+    screen_begin("Where on this disk?", "2 of 5");
+    add(add(add_size(add(add_name(&name, found[chosen].disk.name, 24), ", "), found[chosen].disk.sectors), ": "), found[chosen].now.text);
+    text(36, 72, QUIET, name.text);
+    mark(WHOLE, ITEM_CHOICE, 36, 86, 220, whole, "The whole disk", 0); mark(PARTS, ITEM_CHOICE, 276, 86, 250, !whole, "Choose the partitions", 0);
+    if (whole) draw_whole(); else draw_parts();
     button(BACK_TO, 36, 418, 130, PLAIN, "Back");
-    if (system_fits()) button(NEXT, 474, 418, 130, MAIN, "Next"); else no_button(474, 418, 130, "Next");
+    if (!whole && layout_row(&layout, ROWS, &r)) button(MORE_ROWS, 250, 418, 140, PLAIN, "More partitions");
+    if (layout_ready()) button(NEXT, 474, 418, 130, MAIN, "Next"); else no_button(474, 418, 130, "Next");
+}
+static struct Line* add_disk(struct Line* l, u32 id) {
+    for (u32 i = 0; i < disks; i++) if (found[i].disk.id == id) return add_size(add(add_name(l, found[i].disk.name, 24), ", "), found[i].disk.sectors);
+    return l;
+}
+static void draw_loader(void) {
+    screen_begin("What starts SDOS?", "4 of 5");
+    mark(LOADER, ITEM_CHOICE, 36, 78, 568, !loader, "SDOS BootLDR", layout.fresh ? "In the first sector of this disk" : "In the first sector. With BIOS, other systems there do not start then");
+    for (u32 i = 0; i < grub_count; i++) {
+        const struct Grub* g = &grubs[i]; struct Line name = {{0}, 0}, more = {{0}, 0};
+        if (g->disk == layout.disk.id) add(&name, "GRUB on this disk"); else add_disk(add(&name, "GRUB on "), g->disk);
+        if (g->no) add(add(&more, "You have to add SDOS in Linux: "), g->no); else add(&more, "Its menu gets an entry for SDOS");
+        mark(LOADER + 1 + (int)i, ITEM_CHOICE, 36, 110 + (int)i * 32, 568, loader == i + 1U, name.text, more.text);
+    }
+    if (!grub_count) text(36, 124, QUIET, "There is no GRUB on the disks of this computer.");
+    text(36, 356, QUIET, "SDOS keeps its loader in SYSTEM, also as the file /SDOS/BOOTLDR.BIN.");
+    text(36, 370, QUIET, "Computers with UEFI can also start SYSTEM from their own boot menu.");
+    button(BACK_TO, 36, 418, 130, PLAIN, "Back"); button(NEXT, 474, 418, 130, MAIN, "Next");
 }
 static const char* data_trouble(void) {
     if (plan.data.fat32 || !plan.data.encrypt) return 0;
@@ -109,7 +175,7 @@ static const char* data_trouble(void) {
 }
 static void draw_data(void) {
     struct InstallData* d = &plan.data; const char* no = data_trouble();
-    screen_begin("The DATA partition", "3 of 4");
+    screen_begin("The DATA partition", "3 of 5");
     mark(AS_SDFS, ITEM_CHOICE, 36, 76, 568, !d->fat32, "SDFS (recommended)", "The file system of SDOS: properties of files, large files, journal");
     mark(AS_FAT32, ITEM_CHOICE, 36, 108, 568, d->fat32, "FAT32 (not recommended)", "Other systems can read it. No journal, no file over 4 GiB");
     if (d->fat32) warn(150, "FAT32 HAS NO JOURNAL", "A power cut while something is written can damage files and folders.");
@@ -128,24 +194,37 @@ static void draw_data(void) {
     if (!no) button(NEXT, 474, 418, 130, MAIN, "Next"); else no_button(474, 418, 130, "Next");
 }
 static void draw_sure(void) {
-    const struct InstallData* d = &plan.data; struct Line disk = {{0}, 0}, system = {{0}, 0}, data = {{0}, 0};
-    screen_begin("Ready to install", "4 of 4");
-    add_size(add(add_name(&disk, found[chosen].disk.name, 48), ", "), found[chosen].disk.sectors);
-    add(add_size(&system, plan.system_sectors), ", FAT32"); add(add_size(&data, plan.data_sectors), d->fat32 ? ", FAT32" : ", SDFS");
+    const struct InstallData* d = &plan.data; struct Line disk = {{0}, 0}, system = {{0}, 0}, data = {{0}, 0}, start = {{0}, 0}, gone = {{0}, 0}; struct LayoutRow s, r; u32 emptied = 0;
+    screen_begin("Ready to install", "5 of 5");
+    (void)layout_find(&layout, layout.system, &s); (void)layout_find(&layout, layout.data, &r);
+    add(add_disk(&disk, layout.disk.id), layout.table.kind == TABLE_GPT ? ", GPT" : ", MBR");
+    add(add_size(add(add_number(add(&system, "Partition "), s.number), ", "), s.sectors), ", FAT32");
+    add(add_size(add(add_number(add(&data, "Partition "), r.number), ", "), r.sectors), d->fat32 ? ", FAT32" : ", SDFS");
     if (!d->fat32) { add(&data, d->journal ? ", journaled" : ", no journal"); if (d->compress) add(&data, ", compressed"); if (d->encrypt) add(&data, ", encrypted"); }
+    if (!loader) add(&start, "SDOS BootLDR"); else if (grubs[loader - 1U].disk == layout.disk.id) add(&start, "GRUB on this disk"); else add_disk(add(&start, "GRUB on "), grubs[loader - 1U].disk);
     text(36, 84, QUIET, "Disk"); text(130, 84, TEXT, disk.text); text(36, 104, QUIET, "SYSTEM"); text(130, 104, TEXT, system.text);
-    text(36, 124, QUIET, "DATA"); text(130, 124, TEXT, data.text); text(36, 144, QUIET, "Starts with"); text(130, 144, TEXT, "the SDOS boot loader, on computers with BIOS and with UEFI");
-    draw_bar(172);
-    box(36, 250, 568, 90, 52); frame(36, 250, 568, 90, DANGER);
-    large(52, 264, WARNING, "ALL OF THIS WILL BE ERASED"); text(52, 290, TEXT, found[chosen].now.text);
-    mark(SURE, ITEM_TICK, 50, 312, 540, sure, "Yes, erase this disk", 0);
+    text(36, 124, QUIET, "DATA"); text(130, 124, TEXT, data.text); text(36, 144, QUIET, "Starts with"); text(130, 144, TEXT, start.text);
+    box(36, 196, 568, 144, 52); frame(36, 196, 568, 144, DANGER);
+    if (layout.fresh) {
+        large(52, 210, WARNING, "ALL OF THIS WILL BE ERASED"); text(52, 240, TEXT, "The whole disk:"); text(52, 254, TEXT, found[chosen].now.text);
+    } else {
+        large(52, 210, WARNING, "THESE WILL BE ERASED");
+        add(add_number(add(&gone, "SYSTEM: partition "), s.number), ", now "); add(&gone, s.text); text(52, 240, TEXT, gone.text);
+        gone = (struct Line){{0}, 0}; add(add_number(add(&gone, "DATA: partition "), r.number), ", now "); add(&gone, r.text); text(52, 254, TEXT, gone.text);
+        for (u32 i = 1; i <= TABLE_ENTRIES; i++) emptied += layout.format[i] && i != layout.system && i != layout.data;
+        gone = (struct Line){{0}, 0}; if (layout.removed) add(add_number(add(&gone, "Deleted partitions: "), (u32)layout.removed), "  ");
+        if (emptied) add_number(add(&gone, "Emptied partitions: "), emptied);
+        text(52, 268, TEXT, gone.text); text(52, 286, QUIET, "All other partitions stay as they are.");
+    }
+    mark(SURE, ITEM_TICK, 50, 312, 540, sure, layout.fresh ? "Yes, erase this disk" : "Yes, erase these partitions", 0);
     button(BACK_TO, 36, 418, 130, PLAIN, "Back");
     if (sure) button(INSTALL, 474, 418, 130, DANGER, "Erase, install"); else no_button(474, 418, 130, "Erase, install");
 }
 static void draw_progress(const char* title) {
     struct Line l = {{0}, 0};
     /* Writing and comparing both partitions; SDFS is also prepared, and perhaps encrypted. */
-    u32 most = (4U + !plan.data.fat32 + (!plan.data.fat32 && plan.data.encrypt)) * 100U, whole = now_step > 1U ? (now_step - 2U) * 100U + now_percent : 0;
+    u32 emptied = 0; for (u32 i = 1; i <= TABLE_ENTRIES; i++) emptied |= layout.format[i] && i != layout.system && i != layout.data;
+    u32 most = (4U + emptied + !plan.data.fat32 + (!plan.data.fat32 && plan.data.encrypt)) * 100U, whole = now_step > 1U ? (now_step - 2U) * 100U + now_percent : 0;
     screen_begin(title, "");
     if (now_step) {
         text(36, 120, TEXT, "Installing..."); box(36, 138, 568, 24, LINE); box(38, 140, (int)((whole > most ? most : whole) * 564U / most), 20, MAIN);
@@ -158,11 +237,16 @@ static void draw_done(void) {
     screen_begin("SDOS is installed", "");
     box(290, 100, 60, 60, DATA_PART); for (int i = 0; i < 12; i++) { box(302 + i, 130 + i, 5, 5, TEXT); } for (int i = 0; i < 24; i++) box(313 + i, 141 - i, 5, 5, TEXT);
     text(36, 200, TEXT, "Take the installer medium out, then restart the computer."); text(36, 218, QUIET, "At its first start SDOS asks for the accounts of this computer.");
+    if (loader && !in.trouble) { text(36, 246, TEXT, "Choose SDOS in the menu of GRUB."); text(36, 260, QUIET, "If there is no menu, hold Shift or press Esc while the computer starts."); }
+    if (loader && in.trouble) {
+        text(36, 246, WARNING, "GRUB has no entry for SDOS yet:"); text(36, 260, WARNING, in.trouble);
+        text(36, 280, TEXT, "Add it in Linux. The lines are on the SYSTEM partition, in the file"); text(36, 294, TEXT, GRUB_MANUAL);
+    }
     button(RESTART, 474, 418, 130, MAIN, "Restart");
 }
 static void draw_problem(void) {
     screen_begin("Not installed", "");
-    text(36, 90, WARNING, problem); text(36, 110, TEXT, in.touched ? "The disk is erased and cannot start. You can try again." : "Nothing was changed on the disk.");
+    text(36, 90, WARNING, problem); text(36, 110, TEXT, in.touched ? (layout.fresh ? "The disk is erased and cannot start. You can try again." : "SYSTEM and DATA are erased, SDOS cannot start. You can try again.") : "Nothing was changed on the disk.");
     button(LEAVE, 36, 418, 130, PLAIN, "Leave"); button(AGAIN, 474, 418, 130, MAIN, "Try again");
 }
 static void draw_bad_medium(void) {
@@ -186,11 +270,32 @@ static int install(void) {
     int rc = install_run(&in, &plan); now_step = 0;
     for (u32 i = 0; i < sizeof(password_again); i++) plan.data.password[i] = password_again[i] = 0;
     ui.dirty = 1; ui.focus = 0; ui.buttons = 0xff;
-    if (!rc) { while (screen_ask(draw_done) != RESTART) ui.dirty = 1; return 1; }
+    if (rc >= 0) { while (screen_ask(draw_done) != RESTART) ui.dirty = 1; return 1; }
     problem = in.trouble;
     return screen_ask(draw_problem) == AGAIN ? 0 : -1;
 }
 static int go(void (**page)(void), void (*to)(void), int focus) { *page = to; ui.focus = focus; ui.dirty = 1; return 0; }
+/* The table as it is on the disk. */
+static void read_layout(void) {
+    unreadable = layout_read(&in, &layout, &found[chosen].disk, found[chosen].generation); refused = 0; picked = -1; first_row = 0;
+}
+static void pick(int row) {
+    struct LayoutRow r; picked = row; refused = 0;
+    if (layout_row(&layout, (u32)row, &r) && !r.number) set_text(new_mib, sizeof(new_mib), r.sectors / MIB);
+}
+static void change_layout(int id) {
+    struct LayoutRow r; u32 n = 0;
+    refused = 0;
+    if (id == NEW_GPT || id == NEW_MBR) { refused = layout_new(&in, &layout, id == NEW_GPT ? TABLE_GPT : TABLE_MBR); picked = -1; first_row = 0; if (!refused) { pick(0); ui.focus = ROW; } return; }
+    if (picked < 0 || !layout_row(&layout, (u32)picked, &r)) return;
+    if (id == NEW_PARTITION && !r.number) { refused = layout_add(&in, &layout, r.first, number(new_mib), &n); ui.focus = ROW + picked; return; }
+    if (!r.number) return;
+    n = r.number;
+    if (id == USE_SYSTEM) { if (layout.data == n) layout.data = 0; layout.system = layout.system == n ? 0 : n; layout.format[n] = 0; }
+    if (id == USE_DATA) { if (layout.system == n) layout.system = 0; layout.data = layout.data == n ? 0 : n; layout.format[n] = 0; }
+    if (id == EMPTY) { layout.format[n] ^= 1; if (layout.system == n) layout.system = 0; if (layout.data == n) layout.data = 0; }
+    if (id == DELETE) { layout_remove(&layout, n); picked = -1; ui.focus = ROW; }
+}
 static int run(void) {
     void (*page)(void) = draw_disks;
     look_at_disks(); ui.focus = AGAIN; if (disks) for (u32 i = 0; i < disks; i++) if (!found[i].no) { ui.focus = DISK + (int)i; break; }
@@ -204,24 +309,43 @@ static int run(void) {
             if (id == AGAIN) return 0;
             if (id == MORE) { first_shown = first_shown + ON_PAGE < disks ? first_shown + ON_PAGE : 0; }
             if (id >= DISK) { chosen = id - DISK; set_system(in.system_usual); ui.focus = NEXT; }
-            if (id == NEXT) { plan = (struct InstallPlan){.data = {.journal = 1}}; go(&page, draw_sizes, NEXT); }
-        } else if (page == draw_sizes) {
+            if (id == NEXT) {
+                plan = (struct InstallPlan){.layout = &layout, .data = {.journal = 1}}; loader = 0;
+                read_layout(); gpt = found[chosen].disk.sectors <= 0x100000000ULL;
+                /* A disk that has something on it: not all of it has to go. */
+                whole = layout.table.kind == TABLE_NONE && !unreadable; go(&page, draw_where, whole ? NEXT : PARTS);
+            }
+        } else if (page == draw_where) {
             if (id == BACK_TO || id == -1) go(&page, draw_disks, DISK + chosen);
+            if (id == WHOLE) whole = 1;
+            if (id == PARTS && whole) { whole = 0; read_layout(); }
+            if (id == AS_GPT) gpt = found[chosen].disk.sectors <= 0x100000000ULL;
+            if (id == AS_MBR) gpt = 0;
             if (id == LESS_SYSTEM || id == MORE_SYSTEM) { u32 n = number(system_mib); set_system(id == MORE_SYSTEM ? n + 64U : n > 64U ? n - 64U : 0); }
-            if (id == NEXT) go(&page, draw_data, NEXT);
+            if (id == MORE_ROWS) { struct LayoutRow r; first_row += ROWS; if (!layout_row(&layout, first_row, &r)) first_row = 0; }
+            if (id >= ROW && id < LOADER) pick(id - ROW);
+            if (id >= USE_SYSTEM && id <= NEW_MBR && id != NEW_MIB) change_layout(id);
+            if (id == NEXT && layout_ready()) {
+                if (whole && (refused = layout_whole(&in, &layout, gpt ? TABLE_GPT : TABLE_MBR, number(system_mib))) != 0) whole = 0;
+                else go(&page, draw_data, NEXT);
+            }
         } else if (page == draw_data) {
-            if (id == BACK_TO || id == -1) go(&page, draw_sizes, NEXT);
+            if (id == BACK_TO || id == -1) go(&page, draw_where, NEXT);
             if (id == AS_SDFS || id == AS_FAT32) d->fat32 = id == AS_FAT32;
             if (id == JOURNAL) d->journal ^= 1;
             if (id == COMPRESS) d->compress ^= 1;
             if (id == ENCRYPT) { d->encrypt ^= 1; if (d->encrypt) ui.focus = PASSWORD; }
+            if (id == NEXT) { grub_count = grub_list(&in, &layout, grubs, GRUBS); if (loader > grub_count) loader = 0; go(&page, draw_loader, NEXT); }
+        } else if (page == draw_loader) {
+            if (id == BACK_TO || id == -1) go(&page, draw_data, NEXT);
+            if (id >= LOADER && id <= LOADER + (int)grub_count) loader = (u32)(id - LOADER);
             if (id == NEXT) {
-                struct InstallData keep = *d;
-                install_whole_disk(&found[chosen].disk, found[chosen].generation, number(system_mib), &plan);
-                plan.data = keep; sure = 0; go(&page, draw_sure, BACK_TO);
+                plan.loader = LOADER_SDOS;
+                if (loader) { plan.grub = grubs[loader - 1U]; plan.loader = plan.grub.disk == layout.disk.id ? LOADER_GRUB_HERE : LOADER_GRUB_THERE; }
+                sure = 0; go(&page, draw_sure, BACK_TO);
             }
         } else {
-            if (id == BACK_TO || id == -1) go(&page, draw_data, NEXT);
+            if (id == BACK_TO || id == -1) go(&page, draw_loader, NEXT);
             if (id == SURE) sure ^= 1;
             if (id == INSTALL) return install();
         }

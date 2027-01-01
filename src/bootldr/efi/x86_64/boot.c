@@ -165,7 +165,7 @@ static void boot_sector(void* device, u8* sector) {
         if (node[0] == 4U && node[1] == 1U && length >= 42U) {
             sector[446 + 4] = 0x0C;
             copy(sector + 446 + 8, node + 8, 4); copy(sector + 446 + 12, node + 16, 4);
-            if (node[41] == 1U) copy(sector + 440, node + 24, 4);
+            if (node[41] == 1U || node[41] == 2U) copy(sector + 440, node + 24, 4);     /* boot_table.h: id */
         }
         node += length;
     }

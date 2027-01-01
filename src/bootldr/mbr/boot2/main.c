@@ -4,6 +4,7 @@
 #include "disk_driver.h"
 #include "boot_video.h"
 #include "fat32.h"
+#include "boot_table.h"
 #include "usb_host.h"
 #include "terminal.h"
 #include "types.h"
@@ -678,6 +679,28 @@ static int bios_disk_read_many(void* context, u32 lba, u32 count, void* out) {
 static int bios_disk_write_many(void* context, u32 lba, u32 count, const void* in) {
     (void)context; return bios_transfer(lba, count, (void*)in, 1);
 }
+static int bios_read(u32 disk, u32 lba, void* out) { (void)disk; return bios_transfer(lba, 1U, out, 0); }
+/* Says at 0x7C00 which volume this is, as the UEFI loader does it: a partition table with only that one.
+   The boot sector of a volume has none, when an MBR of someone else or GRUB started it, and in the
+   first sector of an installed disk there can be others too, or only the mark of a GPT. */
+static void name_boot_volume(void) {
+    u8* sector = (u8*)(usize)0x00007C00U; struct BootPart parts[BOOT_PARTS];
+    u32 volume = 0, place = 0;
+    if (read_u32le(sector + BOOT_VOLUME_TAG_OFFSET) == BOOT_VOLUME_TAG) volume = read_u32le(sector + 28);      /* 0: an image that was not installed */
+    else {
+        place = read_u32le(sector + BOOT_MBR_PLACE);       /* BOOT2 is inside its volume */
+        if (read_u32le(sector + SOFT_TAG_OFFSET) != SOFT_TAG || place == 1U) return;
+    }
+    int count = boot_table(bios_read, 0, g_boot_diag_sector, parts);
+    for (u32 i = 440U; i < 510U; i++) sector[i] = 0;
+    for (int i = 0; i < count; i++) {
+        if (parts[i].type != BOOT_PART_FAT || (volume && parts[i].first != volume) ||
+            (place && place - parts[i].first >= parts[i].sectors)) continue;
+        sector[450] = 0x0cU;
+        bios_copy(sector + 440, &parts[i].id, 4U); bios_copy(sector + 454, &parts[i].first, 4U); bios_copy(sector + 458, &parts[i].sectors, 4U);
+        return;
+    }
+}
 static void register_bios_boot_disk(void) {
     u32 id = disk_register("BIOS-DISK", bios_disk_read, bios_disk_write, 0);
     if (id == DISK_ID_INVALID) bootstrap_bsod("BOOT2 could not register the BIOS boot disk.");
@@ -691,10 +714,10 @@ static void register_bios_boot_disk(void) {
 /* Whether one of the disks is the one the BIOS has started from. */
 static int native_boot_disk(void) {
     const u8* boot_mbr = (const u8*)(usize)0x00007C00U;
+    u32 id = read_u32le(boot_mbr + 440U), first = first_fat_partition_lba(boot_mbr); struct BootPart parts[BOOT_PARTS];
     for (usize i = 0; i < disk_get_count(); i++)
-        if (disk_read_sector(disk_get_id(i), 0, g_boot_diag_sector) &&
-            g_boot_diag_sector[510] == 0x55U && g_boot_diag_sector[511] == 0xAAU &&
-            read_u32le(g_boot_diag_sector + 440U) == read_u32le(boot_mbr + 440U)) return 1;
+        for (int k = boot_table(disk_read_sector, disk_get_id(i), g_boot_diag_sector, parts) - 1; k >= 0; k--)
+            if (parts[k].id == id && parts[k].first == first) return 1;
     return 0;
 }
 #endif
@@ -1004,6 +1027,7 @@ void kmain(void) {
 
     if (!soft_image_find()) {
     disk_reset();
+    name_boot_volume();
     apply_stage1_boot_disk_hint();
 #ifdef BOOT2_NATIVE_DISKS
     (void)try_native_usb_boot_storage();

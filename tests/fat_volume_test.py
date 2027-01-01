@@ -14,7 +14,7 @@ import pak
 import volume_layout
 
 ENGINE = ROOT / 'src/installer/src/engine'
-SIZES = (67000, 262144, 532480, 540672, 1048576, 20000000, 70000000)     # sectors; the files are sparse
+SIZES = (67000, 67200, 262144, 532480, 540672, 1048576, 20000000, 70000000)     # sectors; the files are sparse
 
 
 def sample(folder):
@@ -76,7 +76,7 @@ def main():
             subprocess.run(['rm', '-r', output], check=True)
             print('%10d sectors: %s' % (sectors, result.stdout.strip()))
         assert make(40000).stdout.startswith('fat_plan'), 'a volume that is too small'
-        for place_of_fault in (9, 40, 20000):
+        for place_of_fault in (9, 40, 200, 20000):
             assert '-5' in make(262144, place_of_fault).stdout, 'a changed sector was not noticed'
         damaged = bytearray(packed.read_bytes())
         damaged[len(damaged) // 2] ^= 1

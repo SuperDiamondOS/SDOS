@@ -172,6 +172,14 @@ static int table_add(struct Table* t, unsigned long long first, unsigned long lo
     (void)table_place(t, n, first, sectors);
     *number = n; return TABLE_OK;
 }
+/* What an existing partition is for. */
+static inline int table_kind(struct Table* t, u32 number, u8 type) {
+    u8* e = table_entry(t, number); u32 kind = 0;
+    while (kind < TABLE_KINDS && table_kinds[kind].type != type) kind++;
+    if (kind == TABLE_KINDS) return TABLE_UNSUPPORTED;
+    if (t->kind == TABLE_GPT) { table_copy(e, table_kinds[kind].guid, 16); table_fill(e + 48, 0, 8); } else e[4] = type;
+    return TABLE_OK;
+}
 static void table_remove(struct Table* t, u32 number) { table_fill(table_entry(t, number), 0, t->kind == TABLE_GPT ? 128U : 16U); }
 
 static int table_store(const struct TableIo* io, u32 at, u32 count, const u8* data) {

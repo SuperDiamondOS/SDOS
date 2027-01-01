@@ -1,0 +1,20 @@
+SDOS in the menu of GRUB, if the installer could not add it by itself.
+
+1. In Linux, add these lines at the end of /etc/grub.d/40_custom:
+
+menuentry "SDOS" {
+    insmod part_gpt
+    insmod part_msdos
+    insmod fat
+    search --no-floppy --set=root --file /SDOS/BOOTLDR.BIN
+    if [ "$grub_platform" = efi ]; then
+        chainloader /EFI/BOOT/BOOTX64.EFI
+    else
+        chainloader /SDOS/BOOTLDR.BIN
+    fi
+}
+
+   For the 32-bit SDOS the name is BOOTIA32.EFI.
+
+2. Make the menu again: "sudo update-grub", or where that is missing
+   "sudo grub2-mkconfig -o /boot/grub2/grub.cfg".
