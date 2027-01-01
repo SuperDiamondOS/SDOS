@@ -284,7 +284,8 @@ static u32 uptime_ms(void) {
     return arm_board_uptime();
 }
 int kernel_api_system_usage(struct SystemUsage* out,usize size) {
-    if(!out||size<sizeof(*out))return -1;
+    /* Programs from before the last field was added pass a smaller size. */
+    if(!out||size<__builtin_offsetof(struct SystemUsage,processors))return -1;
     struct SystemUsage usage={0};usage.heap_total=heap_bytes;
     for(struct Block* b=heap;b;b=b->next) {
         usage.heap_metadata+=sizeof(*b);
@@ -294,7 +295,10 @@ int kernel_api_system_usage(struct SystemUsage* out,usize size) {
     for(int i=1;i<task_capacity();i++)if(task_live(i))usage.process_count++;
     usage.process_capacity=task_capacity()-1;
     usage.uptime_ms=uptime_ms();usage.scheduler_ticks=task_ticks();usage.preemptions=task_preemptions();
-    *out=usage;return 0;
+    usage.processors=1;
+    if(size>=sizeof(usage)){*out=usage;return 0;}
+    for(usize i=0;i<__builtin_offsetof(struct SystemUsage,processors);i++)((u8*)out)[i]=((const u8*)&usage)[i];
+    return 0;
 }
 static usize display_count(void){return surface?1:0;}
 static int display_info(usize index,struct DisplayAdapterInfo* out) {

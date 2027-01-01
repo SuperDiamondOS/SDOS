@@ -1,6 +1,7 @@
 /* Ring 3 self-test. R3TEST            run the checks
                      R3TEST CLI|IO|NULL|KWRITE|TABLES|PEER  provoke a CPU fault; only this
-                                        app must stop, the shell continues. */
+                                        app must stop, the shell continues.
+                     R3TEST PARALLEL    the same work once and four times at once */
 #include "user_api.h"
 #include "../../../LIBS/BATTERY.LIB/battery.h"
 static const struct KernelApi* k;
@@ -89,6 +90,40 @@ static void peer_read(const char* hex) {
     k->print("R3TEST: reading the memory of another program (must fault)...\n");
     k->print(*(volatile u32*)at==0x12345678U?"R3TEST: FAILED, it is readable!\n":"R3TEST: FAILED, no fault!\n");
 }
+/* Computing, own memory and short calls: one result, whoever runs next to it. */
+static void work(void) {
+    u32 x=1,wrong=0;
+    for(u32 round=0;round<60;round++) {
+        for(u32 i=0;i<4000000U;i++)x=x*1664525U+1013904223U+(x>>16);
+        u32 words=4096U+(x&4095U);u32* p=k->mem_alloc(words*4U);
+        if(!p){wrong++;continue;}
+        for(u32 i=0;i<words;i++)p[i]=x^i;
+        k->yield();
+        for(u32 i=0;i<words;i++)wrong+=p[i]!=(x^i);
+        k->mem_free(p);
+    }
+    char text[40]="R3TEST WORK: 00000000 wrong memory\n";
+    for(int i=0;i<8;i++)text[13+i]="0123456789abcdef"[x>>(28-4*i)&15];
+    if(!wrong){text[21]='\n';text[22]=0;}
+    k->print(text);
+}
+static u32 work_time(int copies) {
+    int pid[4];u32 start=k->uptime_ms();
+    for(int i=0;i<copies;i++)pid[i]=k->proc_spawn("/SDOS/TERM/TEST/R3TEST.BIN","WORK",0);
+    for(int i=0;i<copies;i++) {
+        if(pid[i]<=0){check("a copy has started",0);continue;}
+        while(running(pid[i])&&k->uptime_ms()-start<120000)k->yield();
+    }
+    return k->uptime_ms()-start;
+}
+static void number(const char* before,u32 n) {
+    char text[12];int i=11;text[i]=0;do text[--i]=(char)('0'+n%10U);while(n/=10U);
+    k->print(before);k->print(text+i);
+}
+static void parallel(void) {
+    u32 one=work_time(1),four=work_time(4);
+    number("R3TEST PARALLEL: once ",one);number(" ms, four at once ",four);k->print(" ms\n");
+}
 static int random_print(void) {
     unsigned char a[16],b[16];usize n=0,m=0;int same=0;char hex[33];
     if(k->fs_read_file("/dev/urandom",a,16,&n)||k->fs_read_file("/dev/urandom",b,16,&m)||n!=16||m!=16)return 0;
@@ -110,6 +145,8 @@ void app_main(const struct KernelApi* api) {
         *(volatile u32*)(idt.base+0x80*8+4)=0;api->print("R3TEST: kernel write did not fault!\n");return;
     }
     if(equal(cmd,"PEER")){peer();return;}
+    if(equal(cmd,"WORK")){work();return;}
+    if(equal(cmd,"PARALLEL")){parallel();return;}
     if(cmd[0]=='R'&&cmd[1]=='E'&&cmd[2]=='A'&&cmd[3]=='D'&&cmd[4]==' '){peer_read(cmd+5);return;}
 #ifdef SDOS_X86_64
     if(equal(cmd,"TABLES")){

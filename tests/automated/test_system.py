@@ -62,6 +62,15 @@ def app_crash(s):
     s.command('PWD', '/home/automated')
 
 
+def processors(s):
+    """SDOS for x86_64 uses all of them; the other one goes on with the first."""
+    wanted = s.machine.processors if ARCH == 'x86_64' else 1
+    found = s.number(r'(?s).*Processors:\s+(\d+)', s.command('TASKCLI usage', 'Live processes'))
+    if int(found) != wanted:
+        raise Failure('SDOS uses %s processors, not %d.' % (found, wanted))
+    s.command('R3TEST PARALLEL', 'four at once', seconds=120)
+
+
 def kernel_protected(s):
     s.terminal().run('R3TEST KWRITE', 'crashed', crash=True, seconds=60)
     s.command('PWD', '/home/automated')
@@ -123,6 +132,7 @@ def run(s, r):
     for name, line, wanted, seconds in COMMANDS:
         r.check(name, command, s, line, wanted, seconds)
     r.check('A crash stops only the program', app_crash, s)
+    r.check('Several processors', processors, s)
     r.check('Programs cannot write kernel memory', kernel_protected, s)
     r.check('Programs cannot read each other', programs_separate, s)
     r.section('Programs')

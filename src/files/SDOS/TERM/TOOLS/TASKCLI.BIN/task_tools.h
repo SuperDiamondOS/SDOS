@@ -2,15 +2,16 @@
 #define SDOS_TASK_TOOLS_H
 #include "user_api.h"
 
-/* Unsigned subtraction handles wrap. Reject first/reused/stale samples rather
+/* 1000 is one processor, so a program with several threads can have more.
+   Unsigned subtraction handles wrap. Reject first/reused/stale samples rather
    than presenting lifetime averages or a fabricated zero percent. */
 static inline int task_cpu_sample(const struct ProcessUsage* before,const struct ProcessUsage* now,u32* permille) {
     if(before->pid!=now->pid||before->generation!=now->generation||
        !now->ticks_per_second||before->ticks_per_second!=now->ticks_per_second)return 0;
     u32 elapsed=now->scheduler_ticks-before->scheduler_ticks,cpu=now->cpu_ticks-before->cpu_ticks;
-    if(!elapsed||elapsed>=0x80000000U||cpu>elapsed)return 0;
+    if(!elapsed||elapsed>=0x80000000U||cpu>=elapsed*17ULL)return 0;
     /* Multiply/compare avoids 64-bit division helpers in freestanding apps. */
-    u32 low=0,high=1000;
+    u32 low=0,high=16000;
     while(low<high) {
         u32 mid=(low+high+1)/2;
         if((unsigned long long)cpu*1000 >= (unsigned long long)elapsed*mid)low=mid;
@@ -20,7 +21,8 @@ static inline int task_cpu_sample(const struct ProcessUsage* before,const struct
 }
 static inline void task_cpu_text(char* out,u32 permille) {
     int i=0;
-    if(permille>=1000)out[i++]='1';
+    if(permille>=10000)out[i++]=(char)('0'+permille/10000%10);
+    if(permille>=1000)out[i++]=(char)('0'+permille/1000%10);
     if(permille>=100)out[i++]=(char)('0'+permille/100%10);
     out[i++]=(char)('0'+permille/10%10);out[i++]='.';
     out[i++]=(char)('0'+permille%10);out[i++]='%';out[i]=0;

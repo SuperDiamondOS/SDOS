@@ -24,6 +24,7 @@
 #include "kernel_api.h"
 #include "terminal.h"
 #include "paging.h"
+#include "cpus.h"
 typedef unsigned long long r3_u64;
 __attribute__((weak)) int paging_guard_page(unsigned long address, int guard);
 
@@ -117,6 +118,8 @@ static int ring3_init(void) {
     g_ready = 1;
     return 1;
 }
+
+int ring3_prepare(void) { return ring3_init(); }
 
 static u8* thunk_code(unsigned index) {
     return g_stub_code + (R3_API_COUNT + 1U + index) * R3_STUB_BYTES;
@@ -389,8 +392,8 @@ int ring0_run(const void* entry, usize arg, usize code_low, usize code_high, int
 }
 
 #ifdef SDOS_X86_64
-extern void ring3_syscall_entry64(void);
-extern usize ring3_kernel_rsp;
+extern const usize ring3_syscall_entries[CPUS_MAX];   /* one for each processor */
+extern usize ring3_kernel_rsp[CPUS_MAX];
 void x86_64_set_rsp0(usize top);
 static void wrmsr(u32 msr, r3_u64 value) {
     __asm__ volatile("wrmsr" :: "c"(msr), "a"((u32)value), "d"((u32)(value >> 32)));
@@ -400,16 +403,17 @@ static r3_u64 rdmsr(u32 msr) {
     __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
     return ((r3_u64)hi << 32) | lo;
 }
+/* Every processor calls it once. */
 int ring3_arch_init(void) {
     wrmsr(0xc0000080U, rdmsr(0xc0000080U) | 1U);                  /* EFER.SCE */
     /* STAR. With RPL 3 in it: AMD's SYSRET, unlike Intel's, does not add it to SS, and the IRETQ of the
        next interrupt would fault. */
     wrmsr(0xc0000081U, ((r3_u64)(0x38 | 3) << 48) | ((r3_u64)0x18 << 32));
-    wrmsr(0xc0000082U, (usize)ring3_syscall_entry64);              /* LSTAR */
+    wrmsr(0xc0000082U, ring3_syscall_entries[cpus_index()]);              /* LSTAR */
     wrmsr(0xc0000084U, 0x44700U);                                  /* FMASK: TF IF DF NT AC */
     return 1;
 }
-void ring3_arch_set_stack(usize top) { ring3_kernel_rsp = top; x86_64_set_rsp0(top); }
+void ring3_arch_set_stack(usize top) { ring3_kernel_rsp[cpus_index()] = top; x86_64_set_rsp0(top); }
 int ring3_set_fault_handler(usize handler) {
     struct Ring3Frame* frame = task_data(task_current(), TASK_DATA_RING3);
     if (!frame || handler >> 47) return -1;

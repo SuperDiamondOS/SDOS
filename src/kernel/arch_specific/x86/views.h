@@ -83,6 +83,10 @@ static rv_u64 view_plain(unsigned long address, rv_u64 entry) {
 static void view_reset(volatile rv_u64* entry, unsigned long address, rv_u64 kernel) {
     rv_u64 old = *entry;
     view_set(entry, view_plain(address, kernel));
+#ifdef SDOS_X86_64
+    /* Another processor may be walking through this table in ring 3. */
+    if ((old & VIEW_OWN) && cpus_count() > 1) { view_flush(); cpus_flush(1); }
+#endif
     if (old & VIEW_OWN) VIEW_TABLE_FREE(old & ~VIEW_OWN);
 }
 /* The kernel's entry for the 2 MiB around address is another one now. */
@@ -95,6 +99,9 @@ static void views_sync(unsigned long address) {
         if (entry) view_reset(entry, address, *kernel);
     }
     view_flush();
+#ifdef SDOS_X86_64
+    cpus_flush(0);
+#endif
     rv_unlock(flags);
 }
 #ifdef SDOS_X86_64
@@ -161,6 +168,8 @@ void paging_view_show(void* view) {
     __asm__ volatile("mov %0,%%cr3" :: "r"(top) : "memory");
     rv_unlock(flags);
 }
+void* paging_view_loaded(void) { return view_now; }
+void paging_view_assume(void* view) { view_now = view; }
 void paging_view_destroy(void* view) {
     struct PagingView* v = view;
     if (!v) return;
@@ -179,18 +188,24 @@ void paging_view_destroy(void* view) {
 void paging_view_changed(unsigned long start, unsigned long size) {
     if (!views) return;
     unsigned long end = start + size;
-    int flush = 0;
+    int flush = 0, open = 0;
     usize flags = rv_lock();
     for (struct PagingView* v = views; v; v = v->next)
         for (unsigned long chunk = start & ~(VIEW_TWO - 1UL); chunk < end; chunk += VIEW_TWO) {
             volatile rv_u64* entry = view_entry(v, chunk);
             if (!entry || !(*entry & 4ULL)) continue;
             if (v == view_now) flush = 1;
+            open = 1;
             if (!(*entry & VIEW_OWN) || (start <= chunk && end - chunk >= VIEW_TWO)) { view_reset(entry, chunk, *pd64(chunk)); continue; }
             volatile rv_u64* table = view_table(*entry);
             for (unsigned long at = chunk < start ? start : chunk; at < end && at < chunk + VIEW_TWO; at += 4096UL) table[(at >> 12) & 511UL] &= ~4ULL;
         }
     if (flush) view_flush();
+#ifdef SDOS_X86_64
+    if (open) cpus_flush(1);
+#else
+    (void)open;
+#endif
     rv_unlock(flags);
 }
 /* Opens what the program may see of the 2 MiB around address. 1: repeat the access. */
@@ -231,7 +246,8 @@ int paging_fault(unsigned long address, unsigned code) {
         if (!(*top & PTE_PRESENT)) { rv_u64 fresh = rv_take(&rv_tables); if (!fresh) return 0; *top = fresh; }
         volatile rv_u64 *entry = &view_table(*top)[(address >> 30) & 511UL], *kernel = rv_walk(address, 30U, 0);
         rv_u64 wanted = kernel ? seen ? *kernel : *kernel & ~4ULL : 0;
-        if (*entry == wanted) return missing;
+        /* Equal: a page was missing, or this processor had an old entry from before another one filled it. */
+        if (*entry == wanted) return missing || (seen && paging_reserve_fault(address));
         *entry = wanted; view_flush();
         return 1;
     }

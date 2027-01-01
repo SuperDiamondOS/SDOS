@@ -112,4 +112,6 @@ int ring3_set_fault_handler(usize handler);
 int ring3_set_syscall_handler(usize handler);
 /* "page fault", "general protection fault", ... */
 const char* ring3_fault_name(unsigned vector);
+/* x86: the stubs for programs and what the processor needs for ring 3. 0: not possible. */
+int ring3_prepare(void);
 #endif

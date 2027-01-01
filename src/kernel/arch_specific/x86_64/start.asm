@@ -111,6 +111,8 @@ tss_descriptor: dq 0,0
     ; 0x50: a NOT-present DPL 3 data segment. Loading it raises #NP, for the
     ; crash-test apps (TERM/TEST/CRASHAPP.BIN); nothing else uses it.
     dq 0x00cf72000000ffff
+global tss_more
+tss_more: times 30 dq 0        ; 0x58: the other processors (smp.c)
 gdt_ptr: dw gdt_ptr-gdt-1
     dq gdt
 [BITS 64]

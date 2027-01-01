@@ -98,10 +98,10 @@ def accelerator(log=print):
 
 
 class Machine:
-    def __init__(self, image, folder, *, disk='usb3', network='rtl8139', sound='hda', memory='1G', extra=(), log=print):
+    def __init__(self, image, folder, *, disk='usb3', network='rtl8139', sound='hda', memory='1G', processors=4, extra=(), log=print):
         self.image, self.folder, self.log = Path(image), Path(folder), log
         self.disk, self.network, self.sound = disk, network, sound
-        self.memory, self.extra = memory, list(extra)
+        self.memory, self.processors, self.extra = memory, processors, list(extra)
         self.reader = screen.Reader()
         self.process = self.channel = None
         self.allow_crash = False
@@ -127,7 +127,7 @@ class Machine:
         }
         accel = accelerator(self.log)
         return ['qemu-system-x86_64', '-name', 'sdos-test', '-M', 'pc,vmport=off,accel=' + accel,
-                '-cpu', 'host' if accel == 'kvm' else 'max', '-m', self.memory, '-display', 'none', '-vga', 'std',
+                '-cpu', 'host' if accel == 'kvm' else 'max', '-smp', str(self.processors), '-m', self.memory, '-display', 'none', '-vga', 'std',
                 *(['-no-reboot'] if self.stop_on_reset else []),
                 '-audiodev', 'none,id=sound', *sounds[self.sound],
                 '-netdev', 'user,id=net', '-device', self.network + ',netdev=net',

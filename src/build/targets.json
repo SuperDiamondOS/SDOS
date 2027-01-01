@@ -33,7 +33,7 @@
       "cflags": "-m64 -DSDOS_X86_64 -Os -ffreestanding -fno-pie -fno-stack-protector -fno-builtin -fno-strict-aliasing -fno-tree-vectorize -fno-delete-null-pointer-checks -ffunction-sections -fdata-sections -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -Wall -Wextra",
       "ldflags": "-m elf_x86_64", "asm_format": "elf64",
       "kernel_sources": ["arch_specific/x86_64/main.c", "arch_specific/x86_64/memory.c", "arch_specific/x86_64/elf.c", "arch_specific/x86_64/usb.c"],
-      "kernel_entry": ["arch_specific/x86_64/start.asm", "arch_specific/x86_64/faults.asm", "arch_specific/x86_64/ring3.asm", "arch_specific/x86/soft_restart.asm"],
+      "kernel_entry": ["arch_specific/x86_64/start.asm", "arch_specific/x86_64/faults.asm", "arch_specific/x86_64/ring3.asm", "arch_specific/x86_64/smp.c", "arch_specific/x86_64/smp_entry.asm", "arch_specific/x86/soft_restart.asm"],
       "kernel_linker": "arch_specific/x86_64/kernel64.ld",
       "kernel_format": "binary", "kernel_limit": 524288,
       "app_entry": "src/kernel/arch_specific/x86_64/bin_entry.asm",

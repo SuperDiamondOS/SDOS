@@ -163,6 +163,12 @@ __asm__(".text\n.globl __sdos_save,__sdos_resume,__sdos_on_stack\n"
 " mov 48(%rdi),%rsp; jmp *56(%rdi)\n"
 "__sdos_on_stack: push %rbp; mov %rsp,%rbp; mov %rdi,%rsp; and $-16,%rsp; mov %rsi,%rax; mov %rdx,%rdi; call *%rax; leave; ret\n");
 
+/* How many processors there are; the kernel lets threads use all of them. */
+static int processors(void) {
+    static int count; struct SystemUsage u; memset(&u, 0, sizeof(u));
+    if (!count) count = api->system_usage && !api->system_usage(&u, sizeof(u)) && u.processors > 1 && u.processors < 64 ? (int)u.processors : 1;
+    return count;
+}
 static long sys(long n, long a, long b, long c, long d, long e, long f);
 static void leave(int status) __attribute__((noreturn));
 
@@ -1450,7 +1456,8 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
     case SYS_sysinfo: { struct SystemUsage u; struct sysinfo* i = (void*)a; memset(i, 0, sizeof(*i)); if (api->system_usage(&u, sizeof(u))) return -EIO; i->uptime = (long)(now_ms() / 1000); i->totalram = u.heap_total; i->freeram = u.heap_free; i->mem_unit = 1; i->procs = (unsigned short)u.process_count; return 0; }
     case SYS_getrandom: { usize got = 0; return api->fs_read_area("/dev/urandom", 0, (void*)a, (usize)b, &got) ? -EIO : (long)got; }
     case SYS_sched_yield: rest(); return 0;
-    case SYS_sched_getaffinity: if (b < 8) return -EINVAL; *(unsigned long*)c = 1; return 8;
+    case SYS_sched_getaffinity: if (b < 8) return -EINVAL; *(unsigned long*)c = (1UL << processors()) - 1; return 8;
+    case SYS_getcpu: if (a) *(unsigned*)a = 0; if (b) *(unsigned*)b = 0; return 0;
     case SYS_futex: return futex((int*)a, (int)b, (int)c, (void*)d);
     case SYS_socket: case SYS_socketpair: case SYS_connect: case SYS_bind: case SYS_listen: case SYS_accept: case SYS_accept4: case SYS_getsockname: case SYS_getpeername:
     case SYS_sendto: case SYS_recvfrom: case SYS_sendmsg: case SYS_recvmsg: case SYS_shutdown: case SYS_setsockopt: case SYS_getsockopt: return socket_call(n, a, b, c, d, e, f);

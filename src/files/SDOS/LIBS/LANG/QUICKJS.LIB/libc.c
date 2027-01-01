@@ -51,13 +51,28 @@ int snprintf(char* dst,size_t size,const char* fmt,...){va_list ap;va_start(ap,f
 int fprintf(FILE* file,const char* fmt,...){(void)file;char text[1024];va_list ap;va_start(ap,fmt);int n=vsnprintf(text,sizeof(text),fmt,ap);va_end(ap);if(node_api)node_api->print(text);return n;}
 static int leap(int y){return y%4==0 && (y%100!=0 || y%400==0);}
 static int days_in_month(int y,int m){static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};return days[m]+(m==1 && leap(y));}
-int gettimeofday(struct timeval* tv,void* zone) {
-    (void)zone;struct RtcDateTime r;
+/* The clock chip gives whole seconds and cannot be read for a moment of each. So it is asked
+   once a second, and the milliseconds since the last answer are added. */
+static long clock_second;static unsigned clock_at;static int clock_known;
+static int clock_read(long* out) {
+    struct RtcDateTime r;
     if(!node_api || node_api->rtc_get_time(&r) || r.year>37 || r.month<1 || r.month>12)return -1;
     int year=2000+r.year;
     long days=0;for(int y=1970;y<year;y++)days+=365+leap(y);
     for(int m=0;m<r.month-1;m++)days+=days_in_month(year,m);
-    tv->tv_sec=((days+r.day-1)*24+r.hour)*3600+r.minute*60+r.second;tv->tv_usec=0;return 0;
+    *out=((days+r.day-1)*24+r.hour)*3600+r.minute*60+r.second;return 0;
+}
+int gettimeofday(struct timeval* tv,void* zone) {
+    (void)zone;long second;unsigned now=node_milliseconds(),past=now-clock_at;
+    if((!clock_known || past>=1000U) && !clock_read(&second)) {
+        long difference=second-clock_second-(long)(past/1000U);
+        /* Small differences come from the whole seconds: the time goes on without a jump. */
+        if(!clock_known || difference>1 || difference<-1){clock_second=second;past=0;}
+        else {clock_second+=(long)(past/1000U);past%=1000U;}
+        clock_at=now-past;clock_known=1;
+    }
+    tv->tv_sec=clock_second+(long)(past/1000U);tv->tv_usec=(long)(past%1000U)*1000;
+    return clock_known?0:-1;
 }
 struct tm* localtime_r(const time_t* value,struct tm* out) {
     long days=*value/86400,seconds=*value%86400;if(seconds<0){seconds+=86400;days--;}

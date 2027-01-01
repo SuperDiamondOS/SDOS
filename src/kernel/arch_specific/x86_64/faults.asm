@@ -1,7 +1,6 @@
 [BITS 64]
 section .text
 extern panic64
-global isr64_no_error_rsp
 %assign n 0
 %rep 32
 global isr64_%+n
@@ -9,9 +8,13 @@ isr64_%+n:
 %if n != 8 && n != 10 && n != 11 && n != 12 && n != 13 && n != 14 && n != 17 && n != 21 && n != 29 && n != 30
     push qword 0
 %else
-    ; Every vector uses IST 1, so the frame starts at the same address: when
+    ; Every vector uses IST 1, a stack that ends at a multiple of 16 KiB: when
     ; rsp is 5 words below the top, "int n" (software) pushed no error code.
-    cmp rsp,[rel isr64_no_error_rsp]
+    push rax
+    mov eax,esp
+    and eax,16383
+    cmp eax,16384-48
+    pop rax
     jne isr64_e%+n
     push qword 0
 isr64_e%+n:
@@ -59,9 +62,6 @@ fault_common64:
     pop rax
     add rsp,16          ; vector, error code
     iretq
-section .data
-align 8
-isr64_no_error_rsp: dq 0
 section .rodata
 global isr64_table
 isr64_table:
