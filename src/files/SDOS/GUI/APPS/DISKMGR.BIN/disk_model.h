@@ -11,13 +11,14 @@ struct DiskManager {
     struct StoragePartitionInfo overview[DISKMGR_PARTS];
     u32 overview_count,overview_cursor;
     int overview_loading,overview_status;
-    int menu_open,menu_x,menu_y,create_open;
+    int menu_open,menu_x,menu_y,menu_at,create_open;
     u32 kind,page,index,count,selected,next_io,next_space,confirm_id;
     int loading,has_next,space_status,readonly,editing;
     u32 confirm_operation,confirm_generation;
     unsigned long long confirm_first,confirm_last;
     char mount_path[32];
     char label[12],confirm_label[12];
+    const char* confirm_table;
     const char* status;
 };
 static inline void diskmgr_begin(struct DiskManager* m,u32 kind,u32 page){
@@ -96,15 +97,48 @@ static inline int diskmgr_prepare(struct DiskManager* m,u32 operation){
     m->status="Persistent change: Enter confirms, Esc cancels";
     return STORAGE_OK;
 }
+/* Formatting, deleting, a new table: what is selected on the disk strip. */
+static inline const struct StoragePartitionInfo* diskmgr_partition(const struct DiskManager* m){
+    const struct DiskLayout* l=&m->layout;
+    if(m->kind!=STORAGE_PARTITIONS||m->loading||!m->count||l->loading||l->status||l->selected>=l->extent_count)return 0;
+    u32 at=l->extents[l->selected].partition;return at==DISKMGR_FREE?0:&l->parts[at];
+}
+static inline int diskmgr_erase(struct DiskManager* m,u32 operation,const char* table){
+    const struct StorageRequest* r=&m->rows[m->selected];const struct StoragePartitionInfo* p=diskmgr_partition(m);int rc=STORAGE_OK;
+    if(m->kind!=STORAGE_PARTITIONS||m->loading||!m->count)rc=STORAGE_BUSY;
+    else if(r->info.disk.flags&STORAGE_NO_MEDIA)rc=STORAGE_IO;
+    else if(r->info.disk.flags&STORAGE_READ_ONLY)rc=STORAGE_MEDIA_READ_ONLY;
+    else if(operation==STORAGE_DISK_TABLE&&(r->info.disk.flags&STORAGE_PROTECTED))rc=STORAGE_DENIED;
+    else if(operation!=STORAGE_DISK_TABLE&&!p)rc=STORAGE_INVALID;
+    if(rc){m->status=diskui_error(rc);return rc;}
+    m->confirm_id=operation==STORAGE_DISK_TABLE?r->info.disk.id:p->id;m->confirm_generation=r->flags;m->confirm_table=table;
+    if(p){m->confirm_first=p->first_sector;m->confirm_last=p->first_sector+p->sectors-1;}
+    diskui_copy(m->confirm_label,"DATA",sizeof(m->confirm_label));
+    m->confirm_operation=operation;m->editing=0;m->status="This erases data: Enter confirms, Esc cancels";
+    return STORAGE_OK;
+}
+/* After the confirmation: nothing in there stays mounted. Protected volumes do, and then the kernel refuses. */
+static inline void diskmgr_unmount(struct DiskManager* m,const struct KernelApi* api){
+    u32 found[DISKMGR_ROWS],count=0;struct StorageRequest r;
+    for(u32 i=0;count<DISKMGR_ROWS&&!diskui_query(api,STORAGE_VOLUMES,i,&r);i++)
+        if(*r.info.volume.mount_path&&(m->confirm_operation==STORAGE_DISK_TABLE?r.info.volume.disk_id:r.info.volume.partition_id)==m->confirm_id)found[count++]=r.info.volume.id;
+    while(count)(void)diskui_change(api,STORAGE_UNMOUNT,found[--count],0,0);
+}
 static inline int diskmgr_confirm(struct DiskManager* m,const struct KernelApi* api){
     int rc=STORAGE_INVALID;
     if(m->confirm_operation==STORAGE_PARTITION_CREATE)
         rc=diskui_create(api,m->confirm_id,m->confirm_generation,m->confirm_first,m->confirm_last);
     else if(m->confirm_operation==STORAGE_VOLUME_RENAME)
         rc=diskui_rename(api,m->confirm_id,m->confirm_label);
+    else if(m->confirm_operation==STORAGE_PARTITION_FORMAT||m->confirm_operation==STORAGE_PARTITION_DELETE||m->confirm_operation==STORAGE_DISK_TABLE){
+        diskmgr_unmount(m,api);
+        rc=m->confirm_operation==STORAGE_DISK_TABLE?diskui_table(api,m->confirm_id,m->confirm_generation,m->confirm_table):
+            diskui_partition(api,m->confirm_operation,m->confirm_id,m->confirm_generation,m->confirm_operation==STORAGE_PARTITION_FORMAT?m->confirm_label:0);
+    }
+    const char* done=m->confirm_operation==STORAGE_PARTITION_CREATE?"Created. Format it before you use it":"Done";
     m->confirm_operation=m->confirm_id=0;
     if(!rc){u32 kind=m->kind;diskmgr_begin(m,kind,0);}
-    m->status=rc?diskui_error(rc):"Saved. To use a new partition: DISKCLI FORMAT";
+    m->status=rc?diskui_error(rc):done;
     return rc;
 }
 static inline int diskmgr_action(struct DiskManager* m,const struct KernelApi* api,u32 operation){

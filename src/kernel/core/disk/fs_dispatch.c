@@ -8,6 +8,7 @@
 #include "fs_metadata.h"
 #include "storage_space.h"
 #include "partition_manage.h"
+#include "partition_table.h"
 #include "fat32_format.h"
 #include "storage_crypto.h"
 extern int sdfs_data_security(unsigned,void*,usize) __attribute__((weak));
@@ -363,6 +364,64 @@ static int mutation_extent(u32 disk,u32 generation,unsigned long long first,unsi
     if(media.flags&STORAGE_READ_ONLY)return STORAGE_MEDIA_READ_ONLY;
     return STORAGE_OK;
 }
+extern int disk_installer(void) __attribute__((weak));
+/* Only an installer (INSTALLER=1) may also delete and format what computers start from and the data
+   of an SDOS. The disk it runs from is protected like every other system disk. */
+static int installing(void){return disk_installer&&disk_installer();}
+extern void kernel_api_random(void* out,usize size) __attribute__((weak));
+/* A partition table as partition_table.h wants it; the caller has checked the disk. */
+struct TableDisk {u32 disk,generation;};
+static int table_ready(const struct TableDisk* d){return d->generation==disk_media_generation(d->disk);}
+static int table_disk_read(void* c,u32 at,u32 count,void* data){const struct TableDisk* d=c;return table_ready(d)&&disk_read_sectors(d->disk,at,count,data);}
+static int table_disk_write(void* c,u32 at,u32 count,const void* data){const struct TableDisk* d=c;return table_ready(d)&&disk_write_sectors(d->disk,at,count,data);}
+static int table_disk_flush(void* c){const struct TableDisk* d=c;return !disk_flush_supported(d->disk)||disk_flush(d->disk);}
+static int table_result(int rc){
+    return rc==TABLE_OK?STORAGE_OK:rc==TABLE_IO?STORAGE_IO:rc==TABLE_FULL?STORAGE_LIMIT:rc==TABLE_TAKEN?STORAGE_INVALID:STORAGE_UNSUPPORTED;
+}
+static int table_open(struct TableDisk* d,struct TableIo* io,struct Table** t){
+    struct DiskMedia media;
+    if(!disk_get_media(d->disk,&media)||!(media.flags&STORAGE_CAPACITY_KNOWN)||media.native_sector_bytes!=512)return STORAGE_UNSUPPORTED;
+    *io=(struct TableIo){d,media.sectors,table_disk_read,table_disk_write,table_disk_flush};
+    *t=kernel_api_mem_alloc(sizeof(**t));return *t?STORAGE_OK:STORAGE_LIMIT;
+}
+/* The entry as the reader of this kind of table shows it. */
+static int read_entry(u32 disk,const char* table,u32 number,struct StoragePartitionInfo* out){
+    struct PartitionResult* result=kernel_api_mem_alloc(sizeof(*result));if(!result)return 0;
+    struct DiskMedia media;int found=0;
+    if(disk_get_media(disk,&media))for(u32 t=0;t<table_count;t++){
+        struct PartitionProbe probe={sizeof(probe),disk,media.sectors,disk_read_sector};
+        if(!equal(tables[t]->name,table))continue;
+        result->size=sizeof(*result);result->count=result->flags=0;
+        if(!tables[t]->probe(&probe,result)&&result->count<=PARTITION_MAX_ENTRIES)
+            for(u32 i=0;i<result->count;i++)if(result->entries[i].number==number){*out=result->entries[i];found=1;}
+    }
+    kernel_api_mem_free(result);if(!found)return 0;
+    out->disk_id=disk;out->table[15]=out->uuid[39]=out->type[39]=out->label[79]=0;return 1;
+}
+static int create_gpt(struct StorageRequest* r){
+    struct TableDisk d={r->id,r->index};struct TableIo io;struct Table* t;u8 random[16];u32 number=0;
+    if(!kernel_api_random)return STORAGE_UNSUPPORTED;
+    kernel_api_random(random,sizeof(random));
+    int rc=table_open(&d,&io,&t);if(rc)return rc;
+    rc=table_read(&io,t);
+    if(!rc&&t->kind!=TABLE_GPT)rc=TABLE_UNSUPPORTED;
+    if(!rc)rc=table_add(t,r->info.partition.first_sector,r->info.partition.sectors,PART_FAT32,0,random,&number);
+    if(!rc)rc=table_write(&io,t);
+    kernel_api_mem_free(t);if(rc)return table_result(rc);
+    struct StoragePartitionInfo added={0};
+    if(!read_entry(r->id,"GPT",number,&added))return STORAGE_IO;
+    added.id=next_partition_id++;partitions[part_count++]=added;r->info.partition=added;
+    return STORAGE_OK;
+}
+/* The entry must still be the partition the caller means, and neither one that computers start
+   from nor the data of an SDOS. */
+static int check_gpt(const struct StoragePartitionInfo* p,struct TableDisk* d,struct TableIo* io,struct Table** t){
+    struct TablePart part;int rc=table_open(d,io,t);if(rc)return rc;
+    rc=table_result(table_read(io,*t));
+    if(!rc&&((*t)->kind!=TABLE_GPT||!table_part(*t,p->number,&part)||part.first!=p->first_sector||part.sectors!=p->sectors))rc=STORAGE_BUSY;
+    if(!rc&&!installing()&&(part.active||part.type==PART_EFI||part.type==PART_SDFS))rc=STORAGE_DENIED;
+    return rc;
+}
 static int create_partition(struct StorageRequest* r){
     if(r->flags!=STORAGE_CONFIRM_WRITE||r->id>=disk_get_count())return STORAGE_INVALID;
     const struct StoragePartitionInfo* p=&r->info.partition;
@@ -374,6 +433,7 @@ static int create_partition(struct StorageRequest* r){
     if(partition_generation[r->id]!=generation)return STORAGE_BUSY;
     if(part_count>=PARTITION_MAX_ENTRIES||!next_partition_id)return STORAGE_LIMIT;
     if(disk_table_status[r->id]<0)return STORAGE_UNSUPPORTED;
+    if(equal(disk_tables[r->id],"GPT"))return create_gpt(r);
     if(*disk_tables[r->id]&&!equal(disk_tables[r->id],"MBR"))return STORAGE_UNSUPPORTED;
     /* Require the table reader before committing a layout we cannot expose. */
     int have_mbr=0;for(u32 t=0;t<table_count;t++)if(equal(tables[t]->name,"MBR"))have_mbr=1;
@@ -391,7 +451,6 @@ static int create_partition(struct StorageRequest* r){
     partition_generation[r->id]=generation;r->info.partition=added;
     return STORAGE_OK;
 }
-extern int disk_installer(void) __attribute__((weak));
 /* STORAGE_DISK_CLEAR, _READ and _WRITE: see storage_api.h. */
 static int clear_disk(u32 disk){
     for(u32 i=0;i<volume_count;i++){
@@ -407,9 +466,37 @@ static int clear_disk(u32 disk){
     part_count=n;disk_tables[disk][0]=0;disk_table_status[disk]=1;
     return STORAGE_OK;
 }
+/* Everything before the first partition and the last MiB become zero first: old tables and boot
+   sectors must not come back. */
+static int new_table(struct StorageRequest* r){
+    u32 disk=r->id,generation=r->index;int gpt=equal(r->info.disk.table,"GPT");u8 random[16];
+    if(r->flags!=STORAGE_CONFIRM_WRITE||disk>=disk_get_count()||!generation||(!gpt&&!equal(r->info.disk.table,"MBR")))return STORAGE_INVALID;
+    if(!kernel_api_random)return STORAGE_UNSUPPORTED;
+    int rc=mutation_extent(disk,generation,0,0);if(rc)return rc;
+    if(partition_generation[disk]!=generation)return STORAGE_BUSY;
+    struct TableDisk d={disk,generation};struct TableIo io;struct Table* t;
+    rc=table_open(&d,&io,&t);if(rc)return rc;
+    kernel_api_random(random,sizeof(random));
+    rc=table_result(table_new(t,gpt?TABLE_GPT:TABLE_MBR,io.sectors,random));
+    u8* zeros=rc?0:kernel_api_mem_alloc(DISK_BATCH_SECTORS*512U);if(!rc&&!zeros)rc=STORAGE_LIMIT;
+    if(!rc)rc=clear_disk(disk);
+    if(!rc){
+        for(u32 i=0;i<DISK_BATCH_SECTORS*512U;i++)zeros[i]=0;
+        unsigned long long end=t->sectors,at=0;
+        while(at<end&&!rc){
+            u32 part=end-at<DISK_BATCH_SECTORS?(u32)(end-at):DISK_BATCH_SECTORS;
+            if(!table_disk_write(&d,(u32)at,part,zeros))rc=STORAGE_IO;
+            at+=part;if(at==2048U&&end>4096U)at=(end-2048U)&~(unsigned long long)(DISK_BATCH_SECTORS-1U);
+        }
+        if(!rc)rc=table_result(table_write(&io,t));
+        if(!rc){copy(disk_tables[disk],gpt?"GPT":"MBR",16);disk_table_status[disk]=STORAGE_OK;}
+    }
+    if(zeros)kernel_api_mem_free(zeros);
+    kernel_api_mem_free(t);return rc;
+}
 static int raw_disk(unsigned operation,const struct StorageRawRequest* request){
     const struct StorageRawRequest r=*request;
-    if(!disk_installer||!disk_installer())return STORAGE_UNSUPPORTED;
+    if(!installing())return STORAGE_UNSUPPORTED;
     u32 uid=0,groups=0;if(!users_identity(&uid,&groups)||!(groups&1U))return STORAGE_DENIED;
     if(r.size!=sizeof(r)||r.reserved||r.disk>=disk_get_count()||
        r.flags!=(operation==STORAGE_DISK_READ?0:STORAGE_CONFIRM_WRITE))return STORAGE_INVALID;
@@ -453,10 +540,17 @@ static int change_partition(struct StorageRequest* r,int format){
     struct StoragePartitionInfo p=partitions[at];u32 disk=p.disk_id,generation=r->index;
     if(!generation||partition_generation[disk]!=generation)return STORAGE_BUSY;
     int rc=mutation_extent(disk,generation,p.first_sector,p.sectors);if(rc)return rc;
-    if(!equal(p.table,"MBR")||(p.flags&STORAGE_UNSUPPORTED_LBA))return STORAGE_UNSUPPORTED;
-    u8 mbr[512];rc=partition_check_mbr(disk,generation,p.number,p.first_sector,p.sectors,mbr);if(rc)return rc;
-    if(format&&!equal(p.type,"0c")&&!equal(p.type,"0b"))return STORAGE_UNSUPPORTED;
-    u8* work=format?kernel_api_mem_alloc(DISK_BATCH_SECTORS*512U):0;if(format&&!work)return STORAGE_LIMIT;
+    int gpt=equal(p.table,"GPT");struct TableDisk d={disk,generation};struct TableIo io;struct Table* t=0;
+    if((!gpt&&!equal(p.table,"MBR"))||(p.flags&STORAGE_UNSUPPORTED_LBA))return STORAGE_UNSUPPORTED;
+    if(gpt){
+        rc=check_gpt(&p,&d,&io,&t);struct TablePart part;
+        if(!rc&&format&&(!table_part(t,p.number,&part)||(part.type!=PART_FAT32&&part.type!=PART_EFI)))rc=STORAGE_UNSUPPORTED;
+        if(rc){if(t)kernel_api_mem_free(t);return rc;}
+    }else{
+        u8 mbr[512];rc=partition_check_mbr(disk,generation,p.number,p.first_sector,p.sectors,mbr,installing());if(rc)return rc;
+        if(format&&!equal(p.type,"0c")&&!equal(p.type,"0b"))return STORAGE_UNSUPPORTED;
+    }
+    u8* work=format?kernel_api_mem_alloc(DISK_BATCH_SECTORS*512U):0;if(format&&!work){if(t)kernel_api_mem_free(t);return STORAGE_LIMIT;}
     /* The volumes in it are gone from here on, whatever happens next. */
     for(u32 i=0;i<volume_count;i++){
         struct Volume* v=&volumes[i];
@@ -466,10 +560,12 @@ static int change_partition(struct StorageRequest* r,int format){
         v->context=0;v->retired=1;
     }
     if(!rc&&!format){
-        rc=partition_delete_mbr(disk,generation,p.number,p.first_sector,p.sectors);
+        if(gpt){table_remove(t,p.number);rc=table_result(table_write(&io,t));}
+        else rc=partition_delete_mbr(disk,generation,p.number,p.first_sector,p.sectors,installing());
         if(!rc){part_count--;for(u32 i=at;i<part_count;i++)partitions[i]=partitions[i+1];}
     }else if(!rc)rc=fat32_format_extent(disk,generation,(u32)p.first_sector,(u32)p.sectors,r->info.partition.label,work);
     if(work)kernel_api_mem_free(work);
+    if(t)kernel_api_mem_free(t);
     if(!rc&&format)probe_volume(&p); /* Mounts it under /mnt. */
     if(!rc)r->info.partition=p;
     return rc;
@@ -599,6 +695,7 @@ int storage_control(u32 operation,void* data,usize size){
     if(operation==STORAGE_PARTITION_DELETE||operation==STORAGE_PARTITION_FORMAT){
         int rc=change_partition(r,operation==STORAGE_PARTITION_FORMAT);if(!rc)output->info=r->info;return rc;
     }
+    if(operation==STORAGE_DISK_TABLE)return new_table(r);
     u32 slot=volume_count;
     for(u32 i=0;i<volume_count;i++)if(!volumes[i].retired&&volumes[i].info.id==r->id){slot=i;break;}
     if(!r->id||slot==volume_count)return STORAGE_INVALID;

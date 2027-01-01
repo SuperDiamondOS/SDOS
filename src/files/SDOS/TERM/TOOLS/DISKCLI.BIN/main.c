@@ -126,6 +126,7 @@ static void help(const struct KernelApi* api){
                "DISKCLI CREATE <disk-id> <size in MiB|MAX> <label>   new FAT32 partition in unused space\n"
                "DISKCLI FORMAT <partition-id> <label> YES            erases that partition\n"
                "DISKCLI DELETE <partition-id> YES                    removes that partition\n"
+               "DISKCLI TABLE <disk-id> MBR|GPT YES                  erases the WHOLE DISK: an empty partition table\n"
                "These need superadmin, and the partition unmounted. System, data and bootable partitions are refused.\nSMART API unavailable.\nCapacity uses FAT allocation counts, not a file traversal.\n");
 }
 static int find_partition(const struct KernelApi* api,u32 id,struct StoragePartitionInfo* out){
@@ -155,6 +156,22 @@ static void change(const struct KernelApi* api,u32 operation,u32 id,const char* 
     if(rc==STORAGE_BUSY){where_mounted(api,id);api->print("Unmount it first: DISKCLI UNMOUNT <volume-id>\n");}
     if(!rc&&label)where_mounted(api,id);
 }
+static void new_table(const struct KernelApi* api,u32 id,const char* table,int yes){
+    struct StorageRequest d,r;u32 parts=0,mounted=0;
+    if(!find_disk(api,id,&d)){api->print("No such disk. See DISKCLI DISKS.\n");return;}
+    for(u32 i=0;!diskui_query(api,STORAGE_PARTITIONS,i,&r);i++)if(r.info.partition.disk_id==id)parts++;
+    for(u32 i=0;!diskui_query(api,STORAGE_VOLUMES,i,&r);i++)if(r.info.volume.disk_id==id&&*r.info.volume.mount_path){
+        mounted++;api->print("Volume ");number(api,r.info.volume.id);api->print(" is mounted at ");safe(api,r.info.volume.mount_path,sizeof(r.info.volume.mount_path));api->print("\n");
+    }
+    if(!yes){
+        api->print("EVERYTHING on disk ");number(api,id);api->print(" (");safe(api,d.info.disk.name,sizeof(d.info.disk.name));api->print(", ");
+        capacity(api,d.info.disk.sectors,(d.info.disk.flags&STORAGE_CAPACITY_KNOWN)!=0);api->print(") would be lost: ");number(api,parts);
+        api->print(parts==1?" partition":" partitions");api->print(". Nothing was changed.\nTo do it, add YES at the end of the command.\n");return;
+    }
+    int rc=diskui_table(api,id,d.flags,table);error(api,rc);
+    if(rc==STORAGE_BUSY&&mounted)api->print("Unmount these volumes first: DISKCLI UNMOUNT <volume-id>\n");
+    if(!rc)api->print("The disk is empty now. New partitions: DISKCLI CREATE\n");
+}
 static void create(const struct KernelApi* api,u32 id,const char* size,const char* label){
     struct StorageRequest d;static struct StoragePartitionInfo parts[64];u32 count=0,mib=0;
     int max=diskui_equal(size,"MAX");
@@ -169,6 +186,7 @@ static void create(const struct KernelApi* api,u32 id,const char* size,const cha
     /* The largest gap for MAX, else the first that is large enough; both start on a MiB. */
     unsigned long long end=d.info.disk.sectors,want=(unsigned long long)mib<<11,first=0,last=0;
     if(end>0x100000000ULL)end=0x100000000ULL;
+    if(diskui_equal(d.info.disk.table,"GPT")&&end>33)end-=33;       /* its second copy */
     for(u32 i=0;i<=count;i++){
         unsigned long long from=i<count?parts[i].first_sector+parts[i].sectors:2048,to=end;
         from=(from+2047U)&~2047ULL;
@@ -243,6 +261,8 @@ void app_main(const struct KernelApi* api){
     }
     if(argc==4&&diskui_equal(args[0],"CREATE")&&(diskui_id(args[1],&id)||diskui_equal(args[1],"0"))){create(api,id,args[2],args[3]);return;}
     int yes=argc>2&&diskui_equal(args[argc-1],"YES");
+    if((argc==3||(argc==4&&yes))&&diskui_equal(args[0],"TABLE")&&(diskui_id(args[1],&id)||diskui_equal(args[1],"0"))&&
+       (diskui_equal(args[2],"MBR")||diskui_equal(args[2],"GPT"))){new_table(api,id,diskui_equal(args[2],"GPT")?"GPT":"MBR",argc==4);return;}
     if((argc==3||(argc==4&&yes))&&diskui_equal(args[0],"FORMAT")&&diskui_id(args[1],&id)){change(api,STORAGE_PARTITION_FORMAT,id,args[2],argc==4);return;}
     if((argc==2||(argc==3&&yes))&&diskui_equal(args[0],"DELETE")&&diskui_id(args[1],&id)){change(api,STORAGE_PARTITION_DELETE,id,0,yes);return;}
     help(api);

@@ -15,15 +15,20 @@
    DISKS returns the media generation in request.flags (not disk.flags).
    CREATE: id=disk ID (zero valid), index=that generation,
    partition.first_sector/start + sectors/count,
-   partition.type="0C". Creates an unformatted MBR primary entry only.
+   partition.type="0C". Creates an unformatted primary entry of an MBR, or an
+   entry "basic data" of a GPT; a disk without a table gets an MBR.
    RENAME: id=volume ID, volume.label=NUL-terminated FAT32 label.
    DELETE, FORMAT: id=partition ID, index=its disk's generation; FORMAT also
    partition.label=FAT32 label, for type 0B/0C only, and mounts the new volume.
    All require superadmin. The range or volume must not be mounted, and the
    system, data and any bootable partition are always refused; other partitions
-   of the system disk are not. */
+   of the system disk are not. In a GPT, EFI system partitions count as bootable.
+   DISK_TABLE: id=disk ID, index=its generation, disk.table="MBR" or "GPT": an
+   empty partition table. Everything on the disk is lost, so nothing on it may be
+   mounted, and it is never done to the disk with the system or its data. */
 #define STORAGE_PARTITION_DELETE 31U
 #define STORAGE_PARTITION_FORMAT 32U
+#define STORAGE_DISK_TABLE 36U
 /* For an installer: whole disks, sector by sector (struct StorageRawRequest). Only if SDOS was
    started from a medium with INSTALLER=1 in its KERNEL.INI, only for superadmins, and never for
    the disks with the running system and its data. CLEAR comes first: it unmounts all volumes of
