@@ -1,5 +1,6 @@
 #include "engine.h"
-#include "../../../kernel/core/sdfs/sdfs.h"
+#include "../../../kernel/core/sdfs/encrypted_io.h"
+#include "../../../kernel/core/sdfs/secure_random.h"
 
 #define ERASE_PIECE 1048576U
 #define WRITE_FAILED "The disk could not be written."
@@ -9,6 +10,7 @@ enum Pass { WRITE, COMPARE };
 
 static int fail(struct Installer* in, const char* reason) { if (!in->trouble) in->trouble = reason; return -1; }
 static void put32(u8* p, u32 v) { for (u32 i = 0; i < 4U; i++) p[i] = (u8)(v >> (i * 8U)); }
+static u32 get32(const u8* p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
 static void clear(u8* p, usize size) { while (size--) *p++ = 0; }
 static int same(const u8* a, const u8* b, u32 size) { while (size--) if (*a++ != *b++) return 0; return 1; }
 static int same_path(const char* a, const char* b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
@@ -43,12 +45,32 @@ static int settle(struct Installer* in) {
     int rc = raw(in, STORAGE_DISK_WRITE, 0, 0, 0);
     return rc == STORAGE_UNSUPPORTED ? 1 : rc ? fail(in, WRITE_FAILED) : 0;
 }
-/* A volume: the sectors from in->base on. */
+/* A volume is the sectors from in->base on.
+   Encryption writes the whole partition once, in pieces of 4.5 KiB that follow each other: they go to
+   the disk together. */
+static int gather_out(struct Installer* in) {
+    u32 count = in->gathered; in->gathered = 0;
+    return count && raw(in, STORAGE_DISK_WRITE, in->base + in->gather_at, count, in->system.buffer) ? SDFS_IO : SDFS_OK;
+}
+static int gather(struct Installer* in, unsigned long long sector, u32 count, const u8* data) {
+    if (in->gathered && (sector != in->gather_at + in->gathered || in->gathered + count > FAT_BUFFER / 512U) && gather_out(in)) return SDFS_IO;
+    if (count > FAT_BUFFER / 512U) return raw(in, STORAGE_DISK_WRITE, in->base + sector, count, (void*)data) ? SDFS_IO : SDFS_OK;
+    if (!in->gathered) in->gather_at = sector;
+    u8* to = in->system.buffer + in->gathered * 512U;
+    for (u32 i = 0; i < count * 512U; i++) to[i] = data[i];
+    in->gathered += count;
+    progress(in, "Encrypting the data partition", sector, in->gather_all);
+    return SDFS_OK;
+}
 static int part_read(void* c, sdfs_u64 sector, sdfs_u32 count, void* out) {
-    struct Installer* in = c; return raw(in, STORAGE_DISK_READ, in->base + sector, count, out) ? SDFS_IO : SDFS_OK;
+    struct Installer* in = c;
+    if (in->gathered && gather_out(in)) return SDFS_IO;
+    return raw(in, STORAGE_DISK_READ, in->base + sector, count, out) ? SDFS_IO : SDFS_OK;
 }
 static int part_write(void* c, sdfs_u64 sector, sdfs_u32 count, const void* data) {
-    struct Installer* in = c; return raw(in, STORAGE_DISK_WRITE, in->base + sector, count, (void*)data) ? SDFS_IO : SDFS_OK;
+    struct Installer* in = c;
+    if (in->gather_all) return gather(in, sector, count, data);
+    return raw(in, STORAGE_DISK_WRITE, in->base + sector, count, (void*)data) ? SDFS_IO : SDFS_OK;
 }
 static void* part_alloc(void* c, sdfs_size size) { return ((struct Installer*)c)->api->mem_alloc(size); }
 static void part_free(void* c, void* p) { ((struct Installer*)c)->api->mem_free(p); }
@@ -83,11 +105,9 @@ static int look(struct Installer* in, const char* file, int system) {
     while (!(rc = pak_next(&in->pak, &in->entry))) {
         struct PakEntry* e = &in->entry; u32 size, room = 0, at = 0;
         u8* keep = system ? wanted_copy(in, e, &room) : 0;
-        if (system) {
-            struct FatTimes times = {e->created, e->modified, e->accessed};
-            rc = fat_add(&in->system, e->path, e->kind == PAK_FOLDER, e->attributes, &times, e->size);
-            if (rc) return fail(in, rc == FAT_NO_MEMORY ? "Not enough memory." : "SYSTEM.PAK has a name that FAT32 cannot have.");
-        }
+        struct FatTimes times = {e->created, e->modified, e->accessed};
+        rc = fat_add(system ? &in->system : &in->files, e->path, e->kind == PAK_FOLDER, e->attributes, &times, e->size);
+        if (rc) return fail(in, rc == FAT_NO_MEMORY ? "Not enough memory." : "A file with SDOS in it has a name that FAT32 cannot have.");
         while (!(rc = next_piece(in, what, &size))) for (u32 i = 0; keep && i < size && at < room; i++) keep[at++] = in->work[i];
         if (rc != PAK_END) break;
     }
@@ -100,7 +120,7 @@ int install_open(struct Installer* in, const struct KernelApi* api, void (*show)
     clear((u8*)in, sizeof(*in));
     in->api = api; in->progress = show; in->context = context;
     in->work = api->mem_alloc(2U * PAK_PIECE); in->boot2 = api->mem_alloc(BOOT2_MOST);
-    if (!in->work || !in->boot2 || fat_open(&in->system, &io, "SDOS_SYS")) return fail(in, "Not enough memory.");
+    if (!in->work || !in->boot2 || fat_open(&in->system, &io, "SDOS_SYS") || fat_open(&in->files, &io, "SDOS_DATA")) return fail(in, "Not enough memory.");
     clear(in->boot2, BOOT2_MOST);
     in->all = size_of(in, INSTALL_FOLDER "SYSTEM.PAK") + size_of(in, INSTALL_FOLDER "DATA.PAK");
     if (look(in, INSTALL_FOLDER "SYSTEM.PAK", 1) || look(in, INSTALL_FOLDER "DATA.PAK", 0)) return -1;
@@ -111,7 +131,7 @@ int install_open(struct Installer* in, const struct KernelApi* api, void (*show)
     return 0;
 }
 void install_close(struct Installer* in) {
-    fat_close(&in->system); pak_close(&in->pak);
+    fat_close(&in->system); fat_close(&in->files); pak_close(&in->pak);
     if (in->work) in->api->mem_free(in->work);
     if (in->boot2) in->api->mem_free(in->boot2);
     in->work = in->boot2 = 0;
@@ -133,38 +153,56 @@ const char* install_refused(const struct Installer* in, const struct StorageDisk
     if (!(d->flags & STORAGE_CAPACITY_KNOWN) || d->native_sector_bytes != 512U) return "not supported";
     return install_system_most(in, d) < in->system_least ? "too small" : 0;
 }
+const char* install_no_encryption(void) {
+    u8 sample[16]; int rc = sdfs_secure_random(0, sample, sizeof(sample));
+    sdfs_crypto_wipe(sample, sizeof(sample));
+    return rc ? "This processor has no random numbers for keys (RDRAND)." : 0;
+}
+static u32 length_of(const char* text) { u32 n = 0; while (text[n]) n++; return n; }
+const char* install_bad_password(const char* password) {
+    u32 n = length_of(password);
+    for (u32 i = 0; i < n; i++) if (password[i] < ' ' || password[i] > '~') return "Only letters, digits and signs of an English keyboard.";
+    return n < INSTALL_PASSWORD_LEAST ? "At least 8 characters." : n > INSTALL_PASSWORD_MOST ? "At most 127 characters." :
+           same_path(password, "KRNL_DEFAULTPASS") ? "Everybody knows this password." : 0;
+}
 void install_whole_disk(const struct StorageDiskInfo* d, u32 generation, u32 system_mib, struct InstallPlan* plan) {
     /* A MiB at the end stays free: old partition tables have a copy there. */
-    *plan = (struct InstallPlan){.disk = d->id, .generation = generation, .system_first = MIB, .system_sectors = system_mib * MIB};
+    *plan = (struct InstallPlan){.disk = d->id, .generation = generation, .system_first = MIB, .system_sectors = system_mib * MIB, .data.journal = 1};
     plan->data_first = plan->system_first + plan->system_sectors;
     plan->data_sectors = (usable(d) - MIB - plan->data_first) / MIB * MIB;
 }
 
-/* --- SDOS_SYS */
+/* --- a FAT32 partition: SDOS_SYS, or SDOS_DATA if that is wanted */
 
-static int fat_trouble(struct Installer* in, int rc) {
-    return fail(in, rc == FAT_DIFFERENT ? DIFFERENT : rc == FAT_NO_SPACE ? "The system partition has the wrong size." :
-                in->system.mode == FAT_COMPARE ? READ_FAILED : WRITE_FAILED);
+static int fat_trouble(struct Installer* in, const struct FatVolume* v, int rc) {
+    return fail(in, rc == FAT_DIFFERENT ? DIFFERENT : rc == FAT_NO_SPACE ? "A partition has the wrong size." :
+                v->mode == FAT_COMPARE ? READ_FAILED : WRITE_FAILED);
 }
-static int system_pass(struct Installer* in, enum Pass pass) {
-    const char* what = pass == WRITE ? "Copying SDOS" : "Checking SDOS"; u32 size;
-    if (open_pak(in, INSTALL_FOLDER "SYSTEM.PAK")) return -1;
+static int fat_pass(struct Installer* in, struct FatVolume* v, const char* file, enum Pass pass, const char* what) {
+    u32 size;
+    if (open_pak(in, file)) return -1;
     in->done = 0; in->all = in->pak.bytes_total;
     progress(in, what, 0, 1);
-    int rc = fat_begin(&in->system, pass == WRITE ? FAT_WRITE : FAT_COMPARE); if (rc) return fat_trouble(in, rc);
+    int rc = fat_begin(v, pass == WRITE ? FAT_WRITE : FAT_COMPARE); if (rc) return fat_trouble(in, v, rc);
     while (!(rc = pak_next(&in->pak, &in->entry))) {
-        while (!(rc = next_piece(in, what, &size))) { rc = fat_data(&in->system, in->work, size); if (rc) return fat_trouble(in, rc); }
+        while (!(rc = next_piece(in, what, &size))) { rc = fat_data(v, in->work, size); if (rc) return fat_trouble(in, v, rc); }
         if (rc != PAK_END) break;
     }
     if (pak_trouble(in, rc)) return -1;
-    rc = fat_end(&in->system);
-    return rc ? fat_trouble(in, rc) : 0;
+    rc = fat_end(v);
+    if (rc) return fat_trouble(in, v, rc);
+    progress(in, what, 1, 1);
+    return 0;
 }
+static int system_pass(struct Installer* in, enum Pass pass) {
+    return fat_pass(in, &in->system, INSTALL_FOLDER "SYSTEM.PAK", pass, pass == WRITE ? "Copying SDOS" : "Checking SDOS");
+}
+static const char* start_folders(enum Pass pass) { return pass == WRITE ? "Copying the start folders" : "Checking the start folders"; }
 
-/* --- SDOS_DATA */
+/* --- SDOS_DATA as SDFS */
 
 /* Nothing counts before the boot sector is there, so the order on the disk does not matter until then. */
-static int no_flush(void* c) { (void)c; return SDFS_OK; }
+static int no_flush(void* c) { return gather_out(c); }
 static int make_entry(struct Installer* in, struct Sdfs* fs) {
     struct PakEntry* e = &in->entry; struct PakProperty property; u8 flags[4]; int rc;
     put32(flags, e->attributes);
@@ -181,7 +219,7 @@ static int check_entry(struct Installer* in, struct Sdfs* fs) {
     return (st.type == SDFS_DIRECTORY) == (e->kind == PAK_FOLDER) && (e->kind == PAK_FOLDER || st.size == e->size) ? 0 : fail(in, DIFFERENT);
 }
 static int data_pass(struct Installer* in, enum Pass pass, struct Sdfs* fs, int journal) {
-    const char* what = pass == WRITE ? "Copying the start folders" : "Checking the start folders"; u32 size, held = 0; int rc;
+    const char* what = start_folders(pass); u32 size, held = 0; int rc;
     if (open_pak(in, INSTALL_FOLDER "DATA.PAK")) return -1;
     in->done = 0; in->all = in->pak.bytes_total;
     while (!(rc = pak_next(&in->pak, &in->entry))) {
@@ -201,25 +239,41 @@ static int data_pass(struct Installer* in, enum Pass pass, struct Sdfs* fs, int 
     progress(in, what, 1, 1);
     return 0;
 }
-static int data_make(struct Installer* in, u32 sectors, int journal, const u8 uuid[16]) {
+static int data_make(struct Installer* in, u32 sectors, const struct InstallData* data, int journal, const u8 uuid[16]) {
     struct SdfsIo io = {.context = in, .sector_count = sectors, .read = part_read, .write = part_write, .flush = no_flush, .alloc = part_alloc, .free = part_free};
-    struct SdfsFormat format = {.features = journal ? SDFS_FEATURE_JOURNAL : 0, .label = "SDOS_DATA"};
-    struct Sdfs* fs = 0;
+    struct SdfsFormat format = {.features = journal ? SDFS_FEATURE_JOURNAL : 0, .label = "SDOS_DATA",
+                                .compression = data->compress ? SDFS_COMPRESSION_RLE : SDFS_COMPRESSION_NONE};
+    struct Sdfs* fs = 0; struct SdfsEncrypted* locked = 0;
     for (u32 i = 0; i < 16U; i++) format.uuid[i] = uuid[i];
+    if (data->encrypt) {
+        struct SdfsEncryptedFormat outer = {.label = format.label}; struct SdfsEncryptedHooks hooks = {.random = sdfs_secure_random};
+        for (u32 i = 0; i < 16U; i++) outer.uuid[i] = uuid[i];
+        progress(in, "Encrypting the data partition", 0, 1);
+        in->gathered = 0; in->gather_all = sectors;
+        int rc = sdfs_encrypted_format(&io, &outer, data->password, length_of(data->password), &hooks, &locked);
+        if (!rc) rc = gather_out(in);
+        in->gathered = in->gather_all = 0;
+        if (rc) { sdfs_encrypted_close(locked); return fail(in, "The data partition could not be encrypted."); }
+        io = *sdfs_encrypted_io(locked);
+    }
     progress(in, "Preparing the data partition", 0, 1);
-    if (sdfs_format(&io, &format) || sdfs_mount(&io, &fs)) return fail(in, "The data partition could not be made.");
+    if (sdfs_format(&io, &format) || sdfs_mount(&io, &fs)) { sdfs_encrypted_close(locked); return fail(in, "The data partition could not be made."); }
     if (journal) (void)sdfs_hold(fs, 1);    /* only for speed */
     int rc = data_pass(in, WRITE, fs, journal);
     if (!rc && ((journal && sdfs_hold(fs, 0)) || sdfs_sync(fs))) rc = fail(in, WRITE_FAILED);
-    sdfs_unmount(fs);
+    sdfs_unmount(fs); sdfs_encrypted_close(locked);
     return rc;
 }
-static int data_check(struct Installer* in, u32 sectors) {
+static int data_check(struct Installer* in, u32 sectors, const struct InstallData* data) {
     struct SdfsIo io = {.context = in, .sector_count = sectors, .flags = SDFS_IO_READ_ONLY, .read = part_read, .alloc = part_alloc, .free = part_free};
-    struct Sdfs* fs = 0;
-    if (sdfs_mount(&io, &fs)) return fail(in, "The new data partition could not be read.");
+    struct Sdfs* fs = 0; struct SdfsEncrypted* locked = 0;
+    if (data->encrypt) {
+        if (sdfs_encrypted_open(&io, data->password, length_of(data->password), 0, &locked)) return fail(in, "The new data partition cannot be unlocked.");
+        io = *sdfs_encrypted_io(locked);
+    }
+    if (sdfs_mount(&io, &fs)) { sdfs_encrypted_close(locked); return fail(in, "The new data partition could not be read."); }
     int rc = data_pass(in, COMPARE, fs, 0);
-    sdfs_unmount(fs); return rc;
+    sdfs_unmount(fs); sdfs_encrypted_close(locked); return rc;
 }
 
 /* --- everything in order */
@@ -235,7 +289,7 @@ static int boot_sector(struct Installer* in, const struct InstallPlan* plan, con
     clear(m + 440, 70);
     for (u32 i = 0; i < 4U; i++) m[440U + i] = signature[i];
     m[446] = 0x80; m[450] = 0x0c; put32(m + 454, plan->system_first); put32(m + 458, plan->system_sectors);
-    m[466] = 0x7f; put32(m + 470, plan->data_first); put32(m + 474, plan->data_sectors);
+    m[466] = plan->data.fat32 ? 0x0c : 0x7f; put32(m + 470, plan->data_first); put32(m + 474, plan->data_sectors);
     for (u32 i = 0; i < 2U; i++) { u8* e = m + 446U + i * 16U; e[1] = e[5] = 0xfe; e[2] = e[3] = e[6] = e[7] = 0xff; }
     m[510] = 0x55; m[511] = 0xaa;
     if (raw(in, STORAGE_DISK_WRITE, 0, 1, m)) return fail(in, "The boot sector could not be written.");
@@ -244,11 +298,16 @@ static int boot_sector(struct Installer* in, const struct InstallPlan* plan, con
     return same(in->work, m, 512) ? 0 : fail(in, "The boot sector is not what was written.");
 }
 int install_run(struct Installer* in, const struct InstallPlan* plan) {
-    u8 random[24]; usize got = 0; u32 end = plan->data_first + plan->data_sectors;
-    in->trouble = 0; in->touched = 0; in->last = 0; in->disk = plan->disk; in->generation = plan->generation;
+    u8 random[28]; const struct InstallData* data = &plan->data; usize got = 0; u32 end = plan->data_first + plan->data_sectors;
+    in->trouble = 0; in->touched = 0; in->gathered = in->gather_all = 0; in->last = 0; in->disk = plan->disk; in->generation = plan->generation;
     if (in->api->fs_read_area("/dev/urandom", 0, random, sizeof(random), &got) || got != sizeof(random)) return fail(in, "No random numbers for the new disk.");
     random[0] |= 1U; random[16] |= 1U;
     if (fat_plan(&in->system, plan->system_sectors, plan->system_first)) return fail(in, "The system partition has the wrong size.");
+    if (data->fat32 && fat_plan(&in->files, plan->data_sectors, plan->data_first)) return fail(in, "The data partition has the wrong size for FAT32.");
+    if (data->encrypt && !data->fat32) {
+        const char* no = install_no_encryption(); if (!no) no = install_bad_password(data->password);
+        if (no) return fail(in, no);
+    }
     int rc = raw(in, STORAGE_DISK_CLEAR, 0, 0, 0);
     if (rc) return fail(in, rc == STORAGE_MEDIA_READ_ONLY ? "The disk is read-only." : rc == STORAGE_UNSUPPORTED ?
                         "No access to the disk: is this an installer medium?" : "The disk is in use.");
@@ -256,17 +315,22 @@ int install_run(struct Installer* in, const struct InstallPlan* plan) {
     in->touched = 1;
     if (erase(in, 0, MIB) || erase(in, end, MIB)) return -1;
     rc = settle(in); if (rc < 0) return -1;
-    int journal = !rc;                      /* a journal needs a disk that can say when it has written */
+    int journal = !rc && data->journal;     /* a journal needs a disk that can say when it has written */
     in->base = plan->system_first;
     if (boot_loader(in, WRITE) || system_pass(in, WRITE)) return -1;
     in->base = plan->data_first;
-    if (data_make(in, plan->data_sectors, journal, random) || settle(in) < 0) return -1;
+    if (data->fat32 ? fat_pass(in, &in->files, INSTALL_FOLDER "DATA.PAK", WRITE, start_folders(WRITE)) :
+                      data_make(in, plan->data_sectors, data, journal, random)) return -1;
+    if (settle(in) < 0) return -1;
     in->base = plan->system_first;
     if (boot_loader(in, COMPARE) || system_pass(in, COMPARE)) return -1;
     in->base = plan->data_first;
-    if (data_check(in, plan->data_sectors)) return -1;
+    if (data->fat32) {
+        if (fat_pass(in, &in->files, INSTALL_FOLDER "DATA.PAK", COMPARE, start_folders(COMPARE))) return -1;
+        rc = fat_boot(&in->files, get32(random + 24)); if (rc) return fat_trouble(in, &in->files, rc);
+    } else if (data_check(in, plan->data_sectors, data)) return -1;
     in->base = plan->system_first;
-    rc = fat_boot(&in->system, (u32)random[20] | (u32)random[21] << 8 | (u32)random[22] << 16 | (u32)random[23] << 24);
-    if (rc) return fat_trouble(in, rc);
+    rc = fat_boot(&in->system, get32(random + 20));
+    if (rc) return fat_trouble(in, &in->system, rc);
     return settle(in) < 0 || boot_sector(in, plan, random + 16) || settle(in) < 0 ? -1 : 0;
 }

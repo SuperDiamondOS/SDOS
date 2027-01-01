@@ -53,7 +53,42 @@ static void create_dialog(struct GuiCanvas* c,int x,int y,int w,int h){
     button(c,x+20,yy+116,112,"Create...",1);
     button(c,x+w-116,yy+116,92,"Cancel",0);
 }
+/* The menu of what is selected on the disk strip. */
+enum MenuEntry {MENU_CREATE,MENU_FORMAT,MENU_DELETE,MENU_GPT,MENU_MBR,MENU_ENTRIES};
+static const char* const menu_names[MENU_ENTRIES]={"Create partition","Format...","Delete...","New GPT table...","New MBR table..."};
+static int menu_entries(int out[4]){
+    int n=0;
+    if(diskmgr_partition(&manager)){out[n++]=MENU_FORMAT;out[n++]=MENU_DELETE;}else if(manager.layout.extent_count)out[n++]=MENU_CREATE;
+    out[n++]=MENU_GPT;out[n++]=MENU_MBR;return n;
+}
+#define MENU_ROW 20
+static void open_menu(int px,int py,int x,int y,int w,int h){
+    int list[4],n=menu_entries(list);struct DiskManager* m=&manager;
+    m->menu_x=gui_min_int(px,x+w-168);if(m->menu_x<x+8)m->menu_x=x+8;
+    m->menu_y=gui_min_int(py,y+h-6-n*MENU_ROW);if(m->menu_y<y+16)m->menu_y=y+16;
+    m->menu_open=1;m->menu_at=0;
+}
+static void erase_confirmation(struct GuiCanvas* c,int x,int y,int w,int h){
+    struct DiskManager* m=&manager;int yy=y+(h-144)/2,cols=(w-32)/8,whole=m->confirm_operation==STORAGE_DISK_TABLE;char n[32];
+    gui_fill_rect(c,x+6,yy-2,w-12,148,196);gui_fill_rect(c,x+8,yy,w-16,144,52);
+    text(c,x+16,yy+8,cols,226,whole?"EVERYTHING ON THIS DISK WILL BE ERASED":"EVERYTHING ON THIS PARTITION WILL BE ERASED");
+    const struct StorageDiskInfo* d=&m->rows[m->selected].info.disk;
+    field(c,x+16,yy+28,cols,"Disk: ",d->name);
+    diskui_capacity(n,whole?d->sectors:m->confirm_last-m->confirm_first+1,1);field(c,x+16,yy+42,cols,"Size: ",n);
+    if(whole){
+        diskui_number(n,m->layout.count);field(c,x+16,yy+56,cols,"Partitions that are lost: ",n);
+        field(c,x+16,yy+74,cols,"Then it is empty, with a table of this kind: ",m->confirm_table);
+    }else if(m->confirm_operation==STORAGE_PARTITION_FORMAT){
+        text(c,x+16,yy+74,7,231,"Name:");gui_fill_rect(c,x+64,yy+68,112,18,232);text(c,x+68,yy+73,12,231,m->confirm_label);
+        text(c,x+184,yy+73,(w-200)/8,231,"The new filesystem is FAT32.");
+    }else text(c,x+16,yy+74,cols,231,"The partition is removed.");
+    text(c,x+16,yy+98,cols,229,"There is no way back.");
+    button(c,x+16,yy+118,112,"Erase  Enter",1);button(c,x+w-120,yy+118,96,"Cancel Esc",0);
+}
 static void confirmation(struct GuiCanvas* c,int x,int y,int w,int h){
+    if(manager.confirm_operation==STORAGE_DISK_TABLE||manager.confirm_operation==STORAGE_PARTITION_FORMAT||manager.confirm_operation==STORAGE_PARTITION_DELETE){
+        erase_confirmation(c,x,y,w,h);return;
+    }
     struct DiskManager* m=&manager;if(!m->confirm_operation)return;
     int yy=y+(h-144)/2,cols=(w-32)/8;char n[24];
     gui_fill_rect(c,x+8,yy,w-16,144,52);
@@ -63,7 +98,7 @@ static void confirmation(struct GuiCanvas* c,int x,int y,int w,int h){
     if(m->confirm_operation==STORAGE_PARTITION_CREATE){
         diskui_number(n,m->confirm_first);field(c,x+16,yy+44,cols,"Start LBA: ",n);
         diskui_number(n,m->confirm_last);field(c,x+16,yy+60,cols,"End LBA (inclusive): ",n);
-        text(c,x+16,yy+80,cols,231,"Adds MBR type 0C; NO format/delete.");
+        text(c,x+16,yy+80,cols,231,"Adds a partition. It is not formatted.");
     }else{
         field(c,x+16,yy+44,cols,"New FAT32 label: ",m->confirm_label);
         text(c,x+16,yy+64,cols,231,"Writes the volume label to disk.");
@@ -109,7 +144,7 @@ static void draw_partitions(struct GuiCanvas* c,int x,int y,int w,int h,int top,
             }
             text(c,rx+a+5,yy+16,(bw-10)/8,231,line);
             diskui_capacity(bytes,e->sectors,1);text(c,rx+a+5,yy+34,(bw-10)/8,231,bytes);
-            if(free)text(c,rx+a+5,yy+52,(bw-10)/8,229,"Right-click to create");
+            if(free)text(c,rx+a+5,yy+52,(bw-10)/8,229,"Right-click: create");
         }
     }
     if(!m->count){text(c,rx,y+48,cols,229,m->loading?"Loading disks...":"No disks");return;}
@@ -117,7 +152,7 @@ static void draw_partitions(struct GuiCanvas* c,int x,int y,int w,int h,int top,
         const struct DiskExtent* e=&l->extents[l->selected];char size[32];
         diskui_capacity(size,e->sectors,1);
         field(c,x+8,y+h-91,(w-16)/8,e->partition==DISKMGR_FREE?"Unallocated: ":"Partition size: ",size);
-        text(c,x+8,y+h-77,(w-16)/8,229,"Select a region. Right-click black space to create a partition.");
+        text(c,x+8,y+h-77,(w-16)/8,229,"Select a region. Right-click: create, format, delete, new table.");
     }
 }
 static void draw(struct GuiCanvas* c,int x,int y,int w,int h,int top,int visible){
@@ -185,11 +220,14 @@ footer:
     text(c,x+8,y+h-47-13,cols,229,m->status?m->status:"");
     button(c,x+8,y+h-47,72,"Refresh",0);button(c,x+84,y+h-47,64,"Rescan",0);
     button(c,x+w-144,y+h-47,64,"< Prev",0);button(c,x+w-76,y+h-47,68,"Next >",0);
-    text(c,x+8,y+h-22,cols,229,m->kind==STORAGE_PARTITIONS?"Up/Down: disk  Left/Right: region  C: create":"Changes need superadmin. Format/delete: DISKCLI");
+    text(c,x+8,y+h-22,cols,229,m->kind==STORAGE_PARTITIONS?"Arrows: select  Enter: menu  C: create":"Changes need superadmin.");
     if(m->menu_open){
-        gui_fill_rect(c,m->menu_x,m->menu_y,160,24,60);
-        int rc=disklayout_writable(&m->layout,&m->rows[m->selected].info.disk);
-        text(c,m->menu_x+8,m->menu_y+8,18,rc?245:231,"Create Partition");
+        int list[4],n=menu_entries(list),rc=disklayout_writable(&m->layout,&m->rows[m->selected].info.disk);
+        gui_fill_rect(c,m->menu_x,m->menu_y,160,n*MENU_ROW,60);
+        for(int i=0;i<n;i++){
+            if(i==m->menu_at)gui_fill_rect(c,m->menu_x,m->menu_y+i*MENU_ROW,160,MENU_ROW,34);
+            text(c,m->menu_x+8,m->menu_y+i*MENU_ROW+6,18,rc&&list[i]<MENU_GPT?245:231,menu_names[list[i]]);
+        }
     }
     create_dialog(c,x,y,w,h);
     confirmation(c,x,y,w,h);
@@ -202,6 +240,13 @@ static void begin_create(void){
     if(rc){m->status=diskui_error(rc);return;}
     m->create_open=1;m->editing=2;
 }
+static void menu_choose(int at){
+    int list[4],n=menu_entries(list);manager.menu_open=0;if(at<0||at>=n)return;
+    if(list[at]==MENU_CREATE)begin_create();
+    else if(list[at]==MENU_FORMAT)(void)diskmgr_erase(&manager,STORAGE_PARTITION_FORMAT,0);
+    else if(list[at]==MENU_DELETE)(void)diskmgr_erase(&manager,STORAGE_PARTITION_DELETE,0);
+    else (void)diskmgr_erase(&manager,STORAGE_DISK_TABLE,list[at]==MENU_GPT?"GPT":"MBR");
+}
 static int partition_pointer(int px,int py,int x,int y,int w,int h,int top,int visible,int right,u32 now){
     struct DiskManager* m=&manager;
     if(m->kind!=STORAGE_PARTITIONS||m->loading||m->create_open||m->confirm_operation||
@@ -212,13 +257,8 @@ static int partition_pointer(int px,int py,int x,int y,int w,int h,int top,int v
     int rx=x+split_width(w)+8,rw=w-split_width(w)-16;
     int hit=extent_hit(&m->layout,m->rows[index].info.disk.sectors,rw,px-rx);
     m->menu_open=0;
-    if(hit>=0){
-        disklayout_select(&m->layout,(u32)hit);
-        if(right&&m->layout.extents[hit].partition==DISKMGR_FREE){
-            m->menu_x=gui_min_int(px,x+w-168);if(m->menu_x<x+8)m->menu_x=x+8;
-            m->menu_y=gui_min_int(py,y+h-30);m->menu_open=1;
-        }
-    }
+    if(hit>=0)disklayout_select(&m->layout,(u32)hit);
+    if(right)open_menu(px,py,x,y,w,h);
     return 1;
 }
 void app_main(const struct KernelApi* api){
@@ -249,8 +289,7 @@ void app_main(const struct KernelApi* api){
                     else if(gui_in_rect(px,py,x+w-120,yy+118,96,16)){manager.confirm_operation=manager.confirm_id=0;manager.status="Change cancelled";dirty=1;}
                 }
                 else if(manager.menu_open){
-                    int hit=gui_in_rect(px,py,manager.menu_x,manager.menu_y,160,24);
-                    manager.menu_open=0;if(hit)begin_create();dirty=1;
+                    menu_choose(px>=manager.menu_x&&px<manager.menu_x+160&&py>=manager.menu_y?(py-manager.menu_y)/MENU_ROW:-1);dirty=1;
                 }
                 else if(manager.create_open){
                     int yy=y+(h-144)/2;
@@ -285,13 +324,21 @@ void app_main(const struct KernelApi* api){
         char key=api->read_char_nonblock();
         if(manager.confirm_operation){
             if(key=='\n'||key=='\r'){diskmgr_confirm(&manager,api);dirty=1;}
-            if(key==27){manager.confirm_operation=manager.confirm_id=0;manager.status="Change cancelled";dirty=1;}
+            else if(key==27){manager.confirm_operation=manager.confirm_id=0;manager.status="Change cancelled";dirty=1;}
+            else if(key&&manager.confirm_operation==STORAGE_PARTITION_FORMAT){
+                usize n=0;while(manager.confirm_label[n])n++;
+                if(key==8&&n)manager.confirm_label[n-1]=0;
+                else if(key>=32&&key<=126&&n+1<sizeof(manager.confirm_label)){manager.confirm_label[n]=key;manager.confirm_label[n+1]=0;}
+                dirty=1;
+            }
         }else if(manager.confirm_id){
             if(key=='\n'||key=='\r')action=1;
             if(key==27){manager.confirm_id=0;manager.status="Unmount cancelled";dirty=1;}
         }else if(manager.menu_open){
             if(key==27){manager.menu_open=0;dirty=1;}
-            if(key=='\n'||key=='\r'){begin_create();dirty=1;}
+            int list[4],n=menu_entries(list);
+            if(key=='\n'||key=='\r'){menu_choose(manager.menu_at);dirty=1;}
+            if(key==KEY_DOWN||key==KEY_UP){manager.menu_at=(manager.menu_at+(key==KEY_DOWN?1:n-1))%n;dirty=1;}
         }else if(manager.editing||manager.create_open){
             char* value=manager.editing==2?manager.layout.first:manager.editing==3?manager.layout.last:manager.editing==4?manager.label:manager.mount_path;
             usize cap=manager.editing==2||manager.editing==3?24:manager.editing==4?sizeof(manager.label):sizeof(manager.mount_path);
@@ -322,6 +369,9 @@ void app_main(const struct KernelApi* api){
                 int extent_move=key==KEY_LEFT?-1:key==KEY_RIGHT?1:0;
                 if(extent_move){int index=(int)manager.layout.selected+extent_move;if(index>=0)disklayout_select(&manager.layout,(u32)index);dirty=1;}
                 if(key=='c'||key=='C'){begin_create();dirty=1;}
+                if((key=='\n'||key=='\r')&&manager.count&&!manager.loading){
+                    int row=(int)manager.selected-top;open_menu(x+split_width(w)+24,y+46+(row<0?0:row)*DISK_ROW_HEIGHT+20,x,y,w,h);dirty=1;
+                }
             }
             if(manager.kind==STORAGE_VOLUMES&&(key=='n'||key=='N')){diskmgr_prepare(&manager,STORAGE_VOLUME_RENAME);dirty=1;}
         }

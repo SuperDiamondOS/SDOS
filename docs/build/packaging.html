@@ -66,9 +66,12 @@ inside a computer:</p>
 ARCH=x86_64 ./package_installer.sh</pre>
 <p>It writes only the file <code>dist/&lt;arch&gt;/installer.img</code>. Put that on a USB
 stick like any other image and start the computer from it. Instead of SDOS the
-installer appears: press <kbd>C</kbd> for the one in text mode. It lists the disks
-with what is on them, asks for the size of the system partition, and wants the word
-<code>ERASE</code> before it changes anything.</p>
+installer appears: press <kbd>G</kbd> for the graphical one, which shows the same
+picture on every screen that SDOS has a driver for, or <kbd>C</kbd> for the one in text
+mode. Both list the disks with what is on them and ask for the size of the system
+partition and the kind of data partition. Nothing changes before you confirm that the
+disk will be erased: with a tick in the graphical one, with the word <code>ERASE</code>
+in text mode.</p>
 <div class="warn">The installer erases the <b>whole</b> disk you choose, with every other
 system and all files on it. It cannot install beside another system, and there
 is no way back. So far it has been tested only in QEMU, not on a real internal
@@ -77,9 +80,13 @@ disk.</div>
 <li>SATA, NVMe and IDE disks with 512-byte sectors work (USB disks as the target are not tested). The installed disk starts
 with BIOS and with UEFI (Secure Boot must be off).</li>
 <li>The system partition has 512 MiB, or more if the system needs it, unless you type
-another size. SDOS_DATA is SDFS and gets the rest of the
-disk, up to the 2 TiB limit of an MBR. It has a journal if the disk can confirm
-that data is written. Encryption cannot be chosen.</li>
+another size. SDOS_DATA gets the rest of the disk, up to the 2 TiB limit of an MBR.</li>
+<li>SDOS_DATA is SDFS with a journal unless you choose otherwise. It can also be
+compressed, encrypted, or without a journal: then a power cut can destroy data. FAT32 is
+possible but not recommended, because it has no journal and no files over 4 GiB.</li>
+<li>Encryption needs a processor with RDRAND. The whole partition is written once, which
+takes long on a large disk, and SDOS asks for the password at every start. Without it
+nobody can read the data again.</li>
 <li>The medium is checked before it asks for a disk, and everything on the disk is read
 back afterwards. The boot sector comes last: after an interruption the disk does
 not start, and you can install again.</li>

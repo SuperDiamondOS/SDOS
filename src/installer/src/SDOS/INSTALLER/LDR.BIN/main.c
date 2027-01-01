@@ -20,6 +20,8 @@ void app_main(const struct KernelApi* api) {
                 api->print("\nIt could not be started. Press a key: ");
                 (void)api->read_char();
             }
+            /* The screen is back in text mode when the window manager has ended. */
+            for (u32 began = api->uptime_ms(); c == 'G' && api->desktop_start(DESKTOP_STATUS) > 0 && api->uptime_ms() - began < 5000U;) api->thread_wait(0, 0, 20);
             break;
         }
     }

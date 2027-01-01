@@ -558,6 +558,7 @@ static void video_draw_char_8x8(int x, int y, u8 color, char c) {
 
 static char g_current_cmdline[CMDLINE_MAX];
 #include "random.h"
+void kernel_api_random(void* out, usize size) { random_bytes(out, size); }
 #include "pty_api.h"
 static int g_current_pid = 0;
 static int g_next_pid = 1;

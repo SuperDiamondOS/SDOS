@@ -94,6 +94,12 @@ static inline int diskui_partition(const struct KernelApi* api,u32 operation,u32
     if(label)diskui_copy(r.info.partition.label,label,sizeof(r.info.partition.label));
     return api->storage_control?api->storage_control(operation,&r,sizeof(r)):STORAGE_UNSUPPORTED;
 }
+/* An empty partition table, "MBR" or "GPT". */
+static inline int diskui_table(const struct KernelApi* api,u32 disk,u32 generation,const char* table){
+    struct StorageRequest r={.size=sizeof(r),.id=disk,.index=generation,.flags=STORAGE_CONFIRM_WRITE};
+    diskui_copy(r.info.disk.table,table,sizeof(r.info.disk.table));
+    return api->storage_control?api->storage_control(STORAGE_DISK_TABLE,&r,sizeof(r)):STORAGE_UNSUPPORTED;
+}
 static inline int diskui_rename(const struct KernelApi* api,u32 volume,const char* label){
     struct StorageRequest r={.size=sizeof(r),.id=volume,.flags=STORAGE_CONFIRM_WRITE};
     usize n=0;if(!label||!*label)return STORAGE_INVALID;

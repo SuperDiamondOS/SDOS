@@ -740,8 +740,10 @@ class Builder:
         self.license_inputs.add(unit)
         relative = unit.relative_to(INSTALLER if unit.is_relative_to(INSTALLER) else PROGRAMS).as_posix()
         mode = cfg.get('SDOS_MODE') or ('app' if unit.suffix == '.BIN' else 'library')
-        work = self.out / 'units' / relative
-        output = self.cache / relative
+        # SDOS and the medium of the installer can have different programs of the same name.
+        own = 'installer' if unit.is_relative_to(INSTALLER) else ''
+        work = self.out / 'units' / own / relative
+        output = self.cache / own / relative
         print(f'Package [{self.arch}] {relative}', flush=True)
         image = '/' + relative
         symbols = self.symbols_enabled(image)

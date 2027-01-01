@@ -93,6 +93,54 @@ static u32 ask_size(const struct StorageDiskInfo* disk) {
     }
 }
 
+static int yes(const char* question, int usual) {
+    char line[8];
+    for (;;) {
+        say(question); say(usual ? " (Y/n): " : " (y/N): "); ask(line, sizeof(line));
+        if (!*line) return usual;
+        if (same(line, "y") || same(line, "Y")) return 1;
+        if (same(line, "n") || same(line, "N")) return 0;
+    }
+}
+/* One line that is not shown. */
+static void ask_secret(const char* question, char* line, u32 size) {
+    u32 n = 0;
+    say(question);
+    for (;;) {
+        char c = api->read_char();
+        if (c == '\n' || c == '\r') break;
+        if (c == '\b' || c == 127) { if (n) { n--; say("\b \b"); } continue; }
+        if (c < ' ' || c > '~' || n + 1U >= size) continue;
+        line[n++] = c; say("*");
+    }
+    line[n] = 0; say("\n");
+}
+static void ask_data(struct InstallData* data) {
+    char line[8];
+    say("\nThe data partition is SDFS with a journal. Enter keeps that, O changes it: ");
+    ask(line, sizeof(line));
+    if (!same(line, "o") && !same(line, "O")) return;
+    say("\nFAT32 is not recommended: it has no journal, and no file can be over 4 GiB.\n");
+    data->fat32 = yes("FAT32 instead of SDFS?", 0);
+    if (data->fat32) { data->journal = 0; return; }
+    say("Without a journal a power cut can destroy data.\n");
+    data->journal = yes("Journaled?", 1);
+    data->compress = yes("Compressed?", 0);
+    say("An encrypted partition is written completely once, which takes long, and SDOS asks for\nits password at every start.\n");
+    while ((data->encrypt = yes("Encrypted?", 0)) != 0) {
+        static char again[INSTALL_PASSWORD_MOST + 1U];
+        const char* no = install_no_encryption();
+        if (!no) {
+            ask_secret("Password: ", data->password, sizeof(data->password)); ask_secret("Once more: ", again, sizeof(again));
+            no = install_bad_password(data->password);
+            if (!no && !same(data->password, again)) no = "The two passwords are not the same.";
+            for (u32 i = 0; i < sizeof(again); i++) again[i] = 0;
+        }
+        if (!no) break;
+        say(no); say("\n");
+    }
+}
+
 static void not_installed(const char* then) { say("\n\nNOT INSTALLED: "); say(in.trouble); say("\n"); say(then); say("\n"); }
 void app_main(const struct KernelApi* table) {
     char line[16];
@@ -117,9 +165,13 @@ void app_main(const struct KernelApi* table) {
         if (no) { say("SDOS cannot be installed there: "); say(no); say(".\n"); continue; }
         struct InstallPlan plan;
         install_whole_disk(&info, disks[choice - 1U].flags, ask_size(&info), &plan);
+        ask_data(&plan.data);
         say("\nDisk "); say_number(choice); say(" ("); say_name(info.name, sizeof(info.name)); say(", "); say_size(info.sectors);
         say(") will have\n  SYSTEM  "); say_size(plan.system_sectors); say(", FAT32\n  DATA    "); say_size(plan.data_sectors);
-        say(", SDFS\nEverything on it WILL BE ERASED, other systems too.\nType ERASE in capital letters to go on, anything else to go back: ");
+        say(plan.data.fat32 ? ", FAT32" : plan.data.journal ? ", SDFS" : ", SDFS without a journal");
+        if (plan.data.compress) say(", compressed");
+        if (plan.data.encrypt) say(", encrypted");
+        say("\nEverything on it WILL BE ERASED, other systems too.\nType ERASE in capital letters to go on, anything else to go back: ");
         ask(line, sizeof(line));
         if (!same(line, "ERASE")) { say("Nothing was changed.\n"); continue; }
         say("\nInstalling...\n");

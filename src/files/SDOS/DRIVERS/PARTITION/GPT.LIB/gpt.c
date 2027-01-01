@@ -44,7 +44,8 @@ static int probe(const struct PartitionProbe* p,struct PartitionResult* out){
     int br=backup?header(p,backup,&b):1;
     if(ar&&br)return ar==1&&!protective?1:ar<0?ar:STORAGE_INVALID;
     if(!ar&&!br){
-        if(a.other!=b.at||b.other!=a.at||a.first!=b.first||a.last!=b.last||a.count!=b.count||a.size!=b.size||a.crc!=b.crc)return STORAGE_INVALID;
+        /* Only the entries may differ: the power was cut between the two copies. Then the first one counts. */
+        if(a.other!=b.at||b.other!=a.at||a.first!=b.first||a.last!=b.last||a.count!=b.count||a.size!=b.size)return STORAGE_INVALID;
         for(u32 i=0;i<16;i++)if(a.guid[i]!=b.guid[i])return STORAGE_INVALID;
     }
     const struct Header* h=ar?&b:&a;if(ar)out->flags|=STORAGE_BACKUP_TABLE;

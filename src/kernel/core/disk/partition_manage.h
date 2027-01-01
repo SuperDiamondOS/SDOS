@@ -26,9 +26,9 @@ static int pm_commit(u32 disk,u32 generation,const u8* before,const u8* after){
     return STORAGE_OK;
 }
 /* The primary entry "number" must still be the partition the caller means, and
-   be neither bootable nor SDFS data: those stay, mounted or not. */
+   be neither bootable nor SDFS data: those stay, mounted or not, unless "every" says otherwise. */
 static int partition_check_mbr(u32 disk,u32 generation,u32 number,unsigned long long first,
-                               unsigned long long count,u8 before[512]){
+                               unsigned long long count,u8 before[512],int every){
     struct DiskMedia media;
     if(!disk_check_media(disk)||!disk_get_media(disk,&media)||(media.flags&STORAGE_NO_MEDIA))return STORAGE_IO;
     if(generation!=disk_media_generation(disk))return STORAGE_BUSY;
@@ -40,11 +40,11 @@ static int partition_check_mbr(u32 disk,u32 generation,u32 number,unsigned long 
     if(before[510]!=0x55||before[511]!=0xaa)return STORAGE_UNSUPPORTED;
     const u8* e=before+446+(number-1)*16;
     if(!e[4]||pm_get32(e+8)!=first||pm_get32(e+12)!=count)return STORAGE_BUSY;
-    return e[0]||e[4]==PM_SDFS?STORAGE_DENIED:STORAGE_OK;
+    return !every&&(e[0]||e[4]==PM_SDFS)?STORAGE_DENIED:STORAGE_OK;
 }
-static int partition_delete_mbr(u32 disk,u32 generation,u32 number,unsigned long long first,unsigned long long count){
+static int partition_delete_mbr(u32 disk,u32 generation,u32 number,unsigned long long first,unsigned long long count,int every){
     u8 before[512],after[512];
-    int rc=partition_check_mbr(disk,generation,number,first,count,before);if(rc)return rc;
+    int rc=partition_check_mbr(disk,generation,number,first,count,before,every);if(rc)return rc;
     for(u32 i=0;i<512;i++)after[i]=before[i];
     for(u32 i=0;i<16;i++)after[446+(number-1)*16+i]=0;
     return pm_commit(disk,generation,before,after);

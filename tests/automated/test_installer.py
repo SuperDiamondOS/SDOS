@@ -8,6 +8,7 @@ import sys
 import time
 
 import build_image
+import screen
 import test_hardware
 import test_setup
 from session import Failure
@@ -75,11 +76,13 @@ def asked(m, text, seconds=30):
         time.sleep(.2)
 
 
-def choose(m, number, size=''):
+def choose(m, number, size='', data='\n'):
     asked(m, QUESTION)
     m.type(number + '\n')
     asked(m, 'MiB for the system partition')
     m.type(size + '\n')
+    asked(m, 'O changes it')
+    m.type(data)
     asked(m, 'anything else to go back')
     m.wait('WILL BE ERASED')
 
@@ -178,6 +181,105 @@ def again(s):
     s.command('NODE -e "console.log(require(\'fs\').statSync(\'/home/automated/a.txt\').size/1000)"', '3000', seconds=60)
 
 
+SECRET = 'only for 1 test'
+
+
+def click(m, text):
+    """The mouse to a text on the screen, and a click. Then it goes away: it would cover the text."""
+    m.wait(text)
+    y, x = next((y, x + 8 * line.index(text)) for y, x, line in m.places if text in line)
+    m.mouse(-1500, -1500)
+    m.mouse(x + 8, y + 4)
+    m.mouse(click=True)
+    m.mouse(-1500, -1500)
+
+
+def same_on_second_screen(m):
+    m.look()
+    path = m.folder / 'second.ppm'
+    for _ in range(5):
+        m.command('screendump', filename=str(path), device='second')
+        try:
+            second = screen.read_ppm(path)
+            break
+        except ValueError:
+            time.sleep(.3)
+    path.unlink()
+    if second.shape != m.picture.shape:
+        raise Failure('The second screen has another size: %s, not %s.' % (second.shape, m.picture.shape))
+    # The first card has only 6 bits for each color of its palette.
+    different = float((abs(second.astype(int) - m.picture.astype(int)) > 4).any(axis=2).mean())
+    if different > .01:
+        screen.write_png(m.folder / 'second.png', second)
+        raise Failure('%.1f %% of the second screen is different.' % (different * 100))
+
+
+def graphical(s):
+    """With mouse and keyboard, on two screens, to an encrypted and compressed data partition."""
+    s.off()
+    s.target.unlink()
+    with open(s.target, 'wb') as disk:
+        disk.truncate(700 * MIB)
+    s.image = s.installer
+    m = s.on(extra=['-drive', 'if=none,id=target,format=raw,cache=unsafe,file=%s' % s.target, '-device', 'nvme,serial=target,drive=target',
+                    '-device', 'secondary-vga,id=second'])
+    m.wait('Graphical installer', seconds=120)
+    m.type('g')
+    m.wait('On which disk?', seconds=120)
+    m.wait('Not possible: the installer itself')
+    m.save('disks')
+    same_on_second_screen(m)
+    click(m, 'QEMU NVMe')
+    time.sleep(.5)
+    m.key('ret')
+    m.wait('Size of SYSTEM')
+    m.save('sizes')
+    m.key('ret')
+    m.wait('SDFS (recommended)')
+    click(m, 'FAT32 (not')
+    m.wait('FAT32 HAS NO JOURNAL')
+    click(m, 'SDFS (rec')
+    m.wait('Journaled')
+    click(m, 'Journaled')
+    m.wait('WITHOUT A JOURNAL')
+    click(m, 'Journaled')
+    m.wait_gone('WITHOUT A JOURNAL')
+    click(m, 'Compressed')
+    click(m, 'Encrypted')
+    m.wait('At least 8 characters')
+    m.type(SECRET + '\t' + SECRET)
+    m.wait('nobody can read DATA again')
+    m.save('data')
+    m.type('\t\t\n')
+    m.wait('Yes, erase this disk')
+    m.wait('journaled, compressed, encrypted')
+    if head(s.target).strip(b'\0'):
+        raise Failure('The disk was written before the last question.')
+    click(m, 'Yes, erase')
+    time.sleep(.5)
+    m.save('ready')
+    m.type('\t\t\n')
+    m.wait('Installing...')
+    m.save('installing')
+    m.wait('Take the installer medium out', seconds=900, unwanted=('Not installed', 'Nothing was changed on', 'is erased and cannot'))
+    m.save('installed')
+    same_on_second_screen(m)
+    m.key('ret')
+    if not m.wait_end(60):
+        raise Failure('The computer did not restart.')
+
+
+def unlock(s):
+    """The installed SDOS asks for the password of the data partition."""
+    before, s.data_password, s.image = s.data_password, SECRET, s.target
+    try:
+        s.on(disk='nvme')
+        s.machine.wait('SDOS_DATA unlock password', seconds=240)
+        s.wait_start('Make yourself at home')
+    finally:
+        s.data_password = before
+
+
 def run(s, r):
     image = s.image
     r.section('Installer')
@@ -188,6 +290,8 @@ def run(s, r):
                 if r.check('Start from that disk', first_start, s) and r.check('Create accounts', test_setup.twice, s, test_setup.accounts):
                     r.check('Use it', use, s)
                     r.check('The same disk as NVMe with UEFI', again, s)
+            if r.check('Graphical installer on two screens', graphical, s):
+                r.check('Start from the encrypted disk', unlock, s)
     finally:
         s.off()
         s.image = image
