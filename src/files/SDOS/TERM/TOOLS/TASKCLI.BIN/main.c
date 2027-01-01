@@ -44,6 +44,8 @@ static void process_table(const struct KernelApi* api) {
         api->print(p.path);api->print("\n");
     }
     field(api,"Live processes: ",count);
+    struct SystemUsage system={0};
+    if(api->system_usage&&!api->system_usage(&system,sizeof(system)))field(api,"Processors: ",system.processors?system.processors:1U);
     if(before)api->mem_free(before);
     api->print("CPU: interval tick share (100 Hz, includes kernel calls); -- needs two samples.\n"
                "HEAP: owned API allocations; STACK/IMAGE: reserved backing, not RSS.\n"
@@ -71,7 +73,7 @@ void app_main(const struct KernelApi* api) {
     }
     if(task_word(&args,"usage")) {
         if(*args)goto invalid;
-        struct SystemUsage u;
+        struct SystemUsage u={0};
         if(!api->system_usage||api->system_usage(&u,sizeof(u))) {api->print("Usage API unavailable; rebuild the kernel.\n");return;}
         api->print("SYSTEM USAGE\n");
         bytes(api,"Managed heap total: ",u.heap_total);

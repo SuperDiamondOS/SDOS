@@ -6,8 +6,10 @@ section .text
 global ring3_enter
 global ring3_leave
 global ring0_enter
-global ring3_syscall_entry64
+global ring3_syscall_entries
 global ring3_kernel_rsp
+extern cpus_enter
+extern cpus_leave
 extern ring3_activate
 extern ring3_syscall64
 
@@ -33,6 +35,7 @@ ring3_enter:
     mov r14, rdx
     mov rdi, rcx
     call ring3_activate         ; IF stays clear until iretq
+    call cpus_leave
     push qword USER_SS
     push r14
     push qword 0x202            ; IF=1, IOPL=0: port I/O faults in ring 3
@@ -101,10 +104,17 @@ ring0_enter:
 ; SYSCALL: rax=number, rdi rsi rdx r10 r8 r9 = arguments, rcx=user rip,
 ; r11=user rflags. FMASK clears IF/TF/DF/AC, so no interrupt can arrive
 ; before the user stack pointer is saved on this task's kernel stack.
-ring3_syscall_entry64:
-    mov [rel syscall_user_rsp], rsp
-    mov rsp, [rel ring3_kernel_rsp]
-    push qword [rel syscall_user_rsp]
+; Every processor has an entry of its own, which knows where its stack is.
+%assign n 0
+%rep 16
+ring3_syscall_entry_%+n:
+    mov [rel syscall_user_rsp + n * 8], rsp
+    mov rsp, [rel ring3_kernel_rsp + n * 8]
+    push qword [rel syscall_user_rsp + n * 8]
+    jmp syscall_common
+%assign n n+1
+%endrep
+syscall_common:
     push rcx
     push r11
     push r9
@@ -114,11 +124,15 @@ ring3_syscall_entry64:
     push rsi
     push rdi
     push rax
+    call cpus_enter
     mov rdi, rsp
     sti
     call ring3_syscall64
     cli
-    add rsp, 56
+    mov [rsp], rax
+    call cpus_leave
+    pop rax
+    add rsp, 48
     pop r11
     pop rcx
     pop rsp
@@ -126,6 +140,14 @@ ring3_syscall_entry64:
 
 section .bss
 align 8
-ring3_kernel_rsp: resq 1
-syscall_user_rsp: resq 1
+ring3_kernel_rsp: resq 16
+syscall_user_rsp: resq 16
+section .rodata
+align 8
+ring3_syscall_entries:
+%assign n 0
+%rep 16
+    dq ring3_syscall_entry_%+n
+%assign n n+1
+%endrep
 section .note.GNU-stack noalloc noexec nowrite progbits

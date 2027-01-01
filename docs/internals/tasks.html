@@ -119,6 +119,45 @@ has a form it cannot wrap. Special cases:</p>
 <p>The app's <code>yield</code> (<code>kernel_api_yield</code>) also polls the network and
 pumps the desktop before and after switching.</p>
 
+<h2 id="processors">Several processors <span class="arm">x86_64</span></h2>
+<p>SDOS for x86_64 uses up to 16 processors. i686 and ARM use one.
+<code>CPU_CORES</code> in <a href="../reference/config.html#kernel-ini">KERNEL.INI</a>
+sets a smaller number. The line <q>Processors:</q> of the boot text says how many
+run, and why if there is only one.</p>
+<p>The kernel still runs on one processor at a time, so the rules above stay as they
+are. There is one lock: whoever holds it is in ring 0.</p>
+<ul>
+<li><b>Ring 3 code runs on all processors at once.</b> A program gives up the lock
+when it goes back to ring 3 (<code>cpus_leave()</code>) and waits for it when it calls
+the kernel or is interrupted (<code>cpus_enter()</code>). The lock is handed out in the
+order of asking.</li>
+<li><b>Ring 0 programs, kernel tasks and task 0 stay on processor 0.</b> They hold the
+lock while they run, so on more processors they would only wait for each other.</li>
+</ul>
+<p>So programs with much computing of their own gain: four threads that calculate take
+about as long as one. Programs that mostly call the kernel (files, drawing) do not get
+faster.</p>
+<h3>Start</h3>
+<p><code>cpus_start()</code> (<code>arch_specific/x86_64/smp.c</code>) finds the processors
+in the ACPI table MADT and wakes each with INIT and two startup messages. They begin
+in real mode at address 0x8000 (<code>smp_entry.asm</code>), switch to long mode with the
+kernel's page tables and take a TSS, a stack and an entry for <code>syscall</code> of
+their own.</p>
+<h3>Messages</h3>
+<table>
+<tr><th>Vector</th><th>Meaning</th></tr>
+<tr><td>0x40</td><td>Timer of this processor, 1 ms while it runs a program</td></tr>
+<tr><td>0x41</td><td>There is something to run</td></tr>
+<tr><td>0x42</td><td>Page tables changed: forget the old entries</td></tr>
+</table>
+<p>When memory is taken away from a program (<code>cpus_flush()</code>), the kernel waits
+until no other processor can reach it any more, before it gives the memory to someone
+else. The PIT on processor 0 keeps the time. <code>cpus_park()</code> stops the other
+processors before SEMIREBOOT, which starts them again.</p>
+<p>The share of a program in <code>TASKCLI</code>, <code>HTOP</code> and
+<code>TASKMGR</code> is per processor: 400 % are four of them.
+<code>R3TEST PARALLEL</code> measures the same work once and four times at once.</p>
+
 <h2>Storage pause</h2>
 <p>A USB stick can take a second or more for one write. So that the rest does not
 stand still with it, the driver calls <code>task_storage_pause()</code> while it
@@ -196,7 +235,7 @@ owner. The app-side API is described in <a href="../appdev/api.html">App API</a>
 <code>arm_kill</code> on the same task core. Its exit cleanup releases input, the desktop
 window, network sockets, libraries and heap blocks for the pid, then frees the image.</p>
 
-<p class="sources">Source: src/kernel/core/task/task.c, src/kernel/core/task/task.h, src/kernel/core/kernel_api/kernel_api.c, src/runtime/generate_api_gates.py, src/kernel/core/media_wait/media_wait.h, src/kernel/arch_specific/arm32/process.c, src/kernel/arch_specific/arm32/task_arch.S</p>
+<p class="sources">Source: src/kernel/core/task/task.c, src/kernel/core/task/task.h, src/kernel/core/task/cpus.h, src/kernel/arch_specific/x86_64/smp.c, src/kernel/core/kernel_api/kernel_api.c, src/runtime/generate_api_gates.py, src/kernel/core/media_wait/media_wait.h, src/kernel/arch_specific/arm32/process.c, src/kernel/arch_specific/arm32/task_arch.S</p>
 </div>
 </div>
 </body>

@@ -32,6 +32,8 @@ void kernel_api_window_present(const u8*,int);
 int kernel_api_console_attach(int pid);
 
 void kernel_api_power_shutdown(void);
+/* The ACPI table with this signature, or 0. */
+const void* kernel_api_acpi_table(const char signature[4]);
 void kernel_api_power_reboot(void);
 int kernel_api_power_semireboot(u32 flags);
 void kernel_api_power_suspend(void);

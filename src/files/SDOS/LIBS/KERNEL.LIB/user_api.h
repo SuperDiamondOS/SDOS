@@ -98,6 +98,8 @@ struct SystemUsage {
     usize heap_total, heap_used, heap_free, heap_metadata, heap_largest_free;
     u32 allocations, process_count, process_capacity;
     u32 uptime_ms, scheduler_ticks, preemptions;
+    /* Since SDOS has several processors; older kernels leave it alone (make it 0 before the call). */
+    u32 processors;
 };
 
 /* Tick samples, not cycle-accurate time: CPU includes kernel work on the task.

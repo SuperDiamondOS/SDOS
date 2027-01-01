@@ -25,6 +25,7 @@
 #include "monitors.h"
 #include "textdisp.h"
 #include "rtc_snapshot.h"
+#include "cpus.h"
 #ifdef SDOS_X86_64
 #include "platform64.h"
 #endif
@@ -1856,6 +1857,34 @@ static void acpi_probe_once(void) {
     }
 }
 
+/* A table that lies completely below 4 GiB and is intact, or 0. */
+static const struct AcpiSdtHeader* acpi_table_at(unsigned long long address) {
+    const struct AcpiSdtHeader* t = (const struct AcpiSdtHeader*)(usize)address;
+    if (address < 0x1000U || address > 0xfffff000ULL || t->length < sizeof(*t) ||
+        t->length > 0x1000000U || t->length > 0x100000000ULL - address) return 0;
+    return acpi_checksum_ok((const u8*)t, t->length) ? t : 0;
+}
+/* Only where all memory below 4 GiB is mapped (x86_64). */
+const void* kernel_api_acpi_table(const char signature[4]) {
+    const u8* rsdp = acpi_find_rsdp();
+    if (!rsdp) return 0;
+    usize step = 4U;
+    const struct AcpiSdtHeader* list = acpi_table_at(read_u32le(rsdp + 16));
+    if (!list && rsdp[15] >= 2U) {
+        list = acpi_table_at(read_u32le(rsdp + 24) | (unsigned long long)read_u32le(rsdp + 28) << 32);
+        step = 8U;
+    }
+    if (!list) return 0;
+    for (usize i = sizeof(*list); i + step <= list->length; i += step) {
+        const u8* entry = (const u8*)list + i;
+        unsigned long long address = read_u32le(entry);
+        if (step == 8U) address |= (unsigned long long)read_u32le(entry + 4) << 32;
+        const struct AcpiSdtHeader* t = acpi_table_at(address);
+        if (t && memeq8((const u8*)t->signature, signature, 4)) return t;
+    }
+    return 0;
+}
+
 static void memory_copy(void* dst_ptr, const void* src_ptr, usize size) {
     u8* dst = (u8*)dst_ptr;
     const u8* src = (const u8*)src_ptr;
@@ -2250,6 +2279,9 @@ int kernel_api_power_semireboot(u32 flags) {
     kernel_api_print_impl("SEMIREBOOT: clearing memory and starting again...\n");
     /* Never resume another task: from here on it could only write to disks. */
     task_kernel_enter();
+#ifdef SDOS_X86_64
+    cpus_park();
+#endif
     if (display_restore_boot_mode()) {
         task_kernel_leave();
         kernel_api_print_impl("SEMIREBOOT: the display did not return to its start mode. Use POWER REBOOT.\n");
@@ -3115,11 +3147,11 @@ static void run_one_background_process(void) {
 }
 
 void task_select(int id) {
-    struct KernelProcess* p=id?process_at(id-1):0;
+    struct KernelProcess* p=id>0?process_at(id-1):0;   /* below 0: a processor without work */
     /* A thread runs as its owner: same pid (memory ownership) and memory. */
     int thread=p&&p->used&&p->thread_owner;
     g_current_pid=p?(thread?p->owner_pid:p->pid):0;
-    paging_switch_context(thread?p->page_context:id);
+    paging_switch_context(thread?p->page_context:id<0?0:id);
 #ifdef SDOS_VIEWS
     struct KernelProcess* owner=thread?process_at(p->page_context-1):p;
     paging_view_show(owner?owner->view:0);
@@ -3483,7 +3515,8 @@ int kernel_api_proc_getpid(void) {
 int users_task_for_pid(int pid){int slot=find_process_slot_by_pid(pid);return slot<0?-1:slot+1;}
 
 int kernel_api_system_usage(struct SystemUsage* out, usize size) {
-    if(!out || size<sizeof(*out))return -1;
+    /* Programs from before the last field was added pass a smaller size. */
+    if(!out||size<__builtin_offsetof(struct SystemUsage,processors))return -1;
     if(!task_storage_busy())task_reap_resources();
     struct SystemUsage usage={0};
     heaps_init();heap_initialize(&g_kheap);
@@ -3509,7 +3542,10 @@ int kernel_api_system_usage(struct SystemUsage* out, usize size) {
     /* Allocated slots, not a hard maximum; spawning can grow this value. */
     usage.process_capacity=PROCESS_CAPACITY;
     usage.uptime_ms=uptime_ms();usage.scheduler_ticks=task_ticks();usage.preemptions=task_preemptions();
-    *out=usage;return 0;
+    usage.processors=(u32)cpus_count();
+    if(size>=sizeof(usage)){*out=usage;return 0;}
+    for(usize i=0;i<__builtin_offsetof(struct SystemUsage,processors);i++)((u8*)out)[i]=((const u8*)&usage)[i];
+    return 0;
 }
 
 int kernel_api_proc_usage(int pid,struct ProcessUsage* out,usize size) {

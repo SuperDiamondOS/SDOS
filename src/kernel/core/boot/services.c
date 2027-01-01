@@ -12,6 +12,7 @@
 #include "driver_manager.h"
 #include "paging.h"
 #include "task.h"
+#include "cpus.h"
 #include "textdisp.h"
 #ifdef SDOS_X86_64
 #include "platform64.h"
@@ -1127,6 +1128,11 @@ static void schedule_x86(void* context) {
     const struct KernelExtApi* api=context;
     task_preemption_start();
     api->print("Scheduler: preemptive, 100 Hz; kernel critical sections protected.\n");
+#ifdef SDOS_X86_64
+    api->print("Processors: ");print_u32_dec(api,(u32)cpus_count());
+    if(cpus_problem()){api->print(" (");api->print(cpus_problem());api->print(")");}
+    api->print("\n");
+#endif
 }
 static void failed_x86(void* context){
     const struct KernelExtApi* api=context;

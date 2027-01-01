@@ -66,7 +66,7 @@ the memory of other apps (<a href="../internals/memory.html#views">views</a>), b
 can. On an i686 processor without PAE (before 1995) ring 3 apps can too, and programs and
 kernel share one heap. The kernel checks the addresses that ring 3 apps
 <a href="../internals/ring3.html#addresses">pass to it</a>, but not what they lead to
-afterwards: a second thread can still change a text while a call waits. Apps can read the kernel's
+afterwards: a second thread can still change a text while a call waits, or at any time if it runs on another processor. Apps can read the kernel's
 code, but not its heap.</div>
 
 <p>Administrators can say who may run a ring 0 program or load a ring 0 library, for example

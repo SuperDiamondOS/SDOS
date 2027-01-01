@@ -2,6 +2,7 @@
 #include "types.h"
 #include "task.h"
 #include "kernel_api.h"
+#include "cpus.h"
 
 /* PAT entry 1 (chosen by PWT) becomes write combining. 0 without a PAT. */
 static int pat_write_combining(void) {
@@ -84,6 +85,7 @@ int paging_map_ram(unsigned long address, unsigned long long physical, unsigned 
     }
     unsigned long cr3;
     __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
+    cpus_flush(0);
     return 0;
 }
 int paging_guard_page(unsigned long address, int guard) {
@@ -108,6 +110,7 @@ int paging_guard_page(unsigned long address, int guard) {
         pd[index] = (unsigned long long)(unsigned long)pt | 7ULL;
         unsigned long cr3;
         __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
+        cpus_flush(0);
         entry = pd[index];
         views_sync(address);
     }
@@ -116,6 +119,7 @@ int paging_guard_page(unsigned long address, int guard) {
         unsigned long slot = (address >> 12) & 511UL;
         if (guard) pt[slot] &= ~PTE_PRESENT; else pt[slot] |= PTE_PRESENT;
         __asm__ volatile("invlpg (%0)" :: "r"(address) : "memory");
+        cpus_flush(0);
         views_sync(address);
     }
 done:
@@ -169,6 +173,7 @@ int paging_kernel_only(unsigned long start, unsigned long end) {
     }
     unsigned long cr3;
     __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
+    cpus_flush(1);
     __asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
     return 0;
 }
@@ -184,6 +189,7 @@ int paging_write_combine(unsigned long address, unsigned long size) {
         for (unsigned long i = first; i <= last; i++) { pd[i] |= 8ULL; views_sync(i << 21); }
         unsigned long cr3;
         __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3; wbinvd" : "=r"(cr3) :: "memory");
+        cpus_flush(1);
     }
     __asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
     return done ? 0 : -1;

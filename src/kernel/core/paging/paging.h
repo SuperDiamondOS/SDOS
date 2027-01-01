@@ -42,6 +42,9 @@ int paging_reserve_fault(unsigned long address);
 void* paging_view_create(int pid);
 void paging_view_show(void* view);
 void paging_view_destroy(void* view);
+/* The view that the running processor has loaded, and after another one was in the kernel: this one it is. */
+void* paging_view_loaded(void);
+void paging_view_assume(void* view);
 void paging_view_changed(unsigned long start, unsigned long size);
 int paging_fault(unsigned long address, unsigned code);
 /* x86_64: the addresses 4-8 MiB show the 4 MiB at memory (a multiple of 2 MiB) from now

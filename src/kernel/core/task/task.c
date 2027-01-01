@@ -1,4 +1,8 @@
 #include "task.h"
+#include "cpus.h"
+#if defined(SDOS_X86_64) && !defined(SDOS_TASK_HOST_TEST)
+#define SDOS_CPUS
+#endif
 struct Task {
     usize sp;
     int live;
@@ -21,6 +25,9 @@ struct Task {
     int busy, waiting, woken, wait_limited, wait_result;
     u32 round, wait_space, wait_until;
     usize wait_key;
+    int cpu;                /* the processor it runs on + 1; 0: none */
+    int light;              /* it only looked for something to do and went on waiting: see pick() */
+    int user;               /* its program runs in ring 3: see pick() */
     u8 fx[512] __attribute__((aligned(16)));
 };
 struct TaskBlock {
@@ -36,9 +43,37 @@ static void load_tls(usize base) {
     (void)base;
 #endif
 }
+/* One for each processor. cpu is the one in the kernel: it holds the lock, and everything
+   here is only touched with the lock, except what is volatile. */
+enum { CPU_KERNEL, CPU_USER, CPU_WAITS, CPU_SLEEPS, CPU_STOPPED };
+struct Cpu {
+    int task;                       /* below 0: nothing to do, see IDLE */
+    volatile u32 state, tables;     /* tables: which change of the page tables it knows */
+    volatile int woken;
+    u32 missed, began, busy_began, part;
+    int last_busy, left, sleeping;
+    usize tls;
+    void* view;
+    struct Task idle;
+};
+#ifdef SDOS_CPUS
+static struct Cpu cpus[CPUS_MAX];
+#else
+static struct Cpu cpus[1];
+#endif
+static struct Cpu* cpu=&cpus[0];
+static volatile int cpu_count=1;
+#define IDLE(index) (-2-(int)(index))
+#define current (cpu->task)
+#define run_since (cpu->began)
+#define busy_since (cpu->busy_began)
+#define busy_last (cpu->last_busy)
+#define slice (cpu->left)
+#define idling (cpu->sleeping)
 static struct TaskBlock* last_block=&seed;
 static int capacity=TASK_BOOT_CAPACITY;
 static struct Task* task_at(int id) {
+    if(id<-1&&id>=IDLE(cpu_count-1))return &cpus[-2-id].idle;
     if(id<0||id>=capacity)return 0;
     struct TaskBlock* block=&seed;
     while(id>=TASK_BOOT_CAPACITY){block=block->next;id-=TASK_BOOT_CAPACITY;}
@@ -63,12 +98,13 @@ int task_set_data(int id,unsigned key,void* data) {
     if(!task||key>=TASK_DATA_COUNT)return -1;
     task->data[key]=data;return 0;
 }
-static int current, initialized;
+static int initialized;
 static volatile u32 ticks, preemptions;
 /* Time in ms; when the task that runs now began; the next end of a task_wait(). */
 static volatile u32 millis;
-static u32 tick_part, run_since, busy_since, next_due, sched_round;
-static int due_set, wake_wanted, busy_last, slice, idling;
+static u32 tick_part, next_due, sched_round;
+static int due_set, wake_wanted;
+static int first_wanted;    /* a task that only processor 0 takes is ready */
 static int terminate_wanted, reap_wanted;
 enum { SLICE_MS = 10, QUICK_MS = 2, HANDOFF_MS = 4 };
 static int preemption_enabled;
@@ -244,9 +280,30 @@ __attribute__((naked,noinline)) static void switch_stack(usize* old, usize next)
 static void init(void) {
     if (initialized) return;
     TASK(0).live=1;
+    TASK(0).cpu=1;
     TASK(0).kernel_depth=1;
     TASK(0).uid=1; /* The existing boot session starts as root. */
     initialized=1;
+}
+/* Another processor without work looks for some. 0: there is none. */
+static int kick(void) {
+#ifdef SDOS_CPUS
+    for(int i=1;i<cpu_count;i++)if(cpus[i].state==CPU_SLEEPS&&!cpus[i].woken) {
+        cpus[i].woken=1;__sync_synchronize();
+        cpus_send((unsigned)i,CPU_WAKE);return 1;
+    }
+#endif
+    return 0;
+}
+/* Task t is ready: another processor takes it, or this one soon. */
+static void wake_for(const struct Task* t) {
+    if(t->user&&!t->light&&kick())return;
+    wake_wanted=1;
+#ifdef SDOS_CPUS
+    if(cpu_count==1||(t->user&&!t->light))return;
+    first_wanted=1;
+    if(cpus[0].state==CPU_SLEEPS&&!cpus[0].woken){cpus[0].woken=1;__sync_synchronize();cpus_send(0,CPU_WAKE);}
+#endif
 }
 int task_create(int id,void* stack,usize size,void (*entry)(void)) {
     init();
@@ -280,6 +337,7 @@ int task_create(int id,void* stack,usize size,void (*entry)(void)) {
     TASK(id).fs_internal_depth=0;
     TASK(id).tls=0;
     TASK(id).busy=TASK(id).waiting=TASK(id).woken=0;
+    TASK(id).cpu=TASK(id).light=TASK(id).user=0;
     TASK(id).round=sched_round-1;
     TASK(id).uid=TASK(current).uid;
     TASK(id).parent=current;
@@ -289,12 +347,13 @@ int task_create(int id,void* stack,usize size,void (*entry)(void)) {
     __asm__ volatile("fxsave %0":"=m"(TASK(id).fx));
 #endif
     TASK(id).live=1;
+    if(cpu_count>1)wake_for(task_at(id));
     return 0;
 }
 int task_current(void) { return current; }
 usize task_set_tls(usize base) {
     usize flags=irq_save(),old=TASK(current).tls;
-    TASK(current).tls=base;load_tls(base);
+    TASK(current).tls=base;cpu->tls=base;load_tls(base);
     irq_restore(flags);return old;
 }
 u32 task_uid(int id){init();return id>=0&&id<task_capacity()?TASK(id).uid:0xffffffffU;}
@@ -309,7 +368,7 @@ int task_live(int id) { init();return id>=0 && id<task_capacity() && TASK(id).li
    that internally yields may still own DMA buffers or a library reference. */
 void task_termination_point(int enabled) {TASK(current).termination_point=enabled && TASK(current).kernel_depth==1;}
 int task_can_terminate(int id) {
-    return id>0 && id<task_capacity() && id!=current && TASK(id).live &&
+    return id>0 && id<task_capacity() && id!=current && TASK(id).live && !TASK(id).cpu &&
         (!TASK(id).kernel_depth || TASK(id).termination_point);
 }
 int task_request_terminate(int id) {
@@ -351,14 +410,21 @@ void task_remove(int id) { if(id>0 && id<task_capacity() && id!=current){TASK(id
 /* Which task runs next, or -1: all of them sleep. Tasks that soon wait again (input,
    sound, windows, most threads) are quick and each get one turn between two slices of
    the busy ones, so many computing threads do not delay them. A task becomes busy
-   after QUICK_MS without a pause, and quick again when it waits or yields. */
+   after QUICK_MS without a pause, and quick again when it waits or yields.
+
+   With several processors, each one takes what no other runs. Only ring 3 code runs at the
+   same time as other code, so programs in ring 0 stay on processor 0: elsewhere they would
+   only wait for each other. Light tasks (programs that look again and again whether there
+   is something to do) stay there too, or they would keep all others awake. */
 static int pick(void) {
+    int others=0,first=cpu==&cpus[0],kicked=0;
     int quick=-1,quick_first=-1,any=-1,any_first=-1,busy=-1,busy_first=-1,resume=0,id=0;
     int handoff=(u32)(millis-busy_since)<HANDOFF_MS;
     due_set=wake_wanted=0;
+    if(first)first_wanted=0;
     for(struct TaskBlock* block=&seed;block;block=block->next)for(int i=0;i<TASK_BOOT_CAPACITY&&id<capacity;i++,id++) {
         struct Task* t=&block->tasks[i];
-        if(!t->live)continue;
+        if(!t->live||(t->cpu&&id!=current))continue;
         if(t->waiting) {
             if(!t->wait_limited)continue;
             if((int)(millis-t->wait_until)<0) {
@@ -367,6 +433,8 @@ static int pick(void) {
             }
             t->waiting=0;
         }
+        if(!t->user||t->light){if(!first){first_wanted=1;continue;}}
+        else others++;
         if(t->busy) {
             if(busy_first<0)busy_first=id;
             if(busy<0&&id>busy_last)busy=id;
@@ -389,6 +457,8 @@ static int pick(void) {
             busy_last=next;
         } else next=any>=0?any:any_first;
     }
+    if(next>=0&&TASK(next).user&&!TASK(next).light)others--;
+    while(others-->0&&!kicked)kicked=!kick();
     if(next>=0){TASK(next).round=sched_round;TASK(next).woken=0;}
     return next;
 }
@@ -403,6 +473,77 @@ static void idle(void) {
 #endif
 }
 static void reschedule(int preempted);
+#ifdef SDOS_CPUS
+#include "paging.h"
+/* ---- several processors -------------------------------------------------- */
+/* The lock: whoever comes first gets it first. */
+static volatile u32 lock_next,lock_now;
+static volatile u32 tables_changed;
+static struct Cpu* last_cpu=&cpus[0];       /* who was in the kernel before */
+static int parking;
+int cpus_count(void) {return cpu_count;}
+/* Interrupts are off. This processor is the one in the kernel now. */
+static void lock_taken(struct Cpu* me) {
+    me->state=CPU_KERNEL;cpu=me;
+    if(me->tables!=tables_changed){me->tables=tables_changed;cpus_reload_tables();}
+    if(last_cpu==me)return;
+    last_cpu=me;
+    paging_view_assume(me->view);
+    task_select(me->task);
+}
+static void lock_get(struct Cpu* me) {
+    u32 ticket=__sync_fetch_and_add(&lock_next,1U);
+    /* Interrupts while it waits: processor 0 counts the time. */
+    if(lock_now!=ticket) {
+        __asm__ volatile("sti");
+        while(lock_now!=ticket)__asm__ volatile("pause");
+        __asm__ volatile("cli");
+    }
+    __sync_synchronize();
+    lock_taken(me);
+}
+static int lock_try(struct Cpu* me) {
+    u32 now=lock_now;
+    if(!__sync_bool_compare_and_swap(&lock_next,now,now+1U))return 0;
+    lock_taken(me);return 1;
+}
+static void lock_leave(u32 state) {
+    cpu->view=paging_view_loaded();
+    cpu->state=state;
+    __sync_synchronize();
+    lock_now++;
+}
+void cpus_enter(void) {
+    if(cpu_count==1)return;
+    struct Cpu* me=&cpus[cpus_index()];
+    me->state=CPU_WAITS;lock_get(me);
+}
+void cpus_leave(void) {if(cpu_count>1){TASK(current).user=1;lock_leave(CPU_USER);}}
+/* Where another task could run anyway, another processor may come in too. Interrupts are off. */
+static void lock_offer(void) {
+    if(cpu_count==1||lock_next==lock_now+1U||!TASK(current).live)return;
+    struct Cpu* me=cpu;
+    lock_leave(CPU_WAITS);lock_get(me);
+}
+void cpus_flush(int users) {
+    if(cpu_count==1)return;
+    u32 wanted=++tables_changed;
+    cpu->tables=wanted;__sync_synchronize();
+    if(!users)return;
+    for(int i=0;i<cpu_count;i++)if(cpus[i].state==CPU_USER)cpus_send((unsigned)i,CPU_FLUSH);
+    for(int i=0;i<cpu_count;i++)while(cpus[i].state==CPU_USER&&cpus[i].tables!=wanted)__asm__ volatile("pause");
+}
+void cpus_end_of_interrupt(void);
+void cpus_flush_now(void) {
+    struct Cpu* me=&cpus[cpus_index()];
+    u32 wanted=tables_changed;
+    __sync_synchronize();cpus_reload_tables();me->tables=wanted;
+    cpus_end_of_interrupt();
+}
+#else
+#define lock_offer() ((void)0)
+int cpus_count(void) {return 1;}
+#endif
 void task_yield(void) {reschedule(0);}
 int task_wait(usize key,u32 space,u32 ms) {
     usize flags=irq_save();
@@ -436,7 +577,8 @@ int task_wake(usize key,u32 space,int count) {
         for(int i=0;i<TASK_BOOT_CAPACITY&&id<capacity&&found<count;i++,id++) {
             struct Task* t=&block->tasks[i];
             if(!t->live||!t->waiting||t->wait_key!=key||t->wait_space!=space)continue;
-            t->waiting=0;t->wait_result=0;t->woken=1;wake_wanted=1;found++;
+            t->waiting=0;t->wait_result=0;t->woken=1;t->light=0;wake_for(t);
+            found++;
         }
     irq_restore(flags);return found;
 }
@@ -497,39 +639,108 @@ static void storage_gate(const char* name) {
     if(!storage_owner){storage_last=0;(void)task_wait(0,0,2);}
     task_storage_enter();
 }
+static void switch_to(int next);
+#ifdef SDOS_CPUS
+/* Without work. On a stack of its own: the task that ran before may go on elsewhere. */
+static void idle_loop(void) {
+    for(;;) {
+        struct Cpu* me=cpu;
+        int next=-1;
+        if(!(parking&&me!=&cpus[0])) {
+            if(!missing_media()&&!media_supervising)next=pick();
+            else if(me==&cpus[0])for(int id=0;id<capacity&&next<0;id++)
+                if(TASK(id).live&&!TASK(id).cpu&&(!id||(TASK(id).kernel_depth&&!TASK(id).termination_point&&!TASK(id).parked)))next=id;
+        }
+        if(next>=0){switch_to(next);continue;}
+        me->woken=0;idling=1;
+        lock_leave(CPU_SLEEPS);
+        /* A message from before this moment ends the hlt at once. */
+        __asm__ volatile("sti; hlt; cli":::"memory","cc");
+        me->state=CPU_WAITS;
+        lock_get(me);
+        idling=0;
+    }
+}
+static u8 idle_stack[16384] __attribute__((aligned(16)));       /* of processor 0 */
+void cpus_run(unsigned index) {
+    struct Cpu* me=&cpus[index];
+    me->task=IDLE(index);me->state=CPU_WAITS;
+    while(cpu_count<=(int)index)__asm__ volatile("pause");
+    lock_get(me);
+    idle_loop();
+    for(;;);
+}
+void cpus_park(void) {
+    if(cpu_count==1)return;
+    /* Not preempted: kernel_depth is set here. To processor 0 by leaving this one. */
+    parking=1;
+    for(;;) {
+        int busy=cpu!=&cpus[0];
+        for(int i=1;i<cpu_count;i++)if(cpus[i].task>=0)busy=1;
+        if(!busy)break;
+        (void)task_wait(0,0,1);
+    }
+    cpus_halt_others();
+    for(int i=1;i<cpu_count;i++)cpus[i].state=CPU_STOPPED;
+    cpu_count=1;
+}
+#endif
 static void reschedule(int preempted) {
     supervise_media();
     usize flags=irq_save();
     init();
+    TASK(current).light=!preempted&&!TASK(current).waiting&&(u32)(millis-run_since)<1U;
+    lock_offer();
     TASK(current).preempt_pending=0;
     u32 paused=missing_media()||media_supervising;
     TASK(current).busy=preempted;
     /* Ending a program closes its files and libraries: not in the middle of a storage call. */
     if(!paused&&!storage_owner){reap_cancelled();if(reap_wanted)task_reap_resources();}
-    int previous=current,next=current;
+    int next=current;
     int candidate=current;
-    if(!paused){while((next=pick())<0){idling=1;idle();idling=0;}}
+    if(!paused) {
+#ifdef SDOS_CPUS
+        if(cpu_count>1)next=parking&&cpu!=&cpus[0]?-1:pick();
+        else
+#endif
+        while((next=pick())<0){idling=1;idle();idling=0;}
+    }
     else for(int i=0;i<task_capacity();i++) {
         candidate=candidate+1==task_capacity()?0:candidate+1;
+        if((TASK(candidate).cpu&&candidate!=current)||(!candidate&&cpu!=&cpus[0]))continue;
         if(TASK(candidate).live&&(!paused||!candidate||
            (TASK(candidate).kernel_depth&&!TASK(candidate).termination_point&&!TASK(candidate).parked))){next=candidate;break;}
     }
+#ifdef SDOS_CPUS
+    if(next<0)next=IDLE(cpu-cpus);
+#endif
+    switch_to(next);
+    irq_restore(flags);
+    supervise_media();
+}
+/* Interrupts are off. Returns when this task runs again, perhaps on another processor. */
+static void switch_to(int next) {
+    int previous=current;
     run_since=millis;if(TASK(next).busy)busy_since=millis;
-    if(next==previous) {irq_restore(flags);supervise_media();return;}
+    if(next==previous)return;
     kernel_run_checkpoint(task_at(previous));
 #ifndef SDOS_ARM32
     __asm__ volatile("fxsave %0":"=m"(TASK(previous).fx));
 #endif
+    TASK(previous).cpu=0;
     current=next;
+    TASK(next).cpu=(int)(cpu-cpus)+1;
     task_select(next);
-    if(TASK(next).tls!=TASK(previous).tls)load_tls(TASK(next).tls);
+    if(next>=0&&TASK(next).tls!=cpu->tls){cpu->tls=TASK(next).tls;load_tls(cpu->tls);}
+#ifdef SDOS_CPUS
+    /* Its timer: only while it has work. */
+    if(cpu!=&cpus[0]&&(next<0||previous<0))cpus_timer(next>=0);
+#endif
 #ifndef SDOS_ARM32
     __asm__ volatile("fxrstor %0"::"m"(TASK(next).fx));
 #endif
     switch_stack(&TASK(previous).sp,TASK(next).sp);
-    if(reap_wanted&&!missing_media()&&!media_supervising&&!storage_owner){reap_wanted=0;task_reap_resources();}
-    irq_restore(flags);
-    supervise_media();
+    if(current>=0&&reap_wanted&&!missing_media()&&!media_supervising&&!storage_owner){reap_wanted=0;task_reap_resources();}
 }
 void task_finish(void) {
     (void)irq_save();
@@ -587,7 +798,7 @@ int task_kernel_call_info(struct KernelCallInfo* out,usize size) {
     usize flags=irq_save();*out=kernel_calls;irq_restore(flags);return 0;
 }
 int task_in_user_api(void) {return TASK(current).kernel_depth==1;}
-void task_app_enter(void) {TASK(current).kernel_depth=0;__asm__ volatile("":::"memory");while(missing_media())task_yield();}
+void task_app_enter(void) {TASK(current).user=0;TASK(current).kernel_depth=0;__asm__ volatile("":::"memory");while(missing_media())task_yield();}
 void task_app_leave(void) {TASK(current).kernel_depth=1;__asm__ volatile("":::"memory");task_storage_enter();}
 u32 task_ticks(void) {return ticks;}
 u32 task_millis(void) {return millis;}
@@ -600,21 +811,51 @@ int task_usage(int id,u32* cpu_ticks,u32* total_ticks,u32* generation) {
     *cpu_ticks=TASK(id).cpu_ticks;*total_ticks=ticks;*generation=TASK(id).generation;
     irq_restore(flags);return 0;
 }
-static void advance(u32 ms) {
+/* The time: always the first processor. */
+static void advance_time(u32 ms) {millis+=ms;tick_part+=ms;if(tick_part>=10){tick_part-=10;ticks++;}}
+/* ms more for the task that runs. */
+static void advance_task(u32 ms) {
     struct Task* task=task_at(current);
+    if(idling)return;
     task->interrupt_depth++;
-    millis+=ms;tick_part+=ms;
-    if(tick_part>=10){tick_part-=10;ticks++;if(!idling)task->cpu_ticks++;}
-    if(idling){task->interrupt_depth--;return;}
+    cpu->part+=ms;
+    while(cpu->part>=10){cpu->part-=10;task->cpu_ticks++;}
     if(task->busy)slice-=(int)ms;
+#ifdef SDOS_CPUS
+    /* Somebody woke up: rather a processor without work than this one. */
+    if(cpu_count>1) {
+        if(due_set&&(int)(millis-next_due)>=0&&kick())due_set=0;
+        if(cpu==&cpus[0]&&first_wanted)wake_wanted=1;
+        if(parking)wake_wanted=1;
+    }
+#endif
     int wanted=ms>=10||wake_wanted||(due_set&&(int)(millis-next_due)>=0)||
         (task->busy?slice<=0:(u32)(millis-run_since)>=QUICK_MS);
     if(preemption_enabled&&wanted) {
         if(task->kernel_depth)task->preempt_pending=1;
         else {preemptions++;reschedule(slice_over());}
-    }
+    } else if(!task->kernel_depth)lock_offer();
     task->interrupt_depth--;
 }
+static void advance(u32 ms) {advance_time(ms);advance_task(ms);}
+#ifdef SDOS_CPUS
+/* One millisecond of a processor. Ring 3 code goes on computing while another processor is
+   in the kernel, but not for too long. */
+static void tick(void) {
+    struct Cpu* me=&cpus[cpus_index()];
+    if(me->state==CPU_KERNEL){advance_task(1);return;}
+    if(me->state!=CPU_USER)return;
+    me->missed++;
+    if(!lock_try(me)) {
+        if(me->missed<10U)return;
+        cpus_enter();
+    }
+    u32 ms=me->missed;me->missed=0;
+    advance_task(ms<10U?ms:9U);
+    cpus_leave();
+}
+void cpus_tick(const usize* frame) {(void)frame;cpus_end_of_interrupt();tick();}
+#endif
 /* 100 Hz: boards without a faster timer, and tests. */
 void task_timer_tick(void) {advance(10);}
 
@@ -636,10 +877,13 @@ extern void* kernel_api_mem_alloc(usize size) __attribute__((weak));
 void task_irq_tick(const usize* frame) {
     pic_out(0x20,0x20);
 #ifdef SDOS_X86_64
-    if(task_samples&&!(millis%SAMPLE_MS))task_samples[task_sample_count++%SAMPLES]=(struct Sample){idling?0:frame[15],
+    if(cpu_count==1&&task_samples&&!(millis%SAMPLE_MS))task_samples[task_sample_count++%SAMPLES]=(struct Sample){idling?0:frame[15],
         idling||!TASK(current).kernel_depth?0:TASK(current).kernel_call_name,(u32)current,(u32)idling};
 #else
     (void)frame;
+#endif
+#ifdef SDOS_CPUS
+    if(cpu_count>1){advance_time(1);tick();return;}
 #endif
     advance(1);
 }
@@ -700,6 +944,21 @@ void task_preemption_start(void) {
     if(!task_samples&&kernel_api_mem_alloc)task_samples=kernel_api_mem_alloc(SAMPLES*sizeof(*task_samples));
 #endif
     preemption_enabled=1;
+#ifdef SDOS_CPUS
+    /* Still without interrupts: nobody else may be in the kernel before the lock is held. */
+    int found=(int)cpus_start();
+    if(found>1) {
+        for(int i=0;i<found;i++){cpus[i].tables=0;cpus[i].tls=cpus[i].idle.tls=0;}
+        cpu->tls=TASK(current).tls;
+        /* The idle task of processor 0 begins in idle_loop(). */
+        usize* sp=(usize*)(idle_stack+sizeof(idle_stack));
+        *--sp=0;*--sp=(usize)idle_loop;*--sp=2;for(int i=0;i<6;i++)*--sp=0;
+        cpus[0].idle.sp=(usize)sp;
+        for(int i=0;i<found;i++)__asm__ volatile("fxsave %0":"=m"(cpus[i].idle.fx));
+        lock_next=1;__sync_synchronize();
+        cpu_count=found;
+    }
+#endif
     __asm__ volatile("sti":::"memory");
 }
 #else

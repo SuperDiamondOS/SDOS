@@ -110,6 +110,18 @@ int paging_reserve_fault(unsigned long address) {
     *entry = fresh; r->pages++;
     return 1;
 }
+/* No processor knows the old entries any more. */
+static rv_u64 rv_waiting[256];               /* pages that go back after that */
+static unsigned rv_waiting_count;
+static void rv_flush(void) {
+    usize cr3; __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
+    cpus_flush(1);
+    while (rv_waiting_count) rv_give(&rv_data, rv_waiting[--rv_waiting_count]);
+}
+static void rv_later(rv_u64 entry) {
+    if (rv_waiting_count == sizeof(rv_waiting) / sizeof(*rv_waiting)) rv_flush();
+    rv_waiting[rv_waiting_count++] = entry;
+}
 /* Gives the RAM of [low, high) back; the addresses stay reserved and read as zero. */
 static void rv_discard(struct RvRegion* r, unsigned long low, unsigned long high) {
     unsigned long at = low, freed = 0;
@@ -117,21 +129,25 @@ static void rv_discard(struct RvRegion* r, unsigned long low, unsigned long high
         unsigned level = 39U;
         volatile rv_u64* entry = 0;
         for (; level >= 12U; level -= 9U) { entry = rv_walk(at, level, 0); if (!entry || !(*entry & 1ULL)) { entry = 0; break; } }
-        if (entry) { rv_give(&rv_data, *entry); *entry = 0; freed++; level = 12U; }
+        if (entry) {
+            rv_u64 old = *entry; *entry = 0; freed++; level = 12U;
+            if (cpus_count() > 1) rv_later(old); else rv_give(&rv_data, old);
+        }
         at = (at & ~((1UL << level) - 1UL)) + (1UL << level);
     }
-    if (freed) { usize cr3; __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory"); r->pages -= freed; }
+    if (freed) { rv_flush(); r->pages -= freed; }
 }
 static void rv_release(struct RvRegion* r) {
     rv_discard(r, r->low, r->high);
     for (unsigned long at = r->base; at < r->base + r->span; at += RV_GIGA) {
         volatile rv_u64* top = rv_walk(at, 30U, 0);
         if (!top || !(*top & 1ULL)) continue;
-        volatile rv_u64* directory = (volatile rv_u64*)(unsigned long)(*top & RV_ADDRESS);
+        rv_u64 old = *top;
+        volatile rv_u64* directory = (volatile rv_u64*)(unsigned long)(old & RV_ADDRESS);
+        *top = 0; views_forget(at); rv_flush();
         for (unsigned i = 0; i < 512U; i++) if (directory[i] & 1ULL) rv_give(&rv_tables, directory[i]);
-        rv_give(&rv_tables, *top); *top = 0; views_forget(at);
+        rv_give(&rv_tables, old);
     }
-    usize cr3; __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory");
     r->span = 0;
 }
 static int rv_start(void) {
