@@ -39,8 +39,8 @@ mount or write a physical drive.</p>
 <h2>Choosing the image</h2>
 <table>
 <tr><th>Machine</th><th>Build and package</th><th>Image</th></tr>
-<tr><td>x86 PC, BIOS or UEFI with legacy/CSM boot, 32-bit kernel</td><td><code>ARCH=i686 ./build.sh</code><br><code>ARCH=i686 ./package.sh --mbr-img</code></td><td><code>dist/i686/os.img</code></td></tr>
-<tr><td>x86 PC, BIOS or legacy/CSM boot, 64-bit kernel</td><td><code>ARCH=x86_64 ./build.sh</code><br><code>ARCH=x86_64 ./package.sh --mbr-img</code></td><td><code>dist/x86_64/os.img</code></td></tr>
+<tr><td>x86 PC, BIOS or 64-bit UEFI, 32-bit kernel</td><td><code>ARCH=i686 ./build.sh</code><br><code>ARCH=i686 ./package.sh --mbr-img</code></td><td><code>dist/i686/os.img</code></td></tr>
+<tr><td>x86 PC, BIOS or 64-bit UEFI, 64-bit kernel</td><td><code>ARCH=x86_64 ./build.sh</code><br><code>ARCH=x86_64 ./package.sh --mbr-img</code></td><td><code>dist/x86_64/os.img</code></td></tr>
 <tr><td>PC with 32-bit (IA32) UEFI firmware</td><td><code>ARCH=i686 ./build.sh</code><br><code>ARCH=i686 ./package.sh --efi-img</code></td><td><code>dist/i686/os-efi.img</code></td></tr>
 <tr><td>Raspberry Pi 1 Model B+</td><td><code>ARCH=arm32 BOARD=rpi1b+ ./build.sh</code><br><code>ARCH=arm32 BOARD=rpi1b+ ./package.sh --rpi-img</code></td><td><code>dist/arm32/rpi1b+/os.img</code></td></tr>
 </table>
@@ -75,16 +75,18 @@ boot code.</p>
 
 <h2>x86 boot</h2>
 <ul>
-<li><b>BIOS/MBR (<code>os.img</code>).</b> The MBR loads BOOT2 from the
+<li><b>BIOS (<code>os.img</code>).</b> The MBR loads BOOT2 from the
 sectors right after it. The i686 BOOT2 reads the kernel and its modules
 through BIOS INT 13h from the drive the BIOS booted. The
 x86_64 BOOT2 reads the boot disk with its own ATA and USB (xHCI, EHCI, UHCI)
-drivers. On a UEFI PC, enable legacy or CSM boot for these images.</li>
+drivers.</li>
+<li><b>64-bit UEFI (<code>os.img</code>).</b> The same stick: the firmware starts
+<code>\EFI\BOOT\BOOTX64.EFI</code> from the FAT32 system volume, for the 32-bit system
+too. Turn Secure Boot off. If a computer offers both ways, either works;
+<code>POWER SEMIREBOOT</code> needs a start through the BIOS (legacy or CSM).</li>
 <li><b>IA32 UEFI (<code>os-efi.img</code>).</b> The loader is
 <code>\EFI\BOOT\BOOTIA32.EFI</code> on the FAT32 system volume. Only 32-bit
-UEFI firmware runs it; 64-bit UEFI firmware looks for
-<code>BOOTX64.EFI</code>, which SDOS does not provide. x86_64 has no EFI
-loader.</li>
+UEFI firmware runs it. It starts the 32-bit system only.</li>
 </ul>
 <p>After the kernel starts, it brings up its own disk and USB drivers. See <a href="../drivers/usb.html">USB
 drivers</a>, <a href="../drivers/disk.html">disk drivers</a> and

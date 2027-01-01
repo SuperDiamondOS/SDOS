@@ -19,10 +19,14 @@ case "$MONITORS" in
     *) echo 'error: MONITORS must be 1, 2, 3 or 4' >&2; exit 1 ;;
 esac
 
+# efi64: a computer with a 64-bit UEFI, which starts the i686 system as well.
+if [ "$BOOT_MODE" = efi64 ]; then
+    QEMU_SYSTEM=${QEMU_SYSTEM:-qemu-system-x86_64}
+fi
 case "$ARCH" in
     i686) QEMU_SYSTEM=${QEMU_SYSTEM:-qemu-system-i386} ;;
     x86_64) QEMU_SYSTEM=${QEMU_SYSTEM:-qemu-system-x86_64}
-        if [ "$BOOT_MODE" != mbr ]; then echo 'error: the x86_64 development port currently supports MBR boot only' >&2; exit 1; fi ;;
+        if [ "$BOOT_MODE" = efi ]; then BOOT_MODE=efi64; fi ;;
     arm32) exec sh "$SCRIPT_DIR/src/kernel/arch_specific/arm32/qemu.sh" ;;
     *) echo "error: unsupported ARCH '$ARCH' (supported: i686, x86_64, arm32)" >&2; exit 1 ;;
 esac
@@ -40,13 +44,13 @@ case "$AUDIO_DEVICE" in
 esac
 # IMAGE=path boots another image, for example one of a TOOLCHAIN=gnu build.
 case "$BOOT_MODE" in
-    mbr) IMAGE_PATH=${IMAGE:-$SCRIPT_DIR/dist/$ARCH/os.img} ;;
+    mbr|efi64) IMAGE_PATH=${IMAGE:-$SCRIPT_DIR/dist/$ARCH/os.img} ;;
     efi) IMAGE_PATH=${IMAGE:-$SCRIPT_DIR/dist/$ARCH/os-efi.img} ;;
-    *) echo "error: BOOT_MODE must be mbr or efi" >&2; exit 1 ;;
+    *) echo "error: BOOT_MODE must be mbr, efi or efi64" >&2; exit 1 ;;
 esac
 case "$STORAGE_MODE" in
     usb|ide) ;;
-    *) echo "Usage: ARCH=i686 BOOT_MODE=mbr|efi ./qemu.sh [usb|ide]" >&2; exit 1 ;;
+    *) echo "Usage: ARCH=i686 BOOT_MODE=mbr|efi|efi64 ./qemu.sh [usb|ide]" >&2; exit 1 ;;
 esac
 
 if ! command -v "$QEMU_SYSTEM" >/dev/null 2>&1; then
@@ -55,8 +59,9 @@ if ! command -v "$QEMU_SYSTEM" >/dev/null 2>&1; then
     exit 1
 fi
 if [ ! -f "$IMAGE_PATH" ]; then
+    if [ "$BOOT_MODE" = efi ]; then PACKAGE=efi; else PACKAGE=mbr; fi
     echo "Image not found at $IMAGE_PATH" >&2
-    echo "Run ARCH=$ARCH ./build.sh && ARCH=$ARCH ./package.sh --$BOOT_MODE-img first." >&2
+    echo "Run ARCH=$ARCH ./build.sh && ARCH=$ARCH ./package.sh --$PACKAGE-img first." >&2
     exit 1
 fi
 
@@ -85,14 +90,16 @@ else
     set -- "$@" -device sb16,audiodev=sdosaudio
 fi
 
-if [ "$BOOT_MODE" = efi ]; then
+if [ "$BOOT_MODE" != mbr ]; then
     EFI_FIRMWARE=${EFI_FIRMWARE:-}
     EFI_VARS_TEMPLATE=${EFI_VARS_TEMPLATE:-}
     if [ -z "$EFI_FIRMWARE" ]; then
-        for candidate in \
-            /usr/share/ovmf-ia32/OVMF_CODE_4M.fd \
-            /usr/share/ovmf-ia32/OVMF.fd \
-            /usr/share/qemu/edk2-i386-code.fd; do
+        if [ "$BOOT_MODE" = efi64 ]; then
+            set_firmware='/usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd'
+        else
+            set_firmware='/usr/share/ovmf-ia32/OVMF_CODE_4M.fd /usr/share/ovmf-ia32/OVMF.fd /usr/share/qemu/edk2-i386-code.fd'
+        fi
+        for candidate in $set_firmware; do
             if [ -f "$candidate" ]; then
                 EFI_FIRMWARE=$candidate
                 break
@@ -108,12 +115,13 @@ if [ "$BOOT_MODE" = efi ]; then
     fi
     if [ -z "$EFI_FIRMWARE" ] || [ ! -f "$EFI_FIRMWARE" ] || \
        [ -z "$EFI_VARS_TEMPLATE" ] || [ ! -f "$EFI_VARS_TEMPLATE" ]; then
-        echo "error: IA32 UEFI firmware was not found." >&2
-        echo "Install it with: sudo apt install ovmf-ia32" >&2
-        echo "Or set EFI_FIRMWARE and EFI_VARS_TEMPLATE to the IA32 pflash files." >&2
+        if [ "$BOOT_MODE" = efi64 ]; then EFI_PACKAGE=ovmf; else EFI_PACKAGE=ovmf-ia32; fi
+        echo "error: UEFI firmware was not found." >&2
+        echo "Install it with: sudo apt install $EFI_PACKAGE" >&2
+        echo "Or set EFI_FIRMWARE and EFI_VARS_TEMPLATE to its pflash files." >&2
         exit 1
     fi
-    EFI_VARS="$SCRIPT_DIR/build/obj/$ARCH/edk2-i386-vars.fd"
+    EFI_VARS="$SCRIPT_DIR/build/obj/$ARCH/$BOOT_MODE-vars.fd"
     mkdir -p "${EFI_VARS%/*}"
     if [ ! -f "$EFI_VARS" ] || [ "$EFI_VARS_TEMPLATE" -nt "$EFI_VARS" ]; then
         cp "$EFI_VARS_TEMPLATE" "$EFI_VARS"

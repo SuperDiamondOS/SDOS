@@ -31,8 +31,8 @@ ordinary packages built from <code>src/files/</code>.</p>
 <h2>Supported targets</h2>
 <table>
 <tr><th>Target</th><th>Boot</th><th>Image</th></tr>
-<tr><td><code>i686</code></td><td>BIOS/MBR, or 32-bit (IA32) UEFI</td><td><code>package.sh --mbr-img</code> or <code>--efi-img</code></td></tr>
-<tr><td><code>x86_64</code></td><td>BIOS/MBR</td><td><code>package.sh --mbr-img</code></td></tr>
+<tr><td><code>i686</code></td><td>BIOS/MBR, or UEFI (64-bit and IA32)</td><td><code>package.sh --mbr-img</code> or <code>--efi-img</code></td></tr>
+<tr><td><code>x86_64</code></td><td>BIOS/MBR, or 64-bit UEFI</td><td><code>package.sh --mbr-img</code></td></tr>
 <tr><td><code>arm32</code>, board <code>virt</code></td><td>QEMU <code>virt</code> loads the kernel directly</td><td><code>package.sh --virt-img</code> (storage disk)</td></tr>
 <tr><td><code>arm32</code>, board <code>rpi1b+</code></td><td>Raspberry Pi 1 Model B+ firmware</td><td><code>package.sh --rpi-img</code> (SD card)</td></tr>
 </table>

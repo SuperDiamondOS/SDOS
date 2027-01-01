@@ -86,15 +86,16 @@ still there next time; `package.sh` makes a new, empty one.
 | `AUDIO=none` | no sound, for example when QEMU finds no sound output |
 | `IMAGE=path` | start another image |
 
-To use a real computer, write `os.img` to a USB stick (this erases the stick) and start from it in
-BIOS/legacy mode: see [docs/build/hardware.html](docs/build/hardware.html).
+To use a real computer, write `os.img` to a USB stick (this erases the stick) and start from it with
+a BIOS or a 64-bit UEFI (Secure Boot off): see [docs/build/hardware.html](docs/build/hardware.html).
 
 ## Other machines
 
 | Machine | Build | Image | Start |
 |---|---|---|---|
 | 32-bit PC | `ARCH=i686 ./build.sh` | `ARCH=i686 ./package.sh --mbr-img` | `ARCH=i686 ./qemu.sh` |
-| 32-bit PC, UEFI | the same | `ARCH=i686 ./package.sh --efi-img` | `ARCH=i686 BOOT_MODE=efi ./qemu.sh` (needs `ovmf-ia32`) |
+| PC with a 64-bit UEFI | as above | the same `--mbr-img` | `BOOT_MODE=efi64 ./qemu.sh` (needs `ovmf`) |
+| PC with a 32-bit UEFI | `ARCH=i686 ./build.sh` | `ARCH=i686 ./package.sh --efi-img` | `ARCH=i686 BOOT_MODE=efi ./qemu.sh` (needs `ovmf-ia32`) |
 | ARM, QEMU `virt` | `ARCH=arm32 ./build.sh` | `ARCH=arm32 ./package.sh --virt-img` | `./qemu.sh virt` (needs `qemu-system-arm`) |
 | Raspberry Pi 1 B+ | `ARCH=arm32 BOARD=rpi1b+ ./build.sh` | `ARCH=arm32 BOARD=rpi1b+ ./package.sh --rpi-img` | `./qemu.sh rpi1b+` |
 

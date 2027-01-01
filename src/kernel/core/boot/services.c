@@ -1,4 +1,7 @@
 #include "modules.h"
+#ifndef SDOS_X86_64
+#include "../../arch_specific/i686/own_start.h"
+#endif
 #include "kernel_ext_api.h"
 #include "kernel_boot.h"
 #include "boot_hw.h"
@@ -1140,6 +1143,9 @@ static void failed_x86(void* context){
     api->power_shutdown();
 }
 void kext_main(const struct KernelExtApi* api) {
+#ifndef SDOS_X86_64
+    api=own_start(api);
+#endif
     const struct KernelBootOps ops={prepare_x86,ready_x86,schedule_x86,
         kernel_api_run_bin_with_args,failed_x86,api->print,0};
     kernel_boot((void*)api,&ops);

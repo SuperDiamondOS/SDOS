@@ -174,6 +174,25 @@ def soft_restart(s):
     test_network.patient(s, test_network.dns)
 
 
+def uefi_desktop(s):
+    """The desktop in the picture the firmware has chosen, and back to text."""
+    m = s.terminal()
+    m.type('/SDOS/GUI/CORE/GUI.BIN\n')
+    m.wait(test_desktop.TASKBAR, 'Type here to search', seconds=90)     # the second one on wide screens
+    time.sleep(2)
+    m.save('uefi-desktop')
+    m.key('9')
+    m.wait('Text mode active.', seconds=60)
+    m.key('ret')
+    m.wait_prompt(30)
+
+
+def uefi_restart(s):
+    """Without a BIOS there is nothing SEMIREBOOT could start again: it has to say so and go on."""
+    s.become_root()
+    s.command('POWER SEMIREBOOT', 'only possible after a BIOS start', seconds=60)
+
+
 def run(s, r):
     sound = s.folder / 'hda.wav'
     r.section('Hardware: USB 3, RTL8139, HD Audio')
@@ -213,6 +232,14 @@ def run(s, r):
         if r.check('They are read-only', internal_read_only, s) and r.check('Allow writing', internal_allow, s):
             if r.check('Start again', start, s, extra=more) and r.check('Partition and use both', internal_disks, s):
                 r.check('Files are there after SEMIREBOOT', internal_restart, s)
+
+    r.section('Hardware: 64-bit UEFI')
+    if r.check('Start', start, s, uefi=True):
+        r.check('Internet', network, s)
+        r.check('Files', files, s)
+        r.check('Desktop', uefi_desktop, s)
+        r.check('SEMIREBOOT is refused', uefi_restart, s)
+        r.check('Shut down', shutdown, s)
 
     r.section('Hardware: three USB sticks')
     more = ['-drive', 'if=none,id=first,format=raw,cache=unsafe,file=%s' % blank_disk(s.folder / 'first.img'),
