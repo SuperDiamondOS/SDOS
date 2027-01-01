@@ -4,7 +4,8 @@
 screen. GitHub runs it for every pull request and every push to `master`, and comments the results.
 
 ```sh
-sudo apt install gcc-multilib nasm dosfstools mtools qemu-system-x86 python3-numpy ffmpeg
+sudo apt install gcc-multilib nasm dosfstools mtools qemu-system-x86 python3-numpy ffmpeg \
+    grub-common grub-pc-bin grub-efi-amd64-bin e2fsprogs fdisk
 python3 tests/automated/main.py                        # build and all variations
 python3 tests/automated/main.py build                  # only the build
 python3 tests/automated/main.py test sdfs-encrypted    # one variation of the finished build
@@ -31,7 +32,8 @@ journal.
 | `test_network.py` | ping, DNS, HTTP, HTTPS, downloads |
 | `test_storage.py` | files of many sizes, restart, wrong data password, power cut while writing (journal) |
 | `test_hardware.py` | soft restart, shutdown, IDE, USB 1/2/3, sound, USB keyboard and mouse, second disk, three USB sticks with plugging in and out (journal) |
-| `test_installer.py` | the installer: a used SATA disk gets SDOS and starts by itself, then again as NVMe with UEFI; the graphical one with mouse and keyboard on two screens, to an encrypted disk (only `sdfs`, journal) |
+| `test_installer.py` | the installer: a used SATA disk gets SDOS and starts by itself, then again as NVMe with UEFI; the graphical one with mouse and keyboard on two screens, to an encrypted disk; the `.iso` as CD and as USB stick, with BIOS and UEFI (only `sdfs`, journal) |
+| `test_grub.py` | SDOS beside a Linux: the installer uses only free space, and a real GRUB starts SDOS, on MBR, GPT and from another disk (only `sdfs`, journal) |
 
 All passwords are random for every image and are in the log. The images are deleted after the test.
 

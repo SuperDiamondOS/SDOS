@@ -1077,6 +1077,31 @@ static void find_boot_disk(const struct KernelExtApi* api) {
     }
 }
 
+/* SDOS was started from a CD: the loader has copied it into memory. So SDOS can write to its volumes,
+   and needs no driver for the CD drive. */
+static int ram_disk_piece(void* base,u32 lba,u32 count,void* data,int write) {
+    u32* disk=(u32*)((u8*)base+(usize)lba*512U);u32* other=data;
+    for(u32 n=count*128U;n;n--){if(write)*disk++=*other++;else *other++=*disk++;}
+    return 1;
+}
+static int ram_disk_read(void* c,u32 lba,void* out){return ram_disk_piece(c,lba,1,out,0);}
+static int ram_disk_write(void* c,u32 lba,const void* in){return ram_disk_piece(c,lba,1,(void*)(usize)in,1);}
+static int ram_disk_read_many(void* c,u32 lba,u32 n,void* out){return ram_disk_piece(c,lba,n,out,0);}
+static int ram_disk_write_many(void* c,u32 lba,u32 n,const void* in){return ram_disk_piece(c,lba,n,(void*)(usize)in,1);}
+static void ram_disk_register(const struct KernelExtApi* api) {
+    for(usize i=0;api->memory_map&&i<api->memory_map_count;i++) {
+        const struct KernelMemoryRange* r=&api->memory_map[i];
+        if(r->type==1U||r->attributes!=KERNEL_MEMORY_RAM_DISK||r->base_high||r->length_high)continue;
+        u32 id=disk_register("RAM-DISK",ram_disk_read,ram_disk_write,(void*)(usize)r->base_low);
+        if(id==DISK_ID_INVALID)return;
+        (void)disk_set_bulk(id,ram_disk_read_many,ram_disk_write_many);
+        const struct DiskMedia media={STORAGE_BLOCK,STORAGE_MEDIUM_UNKNOWN,STORAGE_CAPACITY_KNOWN,512,r->length_low/512U};
+        (void)disk_set_media(id,&media);
+        api->print("The CD is in memory.\n");
+        return;
+    }
+}
+
 static int prepare_x86(void* context) {
     const struct KernelExtApi* api=context;
     api->print("Kernel EXT loaded.\n");
@@ -1117,6 +1142,7 @@ static int prepare_x86(void* context) {
             api->print("Disk 0: inherited BOOT2 boot storage.\n");
         }
     }
+    ram_disk_register(api);
     /* Before any mount: the USB stack below remounts FAT32 once its disk is up,
        and must already prefer the volume this machine booted from. */
     apply_boot_disk_hint_from_mbr();

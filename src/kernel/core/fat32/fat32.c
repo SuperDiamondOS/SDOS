@@ -1,6 +1,7 @@
 #include "fat32.h"
 #include "disk.h"
 #include "disk_recovery.h"
+#include "boot_table.h"
 #include "user_home.h"
 #include "fs_dispatch.h"
 /* BOOT2 and small host tests do not link the full filesystem dispatcher. */
@@ -35,8 +36,6 @@ __attribute__((weak)) int volume_readlink(const char* path,char* out,usize cap){
 __attribute__((weak)) int volume_refuse_link_mutation(const char* path){(void)path;return 0;}
 __attribute__((weak)) int volume_list_extra(const char* path,usize index,struct FsDirEntry* out,usize* physical){(void)path;(void)out;*physical=index;return 0;}
 
-#define FAT_PARTITION_TYPE_CHS 0x0B
-#define FAT_PARTITION_TYPE_LBA 0x0C
 #define FAT_ATTR_HIDDEN 0x02
 #define FAT_ATTR_SYSTEM 0x04
 #define FAT_ATTR_DIRECTORY 0x10
@@ -1793,6 +1792,11 @@ void fat32_set_boot_hint(u32 disk_signature, u32 partition_lba) {
     g_boot_hint_partition_lba = partition_lba;
 }
 
+void fat32_root_identity(u32* signature, u32* lba) {
+    *signature = g_mount_count ? g_mounts[0].disk_signature : 0;
+    *lba = g_mount_count ? g_mounts[0].partition_start_lba : 0;
+}
+
 void fat32_reset(void) {
     for(usize i=0;i<g_mount_count;i++)if(g_mounts[i].backend&&g_mounts[i].backend->close)
         g_mounts[i].backend->close(g_mounts[i].backend_context);
@@ -1810,7 +1814,6 @@ void fat32_reset(void) {
 int fat32_init(void) {
     FAT_IO_SCOPE;
     usize disk_index;
-    usize part_index;
     u32 preferred_sig = g_boot_hint_disk_signature;
     u32 preferred_lba = g_boot_hint_partition_lba;
 
@@ -1824,34 +1827,16 @@ int fat32_init(void) {
 
     for (disk_index = 0; disk_index < disk_get_count(); disk_index++) {
         u32 disk_id = disk_get_id(disk_index);
-        u32 disk_sig;
+        struct BootPart parts[BOOT_PARTS]; int found;
 
         if (disk_id == DISK_ID_INVALID ||
-            !disk_read_sector(disk_id, 0, sector_buffer) ||
-            sector_buffer[510] != 0x55 || sector_buffer[511] != 0xAA) {
+            (found = boot_table(disk_read_sector, disk_id, sector_buffer, parts)) <= 0) {
             continue;
         }
-
-        disk_sig = read_u32(sector_buffer + 440);
-        u8 partition_table[64];
-        for (usize j=0;j<sizeof(partition_table);j++) partition_table[j]=sector_buffer[446+j];
-        for (part_index = 0; part_index < 4; part_index++) {
-            const u8* entry = partition_table + part_index * 16U;
-            u8 partition_type = entry[4];
-            u32 partition_lba;
-
-            if (partition_type != FAT_PARTITION_TYPE_CHS &&
-                partition_type != FAT_PARTITION_TYPE_LBA) {
-                continue;
-            }
-            partition_lba = read_u32(entry + 8);
-            /* The BPB may not claim sectors beyond its MBR entry (a zero
-               length entry can hold no volume). */
-            if (partition_lba != 0U && read_u32(entry + 12) != 0U) {
-                (void)try_add_mount_with_sig(disk_id, partition_lba,
-                                             disk_sig, read_u32(entry + 12));
-            }
-        }
+        /* The BPB may not claim sectors beyond its entry in the table. */
+        for (int i = 0; i < found; i++)
+            if (parts[i].type == BOOT_PART_FAT)
+                (void)try_add_mount_with_sig(disk_id, parts[i].first, parts[i].id, parts[i].sectors);
     }
 
     if (preferred_sig != 0U && preferred_lba != 0U) {
@@ -2887,16 +2872,13 @@ u32 fat32_required_poll(void){
         }
         u8 sector[512];
         if(recovery_stage[disk]==1){
-            int ok=disk_recovery_read(disk,0,sector)&&sector[510]==0x55&&sector[511]==0xaa;
+            struct BootPart parts[BOOT_PARTS];int count=boot_table(disk_recovery_read,disk,sector,parts),ok=count>0;
             for(usize i=0;ok&&i<g_mount_count;i++){
                 const struct Fat32Mount* m=&g_mounts[i];
                 if(m->disk_id!=disk||!m->required_fault)continue;
-                if(read_u32(sector+440)!=m->disk_signature){ok=0;break;}
                 int found=0;
-                for(u32 p=0;p<4;p++){
-                    const u8* e=sector+446+16*p;
-                    if((e[4]==0x0b||e[4]==0x0c)&&read_u32(e+8)==m->partition_start_lba&&read_u32(e+12)>=m->total_sectors)found=1;
-                }
+                for(int p=0;p<count;p++)if(parts[p].type==BOOT_PART_FAT&&parts[p].id==m->disk_signature&&
+                    parts[p].first==m->partition_start_lba&&parts[p].sectors>=m->total_sectors)found=1;
                 if(!found)ok=0;
             }
             recovery_stage[disk]=ok?2:0;

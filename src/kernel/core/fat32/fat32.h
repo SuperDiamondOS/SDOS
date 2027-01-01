@@ -61,6 +61,8 @@ int fat32_path_readonly(const char* path);
 int fat32_init(void);
 void fat32_reset(void);
 void fat32_set_boot_hint(u32 disk_signature, u32 partition_lba);
+/* The same two numbers of the system volume (boot_table.h). */
+void fat32_root_identity(u32* signature, u32* lba);
 usize fat32_get_mount_count(void);
 int fat32_get_mount_info(usize index, struct FsMountInfo* out_info);
 int fat32_get_volume_label(usize index, char out_label[12]);

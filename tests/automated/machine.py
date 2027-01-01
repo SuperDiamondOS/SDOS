@@ -121,6 +121,7 @@ class Machine:
             'usb1': ['-device', 'piix3-usb-uhci,id=stick', *stick],
             'sata': ['-drive', drive, '-device', 'ich9-ahci,id=inside', '-device', 'ide-hd,bus=inside.0,drive=system,bootindex=1'],
             'nvme': ['-drive', drive, '-device', 'nvme,serial=system,drive=system,bootindex=1'],
+            'cd': ['-drive', drive + ',media=cdrom,readonly=on', '-device', 'ich9-ahci,id=drive', '-device', 'ide-cd,bus=drive.0,drive=system,bootindex=1'],
             'ide': ['-drive', 'if=ide,index=0,media=disk,format=raw,cache=unsafe,file=' + str(self.image)],
         }
         sounds = {

@@ -36,6 +36,7 @@ usage() {
     echo "  --mbr-img  Package a disk image for BIOS and 64-bit UEFI computers."
     echo "  --efi-img  Package a disk image for UEFI only (i686)."
     echo "  --installer-img Package a medium that installs SDOS on a disk; same as ./package_installer.sh."
+    echo "                  MEDIA_TYPE=img (default, for a USB stick) or iso (for a CD, DVD or USB stick)."
     echo "  --virt-img Package an ARM32 virt disk (kernel loaded by QEMU)."
     echo "  --rpi-img  Package an ARM32 Raspberry Pi 1 B+ SD-card image."
     echo ""

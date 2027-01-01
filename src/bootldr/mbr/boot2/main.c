@@ -4,6 +4,7 @@
 #include "disk_driver.h"
 #include "boot_video.h"
 #include "fat32.h"
+#include "boot_table.h"
 #include "usb_host.h"
 #include "terminal.h"
 #include "types.h"
@@ -31,6 +32,7 @@ const char* boot2_uhci_error_stage(void);
    itself from the modules loaded here, so nothing in BOOT2 stays in use. x86_64 does so only if
    its own drivers do not find the disk: SATA and NVMe. */
 u32 bios_int13(u32 ax, u32 dap);
+extern struct KernelExtApi g_kext_api;
 
 #define KEXT_LOAD_ADDRESS ((void*)0x00200000U)
 #define KEXT_MAX_SIZE 524288U
@@ -636,7 +638,8 @@ struct BiosDap {
 } __attribute__((packed));
 #define BIOS_DAP_ADDRESS 0x00001F00U
 #define BIOS_BOUNCE_ADDRESS 0x00002000U   /* 0x2000-0x5FFF; RM stack below 0x7000 */
-#define BIOS_BOUNCE_SECTORS 32U
+#define BIOS_BOUNCE_SIZE 16384U
+static u32 g_bios_sector = DISK_SECTOR_SIZE;    /* 2048 on a CD */
 
 static void bios_copy(void* dst, const void* src, usize size) {
     u8* d = (u8*)dst; const u8* s = (const u8*)src;
@@ -648,9 +651,9 @@ static int bios_transfer(u32 lba, u32 count, void* data, int write) {
     u8* bounce = (u8*)(usize)BIOS_BOUNCE_ADDRESS;
     u8* bytes = (u8*)data;
     while (count) {
-        u32 n = count > BIOS_BOUNCE_SECTORS ? BIOS_BOUNCE_SECTORS : count;
+        u32 n = count > BIOS_BOUNCE_SIZE / g_bios_sector ? BIOS_BOUNCE_SIZE / g_bios_sector : count;
         int done = 0;
-        if (write) bios_copy(bounce, bytes, n * DISK_SECTOR_SIZE);
+        if (write) bios_copy(bounce, bytes, n * g_bios_sector);
         for (int attempt = 0; attempt < 3 && !done; attempt++) {
             dap->size = 16U; dap->zero = 0U; dap->count = (u16)n;
             dap->offset = (u16)(BIOS_BOUNCE_ADDRESS & 0xFU);
@@ -661,8 +664,8 @@ static int bios_transfer(u32 lba, u32 count, void* data, int write) {
             else (void)bios_int13(0x0000U, BIOS_DAP_ADDRESS);   /* AH=0: reset */
         }
         if (!done) return 0;
-        if (!write) bios_copy(bytes, bounce, n * DISK_SECTOR_SIZE);
-        bytes += n * DISK_SECTOR_SIZE; lba += n; count -= n;
+        if (!write) bios_copy(bytes, bounce, n * g_bios_sector);
+        bytes += n * g_bios_sector; lba += n; count -= n;
     }
     return 1;
 }
@@ -678,6 +681,66 @@ static int bios_disk_read_many(void* context, u32 lba, u32 count, void* out) {
 static int bios_disk_write_many(void* context, u32 lba, u32 count, const void* in) {
     (void)context; return bios_transfer(lba, count, (void*)in, 1);
 }
+/* A CD in memory (read_cd). */
+static u8* g_ram_disk;
+static int ram_read_many(void* context, u32 lba, u32 count, void* out) {
+    (void)context; bios_copy(out, g_ram_disk + lba * DISK_SECTOR_SIZE, count * DISK_SECTOR_SIZE); return 1;
+}
+static int ram_read(void* context, u32 lba, void* out) { return ram_read_many(context, lba, 1U, out); }
+static int bios_read(u32 disk, u32 lba, void* out) { (void)disk; return g_ram_disk ? ram_read(0, lba, out) : bios_transfer(lba, 1U, out, 0); }
+/* Started from a CD. Its beginning looks like a disk with an MBR and the system volume (iso_image.py),
+   and all of that goes to the end of the RAM below 4 GiB, which the kernel then gets as a disk. */
+#define CD_LEAVE 0x08000000U                    /* what stays free below it, at least */
+static void read_cd(void) {
+    u8* sector = (u8*)(usize)0x00007C00U;
+    struct KernelMemoryRange *map = (struct KernelMemoryRange*)(usize)BIOS_MEMORY_MAP_ADDRESS, *best = 0;
+    volatile u16* count = (volatile u16*)(usize)BIOS_MEMORY_MAP_COUNT_ADDRESS;
+    if (read_u32le(sector + BOOT_VOLUME_TAG_OFFSET) != BOOT_CD_TAG) return;
+    g_bios_sector = 2048U;
+    if (!bios_transfer(0, 1U, sector, 0) || sector[510] != 0x55U || sector[511] != 0xAAU || sector[450] != 0x0CU)
+        bootstrap_bsod("The CD could not be read.");
+    u32 sectors = (read_u32le(sector + 454) + read_u32le(sector + 458) + 3U) & ~3U, size = sectors * DISK_SECTOR_SIZE, start = 0;
+    for (u32 i = 0; sectors < 0x400000U && i < g_kext_api.memory_map_count; i++) {
+        struct KernelMemoryRange* r = &map[i];
+        if (r->type != 1U || r->base_high || r->length_high || r->length_low > 0xF0000000U - r->base_low || r->base_low >= 0xF0000000U) continue;
+        u32 end = (r->base_low + r->length_low) & ~0x1FFFFFU;
+        if (end < size || ((end - size) & ~0x1FFFFFU) < CD_LEAVE || ((end - size) & ~0x1FFFFFU) < r->base_low || ((end - size) & ~0x1FFFFFU) < start) continue;
+        start = (end - size) & ~0x1FFFFFU; best = r;
+    }
+    if (!best || g_kext_api.memory_map_count >= BIOS_MEMORY_MAP_MAX_ENTRIES) bootstrap_bsod("Not enough memory: SDOS copies the whole CD into it.");
+    best->length_low = start - best->base_low;
+    map[*count] = (struct KernelMemoryRange){start, 0, size, 0, 2U, KERNEL_MEMORY_RAM_DISK};
+    *count = (u16)(*count + 1U); g_kext_api.memory_map_count = *count;
+    terminal_print("Reading the CD ");
+    for (u32 at = 0, step = sectors / 128U + 1U; at < sectors / 4U; at += step) {
+        u32 n = sectors / 4U - at < step ? sectors / 4U - at : step;
+        if (!bios_transfer(at, n, (void*)(usize)(start + at * 2048U), 0)) bootstrap_bsod("The CD could not be read.");
+        terminal_print(".");
+    }
+    terminal_print(" done\n");
+    g_ram_disk = (u8*)(usize)start;
+}
+/* Says at 0x7C00 which volume this is, as the UEFI loader does it: a partition table with only that one.
+   The boot sector of a volume has none, when an MBR of someone else or GRUB started it, and in the
+   first sector of an installed disk there can be others too, or only the mark of a GPT. */
+static void name_boot_volume(void) {
+    u8* sector = (u8*)(usize)0x00007C00U; struct BootPart parts[BOOT_PARTS];
+    u32 volume = 0, place = 0;
+    if (read_u32le(sector + BOOT_VOLUME_TAG_OFFSET) == BOOT_VOLUME_TAG) volume = read_u32le(sector + 28);      /* 0: an image that was not installed */
+    else {
+        place = read_u32le(sector + BOOT_MBR_PLACE);       /* BOOT2 is inside its volume */
+        if (read_u32le(sector + SOFT_TAG_OFFSET) != SOFT_TAG || place == 1U) return;
+    }
+    int count = boot_table(bios_read, 0, g_boot_diag_sector, parts);
+    for (u32 i = 440U; i < 510U; i++) sector[i] = 0;
+    for (int i = 0; i < count; i++) {
+        if (parts[i].type != BOOT_PART_FAT || (volume && parts[i].first != volume) ||
+            (place && place - parts[i].first >= parts[i].sectors)) continue;
+        sector[450] = 0x0cU;
+        bios_copy(sector + 440, &parts[i].id, 4U); bios_copy(sector + 454, &parts[i].first, 4U); bios_copy(sector + 458, &parts[i].sectors, 4U);
+        return;
+    }
+}
 static void register_bios_boot_disk(void) {
     u32 id = disk_register("BIOS-DISK", bios_disk_read, bios_disk_write, 0);
     if (id == DISK_ID_INVALID) bootstrap_bsod("BOOT2 could not register the BIOS boot disk.");
@@ -691,10 +754,10 @@ static void register_bios_boot_disk(void) {
 /* Whether one of the disks is the one the BIOS has started from. */
 static int native_boot_disk(void) {
     const u8* boot_mbr = (const u8*)(usize)0x00007C00U;
+    u32 id = read_u32le(boot_mbr + 440U), first = first_fat_partition_lba(boot_mbr); struct BootPart parts[BOOT_PARTS];
     for (usize i = 0; i < disk_get_count(); i++)
-        if (disk_read_sector(disk_get_id(i), 0, g_boot_diag_sector) &&
-            g_boot_diag_sector[510] == 0x55U && g_boot_diag_sector[511] == 0xAAU &&
-            read_u32le(g_boot_diag_sector + 440U) == read_u32le(boot_mbr + 440U)) return 1;
+        for (int k = boot_table(disk_read_sector, disk_get_id(i), g_boot_diag_sector, parts) - 1; k >= 0; k--)
+            if (parts[k].id == id && parts[k].first == first) return 1;
     return 0;
 }
 #endif
@@ -965,7 +1028,7 @@ void stage1_fault_handler(const struct Stage1FaultFrame* frame) {
     }
 }
 
-static struct KernelExtApi g_kext_api = {
+struct KernelExtApi g_kext_api = {
     terminal_print,
     terminal_put_char,
     terminal_clear,
@@ -1004,7 +1067,11 @@ void kmain(void) {
 
     if (!soft_image_find()) {
     disk_reset();
+    read_cd();
+    name_boot_volume();
     apply_stage1_boot_disk_hint();
+    if (g_ram_disk) (void)disk_set_bulk(disk_register("RAM-DISK", ram_read, 0, 0), ram_read_many, 0);
+    else {
 #ifdef BOOT2_NATIVE_DISKS
     (void)try_native_usb_boot_storage();
     (void)ata_disk_register_all();
@@ -1012,6 +1079,7 @@ void kmain(void) {
 #else
     register_bios_boot_disk();
 #endif
+    }
     terminal_print("Mounting boot FAT32 filesystem...\n");
     if (!fat32_init()) {
         bootstrap_bsod("BOOT2 could not mount a FAT32 boot filesystem.");

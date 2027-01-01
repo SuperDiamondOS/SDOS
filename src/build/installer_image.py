@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes dist/<arch>/installer.img: a medium that installs SDOS on a disk of another computer.
+"""Makes dist/<arch>/installer.img or installer.iso: a medium that installs SDOS on a disk of another computer.
 
 The medium is a small SDOS without a data volume. src/installer says what it is made of:
 keep_list.txt (what stays of SDOS), static_files (on top of that) and src (the programs of the
@@ -13,12 +13,14 @@ import shutil
 import sys
 import tempfile
 
+import iso_image
 import pak
 import volume_layout as layout
 
 SOURCE = Path(os.environ.get('SDOS_SOURCE_ROOT', Path(__file__).resolve().parents[1])) / 'installer'
 PROGRAMS = 'SDOS/INSTALLER/'
 LOADER = PROGRAMS + 'LDR.BIN'
+MEDIA_TYPES = ('img', 'iso')         # for a USB stick; for a CD, DVD or USB stick
 
 
 def sizes(volume):
@@ -66,7 +68,7 @@ def add_folder(volume, folder):
             volume.add(path.relative_to(folder).as_posix(), path, replace=True)
 
 
-def package(dist, licenses=True):
+def package(dist, licenses=True, media_type='img'):
     dist = Path(dist).resolve()
     selected = layout.profile('mbr')
     layout.check_inputs(dist, 'mbr', 64, 64, layout.DataFilesystem())
@@ -90,12 +92,15 @@ def package(dist, licenses=True):
             medium.add(PROGRAMS + file, temporary / file)
         size = max(64, sizes(medium) + 16) * layout.SECTORS_PER_MIB
         image = temporary / 'sys.img'
-        layout.populate(image, medium, size, layout.SYSTEM_START, layout.LABELS['sys'])
-        layout.write_disk(temporary / 'installer.img', [(layout.SYSTEM_START, size)], layout.SYSTEM_START + size, [image], dist, 'mbr')
-        output = dist / 'installer.img'
+        layout.populate(image, medium, size, layout.SYSTEM_START, layout.LABELS['sys'], iso_image.RESERVED if media_type == 'iso' else None)
+        output = dist / ('installer.' + media_type)
+        if media_type == 'iso':
+            iso_image.write(temporary / output.name, image, layout.SYSTEM_START, dist)
+        else:
+            layout.write_disk(temporary / output.name, [(layout.SYSTEM_START, size)], layout.SYSTEM_START + size, [image], dist, 'mbr')
         if output.is_symlink() or (output.exists() and not output.is_file()):
             raise ValueError('Output must be a regular file: ' + str(output))
-        os.replace(temporary / 'installer.img', output)
+        os.replace(temporary / output.name, output)
     print('Packaged %s (%d MiB)' % (output, output.stat().st_size // 1048576))
     return output
 
@@ -109,8 +114,11 @@ def main():
         raise ValueError('There is no installer in %s: build SDOS first' % args.dist)
     if shutil.which('mkfs.fat') is None:
         raise ValueError('mkfs.fat is missing')
+    media_type = os.environ.get('MEDIA_TYPE') or 'img'
+    if media_type not in MEDIA_TYPES:
+        raise ValueError('MEDIA_TYPE must be img or iso')
     if not args.check:
-        package(args.dist, os.environ.get('LICENSES', '1') != '0')
+        package(args.dist, os.environ.get('LICENSES', '1') != '0', media_type)
 
 
 if __name__ == '__main__':

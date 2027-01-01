@@ -66,9 +66,9 @@ def compiled_by_sdc(log):
             raise machine.Failure('SDC compiled only %s of %s %s files.' % (done, total, language))
 
 
-def package_installer(target, log):
+def package_installer(target, log, media_type='img'):
     """The medium that installs SDOS on a disk."""
-    package({}, target, log, 'installer.img', ['package_installer.sh'])
+    package({}, target, log, 'installer.' + media_type, ['package_installer.sh', 'MEDIA_TYPE=' + media_type])
 
 
 def package(settings, target, log, name='os.img', script=('package.sh', '--mbr-img')):
@@ -79,7 +79,7 @@ def package(settings, target, log, name='os.img', script=('package.sh', '--mbr-i
     if image.exists():
         image.replace(aside)
     try:
-        sizes = {} if name == 'installer.img' else {'SDOS_FS_SIZE_MB': str(SYSTEM_MB), 'SDOS_DATA_SIZE_MB': str(DATA_MB)}
+        sizes = {} if name.startswith('installer.') else {'SDOS_FS_SIZE_MB': str(SYSTEM_MB), 'SDOS_DATA_SIZE_MB': str(DATA_MB)}
         run(['sh', *script], log, {'SDOS_DATA_FS': 'sdfs', **sizes, **settings}, quiet=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(image), str(target))

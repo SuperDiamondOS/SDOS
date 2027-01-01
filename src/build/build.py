@@ -686,9 +686,15 @@ class Builder:
         self.cached_command(mbr, [source, *tools], command, 'Building MBR')
         if mbr.stat().st_size != 512:
             raise RuntimeError('Invalid MBR size')
-        self.boot_outputs.update({'mbr/boot2.bin': binary, 'mbr/mbr_boot_rec.bin': mbr})
+        volume = self.cache / 'bootldr/mbr/volume_boot_rec.bin'
+        command, tools = self.with_sdc(['nasm', '-f', 'bin', '-DVOLUME', f'-DKERNEL_SECTORS={sectors}', str(source), '-o', str(volume)], volume, source)
+        self.cached_command(volume, [source, *tools], command, 'Building the boot sector of the system volume')
+        cdrom = self.cache / 'bootldr/mbr/cd_boot_rec.bin'
+        command, tools = self.with_sdc(['nasm', '-f', 'bin', '-DCDROM', f'-DKERNEL_SECTORS={sectors}', str(source), '-o', str(cdrom)], cdrom, source)
+        self.cached_command(cdrom, [source, *tools], command, 'Building the boot sector of a CD')
+        self.boot_outputs.update({'mbr/boot2.bin': binary, 'mbr/mbr_boot_rec.bin': mbr, 'mbr/cd_boot_rec.bin': cdrom})
         # POWER SEMIREBOOT starts these copies, so the loader can be updated as files.
-        self.installed.update({'SDOS/BOOT/BOOT2.BIN': binary, 'SDOS/BOOT/MBR.BIN': mbr})
+        self.installed.update({'SDOS/BOOT/BOOT2.BIN': binary, 'SDOS/BOOT/MBR.BIN': mbr, 'SDOS/BOOTLDR.BIN': volume})
         if 'efi' in self.target['bootloaders']:
             source = Path('src/bootldr/efi/i686/boot.c')
             # PE firmware rejects ELF-only sections with RVAs outside the image.

@@ -17,6 +17,9 @@ struct KernelMemoryRange {
     u32 type;
     u32 attributes;
 } __attribute__((packed));
+/* "attributes" of a reserved range with a disk in it: the loader has copied a CD there, and SDOS runs
+   from that. The range is a whole number of sectors long. */
+#define KERNEL_MEMORY_RAM_DISK 0x4B534452U     /* "RDSK" */
 
 struct KernelExtApi {
     void (*print)(const char* s);

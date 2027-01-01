@@ -42,7 +42,7 @@ It needs <code>python3</code>, <code>mkfs.fat</code>, <code>mcopy</code> and
 <tr><th>Option</th><th>Targets</th><th>Output</th><th>Boot method</th></tr>
 <tr><td><code>--mbr-img</code></td><td>i686, x86_64</td><td><code>dist/&lt;arch&gt;/os.img</code></td><td>BIOS: MBR boot record plus BOOT2 in sectors 1 to 127.</td></tr>
 <tr><td><code>--efi-img</code></td><td>i686</td><td><code>dist/i686/os-efi.img</code></td><td>UEFI only, without BIOS boot code. Rarely needed: <code>os.img</code> has the same UEFI loaders (<code>EFI/BOOT/BOOTX64.EFI</code>, and for i686 <code>BOOTIA32.EFI</code>). Rejected for x86_64.</td></tr>
-<tr><td><code>--installer-img</code></td><td>i686, x86_64</td><td><code>dist/&lt;arch&gt;/installer.img</code></td><td>The <a href="#installer">installer</a>. The same as <code>./package_installer.sh</code>.</td></tr>
+<tr><td><code>--installer-img</code></td><td>i686, x86_64</td><td><code>dist/&lt;arch&gt;/installer.img</code> or <code>.iso</code></td><td>The <a href="#installer">installer</a>. The same as <code>./package_installer.sh</code>; <code>MEDIA_TYPE=iso</code> makes the <code>.iso</code>.</td></tr>
 <tr><td><code>--virt-img</code></td><td>arm32, <code>BOARD=virt</code></td><td><code>dist/arm32/virt/os.img</code></td><td>Storage disk only; QEMU loads <code>bootldr/virt/kernel.elf</code> directly.</td></tr>
 <tr><td><code>--rpi-img</code></td><td>arm32, <code>BOARD=rpi1b+</code></td><td><code>dist/arm32/rpi1b+/os.img</code></td><td>Pi firmware files, <code>kernel.img</code> loader and <code>config.txt</code> in the root of the system volume. Image size is rounded up to a power of two.</td></tr>
 </table>
@@ -63,24 +63,52 @@ in <code>src/build/volume_layout.py</code> reads them through
 <p><code>package_installer.sh</code> makes a medium that installs SDOS on a disk
 inside a computer:</p>
 <pre>ARCH=x86_64 ./build.sh
-ARCH=x86_64 ./package_installer.sh</pre>
-<p>It writes only the file <code>dist/&lt;arch&gt;/installer.img</code>. Put that on a USB
-stick like any other image and start the computer from it. Instead of SDOS the
+ARCH=x86_64 ./package_installer.sh MEDIA_TYPE=img
+ARCH=x86_64 ./package_installer.sh MEDIA_TYPE=iso</pre>
+<table>
+<tr><th><code>MEDIA_TYPE</code></th><th>File in <code>dist/&lt;arch&gt;</code></th><th>For</th></tr>
+<tr><td><code>img</code> (if nothing is given)</td><td><code>installer.img</code></td><td>a USB stick</td></tr>
+<tr><td><code>iso</code></td><td><code>installer.iso</code></td><td>a CD or DVD, a virtual machine, or a USB stick (written sector by sector, as an image)</td></tr>
+</table>
+<p>Nothing else is written. From a CD the installer is read into memory first, so the computer needs about
+256 MiB, and the disc can stay in the drive or not. A CD starts with a BIOS and with a 64-bit UEFI.</p>
+<p>Write the file to the medium and start the computer from it. Instead of SDOS the
 installer appears: press <kbd>G</kbd> for the graphical one, which shows the same
 picture on every screen that SDOS has a driver for, or <kbd>C</kbd> for the one in text
-mode. Both list the disks with what is on them and ask for the size of the system
-partition and the kind of data partition. Nothing changes before you confirm that the
-disk will be erased: with a tick in the graphical one, with the word <code>ERASE</code>
-in text mode.</p>
-<div class="warn">The installer erases the <b>whole</b> disk you choose, with every other
-system and all files on it. It cannot install beside another system, and there
-is no way back. So far it has been tested only in QEMU, not on a real internal
-disk.</div>
+mode. Both list the disks with what is on them and ask where SDOS goes, for the kind of data
+partition, and for what starts SDOS. Nothing changes before you confirm what will be
+erased: with a tick in the graphical one, with the word <code>ERASE</code> in text mode.</p>
+<div class="warn">If you choose the whole disk, the installer erases <b>all</b> of it, with every other
+system and all files. If you choose partitions, it erases those for SYSTEM and DATA, the ones
+you format and the ones you delete. There is no way back: make a backup first. So far it has been
+tested only in QEMU, not on a real internal disk.</div>
+<h3>Partitions</h3>
+<p>"The whole disk" makes a new GPT with SYSTEM and DATA, or an MBR for old computers. Otherwise
+you choose the partitions yourself: delete some, make new ones in free space, give one an
+empty FAT32 volume, or begin with a new GPT or MBR. Then say which one becomes SYSTEM and which DATA.
+All other partitions stay as they are. To keep a Linux, make free space for SDOS in Linux
+first, with GParted for example.</p>
+<h3>What starts SDOS</h3>
+<table>
+<tr><th>Choice</th><th>What happens</th></tr>
+<tr><td>SDOS BootLDR</td><td>The loader of SDOS in the first sector of the disk. With a BIOS, other systems on
+that disk do not start any more.</td></tr>
+<tr><td>GRUB on this disk</td><td>Only if a Linux with GRUB is there. SDOS appears in its menu, and the first
+sector stays as it is.</td></tr>
+<tr><td>GRUB on another disk</td><td>The same with the GRUB of a disk you choose. That disk has to be
+in the computer when you start.</td></tr>
+</table>
+<p>The entry is added to <code>/etc/grub.d/40_custom</code> and to <code>grub.cfg</code> of that Linux, in
+place of a comment. If that is not possible (btrfs, XFS or an encrypted Linux, or a changed file), the
+installer says so; the lines to add in Linux are in <code>/SDOS/BOOT/GRUB.TXT</code>. Many systems
+hide the menu: hold <kbd>Shift</kbd> or press <kbd>Esc</kbd> while the computer starts. With UEFI the
+menu of the firmware can start SDOS too, and Secure Boot has to be off.</p>
+<h3>Good to know</h3>
 <ul>
 <li>SATA, NVMe and IDE disks with 512-byte sectors work (USB disks as the target are not tested). The installed disk starts
 with BIOS and with UEFI (Secure Boot must be off).</li>
 <li>The system partition has 512 MiB, or more if the system needs it, unless you type
-another size. SDOS_DATA gets the rest of the disk, up to the 2 TiB limit of an MBR.</li>
+another size. SDOS_DATA gets the rest of the disk. Disks over 2 TiB get an MBR, and only the first 2 TiB are used.</li>
 <li>SDOS_DATA is SDFS with a journal unless you choose otherwise. It can also be
 compressed, encrypted, or without a journal: then a power cut can destroy data. FAT32 is
 possible but not recommended, because it has no journal and no files over 4 GiB.</li>
@@ -88,7 +116,7 @@ possible but not recommended, because it has no journal and no files over 4 GiB.
 takes long on a large disk, and SDOS asks for the password at every start. Without it
 nobody can read the data again.</li>
 <li>The medium is checked before it asks for a disk, and everything on the disk is read
-back afterwards. The boot sector comes last: after an interruption the disk does
+back afterwards. The partition table and the boot sector come last: after an interruption SDOS does
 not start, and you can install again.</li>
 </ul>
 <p>The medium is a small SDOS without a data volume. The folder

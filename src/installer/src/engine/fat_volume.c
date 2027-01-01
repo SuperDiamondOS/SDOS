@@ -123,15 +123,19 @@ fat_u32 fat_mib_needed(const struct FatVolume* v) {
     for (const struct FatItem* i = v->items; i; i = i->next) blocks += in_clusters(i->attributes & 16U ? folder_size(i) : i->size, 4096U);
     return (fat_u32)(blocks / 256U) + 3U;   /* with the tables, which are far smaller than 1/256 each */
 }
-int fat_plan(struct FatVolume* v, fat_u32 sectors, fat_u32 hidden) {
+void fat_loader(struct FatVolume* v, const fat_u8 code[512], const fat_u8* loader, fat_u32 sectors) {
+    v->code = code; v->loader = loader; v->loader_sectors = sectors;
+}
+int fat_plan(struct FatVolume* v, fat_u32 sectors, fat_u32 hidden, fat_u32 serial) {
+    fat_u32 front = FAT_LOADER + v->loader_sectors;
     /* The sizes that the kernel uses when it formats a partition (fat32_format.h). */
     fat_u32 cluster = sectors <= 532480U ? 1U : sectors <= 16777216U ? 8U : sectors <= 33554432U ? 16U : sectors <= 67108864U ? 32U : 64U;
     if (sectors < 66000U) return FAT_NO_SPACE;
-    fat_u32 fat = (sectors - 33U) / (128U * cluster + 2U) + 1U, data = (32U + 2U * fat + 7U) & ~7U;
+    fat_u32 fat = (sectors - front - 1U) / (128U * cluster + 2U) + 1U, data = (front + 2U * fat + 7U) & ~7U;
     fat_u32 clusters = (sectors - data) / cluster;
-    while ((clusters + 2U + 127U) / 128U > fat) { fat++; data = (32U + 2U * fat + 7U) & ~7U; clusters = (sectors - data) / cluster; }
+    while ((clusters + 2U + 127U) / 128U > fat) { fat++; data = (front + 2U * fat + 7U) & ~7U; clusters = (sectors - data) / cluster; }
     if (clusters < 65525U || clusters > 0x0ffffff4U) return FAT_NO_SPACE;       /* fewer would be a FAT16 */
-    v->sectors = sectors; v->hidden = hidden; v->per_cluster = cluster; v->fat = fat; v->reserved = data - 2U * fat; v->clusters = clusters;
+    v->sectors = sectors; v->hidden = hidden; v->serial = serial; v->per_cluster = cluster; v->fat = fat; v->reserved = data - 2U * fat; v->clusters = clusters;
     /* All folders, then all files, each in one piece. */
     fat_u32 next = 2;
     for (int files = 0; files < 2; files++) for (struct FatItem* i = v->items; i; i = i->next) {
@@ -240,13 +244,15 @@ static int emit_table(struct FatVolume* v) {
     }
     return rc ? rc : emit(v, 0, (fat_u64)v->fat * SECTOR - ((fat_u64)v->used + 2U) * 4U);
 }
-static void boot_sector(const struct FatVolume* v, fat_u32 serial, fat_u8 b[512]) {
+void fat_boot_sector(const struct FatVolume* v, fat_u8 b[512]) {
     zero(b, SECTOR);
-    b[0] = 0xeb; b[1] = 0x58; b[2] = 0x90; copy(b + 3, "SDOS    ", 8);
+    if (v->code) { copy(b, v->code, SECTOR); zero(b + 11, 79); put(b + 500, v->hidden + FAT_LOADER, 4); }
+    else { b[0] = 0xeb; b[1] = 0x58; b[2] = 0x90; }
+    copy(b + 3, "SDOS    ", 8);
     put(b + 11, SECTOR, 2); b[13] = (fat_u8)v->per_cluster; put(b + 14, v->reserved, 2); b[16] = 2; b[21] = 0xf8;
     put(b + 24, 63, 2); put(b + 26, 255, 2); put(b + 28, v->hidden, 4); put(b + 32, v->sectors, 4);
     put(b + 36, v->fat, 4); put(b + 44, 2, 4); put(b + 48, 1, 2); put(b + 50, 6, 2);
-    b[64] = 0x80; b[66] = 0x29; put(b + 67, serial, 4); copy(b + 71, v->label, 11); copy(b + 82, "FAT32   ", 8);
+    b[64] = 0x80; b[66] = 0x29; put(b + 67, v->serial, 4); copy(b + 71, v->label, 11); copy(b + 82, "FAT32   ", 8);
     b[510] = 0x55; b[511] = 0xaa;
 }
 static void next_file(struct FatVolume* v) {
@@ -262,7 +268,9 @@ int fat_begin(struct FatVolume* v, enum FatMode mode) {
     if (!rc) rc = emit(v, info, SECTOR);
     if (!rc) rc = emit(v, 0, 5U * SECTOR);
     if (!rc) rc = emit(v, info, SECTOR);
-    if (!rc) rc = emit(v, 0, (fat_u64)(v->reserved - 8U) * SECTOR);
+    if (!rc) rc = emit(v, 0, (fat_u64)(FAT_LOADER - 8U) * SECTOR);
+    if (!rc && v->loader_sectors) rc = emit(v, v->loader, (fat_u64)v->loader_sectors * SECTOR);
+    if (!rc) rc = emit(v, 0, (fat_u64)(v->reserved - FAT_LOADER - v->loader_sectors) * SECTOR);
     for (int i = 0; i < 2 && !rc; i++) rc = emit_table(v);
     for (struct FatItem* i = v->items; i && !rc; i = i->next) if (i->attributes & 16U) rc = emit_folder(v, i);
     v->file = v->items; next_file(v);
@@ -283,8 +291,8 @@ int fat_data(struct FatVolume* v, const void* data, fat_u32 size) {
     return FAT_OK;
 }
 int fat_end(struct FatVolume* v) { return v->file ? FAT_NO_SPACE : flush(v); }
-int fat_boot(struct FatVolume* v, fat_u32 serial) {
-    fat_u8 sector[SECTOR], check[SECTOR]; boot_sector(v, serial, sector);
+int fat_boot(struct FatVolume* v) {
+    fat_u8 sector[SECTOR], check[SECTOR]; fat_boot_sector(v, sector);
     for (fat_u32 i = 0, at = 6; i < 2U; i++, at = 0) {
         zero(check, SECTOR);
         if (v->io.write(v->io.context, at, 1, sector) || v->io.read(v->io.context, at, 1, check)) return FAT_IO_FAILED;

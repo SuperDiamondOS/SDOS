@@ -6,11 +6,10 @@
 #define WRITE_FAILED "The disk could not be written."
 #define READ_FAILED "The disk could not be read."
 #define DIFFERENT "The disk does not hold what was written to it."
+#define LOADER_FILE "/SDOS/BOOTLDR.BIN"
 enum Pass { WRITE, COMPARE };
 
 static int fail(struct Installer* in, const char* reason) { if (!in->trouble) in->trouble = reason; return -1; }
-static void put32(u8* p, u32 v) { for (u32 i = 0; i < 4U; i++) p[i] = (u8)(v >> (i * 8U)); }
-static u32 get32(const u8* p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
 static void clear(u8* p, usize size) { while (size--) *p++ = 0; }
 static int same(const u8* a, const u8* b, u32 size) { while (size--) if (*a++ != *b++) return 0; return 1; }
 static int same_path(const char* a, const char* b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
@@ -25,7 +24,7 @@ static void progress(struct Installer* in, const char* what, unsigned long long 
 
 /* --- the disk */
 
-static int raw(struct Installer* in, u32 operation, unsigned long long sector, u32 count, void* data) {
+int install_raw(struct Installer* in, u32 operation, unsigned long long sector, u32 count, void* data) {
     struct StorageRawRequest r = {.size = sizeof(r), .disk = in->disk, .generation = in->generation, .sector = sector, .count = count, .data = data};
     if (operation != STORAGE_DISK_READ) r.flags = STORAGE_CONFIRM_WRITE;
     return in->api->storage_control(operation, &r, sizeof(r));
@@ -35,14 +34,14 @@ static int erase(struct Installer* in, u32 first, u32 count) {
     clear(zeros, ERASE_PIECE);
     while (count) {
         u32 part = count < ERASE_PIECE / 512U ? count : ERASE_PIECE / 512U;
-        if (raw(in, STORAGE_DISK_WRITE, first, part, zeros)) return fail(in, WRITE_FAILED);
+        if (install_raw(in, STORAGE_DISK_WRITE, first, part, zeros)) return fail(in, WRITE_FAILED);
         first += part; count -= part;
     }
     return 0;
 }
 /* Everything written before is on the disk now. 1: this disk cannot say so. */
 static int settle(struct Installer* in) {
-    int rc = raw(in, STORAGE_DISK_WRITE, 0, 0, 0);
+    int rc = install_raw(in, STORAGE_DISK_WRITE, 0, 0, 0);
     return rc == STORAGE_UNSUPPORTED ? 1 : rc ? fail(in, WRITE_FAILED) : 0;
 }
 /* A volume is the sectors from in->base on.
@@ -50,11 +49,11 @@ static int settle(struct Installer* in) {
    the disk together. */
 static int gather_out(struct Installer* in) {
     u32 count = in->gathered; in->gathered = 0;
-    return count && raw(in, STORAGE_DISK_WRITE, in->base + in->gather_at, count, in->system.buffer) ? SDFS_IO : SDFS_OK;
+    return count && install_raw(in, STORAGE_DISK_WRITE, in->base + in->gather_at, count, in->system.buffer) ? SDFS_IO : SDFS_OK;
 }
 static int gather(struct Installer* in, unsigned long long sector, u32 count, const u8* data) {
     if (in->gathered && (sector != in->gather_at + in->gathered || in->gathered + count > FAT_BUFFER / 512U) && gather_out(in)) return SDFS_IO;
-    if (count > FAT_BUFFER / 512U) return raw(in, STORAGE_DISK_WRITE, in->base + sector, count, (void*)data) ? SDFS_IO : SDFS_OK;
+    if (count > FAT_BUFFER / 512U) return install_raw(in, STORAGE_DISK_WRITE, in->base + sector, count, (void*)data) ? SDFS_IO : SDFS_OK;
     if (!in->gathered) in->gather_at = sector;
     u8* to = in->system.buffer + in->gathered * 512U;
     for (u32 i = 0; i < count * 512U; i++) to[i] = data[i];
@@ -65,12 +64,12 @@ static int gather(struct Installer* in, unsigned long long sector, u32 count, co
 static int part_read(void* c, sdfs_u64 sector, sdfs_u32 count, void* out) {
     struct Installer* in = c;
     if (in->gathered && gather_out(in)) return SDFS_IO;
-    return raw(in, STORAGE_DISK_READ, in->base + sector, count, out) ? SDFS_IO : SDFS_OK;
+    return install_raw(in, STORAGE_DISK_READ, in->base + sector, count, out) ? SDFS_IO : SDFS_OK;
 }
 static int part_write(void* c, sdfs_u64 sector, sdfs_u32 count, const void* data) {
     struct Installer* in = c;
     if (in->gather_all) return gather(in, sector, count, data);
-    return raw(in, STORAGE_DISK_WRITE, in->base + sector, count, (void*)data) ? SDFS_IO : SDFS_OK;
+    return install_raw(in, STORAGE_DISK_WRITE, in->base + sector, count, (void*)data) ? SDFS_IO : SDFS_OK;
 }
 static void* part_alloc(void* c, sdfs_size size) { return ((struct Installer*)c)->api->mem_alloc(size); }
 static void part_free(void* c, void* p) { ((struct Installer*)c)->api->mem_free(p); }
@@ -95,6 +94,7 @@ static int next_piece(struct Installer* in, const char* what, u32* size) {
 /* The loader is in SYSTEM.PAK like every other file, so it is checked with it. */
 static u8* wanted_copy(struct Installer* in, const struct PakEntry* e, u32* size) {
     if (e->kind == PAK_FILE && same_path(e->path, "/SDOS/BOOT/MBR.BIN") && e->size == 512U) { *size = 512U; return in->mbr; }
+    if (e->kind == PAK_FILE && same_path(e->path, LOADER_FILE) && e->size == 512U) { *size = 512U; return in->volume_code; }
     if (e->kind == PAK_FILE && same_path(e->path, "/SDOS/BOOT/BOOT2.BIN") && e->size && e->size <= BOOT2_MOST) { *size = in->boot2_size = (u32)e->size; return in->boot2; }
     return 0;
 }
@@ -124,7 +124,7 @@ int install_open(struct Installer* in, const struct KernelApi* api, void (*show)
     clear(in->boot2, BOOT2_MOST);
     in->all = size_of(in, INSTALL_FOLDER "SYSTEM.PAK") + size_of(in, INSTALL_FOLDER "DATA.PAK");
     if (look(in, INSTALL_FOLDER "SYSTEM.PAK", 1) || look(in, INSTALL_FOLDER "DATA.PAK", 0)) return -1;
-    if (!in->boot2_size || in->mbr[510] != 0x55U || in->mbr[511] != 0xaaU) return fail(in, "There is no boot loader on this medium.");
+    if (!in->boot2_size || in->mbr[510] != 0x55U || in->mbr[511] != 0xaaU || !same(in->volume_code + 504, (const u8*)"SDV1", 4)) return fail(in, "There is no boot loader on this medium.");
     in->system_least = fat_mib_needed(&in->system) + 32U;
     if (in->system_least < 64U) in->system_least = 64U;
     in->system_usual = in->system_least * 2U < 512U ? 512U : in->system_least * 2U;
@@ -165,12 +165,6 @@ const char* install_bad_password(const char* password) {
     return n < INSTALL_PASSWORD_LEAST ? "At least 8 characters." : n > INSTALL_PASSWORD_MOST ? "At most 127 characters." :
            same_path(password, "KRNL_DEFAULTPASS") ? "Everybody knows this password." : 0;
 }
-void install_whole_disk(const struct StorageDiskInfo* d, u32 generation, u32 system_mib, struct InstallPlan* plan) {
-    /* A MiB at the end stays free: old partition tables have a copy there. */
-    *plan = (struct InstallPlan){.disk = d->id, .generation = generation, .system_first = MIB, .system_sectors = system_mib * MIB, .data.journal = 1};
-    plan->data_first = plan->system_first + plan->system_sectors;
-    plan->data_sectors = (usable(d) - MIB - plan->data_first) / MIB * MIB;
-}
 
 /* --- a FAT32 partition: SDOS_SYS, or SDOS_DATA if that is wanted */
 
@@ -185,7 +179,10 @@ static int fat_pass(struct Installer* in, struct FatVolume* v, const char* file,
     progress(in, what, 0, 1);
     int rc = fat_begin(v, pass == WRITE ? FAT_WRITE : FAT_COMPARE); if (rc) return fat_trouble(in, v, rc);
     while (!(rc = pak_next(&in->pak, &in->entry))) {
-        while (!(rc = next_piece(in, what, &size))) { rc = fat_data(v, in->work, size); if (rc) return fat_trouble(in, v, rc); }
+        while (!(rc = next_piece(in, what, &size))) {
+            /* The same as the first sector of the volume, so that GRUB can load it as a file. */
+            if (v->code && same_path(in->entry.path, LOADER_FILE)) fat_boot_sector(v, in->work);
+            rc = fat_data(v, in->work, size); if (rc) return fat_trouble(in, v, rc); }
         if (rc != PAK_END) break;
     }
     if (pak_trouble(in, rc)) return -1;
@@ -205,7 +202,7 @@ static const char* start_folders(enum Pass pass) { return pass == WRITE ? "Copyi
 static int no_flush(void* c) { return gather_out(c); }
 static int make_entry(struct Installer* in, struct Sdfs* fs) {
     struct PakEntry* e = &in->entry; struct PakProperty property; u8 flags[4]; int rc;
-    put32(flags, e->attributes);
+    table_put32(flags, e->attributes);
     struct SdfsAttr list[4] = {{"sdos.attributes", flags, 4}, {"ctime", e->created, 8}, {"atime", e->accessed, 8}, {"mtime", e->modified, 8}};
     int timed = (e->created[0] || e->created[1]) && (e->accessed[0] || e->accessed[1]) && (e->modified[0] || e->modified[1]);
     if (sdfs_create_attrs(fs, e->path, e->kind == PAK_FOLDER, list, timed ? 4U : 1U)) return fail(in, "A file or folder could not be made on the disk.");
@@ -278,59 +275,63 @@ static int data_check(struct Installer* in, u32 sectors, const struct InstallDat
 
 /* --- everything in order */
 
-static int boot_loader(struct Installer* in, enum Pass pass) {
-    u32 count = (in->boot2_size + 511U) / 512U;
-    if (pass == WRITE) return raw(in, STORAGE_DISK_WRITE, 1, count, in->boot2) ? fail(in, WRITE_FAILED) : 0;
-    if (raw(in, STORAGE_DISK_READ, 1, count, in->work)) return fail(in, READ_FAILED);
-    return same(in->work, in->boot2, in->boot2_size) ? 0 : fail(in, DIFFERENT);
+/* Partitions that the person wants to have empty. */
+static int empty_volumes(struct Installer* in, struct Layout* l) {
+    struct FatIo io = {in, fat_read, fat_write, part_alloc, part_free}; struct FatVolume v; struct LayoutRow r; u8 serial[4]; usize got;
+    for (u32 i = 0; layout_row(l, i, &r); i++) {
+        if (!r.number || !l->format[r.number] || r.number == l->system || r.number == l->data) continue;
+        progress(in, "Formatting the other partitions", 0, 1); in->base = r.first;
+        if (in->api->fs_read_area("/dev/urandom", 0, serial, 4, &got) || got != 4U || fat_open(&v, &io, "NO NAME")) return fail(in, "Not enough memory.");
+        int rc = fat_plan(&v, r.sectors, r.first, table_get32(serial));
+        for (int mode = FAT_WRITE; mode <= FAT_COMPARE && !rc; mode++) { rc = fat_begin(&v, mode); if (!rc) rc = fat_end(&v); }
+        if (!rc) rc = fat_boot(&v);
+        if (rc) fat_trouble(in, &v, rc);
+        fat_close(&v); if (rc) return -1;
+    }
+    return 0;
 }
-static int boot_sector(struct Installer* in, const struct InstallPlan* plan, const u8 signature[4]) {
-    u8* m = in->mbr;
-    clear(m + 440, 70);
-    for (u32 i = 0; i < 4U; i++) m[440U + i] = signature[i];
-    m[446] = 0x80; m[450] = 0x0c; put32(m + 454, plan->system_first); put32(m + 458, plan->system_sectors);
-    m[466] = plan->data.fat32 ? 0x0c : 0x7f; put32(m + 470, plan->data_first); put32(m + 474, plan->data_sectors);
-    for (u32 i = 0; i < 2U; i++) { u8* e = m + 446U + i * 16U; e[1] = e[5] = 0xfe; e[2] = e[3] = e[6] = e[7] = 0xff; }
-    m[510] = 0x55; m[511] = 0xaa;
-    if (raw(in, STORAGE_DISK_WRITE, 0, 1, m)) return fail(in, "The boot sector could not be written.");
-    clear(in->work, 512);
-    if (raw(in, STORAGE_DISK_READ, 0, 1, in->work)) return fail(in, "The boot sector could not be read.");
-    return same(in->work, m, 512) ? 0 : fail(in, "The boot sector is not what was written.");
-}
-int install_run(struct Installer* in, const struct InstallPlan* plan) {
-    u8 random[28]; const struct InstallData* data = &plan->data; usize got = 0; u32 end = plan->data_first + plan->data_sectors;
-    in->trouble = 0; in->touched = 0; in->gathered = in->gather_all = 0; in->last = 0; in->disk = plan->disk; in->generation = plan->generation;
+int install_run(struct Installer* in, struct InstallPlan* plan) {
+    u8 random[24]; const struct InstallData* data = &plan->data; struct Layout* l = plan->layout; struct LayoutRow s, d; usize got = 0;
+    u32 loader = (in->boot2_size + 511U) / 512U; const char* no = layout_trouble(in, l);
+    in->trouble = 0; in->touched = 0; in->gathered = in->gather_all = 0; in->last = 0; in->disk = l->disk.id; in->generation = l->generation;
+    if (no) return fail(in, no);
+    (void)layout_find(l, l->system, &s); (void)layout_find(l, l->data, &d);
     if (in->api->fs_read_area("/dev/urandom", 0, random, sizeof(random), &got) || got != sizeof(random)) return fail(in, "No random numbers for the new disk.");
-    random[0] |= 1U; random[16] |= 1U;
-    if (fat_plan(&in->system, plan->system_sectors, plan->system_first)) return fail(in, "The system partition has the wrong size.");
-    if (data->fat32 && fat_plan(&in->files, plan->data_sectors, plan->data_first)) return fail(in, "The data partition has the wrong size for FAT32.");
+    random[0] |= 1U;
+    fat_loader(&in->system, in->volume_code, in->boot2, loader);
+    if (fat_plan(&in->system, s.sectors, s.first, table_get32(random + 16))) return fail(in, "The system partition has the wrong size.");
+    if (data->fat32 && fat_plan(&in->files, d.sectors, d.first, table_get32(random + 20))) return fail(in, "The data partition has the wrong size for FAT32.");
     if (data->encrypt && !data->fat32) {
-        const char* no = install_no_encryption(); if (!no) no = install_bad_password(data->password);
+        no = install_no_encryption(); if (!no) no = install_bad_password(data->password);
         if (no) return fail(in, no);
     }
-    int rc = raw(in, STORAGE_DISK_CLEAR, 0, 0, 0);
+    int rc = install_raw(in, STORAGE_DISK_CLEAR, 0, 0, 0);
     if (rc) return fail(in, rc == STORAGE_MEDIA_READ_ONLY ? "The disk is read-only." : rc == STORAGE_UNSUPPORTED ?
                         "No access to the disk: is this an installer medium?" : "The disk is in use.");
-    /* First of all the boot sector and the partition table: what is not finished must not start. */
-    in->touched = 1;
-    if (erase(in, 0, MIB) || erase(in, end, MIB)) return -1;
+    /* First of all what must not start before it is finished: the whole disk, or the two partitions. */
+    in->touched = 1; layout_types(l, data->fat32);
+    if (l->fresh ? erase(in, 0, MIB) || erase(in, usable(&l->disk) - MIB, MIB) : erase(in, s.first, MIB) || erase(in, d.first, MIB)) return -1;
     rc = settle(in); if (rc < 0) return -1;
     int journal = !rc && data->journal;     /* a journal needs a disk that can say when it has written */
-    in->base = plan->system_first;
-    if (boot_loader(in, WRITE) || system_pass(in, WRITE)) return -1;
-    in->base = plan->data_first;
+    if (!l->fresh && layout_write(in, l)) return fail(in, "The partition table could not be written.");
+    if (empty_volumes(in, l)) return -1;
+    in->base = s.first; if (system_pass(in, WRITE)) return -1;
+    in->base = d.first;
     if (data->fat32 ? fat_pass(in, &in->files, INSTALL_FOLDER "DATA.PAK", WRITE, start_folders(WRITE)) :
-                      data_make(in, plan->data_sectors, data, journal, random)) return -1;
+                      data_make(in, d.sectors, data, journal, random)) return -1;
     if (settle(in) < 0) return -1;
-    in->base = plan->system_first;
-    if (boot_loader(in, COMPARE) || system_pass(in, COMPARE)) return -1;
-    in->base = plan->data_first;
+    in->base = s.first; if (system_pass(in, COMPARE)) return -1;
+    in->base = d.first;
     if (data->fat32) {
         if (fat_pass(in, &in->files, INSTALL_FOLDER "DATA.PAK", COMPARE, start_folders(COMPARE))) return -1;
-        rc = fat_boot(&in->files, get32(random + 24)); if (rc) return fat_trouble(in, &in->files, rc);
-    } else if (data_check(in, plan->data_sectors, data)) return -1;
-    in->base = plan->system_first;
-    rc = fat_boot(&in->system, get32(random + 20));
+        rc = fat_boot(&in->files); if (rc) return fat_trouble(in, &in->files, rc);
+    } else if (data_check(in, d.sectors, data)) return -1;
+    in->base = s.first; rc = fat_boot(&in->system);
     if (rc) return fat_trouble(in, &in->system, rc);
-    return settle(in) < 0 || boot_sector(in, plan, random + 16) || settle(in) < 0 ? -1 : 0;
+    if (settle(in) < 0) return -1;
+    if ((l->fresh || plan->loader == LOADER_SDOS) &&
+        (layout_loader(in, l, in->mbr, s.first + FAT_LOADER) || layout_write(in, l))) return fail(in, "The partition table could not be written.");
+    if (settle(in) < 0) return -1;
+    if (plan->loader != LOADER_SDOS) { no = grub_add(in, &plan->grub); if (no) { in->trouble = no; return 1; } }
+    return 0;
 }

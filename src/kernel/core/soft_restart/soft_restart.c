@@ -128,14 +128,18 @@ int soft_restart_prepare(int any_build,void (*print)(const char*)){
     struct FsMountInfo root;u8* at=image_end();
     if(!fat32_get_mount_info(0,&root)||!disk_read_sector(root.disk_id,0,at))
         return fail(print,"","the boot sector could not be read.");
-    /* Boot code from files if they exist; disk signature and partition table
-       (from byte 440) always from the disk. */
+    /* Boot code from files if they exist. BOOT2 and the kernel want to know from
+       it only which partition SDOS is on: signature and one entry. */
     static u8 code_file[512];usize size=0;
     int files=!fat32_read_file("/SDOS/BOOT/MBR.BIN",code_file,sizeof(code_file),&size)&&size==512U;
     if(files)for(u32 i=0;i<440U;i++)at[i]=code_file[i];
     u32 tag=*(const u32*)(const void*)(at+SOFT_TAG_OFFSET),sectors=*(const u16*)(const void*)(at+SOFT_TAG_OFFSET+4U);
     if(at[510]!=0x55||at[511]!=0xaa||tag!=SOFT_TAG||!sectors||sectors>127U)
         return fail(print,"","the boot loader is too old; copy /SDOS/BOOT/MBR.BIN and BOOT2.BIN from a new image.");
+    u32 identity[2];fat32_root_identity(&identity[0],&identity[1]);
+    for(u32 i=440U;i<510U;i++)at[i]=0;
+    at[450]=0x0c;at[458]=1;
+    for(u32 i=0;i<4U;i++){at[440U+i]=(u8)(identity[0]>>(i*8U));at[454U+i]=(u8)(identity[1]>>(i*8U));}
     image_commit(image_add("MBR"),512);
     if(files){
         if(!load("/SDOS/BOOT/BOOT2.BIN",&size)||(size+511U)/512U!=sectors)

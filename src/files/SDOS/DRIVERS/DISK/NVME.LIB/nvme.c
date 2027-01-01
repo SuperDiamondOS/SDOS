@@ -34,7 +34,7 @@ struct Controller {
     u32 stride, most, head[2], tail[2], phase[2], id;
     int failed, cache;
 };
-struct Disk { struct Controller* controller; u32 space, location, sectors; char name[DISK_NAME_MAX]; };
+struct Disk { struct Controller* controller; u32 space, location, sectors; unsigned long long size; char name[DISK_NAME_MAX]; };
 static struct Dma dma_memory[CONTROLLERS];
 static struct Controller controllers[CONTROLLERS];
 static struct Disk disks[DISKS];
@@ -157,7 +157,7 @@ static void disks_of(struct Controller* c,u32 index){
         u32 format=le32(d+128U+(d[26]&15U)*4U),sectors=le32(d+4)?0xffffffffU:le32(d);
         if(!sectors||(format>>16&255U)!=9U||(format&0xffffU))continue;      /* not in use, or other sectors */
         struct Disk* disk=&disks[disk_count++];
-        disk->controller=c;disk->space=space;disk->location=index<<8|space;disk->sectors=sectors;
+        disk->controller=c;disk->space=space;disk->location=index<<8|space;disk->sectors=sectors;disk->size=(unsigned long long)le32(d+4)<<32|le32(d);
         for(u32 i=0;i<DISK_NAME_MAX;i++)disk->name[i]=model[i];
     }
 }
@@ -197,7 +197,7 @@ int disk_enumerate(u32 index,struct DiskBinding* out,struct DiskMedia* media,cha
     out->id=DISK_ID_INVALID;out->bus=DISK_BUS_NVME;out->location=d->location;
     out->ops=(struct DiskOps){read_one,write_one,read_many,write_many,d};
     media->disk_class=STORAGE_BLOCK;media->medium=STORAGE_MEDIUM_UNKNOWN;
-    media->flags=STORAGE_CAPACITY_KNOWN;media->native_sector_bytes=512;media->sectors=d->sectors;
+    media->flags=STORAGE_CAPACITY_KNOWN;media->native_sector_bytes=512;media->sectors=d->size;
     for(u32 c=0;c<DISK_NAME_MAX;c++)name[c]=d->name[c];
     return 1;
 }
