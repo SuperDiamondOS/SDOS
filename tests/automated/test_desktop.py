@@ -86,6 +86,28 @@ def recording(s):
     m.wait_gone('Screen recorder', 30)
 
 
+def paint(s):
+    """Draws a dot with the pencil and saves the picture as PNG."""
+    m = s.machine
+    open_start_menu(m)
+    m.type('paint')
+    m.wait('Best match', seconds=20)
+    m.key('ret')
+    m.wait('Eraser', seconds=40)
+    m.look()
+    y, x = next((y, x) for y, x, text in m.places if 'Eraser' in text)
+    point(m, x + 300, y)
+    m.mouse(click=True)                         # a dot, with the pencil
+    m.wait('new picture*', seconds=20)
+    m.key('ctrl', 's')
+    m.wait('drawing-1.png', seconds=20)
+    m.key('ret')
+    m.wait('Saved', seconds=30, unwanted=('Not saved',))
+    m.save('paint')
+    m.key('esc')
+    m.wait_gone('Eraser', 30)
+
+
 def browser(s):
     m = s.machine
     m.key('b')
@@ -127,6 +149,7 @@ def run(s, r):
         r.check('App: ' + name, app, s, key, text)
     r.check('Command in the terminal window', terminal_command, s)
     r.check('Screen recording', recording, s)
+    r.check('Paint: draw and save', paint, s)
     if r.check('Browser opens example.com', browser, s):
         r.check('Close the browser with the mouse', close_browser, s)
     r.check('From the desktop to text mode', text_mode, s)
