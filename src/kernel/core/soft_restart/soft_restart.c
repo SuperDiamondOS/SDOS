@@ -30,7 +30,8 @@ static const char* const boot_files[]={
 #ifndef SDOS_X86_64
     "/SDOS/DRIVERS/USB/USBSTACK.LIB","/SDOS/DRIVERS/USB/OHCI.LIB",
 #endif
-    "/SDOS/DRIVERS/USB/XHCI.LIB","/SDOS/DRIVERS/USB/EHCI.LIB","/SDOS/DRIVERS/USB/UHCI.LIB"};
+    "/SDOS/DRIVERS/USB/XHCI.LIB","/SDOS/DRIVERS/USB/EHCI.LIB","/SDOS/DRIVERS/USB/UHCI.LIB",
+    "/SDOS/DRIVERS/DISK/AHCI.LIB","/SDOS/DRIVERS/DISK/NVME.LIB"};
 
 static u32 low32(u32 address){return *(const volatile u32*)(usize)address;}
 static int fail(void (*print)(const char*),const char* what,const char* why){

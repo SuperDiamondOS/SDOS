@@ -413,6 +413,10 @@ int disk_replace(u32 id,const struct DiskOps* ops,const char* driver) {
     d->reader_info=0;
     return 1;
 }
+void disk_forbid_writes(u32 id) {
+    if(id>=g_disk_count)return;
+    g_disks[id].write_sector=0;g_disks[id].write_many=0;g_disks[id].media.flags|=STORAGE_READ_ONLY;
+}
 int disk_set_reader_info(u32 id,disk_reader_info_fn info) {
     if(id>=g_disk_count||!g_disks[id].present)return 0;
     g_disks[id].reader_info=info;return 1;

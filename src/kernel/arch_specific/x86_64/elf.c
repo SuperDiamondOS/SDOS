@@ -244,13 +244,15 @@ static struct {struct Image64 image;char path[256];unsigned refs,generation;int 
 static int equal(const char* a,const char* b){while(*a && *a==*b){a++;b++;}return *a==*b;}
 static int first_flags(const struct Image64* image){return *(const u16*)(image->base+10);}
 /* ring3: for a ring 3 program, which reads and runs ring 3 libraries itself. */
+extern const u8* kernel_boot_file(const char* path,usize* size) __attribute__((weak));
 static int lib_open_for(const char* path,int owner,int ring3) {
-    if(!fat32_is_file(path))return -1;
+    usize size=0;const u8* given=kernel_boot_file?kernel_boot_file(path,&size):0;     /* no disk is mounted yet */
+    if(!given&&!fat32_is_file(path))return -1;
     if(!path)return -1;
     usize n=0;while(path[n] && n<255)n++;if(!n || n==255)return -1;
     for(unsigned i=0;i<64;i++)if(libs[i].refs && libs[i].owner==owner && equal(libs[i].path,path)){libs[i].refs++;return (int)(libs[i].generation*128+i+1);}
     for(unsigned i=0;i<64;i++)if(!libs[i].refs) {
-        int rc=image_load64(path,&libs[i].image,ring3?1:2);if(rc)return rc;
+        int rc=given?image_from_memory64(given,size,&libs[i].image,2):image_load64(path,&libs[i].image,ring3?1:2);if(rc)return rc;
         if(ring3 && !(first_flags(&libs[i].image)&KLIB_FLAG_RING3)) {
             free64(libs[i].image.allocation);
             if((rc=image_load64(path,&libs[i].image,2)))return rc;

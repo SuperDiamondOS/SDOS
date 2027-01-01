@@ -1032,6 +1032,51 @@ static int run_boot_memtest(const struct KernelExtApi* api) {
     return 0;
 }
 
+/* SDOS was started from a SATA or NVMe disk: their drivers are files on that disk, so the loader
+   has brought them along. Not needed, and not touched, if USB or IDE has the disk. */
+static int boot_files_open;
+#ifndef SDOS_X86_64
+static const struct KernelExtApi* boot_files_api;
+#endif
+const u8* kernel_boot_file(const char* path,usize* size) {
+    if(!boot_files_open)return 0;
+#ifdef SDOS_X86_64
+    struct Module32 {u32 path,address,size;};
+    const u32 api=*(const volatile u32*)0x7400;     /* the table of the 32-bit loader, see usb.c */
+    if(api<0x10000U||api>0xFFF00U)return 0;
+    const u32 list=*(const u32*)(usize)(api+28U),count=*(const u32*)(usize)(api+32U);
+    if(list<0x10000U||count>8U||list>0x100000U-8U*sizeof(struct Module32))return 0;
+    const struct Module32* modules=(const struct Module32*)(usize)list;
+#else
+    const struct KernelBootModule* modules=boot_files_api->boot_modules;
+    const u32 count=modules?(u32)boot_files_api->boot_module_count:0;
+#endif
+    for(u32 i=0;i<count;i++) {
+        if(!modules[i].path||!modules[i].address||modules[i].size<52U||
+           !strings_equal_n((const char*)(usize)modules[i].path,path,128U))continue;
+        *size=modules[i].size;return (const u8*)(usize)modules[i].address;
+    }
+    return 0;
+}
+static int boot_disk_found(void) {
+    static u8 sector[512];const u8* mbr=(const u8*)(usize)0x7C00U;
+    if(mbr[510]!=0x55||mbr[511]!=0xAA)return 1;
+    for(usize i=0;i<disk_get_count();i++)
+        if(disk_read_sector(disk_get_id(i),0,sector)&&sector[510]==0x55&&sector[511]==0xAA&&
+           read_u32le(sector+440)==read_u32le(mbr+440))return 1;
+    return 0;
+}
+static void find_boot_disk(const struct KernelExtApi* api) {
+    static const char* const drivers[]={"/SDOS/DRIVERS/DISK/AHCI.LIB","/SDOS/DRIVERS/DISK/NVME.LIB"};
+#ifndef SDOS_X86_64
+    boot_files_api=api;
+#endif
+    for(u32 i=0;i<2U&&!boot_disk_found();i++) {
+        boot_files_open=1;disk_drivers_boot(drivers[i],api->print);boot_files_open=0;
+        fat32_reset();                  /* look at the disks again */
+    }
+}
+
 static int prepare_x86(void* context) {
     const struct KernelExtApi* api=context;
     api->print("Kernel EXT loaded.\n");
@@ -1077,6 +1122,7 @@ static int prepare_x86(void* context) {
     apply_boot_disk_hint_from_mbr();
     (void)ata_disk_register_all();
     initialize_passed_usb_stack(api);
+    find_boot_disk(api);
 
     return 0;
 }
