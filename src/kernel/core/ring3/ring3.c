@@ -12,13 +12,13 @@
 
    Memory: all tasks use the same addresses. The kernel image, low memory and page
    tables are read-only for CPL 3 (CR0.WP is clear, so ring 0 may still
-   write them), and on x86_64 the kernel heap is supervisor-only: CPL 3 code
+   write them), and the kernel heap is supervisor-only: CPL 3 code
    only reaches the pages of programs (kernel_api.c heaps_init). There, each
    program has page tables of its own (x86/views.h) that open only its image,
    stacks, allocations and window surfaces, and the syscall stubs.
    Privileged instructions and port I/O fault in ring 3, and a fault
-   terminates only the offending app. i686: ring 3 apps can still overwrite
-   each other's memory and the heap. */
+   terminates only the offending app. i686 without PAE (before the Pentium
+   Pro): ring 3 apps can still overwrite each other's memory and the heap. */
 #include "ring3.h"
 #include "task.h"
 #include "kernel_api.h"

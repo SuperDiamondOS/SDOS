@@ -1,4 +1,4 @@
-/* A view: the page tables of one ring 3 program, x86_64; part of paging.c.
+/* A view: the page tables of one ring 3 program, x86_64 and i686 with PAE; part of paging.c.
 
    All views and the kernel's own tables show the same memory at the same addresses. In
    a view, the pages of other programs are there for the kernel only. What belongs to
@@ -14,16 +14,66 @@
 #define SDOS_X86_VIEWS_H
 
 #define VIEW_TWO 0x200000UL
-#define VIEW_OWN (1ULL << 62)            /* this entry leads to a table of the view itself */
-
 struct PagingView { struct PagingView* next; void* raw; rv_u64 *pml4, *pdpt; unsigned directories; int pid; };
 static struct PagingView* views;
+#ifdef SDOS_X86_64
+#define VIEW_OWN (1ULL << 62)            /* this entry leads to a table of the view itself */
+#define VIEW_TABLE() rv_take(&rv_tables)
+#define VIEW_TABLE_FREE(entry) rv_give(&rv_tables, entry)
+#else
+/* PAE: pml4 is not used, pdpt are the four top entries and the page directories follow
+   each other. Most of the upper bits must be 0 in PAE: the mark is one of the bits that
+   the processor leaves to the system. The tables come from chunks of the kernel heap. */
+#define VIEW_OWN (1ULL << 9)
+#define VIEW_TABLE() view_table_take()
+#define VIEW_TABLE_FREE(entry) view_table_free(entry)
+#define VIEW_CHUNKS 256U
+static struct ViewChunk { void* raw; u32 base, used; } view_chunks[VIEW_CHUNKS];   /* 16 tables each */
+static rv_u64 view_table_take(void) {
+    struct ViewChunk* empty = 0;
+    for (unsigned i = 0; i < VIEW_CHUNKS; i++) {
+        struct ViewChunk* c = &view_chunks[i];
+        if (!c->raw) { if (!empty) empty = c; continue; }
+        if (c->used == 0xffffU) continue;
+        unsigned at = (unsigned)__builtin_ctz(~c->used);
+        c->used |= 1U << at;
+        return (c->base + at * 4096U) | 7ULL;
+    }
+    if (!empty || !(empty->raw = kernel_api_table_alloc(17U * 4096U))) return 0;
+    kernel_api_mem_disown(empty->raw);
+    empty->base = ((u32)(usize)empty->raw + 4095U) & ~4095U; empty->used = 1U;
+    return empty->base | 7ULL;
+}
+static void view_table_free(rv_u64 entry) {
+    u32 address = (u32)entry & ~4095U;
+    for (unsigned i = 0; i < VIEW_CHUNKS; i++) {
+        struct ViewChunk* c = &view_chunks[i];
+        if (!c->raw || address < c->base || address >= c->base + 16U * 4096U) continue;
+        c->used &= ~(1U << ((address - c->base) >> 12));
+        if (!c->used) { void* raw = c->raw; c->raw = 0; kernel_api_mem_free(raw); }
+        return;
+    }
+}
+#endif
+/* An entry that is in use. i686 writes it in two halves: not present in between. */
+static void view_set(volatile rv_u64* entry, rv_u64 value) {
+#ifdef SDOS_X86_64
+    *entry = value;
+#else
+    volatile u32* half = (volatile u32*)entry;
+    half[0] = 0; half[1] = (u32)(value >> 32); half[0] = (u32)value;
+#endif
+}
 
 static void view_flush(void) { unsigned long cr3; __asm__ volatile("mov %%cr3,%0; mov %0,%%cr3" : "=r"(cr3) :: "memory"); }
 static volatile rv_u64* view_entry(const struct PagingView* v, unsigned long address) {
+#ifndef SDOS_X86_64
+    return (volatile rv_u64*)(unsigned long)(v->pdpt[0] & RV_ADDRESS) + (address >> 21);
+#else
     unsigned long giga = address >> 30;
     if (giga >= 512UL || !(v->pdpt[giga] & PTE_PRESENT)) return 0;
     return (volatile rv_u64*)(unsigned long)(v->pdpt[giga] & RV_ADDRESS) + ((address >> 21) & 511UL);
+#endif
 }
 static volatile rv_u64* view_table(rv_u64 entry) { return (volatile rv_u64*)(unsigned long)(entry & RV_ADDRESS); }
 /* Closed for the program if it is programs' memory. A table of the kernel's stays in use: it has the guard pages. */
@@ -32,8 +82,8 @@ static rv_u64 view_plain(unsigned long address, rv_u64 entry) {
 }
 static void view_reset(volatile rv_u64* entry, unsigned long address, rv_u64 kernel) {
     rv_u64 old = *entry;
-    *entry = view_plain(address, kernel);
-    if (old & VIEW_OWN) rv_give(&rv_tables, old & ~VIEW_OWN);
+    view_set(entry, view_plain(address, kernel));
+    if (old & VIEW_OWN) VIEW_TABLE_FREE(old & ~VIEW_OWN);
 }
 /* The kernel's entry for the 2 MiB around address is another one now. */
 static void views_sync(unsigned long address) {
@@ -47,6 +97,7 @@ static void views_sync(unsigned long address) {
     view_flush();
     rv_unlock(flags);
 }
+#ifdef SDOS_X86_64
 /* The tables of a reserved GiB go away. */
 static void views_forget(unsigned long address) {
     for (struct PagingView* v = views; v; v = v->next) {
@@ -81,11 +132,33 @@ void* paging_view_create(int pid) {
     rv_unlock(flags);
     return v;
 }
+#else
+void* paging_view_create(int pid) {
+    if (pae_start()) return 0;
+    struct PagingView* v = kernel_api_table_alloc(sizeof(*v));
+    u8* raw = v ? kernel_api_table_alloc(6U * 4096U) : 0;
+    if (!raw) { kernel_api_mem_free(v); return 0; }
+    kernel_api_mem_disown(v); kernel_api_mem_disown(raw);
+    rv_u64* page = (rv_u64*)(((unsigned long)raw + 4095UL) & ~4095UL);
+    v->raw = raw; v->pid = pid; v->directories = 4U; v->pml4 = 0; v->pdpt = page;
+    for (u32 i = 0; i < 4U; i++) page[i] = (u32)(usize)(page + (i + 1U) * 512U) | PTE_PRESENT;
+    usize flags = rv_lock();
+    for (u32 i = 0; i < 2048U; i++) page[512U + i] = view_plain(i << 21, pae_directory[i]);
+    v->next = views; views = v;
+    rv_unlock(flags);
+    return v;
+}
+#endif
 void paging_view_show(void* view) {
     if (view == view_now) return;
     usize flags = rv_lock();
     view_now = view;
-    __asm__ volatile("mov %0,%%cr3" :: "r"(view_now ? (unsigned long)view_now->pml4 : RV_PML4) : "memory");
+#ifdef SDOS_X86_64
+    unsigned long top = view_now ? (unsigned long)view_now->pml4 : RV_PML4;
+#else
+    unsigned long top = (unsigned long)(view_now ? view_now->pdpt : pae_top);
+#endif
+    __asm__ volatile("mov %0,%%cr3" :: "r"(top) : "memory");
     rv_unlock(flags);
 }
 void paging_view_destroy(void* view) {
@@ -94,8 +167,11 @@ void paging_view_destroy(void* view) {
     usize flags = rv_lock();
     if (view_now == v) paging_view_show(0);
     for (struct PagingView** at = &views; *at; at = &(*at)->next) if (*at == v) { *at = v->next; break; }
-    for (unsigned i = 0; i < v->directories * 512U; i++) { rv_u64 entry = v->pml4[1024U + i]; if (entry & VIEW_OWN) rv_give(&rv_tables, entry & ~VIEW_OWN); }
+    const rv_u64* directory = v->pdpt + 512U;
+    for (unsigned i = 0; i < v->directories * 512U; i++) if (directory[i] & VIEW_OWN) VIEW_TABLE_FREE(directory[i] & ~VIEW_OWN);
+#ifdef SDOS_X86_64
     for (unsigned i = RV_FIRST >> 39; i < RV_LAST >> 39; i++) if (v->pml4[i] & PTE_PRESENT) rv_give(&rv_tables, v->pml4[i]);
+#endif
     rv_unlock(flags);
     kernel_api_mem_free(v->raw); kernel_api_mem_free(v);
 }
@@ -127,16 +203,16 @@ static int view_fill(struct PagingView* v, unsigned long address) {
     if (!(seen[slot / 64U] >> (slot % 64U) & 1ULL)) return 0;
     rv_u64 kernel = *pd64(chunk), old = *entry;
     if (!(kernel & PTE_PRESENT)) return 0;
-    if ((kernel & PTE_SIZE) && count == 512U) view_reset(entry, chunk, kernel), *entry = kernel | 4ULL;
+    if ((kernel & PTE_SIZE) && count == 512U) view_reset(entry, chunk, kernel), view_set(entry, kernel | 4ULL);
     else {
-        rv_u64 own = old & VIEW_OWN ? old : rv_take(&rv_tables);
+        rv_u64 own = old & VIEW_OWN ? old : VIEW_TABLE();
         if (!own) return 0;
         volatile rv_u64 *table = view_table(own), *from = view_table(kernel);
         for (unsigned long i = 0; i < 512UL; i++) {
             rv_u64 leaf = kernel & PTE_SIZE ? ((kernel & 0x000fffffffe00000ULL) + i * 4096ULL) | (kernel & 0x1fULL) : from[i];
             table[i] = seen[i / 64U] >> (i % 64U) & 1ULL ? leaf | 4ULL : leaf & ~4ULL;
         }
-        *entry = own | 7ULL | VIEW_OWN;
+        view_set(entry, own | 7ULL | VIEW_OWN);
     }
     view_flush();
     return 1;
@@ -145,6 +221,7 @@ static int view_fill(struct PagingView* v, unsigned long address) {
 int paging_fault(unsigned long address, unsigned code) {
     int user = (code & 4U) != 0, missing = !(code & 1U);
     if (code & 8U) return 0;
+#ifdef SDOS_X86_64
     if (address >= RV_FIRST && address < RV_LAST) {
         struct RvRegion* r = rv_find(address);
         int seen = r && (!view_now || kernel_api_shares_memory(view_now->pid, r->pid));
@@ -158,6 +235,7 @@ int paging_fault(unsigned long address, unsigned code) {
         *entry = wanted; view_flush();
         return 1;
     }
+#endif
     return user && !missing && view_now ? view_fill(view_now, address) : 0;
 }
 /* As the processor would decide it, in the tables that are in use. Pages that the view
@@ -166,14 +244,19 @@ int paging_user_range(unsigned long address, unsigned long size, int write) {
     unsigned long end = address + size, at = address;
     const rv_u64 wanted = PTE_PRESENT | 4ULL | (write ? 2ULL : 0ULL);
     if (!size || end < address) return 0;
+#ifndef SDOS_X86_64
+    if (!pae_directory) return paging_plain_range(address, size, write);
+#endif
     usize flags = rv_lock();
     int opened = 0;
-    while (at < end) {
+    while (at < end && at >= address) {          /* not past the last address */
+#ifdef SDOS_X86_64
         if (at >= RV_FIRST) {                    /* reserved: pages that are missing come when they are used */
             struct RvRegion* r = rv_find(at);
             if (!r || (view_now && !kernel_api_shares_memory(view_now->pid, r->pid))) break;
             at = r->high; continue;
         }
+#endif
         volatile rv_u64* entry = view_now ? view_entry(view_now, at) : pd64(at);
         rv_u64 leaf = entry ? *entry : 0;
         unsigned long step = VIEW_TWO;
@@ -186,10 +269,12 @@ int paging_user_range(unsigned long address, unsigned long size, int write) {
     rv_unlock(flags);
     return at >= end;
 }
+#ifdef SDOS_X86_64
 /* May the program that runs use this page, which its tables could show? */
 static int view_allows(unsigned long address) {
     if (!view_now) return 1;
     if (address >= RV_FIRST) { struct RvRegion* r = rv_find(address); return r && kernel_api_shares_memory(view_now->pid, r->pid); }
     return !kernel_api_program_chunk(address) || kernel_api_program_page(address, view_now->pid);
 }
+#endif
 #endif

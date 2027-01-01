@@ -27,7 +27,7 @@ Only the newest state of the `master` branch gets fixes.
 
 ## What is known already
 
-SDOS does not yet hold every program that attacks it on purpose: only on x86_64 programs cannot reach each other's memory
+SDOS does not yet hold every program that attacks it on purpose: only on x86_64 and i686 (with PAE, in processors since 1995) programs cannot reach each other's memory
 or that of the kernel, and ring 0 programs can do everything. The section on what is still open in `docs/appdev/rings.html` lists the known gaps.
 A report is still welcome when it shows a gap that is not on that list, or a way to fix one that is.
 

@@ -632,7 +632,7 @@ struct KernelProcess {
     /* Current directory (KernelApi.cwd_set); empty means the user's home.
        Children inherit it; threads use their owner's. */
     char cwd[SDOS_CWD_MAX];
-    void* view;                 /* x86_64, ring 3: its page tables (views.h) */
+    void* view;                 /* x86, ring 3: its page tables (views.h) */
     usize window;               /* KernelApi.mem_window: what it has at 4 MiB, or 0 */
     struct EnvBlock* env;       /* its variables (kernel_env.h); 0: those of the system */
 };
@@ -647,7 +647,11 @@ static u32 g_heap_more, g_heap_more_size;      /* a second region, for programs 
 static void memory_copy(void* dst_ptr, const void* src_ptr, usize size);
 #define HEAP_COPY(d, s, n) memory_copy((d), (s), (n))
 #include "heap_core.h"
-#ifdef SDOS_X86_64
+/* Programs have page tables of their own (x86/views.h): the kernel has to say what belongs to whom. */
+#if defined(SDOS_X86_64) || defined(__i386__)
+#define SDOS_VIEWS
+#endif
+#ifdef SDOS_VIEWS
 #define UP_CHANGED(r, at, pages) paging_view_changed((r)->base + (usize)(at) * UP_PAGE, (usize)(pages) * UP_PAGE)
 #define UP_IN_USE(r, at, pages) ring3_in_use((r)->base + (usize)(at) * UP_PAGE, (usize)(pages) * UP_PAGE)
 #endif
@@ -657,15 +661,15 @@ static void memory_copy(void* dst_ptr, const void* src_ptr, usize size);
 #define UP_EVERYONE ((int)0x80000000U)
 #define UP_HELD(pid) ((pid) > 0 ? -(pid) - 1 : 0)
 
-/* x86_64 splits the chosen region. The kernel heap (low part) is
+/* x86 splits the chosen region (i686 only with PAE, which all processors since 1995 have). The kernel heap (low part) is
    supervisor-only, so a ring 3 app cannot overwrite driver, file
    system or task memory through a stray pointer. The pages above it (g_user)
    hold everything CPL 3 code touches: app and library images, user stacks,
    app allocations (KernelApi.mem_alloc), window surfaces, syscall stubs.
-   Kernel allocations fall back to them when their heap is full. On i686 all
-   of this shares one heap. */
+   Kernel allocations fall back to them when their heap is full. Without PAE and
+   on ARM all of this shares one heap. */
 static struct Heap g_kheap;
-/* x86_64: the memory of programs in whole pages with one owner each (user_pages.h), in
+/* x86: the memory of programs in whole pages with one owner each (user_pages.h), in
    the same three kinds of RAM as the heaps below: 0 the main region, 1 the second one
    below 4 GiB, then those above. What the kernel knows about them, programs cannot reach. */
 #define USER_REGIONS (2U + HIGH_HEAPS)
@@ -2252,8 +2256,11 @@ int kernel_api_power_semireboot(u32 flags) {
         return -1;
     }
     (void)video_set_mode_physical(VIDEO_MODE_TEXT, 0, 0);
+#ifdef SDOS_VIEWS
+    paging_view_show(0);
+#endif
 #ifdef SDOS_X86_64
-    paging_view_show(0);paging_window(0);
+    paging_window(0);
 #endif
     soft_restart_run();
 }
@@ -3054,8 +3061,8 @@ static int launch_binary_internal(const char* path, const char* args, int reload
         process_at(target_slot)->image_ring3=ring3;process_at(target_slot)->image_bsod=bsod;
     }
     int memory_view=1;
-#ifdef SDOS_X86_64
-    if(ring3&&target_slot>=0) {
+#ifdef SDOS_VIEWS
+    if(ring3&&target_slot>=0&&g_user[0].count) {
         struct KernelProcess* p=process_at(target_slot);
         if(!p->view)p->view=paging_view_create(p->pid);
         memory_view=p->view!=0;
@@ -3113,9 +3120,11 @@ void task_select(int id) {
     int thread=p&&p->used&&p->thread_owner;
     g_current_pid=p?(thread?p->owner_pid:p->pid):0;
     paging_switch_context(thread?p->page_context:id);
-#ifdef SDOS_X86_64
+#ifdef SDOS_VIEWS
     struct KernelProcess* owner=thread?process_at(p->page_context-1):p;
     paging_view_show(owner?owner->view:0);
+#endif
+#ifdef SDOS_X86_64
     paging_window(owner?owner->window:0);
 #endif
     ring3_task_switched(id);
@@ -3643,7 +3652,7 @@ static void given_inherit(int pid) {
     for(unsigned h=0;h<USER_REGIONS;h++)for(u32 at=0;at<g_user[h].count;at+=up_length(&g_user[h],at))
         if(g_user[h].page[at].kind!=UP_FREE&&g_user[h].page[at].owner==pid&&g_user[h].page[at].group==group)up_page_owner(&g_user[h],at,heir,group);
 }
-#ifdef SDOS_X86_64
+#ifdef SDOS_VIEWS
 int kernel_api_shares_memory(int pid,int owner) {
     if(owner<-1)owner=owner==UP_EVERYONE?pid:-owner-1;
     if(pid<=0||owner<=0)return 0;
@@ -3704,13 +3713,17 @@ void kernel_api_mem_release_owner(int pid) {
     for(usize i=g_blocked_count;i--;)if(block_owner(g_blocked[i].block)==pid)blocked_remove(i);
 #ifdef SDOS_X86_64
     paging_reserve_release_owner(pid);
+#endif
+#ifdef SDOS_VIEWS
     for(int i=0;i<PROCESS_CAPACITY;i++) {
         struct KernelProcess* p=process_at(i);
         if(!p||p->pid!=pid)continue;
         if(p->view){paging_view_destroy(p->view);p->view=0;}
+#ifdef SDOS_X86_64
         if(!p->window)continue;
         if(paging_window_shown()==p->window)paging_window(0);
         p->window=0;
+#endif
     }
 #endif
     for(unsigned h=0;h<HEAP_COUNT;h++)heap_release_owner_core(heap_at(h),pid);
@@ -3741,7 +3754,7 @@ void* kernel_api_shared_mem_alloc(usize size) {return kernel_api_owned_alloc(siz
 /* Code and data of a program or library, below 2 GiB (see g_xheap). */
 void* kernel_api_image_alloc(usize size) {
     heaps_init();
-#ifndef SDOS_X86_64
+#ifndef SDOS_VIEWS
     return low_alloc(size);
 #else
     return g_user[0].count?up_alloc(&g_user[0],size,UP_HELD(g_current_pid)):heap_alloc_core(&g_kheap,size);
@@ -3756,7 +3769,7 @@ static int user_may_free(void* pointer) {
     struct UserPages* r=user_region(pointer);
     if(r) {
         if(!up_size(r,pointer)||up_owner(r,pointer)<=0)return 0;
-#ifdef SDOS_X86_64
+#ifdef SDOS_VIEWS
         /* Ring 0 programs run drivers' code too, which frees what it got while another one ran. */
         if(ring3_task_active())return kernel_api_program_page((unsigned long)pointer,g_current_pid);
 #endif

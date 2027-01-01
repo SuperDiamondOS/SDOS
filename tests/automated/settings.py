@@ -1,10 +1,11 @@
 """What is tested: the variations of the data partition, and the names and passwords of a run."""
+import os
 import secrets
 import string
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ARCH = 'x86_64'
+ARCH = os.environ.get('ARCH', 'x86_64')        # or i686
 DIST = ROOT / 'dist' / ARCH
 
 SYSTEM_MB, DATA_MB = 512, 128

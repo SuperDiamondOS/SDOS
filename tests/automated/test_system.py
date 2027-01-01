@@ -1,6 +1,6 @@
 """Commands of the base system as a normal user, programs and compilers, users and rights."""
-import os
 from session import Failure
+from settings import ARCH
 
 EXAMPLES = '/SDOS/PROGRAMS/SDCUTILS/EXAMPLES'
 
@@ -38,7 +38,7 @@ COMPILERS = [
     ('NASM', 'NASM', 'ASM/HELLO.ASM', 'Hello from assembly'),
 ]
 
-BAD = ('Traceback', 'Usage:', 'failed to')
+BAD = ('Traceback', 'Usage:', 'failed to', 'exited with an error')
 
 
 def command(s, line, wanted, seconds):
@@ -124,12 +124,17 @@ def run(s, r):
         r.check(name, command, s, line, wanted, seconds)
     r.check('A crash stops only the program', app_crash, s)
     r.check('Programs cannot write kernel memory', kernel_protected, s)
-    if os.environ.get('ARCH', 'x86_64') == 'x86_64':
-        r.check('Programs cannot read each other', programs_separate, s)
+    r.check('Programs cannot read each other', programs_separate, s)
     r.section('Programs')
     for name, line, wanted, seconds in PROGRAMS:
+        if ARCH == 'i686' and line.startswith('BASH'):
+            continue            # not on these images
         r.check(name, command, s, line, wanted, seconds)
     for name, tool, source, text in COMPILERS:
+        if ARCH == 'i686' and name in ('TCC', 'NASM'):
+            continue            # not on these images
+        if ARCH == 'i686':
+            source = source.replace('HELLO.ASM', 'HELLO32.ASM')
         r.check('Compile and run with ' + name, compiler, s, tool, source, text)
     r.section('Users')
     r.check('Home folders are private', other_home, s)

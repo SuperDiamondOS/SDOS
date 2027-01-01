@@ -13,7 +13,7 @@ int paging_get_current_context(void);
    into 4 KiB pages the first time. 0 on success, -1 where unsupported. Used
    for stack guard pages so an overflow faults instead of overwriting the
    heap. Weak on other targets. */
-/* x86_64: makes [start, end) (2 MiB aligned) supervisor-only. 0 on success. */
+/* x86: makes [start, end) (2 MiB aligned) supervisor-only. 0 on success; i686 needs PAE. */
 int paging_kernel_only(unsigned long start, unsigned long end);
 /* Makes RAM usable that the boot page tables leave out: size bytes at physical
    appear at address (all multiples of 2 MiB). x86_64: address == physical, above
@@ -36,7 +36,7 @@ int paging_reserve_present(int pid, const void* address, usize size, usize* run)
 void paging_reserve_release_owner(int pid);
 usize paging_reserve_used(int pid);
 int paging_reserve_fault(unsigned long address);
-/* x86_64: page tables of their own for ring 3 programs (views.h). 0: no memory for them.
+/* x86: page tables of their own for ring 3 programs (views.h). 0: no memory for them, or no PAE.
    show: in use from now on, 0: those of the kernel. changed: pages were freed or have
    another owner. paging_fault gets every page fault first; 1: repeat the access. */
 void* paging_view_create(int pid);
