@@ -38,8 +38,9 @@
 
 <p>SDOS uses one address space for everything. On x86, physical memory below
 4 GiB is identity-mapped: a virtual address equals its physical address. Paging is
-used for protection (user/supervisor bits and guard pages), not for separate
-process address spaces.</p>
+used for protection: user/supervisor bits, guard pages and, on x86_64, page tables for each
+ring 3 program (<a href="#views">views</a>). An address means the same everywhere; what differs
+is who may use it.</p>
 
 <h2>Physical layout (x86)</h2>
 <table>
@@ -99,9 +100,27 @@ themselves, so a program cannot damage the lists.</li>
 <li><b>Pointers</b> from programs are looked up in the table. One that is not the start of a block
 in use is refused.</li>
 </ul>
-<p><b>Not done yet:</b> all programs still use the same page tables, so a ring 3 program can still
-read and write the pages of another one. <code>tests/user_pages_test.sh</code> compares the allocator
-with a simple model, in 32 and 64 bit.</p>
+<p><code>tests/user_pages_test.sh</code> compares the allocator with a simple model, in 32 and 64 bit.</p>
+
+<h3 id="views">Views: who sees which page (x86_64)</h3>
+<p>Each ring 3 program has page tables of its own (<code>arch_specific/x86/views.h</code>). They show the
+same memory at the same addresses as the kernel's tables, but the pages of other programs are
+supervisor-only in them. The kernel, ring 0 apps and drivers see everything.</p>
+<ul>
+<li><b>Filling:</b> a new view opens none of the programs' pages. The first access faults, and
+<code>paging_fault()</code> opens what the program may see in these 2 MiB. If all of it belongs to the
+program, one large page does it.</li>
+<li><b>Closing:</b> pages that are freed or get another owner are closed in all views at once
+(<code>paging_view_changed</code>).</li>
+<li><b>Memory the kernel frees</b> (image, libraries, stacks, window surfaces) has an owner below 0
+that says which program may use it. The system call stubs are open to all.</li>
+<li><b>Reservations</b> (<code>mem_reserve</code>) are linked into a view per GiB, for the program they belong to.</li>
+<li><b>Groups:</b> programs that share memory with <code>mem_give</code>, and C library programs that start
+each other, see each other's pages. Children join the group of their parent, except when they
+run as another user.</li>
+<li><b>Switching:</b> <code>task_select</code> loads the view of the next program. Threads use that of their process.</li>
+</ul>
+<p><code>R3TEST PEER</code> starts a second program that reads a page of the first one and must be stopped.</p>
 
 <h3>Heap allocator</h3>
 <p><code>kernel_api/heap_core.h</code> manages the kernel heap, and the shared heaps of i686. Every block has a

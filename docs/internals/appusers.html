@@ -53,9 +53,9 @@ has the same right. So an app user can do no more than its owner, also when its 
 Groups are set by administrators; <code>superadmin</code> is refused.</p>
 <p>The owner starts a program as the app user with <code>USER_APP_RUN</code>, from a folder given only for reading.
 Children keep the number. Ring 0 code of an app user is loaded only from <code>/SDOS</code>.</p>
-<div class="warn"><b>What this does not cover.</b> All apps share one address space, and the kernel does not check
-the pointers that ring 3 programs pass to it. App users keep ordinary programs away from files; they do not
-hold a program that attacks memory on purpose. That is also true for the rights below.</div>
+<div class="warn"><b>What this does not cover.</b> The kernel does not check all
+pointers that ring 3 programs pass to it. App users keep ordinary programs away from files; they do not
+hold a program that attacks the kernel on purpose, and on i686 and ARM apps can also reach each other's memory. That is also true for the rights below.</div>
 
 <h2 id="rights">Rights: /dev/allow</h2>
 <p><code>/dev</code> is a folder that the kernel makes up. <code>/dev/allow</code> has a file for each right, such as

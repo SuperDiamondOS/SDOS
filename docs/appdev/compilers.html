@@ -145,7 +145,7 @@ into a program that SDOS loads. <code>vendor/bash</code> and
 <li>Files, directories, pipes, terminal input, time, threads, TCP and UDP
 sockets, <code>select</code>/<code>poll</code>, <code>fork</code>,
 <code>exec</code> and <code>wait</code> work.</li>
-<li>All programs share one address space, so a child made by
+<li>A child made by
 <code>fork</code> runs in its parent's memory: the parent and its threads
 stand still until the child calls <code>exec</code> or exits, then get their
 memory back. After <code>exec</code> both run side by side. A child that

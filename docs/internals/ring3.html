@@ -43,9 +43,9 @@ ARM; ARM apps run like ring 0 apps.
 How app authors choose a ring is in <a href="../appdev/rings.html">Rings</a>.</p>
 
 <div class="warn">Ring 3 stops apps from executing privileged instructions, touching
-the kernel heap (x86_64) and writing the kernel image. It does not isolate apps from
-each other: every task shares one address space, so a ring 3 app can still write
-another app's memory.</div>
+the kernel heap (x86_64) and writing the kernel image. On x86_64 a ring 3 app cannot
+reach the memory of other apps either (<a href="memory.html#views">views</a>). On i686 it
+still can. The kernel does not check all pointers that an app passes to it.</div>
 
 <h2>How the ring is chosen</h2>
 <p>The build stamps the ring into the binary (<code>SDOS_RING</code> in a unit's
@@ -63,7 +63,7 @@ apps run under a recovery frame instead (see <a href="crashes.html">Crash handli
 
 <h2>Setup: ring3_init()</h2>
 <ul>
-<li>Allocates a stub area in the user heap: one 16-byte stub per API entry, one
+<li>Allocates a stub area in memory that every program can use: one 16-byte stub per API entry, one
 exit stub, and 512 thunk slots.</li>
 <li>Builds <code>g_syscall_api</code>, a <code>KernelApi</code> table whose entries point
 at the stubs. Ring 3 apps receive this table instead of the real one.</li>
@@ -93,7 +93,7 @@ x86_64:  mov r10, rcx        i686:  mov eax, nr
 <h2>Entering ring 3</h2>
 <p><code>ring3_run_arg(entry, arg, stack_size, ...)</code>:</p>
 <ol>
-<li>allocates the user stack in the user heap (default 512 KiB plus 1024 bytes for the
+<li>allocates the user stack in the program's memory (default 512 KiB plus 1024 bytes for the
 command line), with a guard page on x86_64;</li>
 <li>pushes the exit stub as the return address;</li>
 <li>pushes a <code>Ring3Frame</code> on the task's RING3 list (frames nest). It records

@@ -61,10 +61,10 @@ SDCASM always run in ring 3.</p>
 <tr><td>Speed of kernel calls</td><td>Each call is a system call (SYSCALL on x86_64, <code>int 0x80</code> on i686).</td><td>Direct function calls.</td></tr>
 </table>
 
-<div class="warn"><b>Ring 3 is not a sandbox between apps.</b> All apps share
-one address space, so a ring 3 app can still overwrite another app's memory.
-Ring 3 protects the kernel from an app's mistakes, not apps from each other.
-It does not hold a program that attacks the kernel on purpose either: the
+<div class="warn"><b>What is still open.</b> On x86_64 a ring 3 app cannot reach
+the memory of other apps (<a href="../internals/memory.html#views">views</a>); on i686
+it can, and ring 0 apps can everywhere. Ring 3 does not
+hold a program that attacks the kernel on purpose: the
 kernel does not check every pointer that a program passes to it, and on i686
 programs and kernel share one heap.</div>
 

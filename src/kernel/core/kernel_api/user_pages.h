@@ -19,6 +19,11 @@
 #define UP_CLASSES 13U
 #define UP_HASH 64U
 
+/* Called when pages are freed or get another owner. */
+#ifndef UP_CHANGED
+#define UP_CHANGED(r, at, pages) ((void)0)
+#endif
+
 enum { UP_FREE, UP_FREE_BODY, UP_RUN, UP_RUN_BODY, UP_SMALL_PAGE };
 
 struct UserPage {
@@ -118,6 +123,7 @@ static u32 up_take_run(struct UserPages* r, u32 pages, int owner) {
     return at;
 }
 static void up_give_run(struct UserPages* r, u32 at, u32 pages) {
+    UP_CHANGED(r, at, pages);
     r->free_pages += pages;
     for (u32 i = 0; i < pages; i++) { r->page[at + i].kind = UP_FREE_BODY; r->page[at + i].run = 0; r->page[at + i].owner = -1; r->page[at + i].group = 0; }
     if (at + pages < r->count && r->page[at + pages].kind == UP_FREE) {
@@ -218,6 +224,7 @@ static void up_page_owner(struct UserPages* r, u32 at, int owner, int group) {
     u32 pages = up_length(r, at);
     if (listed) up_unlink(r, up_room(r, p->size_class, p->owner), at);
     for (u32 i = 0; i < pages; i++) { r->page[at + i].owner = owner; r->page[at + i].group = group; }
+    UP_CHANGED(r, at, pages);
     if (listed) up_link(r, up_room(r, p->size_class, owner), at);
 }
 /* Another owner. A small block takes its page along, with all that is in it. */

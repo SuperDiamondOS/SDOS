@@ -1,4 +1,5 @@
 """Commands of the base system as a normal user, programs and compilers, users and rights."""
+import os
 from session import Failure
 
 EXAMPLES = '/SDOS/PROGRAMS/SDCUTILS/EXAMPLES'
@@ -66,6 +67,13 @@ def kernel_protected(s):
     s.command('PWD', '/home/automated')
 
 
+def programs_separate(s):
+    output = s.terminal().run('R3TEST PEER', 'memory unchanged', crash=True, seconds=60)
+    if 'FAIL' in (output or ''):
+        raise Failure('A program can read the memory of another one: ' + output)
+    s.command('PWD', '/home/automated')
+
+
 def other_home(s):
     output = s.command('APPTEST who write /home/tester/x.txt write /SDOS/x.txt write /home/automated/mine.txt', seconds=60)
     lines = output.replace('\n', ' ')
@@ -116,6 +124,8 @@ def run(s, r):
         r.check(name, command, s, line, wanted, seconds)
     r.check('A crash stops only the program', app_crash, s)
     r.check('Programs cannot write kernel memory', kernel_protected, s)
+    if os.environ.get('ARCH', 'x86_64') == 'x86_64':
+        r.check('Programs cannot read each other', programs_separate, s)
     r.section('Programs')
     for name, line, wanted, seconds in PROGRAMS:
         r.check(name, command, s, line, wanted, seconds)

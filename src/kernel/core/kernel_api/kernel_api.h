@@ -89,6 +89,14 @@ int kernel_api_net_tcp_send(const void* data, usize len);
 int kernel_api_net_tcp_recv(void* data, usize max_len, usize* out_len, u32 timeout_ms);
 int kernel_api_net_tcp_close(void);
 void kernel_api_mem_disown(void* pointer);
+/* x86_64, for the page tables of programs (views.h). Memory that every program may use: */
+void* kernel_api_shared_mem_alloc(usize size);
+/* Is any of the 2 MiB from address on memory of programs? Which of its 512 pages may the
+   program pid see (returns how many)? May it see this page, or what belongs to owner? */
+int kernel_api_program_chunk(unsigned long address);
+unsigned kernel_api_program_seen(unsigned long address, int pid, unsigned long long seen[8]);
+int kernel_api_program_page(unsigned long address, int pid);
+int kernel_api_shares_memory(int pid, int owner);
 void* kernel_api_mem_alloc(usize size);
 void* kernel_api_mem_realloc(void* pointer, usize size);
 void kernel_api_mem_free(void* pointer);

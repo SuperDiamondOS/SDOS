@@ -29,7 +29,7 @@ static void interrupts_init(void) {
 void x86_64_set_rsp0(usize top){tss.rsp[0]=top;}
 /* Returns when the frame was changed so that the program handles its fault. */
 void panic64(u64* f) {
-    if(f[15]==14&&!(f[16]&1)){u64 at;__asm__ volatile("mov %%cr2,%0":"=r"(at));if(paging_reserve_fault(at))return;}
+    if(f[15]==14){u64 at;__asm__ volatile("mov %%cr2,%0":"=r"(at));if(paging_fault(at,(unsigned)f[16]))return;}
     if((f[18]&3)==3&&ring3_fault_deliver((usize*)f))return;
     /* A CPL 3 fault stops only that app, never the kernel. */
     if((f[18]&3)==3)ring3_fault((unsigned)f[15],(usize)f[17],(usize)f[16],(usize)f[20],(const usize*)f);

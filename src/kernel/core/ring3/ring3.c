@@ -10,14 +10,15 @@
    libraries are only visible to ring 3 code when built with
    SDOS_CAN_RING_3_IMPORT=1, through thunks that run them in ring 0.
 
-   Memory: the identity map is shared. The kernel image, low memory and page
+   Memory: all tasks use the same addresses. The kernel image, low memory and page
    tables are read-only for CPL 3 (CR0.WP is clear, so ring 0 may still
    write them), and on x86_64 the kernel heap is supervisor-only: CPL 3 code
-   only reaches the user heap (kernel_api.c heaps_init), which holds its
-   image, stacks, allocations, window surfaces and the syscall stubs.
+   only reaches the pages of programs (kernel_api.c heaps_init). There, each
+   program has page tables of its own (x86/views.h) that open only its image,
+   stacks, allocations and window surfaces, and the syscall stubs.
    Privileged instructions and port I/O fault in ring 3, and a fault
-   terminates only the offending app. Ring 3 apps can still overwrite each
-   other's memory: separate address spaces per process are not implemented. */
+   terminates only the offending app. i686: ring 3 apps can still overwrite
+   each other's memory and the heap. */
 #include "ring3.h"
 #include "task.h"
 #include "kernel_api.h"
@@ -89,8 +90,8 @@ static int ring3_init(void) {
     if (g_ready) return 1;
     if (g_failed) return 0;
     usize slots = R3_API_COUNT + 1U + R3_THUNK_COUNT;
-    g_stub_code = kernel_api_user_mem_alloc(slots * R3_STUB_BYTES);
-    g_syscall_api = kernel_api_user_mem_alloc(sizeof(*g_syscall_api));
+    g_stub_code = kernel_api_shared_mem_alloc(slots * R3_STUB_BYTES);
+    g_syscall_api = kernel_api_shared_mem_alloc(sizeof(*g_syscall_api));
     if (!g_stub_code || !g_syscall_api) {
         kernel_api_mem_free(g_stub_code); kernel_api_mem_free(g_syscall_api);
         g_stub_code = 0; g_syscall_api = 0; g_failed = 1; return 0;
