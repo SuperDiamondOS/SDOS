@@ -152,6 +152,8 @@ def internal_disks(s):
 def internal_restart(s):
     """NVMe controllers write to memory by themselves: SEMIREBOOT has to stop them first."""
     soft_restart(s)
+    s.become_root()      # the files are root's
+    s.command('DISKCLI DISKS', 'ATAPI')      # the CD drive on the same controller is still there
     for place in s.places:
         s.command('NODE /home/automated/DATA.JS check %s/t' % place, 'DATA GOOD', seconds=300)
 

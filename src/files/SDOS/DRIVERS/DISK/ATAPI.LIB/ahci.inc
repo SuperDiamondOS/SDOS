@@ -125,15 +125,23 @@ static void opt_ahci_probe(u32 bus,u32 slot,u32 function) {
     u32 implemented=oa_read(hba,12),ports=(cap&31)+1;
     if(!(command&4U)) {
         /* Enabling PCI DMA is controller-wide. Do not wake an unowned ATA
-           engine or an unfinished firmware command on any port. */
+           engine or an unfinished firmware command on any port. It has to be on
+           before a port starts: after SEMIREBOOT it is off, and the start fails. */
+        int idle=1;
         for(u32 n=0;n<ports;n++)if(implemented&(1U<<n)) {
             volatile u32* p=hba+64+n*32;
             if(oa_read(p,0x38)||oa_read(p,0x34))return;
-            if(oa_read(p,0x24)!=0xeb140101U&&(oa_read(p,0x18)&17U))return;
+            if(!(oa_read(p,0x18)&17U))continue;
+            if(oa_read(p,0x24)!=0xeb140101U)return;
+            struct OpticalDevice old={.ahci=p};
+            if(!oa_stop(&old))idle=0;
+        }
+        if(idle) {
+            opt_outl(0xcf8,0x80000004U|(bus<<16)|(slot<<11)|(function<<8));
+            opt_outw(0xcfc,(u16)(command|6U));
         }
     }
     oa_write(hba,4,control|(1U<<31));
-    u32 first=optical_count;int failed=0;
     for(u32 n=0;n<ports&&optical_count<OPT_MAX;n++) {
         if(!(implemented&(1U<<n)))continue;
         volatile u32* p=hba+64+n*32;
@@ -142,10 +150,6 @@ static void opt_ahci_probe(u32 bus,u32 slot,u32 function) {
         opt_zero(d,sizeof(*d));
         /* Keep an initialized/quarantined slot reserved even if a later command
            fails, since its DMA memory may still be referenced by hardware. */
-        if(oa_port(d,p)||d->ahci) { optical_count++;if(d->ahci_failed)failed=1; }
-    }
-    if(!(command&4U)&&optical_count>first&&!failed) {
-        opt_outl(0xcf8,0x80000004U|(bus<<16)|(slot<<11)|(function<<8));
-        opt_outw(0xcfc,(u16)(command|6U));
+        if(oa_port(d,p)||d->ahci) optical_count++;
     }
 }
