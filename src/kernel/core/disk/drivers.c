@@ -138,6 +138,26 @@ static int registered(u32 bus,u32 location){
     }
     return 0;
 }
+/* SATA and NVMe disks are built into the computer and usually hold another system: programs
+   can only read them until KERNEL.INI says INTERNAL_DISKS=write. */
+static int internal_writable;
+static void internal_setting(void){
+    static const char key[]="internal_disks=write";
+    char text[4096];usize size=0;
+    if(fat32_read_file("/SDOS/CONFIG/KERNEL.INI",text,sizeof(text)-1U,&size)||size>=sizeof(text))return;
+    text[size]=0;
+    for(const char* p=text;*p;){
+        usize n=0;
+        for(;*p&&*p!='\n'&&*p!='\r';p++){
+            char c=*p;
+            if(c==' '||c=='\t')continue;
+            if(c>='A'&&c<='Z')c=(char)(c+32);
+            n=n<sizeof(key)-1U&&c==key[n]?n+1U:sizeof(key);
+        }
+        if(n==sizeof(key)-1U)internal_writable=1;
+        while(*p=='\n'||*p=='\r')p++;
+    }
+}
 static void discover_driver(const struct DiskDriver* driver,disk_enumerate_fn enumerate,
                             disk_media_fn media,disk_media_state_fn state,disk_media_present_fn present,
                             disk_flush_fn flush,disk_reader_info_fn reader_info,
@@ -152,6 +172,9 @@ static void discover_driver(const struct DiskDriver* driver,disk_enumerate_fn en
         if(rc!=1){report(print,"DISK: enumeration failed: ",path);return;}
         if(!valid_candidate(&c,&candidate_media,name,driver->bus)){report(print,"DISK: invalid discovered device: ",path);continue;}
         if(registered(driver->bus,c.location))continue;
+        if((driver->bus==DISK_BUS_AHCI||driver->bus==DISK_BUS_NVME)&&!internal_writable){
+            c.ops.write=0;c.ops.write_many=0;candidate_media.flags|=STORAGE_READ_ONLY;
+        }
         u32 id=disk_register(name,c.ops.read,c.ops.write,c.ops.context);
         if(id==DISK_ID_INVALID){report(print,"DISK: registration failed: ",path);return;}
         disk_set_identity(id,driver->bus,c.location);
@@ -183,6 +206,7 @@ void disk_drivers_load(void (*print)(const char*)) {
     struct FsDirEntry entry;
     if(handle_count)return;
     drivers_started=1;
+    internal_setting();
     for(usize index=0;handle_count<16 &&
         fat32_list_dir("/SDOS/DRIVERS/DISK",index,&entry)>0;index++) {
         if(entry.is_directory)continue;

@@ -15,6 +15,8 @@
 #define DISK_BUS_USB 3U
 #define DISK_BUS_BCM2835_SD 4U
 #define DISK_BUS_ATAPI 5U
+#define DISK_BUS_AHCI 6U
+#define DISK_BUS_NVME 7U
 
 struct DiskOps {
     disk_read_fn read;

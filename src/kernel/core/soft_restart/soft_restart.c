@@ -201,6 +201,10 @@ static void stop_device(const struct DriverPci* d){
     u32 kind=drv_pci_read(d,8)>>8,command=drv_pci_read(d,4);
     if((drv_pci_read(d,12)>>16&0x7fU)||(kind>>16)==6U||(kind>>16)==3U)return;
     u32 bar=command&2U?drv_pci_bar(d,(kind>>8)==0x0106U?0x24:0x10):0;
+    if(bar&&kind==0x010802U){                              /* NVMe */
+        volatile u32* nvme=(volatile u32*)(usize)bar;
+        nvme[5]&=~1U;wait_bits(nvme+7,1U,0);
+    }
     if(bar&&(kind==0x0c0330U||kind==0x0c0320U)){           /* xHCI, EHCI: run/stop */
         volatile u32* op=(volatile u32*)(usize)(bar+*(volatile u8*)(usize)bar);
         op[0]&=~1U;wait_bits(op+1,kind==0x0c0330U?1U:0x1000U,kind==0x0c0330U?1U:0x1000U);
