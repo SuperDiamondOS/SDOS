@@ -139,15 +139,15 @@ int paging_user_writable(unsigned long address, unsigned long size) {
 #define PTE_USER 4ULL
 int paging_kernel_only(unsigned long start, unsigned long end) {
     if (((start | end) & 0x1fffffUL) || end <= start) return -1;
-    unsigned long first = start >> 21, last = end >> 21;
-    if (first < 8UL || last > PD64_ENTRIES) return -1;
-    volatile unsigned long long* pd = (volatile unsigned long long*)PD64_BASE;
+    if (start >> 21 < 8UL) return -1;
+    for (unsigned long at = start; at < end; at += 0x200000UL) if (!pd64(at)) return -1;
     unsigned long long flags;
     __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
-    for (unsigned long i = first; i < last; i++) {
-        unsigned long long entry = pd[i];
+    for (unsigned long at = start; at < end; at += 0x200000UL) {
+        volatile unsigned long long* pd = pd64(at);
+        unsigned long long entry = *pd;
         if (!(entry & PTE_PRESENT)) continue;
-        if (entry & PTE_SIZE) { pd[i] = entry & ~PTE_USER; continue; }
+        if (entry & PTE_SIZE) { *pd = entry & ~PTE_USER; continue; }
         volatile unsigned long long* pt = (volatile unsigned long long*)(unsigned long)(entry & 0x000ffffffffff000ULL);
         for (unsigned long j = 0; j < 512UL; j++) pt[j] &= ~PTE_USER;
     }
