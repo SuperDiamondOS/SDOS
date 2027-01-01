@@ -52,7 +52,7 @@ void usb_disks_init64(void) {
         print64("USB64: BOOT2 module descriptor unavailable\n");return;
     }
     const struct BootApi32* boot=(const void*)(usize)p;
-    if(boot->count!=3 || boot->modules<0x10000 || boot->modules>0x100000-3*sizeof(struct BootModule32)) {
+    if(boot->count<3 || boot->count>8 || boot->modules<0x10000 || boot->modules>0x100000-3*sizeof(struct BootModule32)) {
         print64("USB64: invalid boot module table\n");return;
     }
     const struct BootModule32* modules=(const void*)(usize)boot->modules;

@@ -25,12 +25,12 @@ int boot2_uhci_init(void);
 int boot2_uhci_read_sector(u32 lba, void* out_sector);
 int boot2_uhci_write_sector(u32 lba, const void* in_sector);
 const char* boot2_uhci_error_stage(void);
-#else
+#endif
 /* i686 BOOT2 reads files through BIOS INT 13h (real-mode thunk in entry.asm)
    and only prepares the kernel: the kernel starts every disk and USB driver
-   itself from the modules loaded here, so nothing in BOOT2 stays in use. */
+   itself from the modules loaded here, so nothing in BOOT2 stays in use. x86_64 does so only if
+   its own drivers do not find the disk: SATA and NVMe. */
 u32 bios_int13(u32 ax, u32 dap);
-#endif
 
 #define KEXT_LOAD_ADDRESS ((void*)0x00200000U)
 #define KEXT_MAX_SIZE 524288U
@@ -41,9 +41,9 @@ u32 bios_int13(u32 ax, u32 dap);
 #define MODULES_STEP 0x00040000U
 #define MODULES_END SOFT_IMAGE_ADDRESS
 #ifdef SDOS_BOOT_X64
-#define BOOT_MODULE_COUNT 3U
-#else
 #define BOOT_MODULE_COUNT 5U
+#else
+#define BOOT_MODULE_COUNT 7U
 #endif
 #define BIOS_MEMORY_MAP_COUNT_ADDRESS 0x000005F0U
 #define BIOS_MEMORY_MAP_MAGIC_ADDRESS 0x000005F4U
@@ -629,7 +629,6 @@ static u16 read_u16le(const u8* p) {
     return (u16)p[0] | ((u16)p[1] << 8);
 }
 
-#ifndef BOOT2_NATIVE_DISKS
 struct BiosDap {
     u8 size, zero;
     u16 count, offset, segment;
@@ -687,6 +686,16 @@ static void register_bios_boot_disk(void) {
     char hex[6] = {'0', 'x', "0123456789ABCDEF"[drive >> 4], "0123456789ABCDEF"[drive & 15U], '\n', 0};
     terminal_print("Boot storage: BIOS INT 13h drive ");
     terminal_print(hex);
+}
+#ifdef BOOT2_NATIVE_DISKS
+/* Whether one of the disks is the one the BIOS has started from. */
+static int native_boot_disk(void) {
+    const u8* boot_mbr = (const u8*)(usize)0x00007C00U;
+    for (usize i = 0; i < disk_get_count(); i++)
+        if (disk_read_sector(disk_get_id(i), 0, g_boot_diag_sector) &&
+            g_boot_diag_sector[510] == 0x55U && g_boot_diag_sector[511] == 0xAAU &&
+            read_u32le(g_boot_diag_sector + 440U) == read_u32le(boot_mbr + 440U)) return 1;
+    return 0;
 }
 #endif
 
@@ -762,7 +771,9 @@ static struct KernelBootModule g_boot_modules[BOOT_MODULE_COUNT] = {
 #endif
     { "/SDOS/DRIVERS/USB/XHCI.LIB", 0, 0 },
     { "/SDOS/DRIVERS/USB/EHCI.LIB", 0, 0 },
-    { "/SDOS/DRIVERS/USB/UHCI.LIB", 0, 0 }
+    { "/SDOS/DRIVERS/USB/UHCI.LIB", 0, 0 },
+    { "/SDOS/DRIVERS/DISK/AHCI.LIB", 0, 0 },     /* the kernel needs these to read its own disk */
+    { "/SDOS/DRIVERS/DISK/NVME.LIB", 0, 0 }
 };
 
 static void load_boot_modules(void) {
@@ -997,6 +1008,7 @@ void kmain(void) {
 #ifdef BOOT2_NATIVE_DISKS
     (void)try_native_usb_boot_storage();
     (void)ata_disk_register_all();
+    if (!native_boot_disk()) register_bios_boot_disk();
 #else
     register_bios_boot_disk();
 #endif

@@ -72,7 +72,7 @@ files. BOOT2 is built twice:</p>
 
 <table>
 <tr><th></th><th>i686 image</th><th>x86_64 image</th></tr>
-<tr><td>Boot disk</td><td>BIOS INT 13h through a real-mode thunk (bounce buffer at 0x2000, 32 sectors, retries with a reset)</td><td>Native xHCI, EHCI and UHCI USB storage, then ATA (<code>BOOT2_NATIVE_DISKS</code>)</td></tr>
+<tr><td>Boot disk</td><td>BIOS INT 13h through a real-mode thunk (bounce buffer at 0x2000, 32 sectors, retries with a reset)</td><td>Native xHCI, EHCI and UHCI USB storage, then ATA (<code>BOOT2_NATIVE_DISKS</code>). If none of these is the disk the BIOS started from (SATA in AHCI mode, NVMe), INT 13h as on i686</td></tr>
 <tr><td>Modules loaded</td><td>KLIB modules: <code>USBSTACK.LIB</code> 0x280000, <code>XHCI</code> 0x290000, <code>EHCI</code> 0x310000, <code>UHCI</code> 0x320000, <code>OHCI</code> 0x340000, <code>/SDOS/DRIVERS/FS/FAT32.LIB</code> 0x1A0000</td><td>ELF64 USB host drivers: XHCI 0xA00000, EHCI 0xA40000, UHCI 0xA80000 (at most 0x40000 bytes each)</td></tr>
 <tr><td>Disk handed to the kernel</td><td>None. The kernel finds its own disks.</td><td>Disk callbacks, a USB HID host, and <code>KERNEL_BOOT_DISK_USB</code> if the disk is USB</td></tr>
 </table>

@@ -88,6 +88,8 @@ int disk_replace_wrapped(const struct DiskBinding* previous, u32 generation,
                          const struct DiskOps* ops, const char* driver);
 const char* disk_get_driver(u32 id);
 void disk_drivers_load(void (*print)(const char*));
+/* Before anything is mounted: the one driver the system disk needs, from the loader's memory. */
+void disk_drivers_boot(const char* path,void (*print)(const char*));
 /* Optional pinned rtsx_info export. Query must only copy cached state. */
 typedef int (*disk_reader_info_fn)(u32 location,struct RtsxInfo* out);
 int disk_set_reader_info(u32 id,disk_reader_info_fn info);

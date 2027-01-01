@@ -28,6 +28,7 @@ int disk_io_busy(void);
 void disk_quarantine_media(u32 disk_id);
 int disk_set_media(u32 disk_id,const struct DiskMedia* media);
 int disk_get_media(u32 disk_id,struct DiskMedia* media);
+void disk_forbid_writes(u32 disk_id);
 int disk_get_info(u32 disk_id,struct StorageDiskInfo* info);
 typedef int (*disk_media_fn)(u32 location,struct DiskMedia* media);
 int disk_set_media_refresh(u32 disk_id,disk_media_fn refresh);

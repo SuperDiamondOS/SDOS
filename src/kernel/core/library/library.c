@@ -32,6 +32,9 @@ static int equal_path(const char* a,const char* b) {
     for(;;a++,b++) {char x=*a,y=*b;if(x>='a' && x<='z')x-=32;if(y>='a' && y<='z')y-=32;if(x!=y)return 0;if(!x)return 1;}
 }
 
+/* A file the loader left in memory, while no disk is mounted yet (services.c). */
+extern const u8* kernel_boot_file(const char* path,usize* size) __attribute__((weak));
+
 static int canonical_path(const char* input,char out[LIB_PATH_SIZE]) {
     usize used=1;
     if(!input || !*input) return 0;
@@ -219,7 +222,9 @@ static struct Library* lookup(int handle) {
 /* Errors distinguish bad paths, I/O, handle exhaustion, allocation failure,
    invalid ELF/KLIB data and reference overflow. No fixed load address. */
 int kernel_api_lib_open_owned(const char* path,int owner) {
-    if(!fat32_is_file(path))return -1;
+    usize length=0,got=0,image_size,align=LIB_ALIGNMENT;
+    const u8* given=kernel_boot_file?kernel_boot_file(path,&length):0;
+    if(!given&&!fat32_is_file(path))return -1;
     char normalized[LIB_PATH_SIZE];int free_slot=-1;
     if(!canonical_path(path,normalized))return -1;
     for(u32 i=0;i<LIB_COUNT;i++) {
@@ -232,12 +237,12 @@ int kernel_api_lib_open_owned(const char* path,int owner) {
         if(!lib->references && free_slot<0)free_slot=(int)i;
     }
     if(free_slot<0)return -3;
-    usize length=0,got=0,image_size,align=LIB_ALIGNMENT;
-    if(fat32_get_file_size(normalized,&length)!=0)return -2;
+    if(!given&&fat32_get_file_size(normalized,&length)!=0)return -2;
     if(length<8 || length>LIB_LIMIT)return -5;
     u8* staged=kernel_api_mem_alloc(length);
     if(!staged)return -4;
-    if(fat32_read_file(normalized,staged,length,&got)!=0 || got!=length){kernel_api_mem_free(staged);return -2;}
+    if(given)copy(staged,given,length);
+    else if(fat32_read_file(normalized,staged,length,&got)!=0 || got!=length){kernel_api_mem_free(staged);return -2;}
     int elf=staged[0]==0x7f && staged[1]=='E' && staged[2]=='L' && staged[3]=='F';
 #ifdef SDOS_ARM32
     /* A raw legacy KLIB has no machine tag; never execute x86 bytes on ARM. */

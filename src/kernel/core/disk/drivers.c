@@ -141,6 +141,8 @@ static int registered(u32 bus,u32 location){
 /* SATA and NVMe disks are built into the computer and usually hold another system: programs
    can only read them until KERNEL.INI says INTERNAL_DISKS=write. */
 static int internal_writable;
+static char boot_drivers[2][64];   /* loaded by disk_drivers_boot */
+static u32 boot_driver_count;
 static void internal_setting(void){
     static const char key[]="internal_disks=write";
     char text[4096];usize size=0;
@@ -202,66 +204,95 @@ void disk_drivers_rescan(void) {
         discover_driver(r->driver,r->enumerate,r->media,r->state,r->present,r->flush,r->reader_info,"",0);
     }
 }
+static void load_driver(const char* path,void (*print)(const char*)) {
+    int handle=kernel_api_lib_open(path);
+    if(handle<=0)return;
+    const struct DiskDriver* (*get)(void)=kernel_api_lib_get_export(handle,"disk_driver");
+    const struct DiskDriver* driver=get?get():0;
+    disk_media_fn media=kernel_api_lib_get_export(handle,"disk_media");
+    disk_media_state_fn state=kernel_api_lib_get_export(handle,"disk_media_state");
+    disk_media_present_fn present=kernel_api_lib_get_export(handle,"disk_media_present");
+    disk_flush_fn flush=kernel_api_lib_get_export(handle,"disk_flush");
+    disk_reader_info_fn reader_info=kernel_api_lib_get_export(handle,"rtsx_info");
+    disk_wraps_transport_fn wraps=kernel_api_lib_get_export(handle,"disk_wraps_transport");
+    disk_enumerate_fn enumerate=kernel_api_lib_get_export(handle,"disk_enumerate");
+    disk_hotplug_fn hotplug=kernel_api_lib_get_export(handle,"disk_hotplug");
+    disk_usb_bind_fn usb_bind=kernel_api_lib_get_export(handle,"disk_usb_bind");
+    if(!driver||driver->version!=DISK_DRIVER_ABI||!driver->bus||
+       !valid_name(driver->name,32)||(!driver->attach&&!enumerate)||
+       (usb_bind&&driver->bus!=DISK_BUS_USB)) {
+        if(handle>0)kernel_api_lib_close(handle);
+        return;
+    }
+    /* Pin before attach: a failed initialization may still own DMA. */
+    handles[handle_count++]=handle;
+    if(usb_bind) {
+        int accepted=0;
+        for(usize host=0;host<usb_host_count;host++)
+            if(usb_bind(usb_hosts[host])==1)accepted=1;
+        if(!accepted){report(print,"DISK: no compatible live USB host: ",path);return;}
+    }
+    for(u32 id=0;driver->attach&&id<disk_get_count();id++) {
+        struct DiskBinding binding;struct DiskOps ops={0};
+        if(!disk_get_binding(id,&binding)||binding.bus!=driver->bus)continue;
+        u32 generation=disk_media_generation(id);
+        int attached=driver->attach(&binding,&ops)==0;
+        if(attached) {
+            attached=!flush&&wraps&&wraps(&binding,&ops)==1?
+                disk_replace_wrapped(&binding,generation,&ops,driver->name):
+                disk_replace(id,&ops,driver->name);
+        }
+        if(attached) {
+            /* Keep a validated wrapper's pinned leaf when it has no own export. */
+            if(reader_info)(void)disk_set_reader_info(id,reader_info);
+            if(media){disk_set_media_refresh(id,media);(void)disk_refresh_media(id);}
+            if(present)(void)disk_set_media_present(id,present);
+            if(state){(void)disk_set_media_state(id,state);(void)disk_check_media(id);}
+            if(flush)(void)disk_set_flush(id,flush);
+            if(print){print("DISK: ");print(disk_get_name(id));print(" -> ");print(path);print("\n");}
+        } else {report(print,"DISK: driver attach failed: ",path);}
+    }
+    discover_driver(driver,enumerate,media,state,present,flush,reader_info,path,print);
+    if(hotplug&&enumerate&&rescan_count<sizeof(rescans)/sizeof(*rescans))
+        rescans[rescan_count++]=(struct Rescan){driver,hotplug,enumerate,media,state,present,flush,reader_info};
+}
+static int same_path(const char* a,const char* b) {
+    for(;;a++,b++) {
+        char x=*a,y=*b;
+        if(x>='a'&&x<='z')x=(char)(x-32);
+        if(y>='a'&&y<='z')y=(char)(y-32);
+        if(x!=y)return 0;
+        if(!x)return 1;
+    }
+}
+void disk_drivers_boot(const char* path,void (*print)(const char*)) {
+    if(drivers_started)return;
+    internal_writable=1;                /* the system writes to the disk it runs from; the others: see below */
+    usize before=handle_count;
+    load_driver(path,print);
+    internal_writable=0;
+    if(handle_count==before||boot_driver_count==2U)return;
+    for(usize i=0;path[i]&&i+1<sizeof(boot_drivers[0]);i++)boot_drivers[boot_driver_count][i]=path[i];
+    boot_driver_count++;
+}
 void disk_drivers_load(void (*print)(const char*)) {
     struct FsDirEntry entry;
-    if(handle_count)return;
+    if(drivers_started)return;
     drivers_started=1;
     internal_setting();
+    if(boot_driver_count&&!internal_writable) {
+        struct FsMountInfo root;struct DiskBinding binding;
+        int known=fat32_get_mount_info(0,&root);
+        for(u32 id=0;id<disk_get_count();id++)
+            if(disk_get_binding(id,&binding)&&(binding.bus==DISK_BUS_AHCI||binding.bus==DISK_BUS_NVME)&&
+               !(known&&root.disk_id==id))disk_forbid_writes(id);
+    }
     for(usize index=0;handle_count<16 &&
         fat32_list_dir("/SDOS/DRIVERS/DISK",index,&entry)>0;index++) {
         if(entry.is_directory)continue;
         char path[256]="/SDOS/DRIVERS/DISK/";usize n=19,i=0;
         while(entry.name[i]&&n+1<sizeof(path))path[n++]=entry.name[i++];
         path[n]=0;if(entry.name[i])continue;
-        int handle=kernel_api_lib_open(path);
-        if(handle<=0)continue;
-        const struct DiskDriver* (*get)(void)=kernel_api_lib_get_export(handle,"disk_driver");
-        const struct DiskDriver* driver=get?get():0;
-        disk_media_fn media=kernel_api_lib_get_export(handle,"disk_media");
-        disk_media_state_fn state=kernel_api_lib_get_export(handle,"disk_media_state");
-        disk_media_present_fn present=kernel_api_lib_get_export(handle,"disk_media_present");
-        disk_flush_fn flush=kernel_api_lib_get_export(handle,"disk_flush");
-        disk_reader_info_fn reader_info=kernel_api_lib_get_export(handle,"rtsx_info");
-        disk_wraps_transport_fn wraps=kernel_api_lib_get_export(handle,"disk_wraps_transport");
-        disk_enumerate_fn enumerate=kernel_api_lib_get_export(handle,"disk_enumerate");
-        disk_hotplug_fn hotplug=kernel_api_lib_get_export(handle,"disk_hotplug");
-        disk_usb_bind_fn usb_bind=kernel_api_lib_get_export(handle,"disk_usb_bind");
-        if(!driver||driver->version!=DISK_DRIVER_ABI||!driver->bus||
-           !valid_name(driver->name,32)||(!driver->attach&&!enumerate)||
-           (usb_bind&&driver->bus!=DISK_BUS_USB)) {
-            if(handle>0)kernel_api_lib_close(handle);
-            continue;
-        }
-        /* Pin before attach: a failed initialization may still own DMA. */
-        handles[handle_count++]=handle;
-        if(usb_bind) {
-            int accepted=0;
-            for(usize host=0;host<usb_host_count;host++)
-                if(usb_bind(usb_hosts[host])==1)accepted=1;
-            if(!accepted){report(print,"DISK: no compatible live USB host: ",path);continue;}
-        }
-        for(u32 id=0;driver->attach&&id<disk_get_count();id++) {
-            struct DiskBinding binding;struct DiskOps ops={0};
-            if(!disk_get_binding(id,&binding)||binding.bus!=driver->bus)continue;
-            u32 generation=disk_media_generation(id);
-            int attached=driver->attach(&binding,&ops)==0;
-            if(attached) {
-                attached=!flush&&wraps&&wraps(&binding,&ops)==1?
-                    disk_replace_wrapped(&binding,generation,&ops,driver->name):
-                    disk_replace(id,&ops,driver->name);
-            }
-            if(attached) {
-                /* Keep a validated wrapper's pinned leaf when it has no own export. */
-                if(reader_info)(void)disk_set_reader_info(id,reader_info);
-                if(media){disk_set_media_refresh(id,media);(void)disk_refresh_media(id);}
-                if(present)(void)disk_set_media_present(id,present);
-                if(state){(void)disk_set_media_state(id,state);(void)disk_check_media(id);}
-                if(flush)(void)disk_set_flush(id,flush);
-                if(print){print("DISK: ");print(disk_get_name(id));print(" -> ");print(path);print("\n");}
-            } else {report(print,"DISK: driver attach failed: ",path);}
-        }
-        discover_driver(driver,enumerate,media,state,present,flush,reader_info,path,print);
-        if(hotplug&&enumerate&&rescan_count<sizeof(rescans)/sizeof(*rescans))
-            rescans[rescan_count++]=(struct Rescan){driver,hotplug,enumerate,media,state,present,flush,reader_info};
+        if(!same_path(path,boot_drivers[0])&&!same_path(path,boot_drivers[1]))load_driver(path,print);
     }
 }

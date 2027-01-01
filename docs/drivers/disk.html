@@ -144,6 +144,11 @@ controller; after an error it restarts only the port.</li>
 answer it switches the controller off until the next start.</li>
 <li>SDOS does not boot from these disks yet.</li>
 </ul>
+<p>SDOS can also start from such a disk. Its driver is then a file on the very disk that
+needs it, so the boot loader loads both drivers into memory first. If neither USB nor IDE has
+the disk SDOS was started from, the kernel starts them from there, before it mounts anything
+(<code>disk_drivers_boot()</code>). That disk stays writable; the other SATA and NVMe disks
+follow <code>INTERNAL_DISKS</code>.</p>
 <p>Targets: i686, x86_64. Tested with QEMU's ICH9 AHCI and NVMe controllers.</p>
 
 <h3>ATAPI.LIB</h3>

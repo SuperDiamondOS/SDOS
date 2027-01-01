@@ -233,6 +233,14 @@ def run(s, r):
             if r.check('Start again', start, s, extra=more) and r.check('Partition and use both', internal_disks, s):
                 r.check('Files are there after SEMIREBOOT', internal_restart, s)
 
+    for name, disk, uefi in (('SATA disk', 'sata', False), ('NVMe disk with UEFI', 'nvme', True)):
+        r.section('Hardware: SDOS on a ' + name)
+        if r.check('Start', start, s, disk=disk, uefi=uefi):
+            r.check('Files', files, s)
+            if not uefi:
+                r.check('SEMIREBOOT', soft_restart, s)
+            r.check('Shut down', shutdown, s)
+
     r.section('Hardware: 64-bit UEFI')
     if r.check('Start', start, s, uefi=True):
         r.check('Internet', network, s)
