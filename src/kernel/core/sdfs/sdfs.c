@@ -483,13 +483,16 @@ static int inode_get(struct Sdfs *f,sdfs_u64 id,struct Inode *n) {
        (n->type==SDFS_ATTRIBUTE && n->attrs))return SDFS_CORRUPT;
     return 0;
 }
-static int inode_put(struct Sdfs *f,sdfs_u64 id,const struct Inode *n) {
-    sdfs_u8 *p; sdfs_size pos=8; unsigned i;
+static void inode_page(sdfs_u8 *p,const struct Inode *n) {
+    sdfs_size pos=8; unsigned i;
     sdfs_u64 v[12]={n->type,n->parent,n->prev,n->next,n->child,n->attrs,
                    n->name_len,n->name_head,n->size,n->head,n->tail,n->orphan};
-    TRY(edit(f,id,&p,1)); zero(p,PAGE); copy(p,"SDIN",4);
+    zero(p,PAGE); copy(p,"SDIN",4);
     for(i=0;i<12;i++)pos+=sdfs_varint_put(p+pos,v[i]);
-    seal(p); return 0;
+    seal(p);
+}
+static int inode_put(struct Sdfs *f,sdfs_u64 id,const struct Inode *n) {
+    sdfs_u8 *p; TRY(edit(f,id,&p,1)); inode_page(p,n); return 0;
 }
 static int data_get(struct Sdfs *f,sdfs_u64 id,sdfs_u64 *next,sdfs_u64 *index) {
     if(id<f->first || id>=f->info.total_blocks)return SDFS_CORRUPT;
@@ -1410,7 +1413,8 @@ static int super_read(struct Sdfs *f) {
     f->info.compression=rd32(p+20); f->info.encryption=SDFS_ENCRYPTION_NONE;
     f->bitmap_start=rd64(p+40); f->bitmap_count=rd64(p+48);
     f->info.root_id=rd64(p+56); f->control=rd64(p+64);
-    if(f->info.total_blocks!=(f->io.sector_count>>3) ||
+    /* The partition may be larger: it is made larger before the volume is, see sdfs_size.h. */
+    if(f->info.total_blocks>(f->io.sector_count>>3) || f->info.total_blocks<8U ||
        f->bitmap_start!=((f->info.features&SDFS_FEATURE_JOURNAL)?34U:1U) ||
        f->bitmap_count!=((f->info.total_blocks+16383U)>>14) ||
        f->info.root_id!=f->bitmap_start+f->bitmap_count ||
@@ -1609,3 +1613,4 @@ int sdfs_format(const struct SdfsIo *io,const struct SdfsFormat *opts) {
     r=f->first>=f->info.total_blocks-1 ? SDFS_NO_SPACE : format_inner(f,opts);
     wipe_free(*io,f,sizeof(*f)); return r;
 }
+#include "sdfs_size.h"

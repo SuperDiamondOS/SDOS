@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "storage_view.h"
 
 static int disk_read(void* c, u32 at, u32 count, void* data) { return !install_raw(c, STORAGE_DISK_READ, at, count, data); }
 static int disk_write(void* c, u32 at, u32 count, const void* data) { return !install_raw(c, STORAGE_DISK_WRITE, at, count, (void*)data); }
@@ -34,18 +35,18 @@ const char* layout_new(struct Installer* in, struct Layout* l, enum TableKind ki
     if (no) return no;
     random[0] |= 1U;
     if (table_new(&l->table, kind, l->disk.sectors, random)) return kind == TABLE_GPT ? "GPT is possible only on disks up to 2 TiB." : "This disk is too small.";
-    l->fresh = 1; l->system = l->data = 0; table_fill(l->format, 0, sizeof(l->format));
+    l->fresh = l->changed = 1; l->system = l->data = 0; table_fill(l->format, 0, sizeof(l->format));
     return 0;
 }
 const char* layout_add(struct Installer* in, struct Layout* l, u32 first, u32 mib, u32* number) {
     u8 random[16]; const char* no = random_bytes(in, random, sizeof(random)); int rc;
     if (no) return no;
-    random[0] |= 1U;
+    random[0] |= 1U; l->changed = 1;
     rc = table_add(&l->table, first, (unsigned long long)mib * MIB, PART_FAT32, "", random, number);
     return !rc ? 0 : rc == TABLE_FULL ? "An MBR has room for 4 partitions only. Delete one, or use GPT." : "There is not enough space.";
 }
 void layout_remove(struct Layout* l, u32 number) {
-    table_remove(&l->table, number);
+    table_remove(&l->table, number); l->changed = 1;
     if (l->system == number) l->system = 0;
     if (l->data == number) l->data = 0;
     l->format[number] = 0; if (!l->fresh) l->removed++;
@@ -95,6 +96,45 @@ const char* layout_no_data(const struct Installer* in, const struct LayoutRow* r
 }
 const char* layout_no_format(const struct LayoutRow* r) {
     return !r->number ? "Make a partition there first." : container(r) ? "There are other partitions in it." : r->sectors / MIB < 33U ? "FAT32 needs at least 33 MiB." : 0;
+}
+const char* layout_no_place(const struct Layout* l, const struct LayoutRow* r) {
+    return !r->number ? "Make a partition there first." : container(r) ? "There are other partitions in it." :
+           l->changed ? "Not together with other changes. Choose the disk again to drop those." : 0;
+}
+void layout_room(struct Layout* l, const struct LayoutRow* row, unsigned long long* from, unsigned long long* to) {
+    struct LayoutRow r;
+    *from = row->first; *to = (unsigned long long)row->first + row->sectors;
+    for (u32 i = 0; layout_row(l, i, &r); i++) {
+        if (r.number) continue;
+        /* Free space counts in whole MiB, and a partition of another system can end between two of them. */
+        if (r.first < row->first && row->first - (r.first + r.sectors) < MIB) *from = r.first;
+        if (r.first > row->first && r.first - *to < MIB) { *to = (unsigned long long)r.first + r.sectors; break; }
+    }
+}
+const char* layout_place(struct Installer* in, struct Layout* l, const struct LayoutRow* row, unsigned long long first, unsigned long long sectors) {
+    static struct DiskuiPlace job; static char what[2][80]; static struct Layout before; u32 now = 0, id = 0, volumes[8], count = 0; struct StorageRequest r;
+    for (int again = 0; !id && again < 2; again++) {
+        /* An installation that failed has made SDOS forget the partitions. */
+        if (again && diskui_change(in->api, STORAGE_RESCAN, 0, 0, 0)) break;
+        for (u32 i = 0; i < 256U && !diskui_query(in->api, STORAGE_PARTITIONS, i, &r); i++)
+            if (r.info.partition.disk_id == l->disk.id && r.info.partition.first_sector == row->first) id = r.info.partition.id;
+    }
+    if (!id) return "SDOS does not know this partition.";
+    for (u32 i = 0; i < 256U && count < 8U && !diskui_query(in->api, STORAGE_VOLUMES, i, &r); i++)
+        if (r.info.volume.partition_id == id && r.info.volume.mount_path[0]) volumes[count++] = r.info.volume.id;
+    while (count) (void)diskui_change(in->api, STORAGE_UNMOUNT, volumes[--count], 0, 0);
+    what[0][0] = what[1][0] = 0;
+    diskui_place_start(&job, in->api, id, l->generation, first, sectors);
+    while (diskui_place_running(&job)) {
+        const char* text = job.now.info.partition.label;
+        if (*text && !diskui_equal(text, what[now])) { now ^= 1U; diskui_copy(what[now], text, sizeof(what[now])); }
+        if (*text) in->progress(in->context, what[now], job.now.index);
+        if (in->api->thread_wait) (void)in->api->thread_wait(0, 0, 50); else in->api->yield();
+    }
+    /* The table as it is now; what the partitions are for stays. */
+    before = *l; const char* no = layout_read(in, l, &before.disk, before.generation);
+    if (!no) { l->system = before.system; l->data = before.data; table_copy(l->format, before.format, sizeof(l->format)); }
+    return job.result ? diskui_place_error(job.result) : no;
 }
 const char* layout_trouble(struct Installer* in, struct Layout* l) {
     struct LayoutRow r; const char* no;

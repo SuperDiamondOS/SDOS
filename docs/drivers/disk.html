@@ -248,8 +248,18 @@ Partitions that reach past 2^32 sectors are listed but flagged
 <tr><td><code>MBR.LIB</code></td><td>Reads the four primary entries and follows one extended partition chain with loop, overlap and range checks. Declines disks with a protective 0xEE entry (GPT) and disks whose sector 0 is a FAT32 boot sector rather than a partition table. Partition IDs are the disk signature plus partition number.</td></tr>
 <tr><td><code>GPT.LIB</code></td><td>Checks the header and entry-array CRC32s, usable ranges and the backup header. Falls back to the backup header when the primary is damaged and the disk capacity is known. Partition IDs are the GPT GUIDs.</td></tr>
 </table>
-<p>New partitions can only be created in MBR tables, through
-<code>storage_control</code>; GPT is read-only.</p>
+<p>The drivers only read. Partitions of an MBR or a GPT are created, deleted, moved and resized through
+<code>storage_control</code>; the kernel writes both kinds of tables itself
+(<code>partition_table.h</code>).</p>
+<h3>Moving and resizing</h3>
+<p><code>STORAGE_PARTITION_PLACE</code> gives a partition another place, another size or both, with the volume
+in it: FAT32, or SDFS without a password (with one it can be moved, but keeps its size). The
+volume is checked first, and nothing is written if it has errors or does not fit. FAT32 needs at
+least 65525 clusters, which is about 260 MiB with the usual clusters of 4 KiB. Files behind the new
+end move to the front. The call returns when everything is done and lets other programs run
+meanwhile; <code>STORAGE_PLACE_PROGRESS</code> says how far it is. SDOS refuses to switch off, restart or
+sleep during that time.</p>
+<div class="warn"><b>A power cut while a partition is moved or resized can destroy everything on it.</b></div>
 
 <h2>File-system drivers</h2>
 <p>For each partition the kernel first tries its built-in FAT32 code. If the
@@ -294,6 +304,7 @@ the running kernel uses its own built-in FAT32 code.</p>
 <tr><td><code>MOUNT RESCAN</code></td><td>Find new disks and media, calling each driver's <code>disk_media</code>.</td></tr>
 <tr><td><code>DISKCLI LIST</code>, <code>SPACE</code>, <code>REFRESH</code>, <code>MOUNT</code>, <code>UNMOUNT</code></td><td>The same storage operations, plus free-space reports.</td></tr>
 <tr><td><code>DISKCLI CREATE</code>, <code>FORMAT</code>, <code>DELETE</code></td><td>Partition changes (<code>STORAGE_PARTITION_CREATE</code>, <code>_FORMAT</code>, <code>_DELETE</code>). The kernel checks the affected range, not the whole disk: the system, data and bootable partitions and anything mounted are refused.</td></tr>
+<tr><td><code>DISKCLI MOVE &lt;id&gt; &lt;start in MiB|FRONT|BACK&gt;</code>, <code>RESIZE &lt;id&gt; &lt;size in MiB|MAX&gt;</code></td><td>Another place or size, with the files. Without <code>YES</code> at the end they only show the warning and what would happen.</td></tr>
 <tr><td><code>DISKCLI READER [-o file]</code></td><td>Print cached card-reader diagnostics from <code>rtsx_info</code>.</td></tr>
 </table>
 <p>Both tools use <code>KernelApi.storage_control</code>

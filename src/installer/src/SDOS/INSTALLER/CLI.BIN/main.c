@@ -1,5 +1,6 @@
 /* The installer in text mode. The work itself is in src/installer/src/engine. */
 #include "../../../engine/engine.h"
+#include "storage_view.h"
 
 #define SHOWN 16U
 
@@ -183,6 +184,32 @@ static const char* change(char letter, u32 n) {
     if (letter == 'd') layout.data = n;
     return 0;
 }
+/* MiB, or what it is now. What does not change keeps its exact sector. */
+static unsigned long long ask_mib(const char* question, u32 least, u32 most, u32 now) {
+    char line[16]; u32 n;
+    do {
+        say(question); say_number(least); say(" to "); say_number(most); say(" (only Enter: "); say_number(now / MIB); say("): "); ask(line, sizeof(line));
+        n = *line ? number(line) : now / MIB;
+    } while ((n < least || n > most) && n != now / MIB);
+    return n == now / MIB ? now : (unsigned long long)n * MIB;
+}
+static const char* place(u32 n) {
+    struct LayoutRow r; unsigned long long from, to, first, sectors; char line[8];
+    if (!layout_find(&layout, n, &r)) return "There is no such partition.";
+    const char* no = layout_no_place(&layout, &r); if (no) return no;
+    layout_room(&layout, &r, &from, &to);
+    say("\nPartition "); say_number(n); say(" can be between MiB "); say_number((u32)(from / MIB)); say(" and "); say_number((u32)(to / MIB)); say(".\n");
+    first = ask_mib("New start in MiB, ", (u32)(from / MIB), (u32)((to - 1U) / MIB), r.first);
+    sectors = ask_mib("New size in MiB, ", 1, (u32)((to - first) / MIB), r.sectors);
+    if (first == r.first && sectors == r.sectors) return "It is like that already.";
+    if (first < from || first + sectors > to) return "There is no room for it at that place.";
+    say("\n"); diskui_place_warning(api);
+    say("This happens now, not after the last question.\nType MOVE in capital letters to go on, anything else to go back: ");
+    ask(line, sizeof(line));
+    if (!same(line, "MOVE")) return "Nothing was changed.";
+    no = layout_place(&in, &layout, &r, first, sectors); say("\n");
+    return no ? no : "The partition was changed.";
+}
 /* 1: the layout is complete. */
 static int choose_parts(const struct StorageDiskInfo* disk, u32 generation) {
     char line[16]; const char* no = layout_read(&in, &layout, disk, generation);
@@ -191,13 +218,14 @@ static int choose_parts(const struct StorageDiskInfo* disk, u32 generation) {
         show_parts();
         say("\nS 1  partition 1 becomes SYSTEM     F 1    gets an empty FAT32\nD 1  partition 1 becomes DATA       X 1    is deleted\n"
             "G    new GPT, erases the disk       N 500  new partition of 500 MiB\nM    new MBR, erases the disk       N      new partition, all that is free\n"
-            "Nothing is written before the last question.\nLetter and number, only Enter to go on, or Q to go back: ");
+            "C 1  is moved or gets another size, with the files in it: at once\n"
+            "Everything else is written only after the last question.\nLetter and number, only Enter to go on, or Q to go back: ");
         ask(line, sizeof(line));
         if (!*line) { no = layout_trouble(&in, &layout); if (!no) return 1; }
         else {
             char letter = (char)(*line | 32); u32 at = 1; while (line[at] == ' ') at++;
             if (letter == 'q') return 0;
-            no = change(letter, number(line + at));
+            no = letter == 'c' ? place(number(line + at)) : change(letter, number(line + at));
         }
         if (no) { say("\n"); say(no); say("\n"); }
     }

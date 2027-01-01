@@ -34,6 +34,13 @@ disks needs a kernel that was started with `INSTALLER=1`.
 SDOS_DATA can have a journal, compression and encryption (`struct InstallData`). Encryption writes
 the whole partition once, and its keys need a processor with RDRAND, as in SDOS itself.
 
+Moving a partition or changing its size does not wait for that order: `layout_place` asks the kernel
+(`STORAGE_PARTITION_PLACE`), which does it at once with the volume in it. The code is
+`src/kernel/core/disk/partition_place.h` for FAT32 and `src/kernel/core/sdfs/sdfs_size.h` for SDFS, and
+`DISKCLI` and the Disk Manager use the same. Everything is checked before the first write, but after that a
+power cut can destroy the volume. Tests: `tests/partition_place_test.py` (without SDOS, with power cuts)
+and `tests/automated/test_partitions.py`.
+
 ## What starts SDOS
 
 BOOT2 is in the reserved sectors of SDOS_SYS, from sector 32 of the partition on, so nothing but the

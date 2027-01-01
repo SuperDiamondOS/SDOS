@@ -13,6 +13,7 @@ struct Layout {
     struct StorageDiskInfo disk; u32 generation;
     int fresh;                              /* a new table: nothing of the old contents stays */
     int removed;                            /* partitions of the old table that are gone */
+    int changed;                            /* the table here is not the one on the disk */
     u32 system, data;                       /* numbers in the table, 0: not chosen */
     u8 format[TABLE_ENTRIES + 1U];          /* 1: gets an empty FAT32 volume */
     struct { u32 first; char text[44]; } names[LAYOUT_NAMES]; u32 named;    /* what is on the disk now */
@@ -26,6 +27,12 @@ const char* layout_read(struct Installer* in, struct Layout* l, const struct Sto
 const char* layout_new(struct Installer* in, struct Layout* l, enum TableKind kind);
 const char* layout_add(struct Installer* in, struct Layout* l, u32 first, u32 mib, u32* number);
 void layout_remove(struct Layout* l, u32 number);
+/* Moving a partition and changing its size is the only change that happens at once: the kernel does
+   it with the volume in it, and a power cut can destroy that. in->progress says how far it is.
+   layout_no_place: why not now. layout_room: where it can be, in sectors. */
+const char* layout_no_place(const struct Layout* l, const struct LayoutRow* row);
+void layout_room(struct Layout* l, const struct LayoutRow* row, unsigned long long* from, unsigned long long* to);
+const char* layout_place(struct Installer* in, struct Layout* l, const struct LayoutRow* row, unsigned long long first, unsigned long long sectors);
 /* The whole disk for SDOS: a new table with SYSTEM and DATA. */
 const char* layout_whole(struct Installer* in, struct Layout* l, enum TableKind kind, u32 system_mib);
 /* What a partition can be used for. */

@@ -10,7 +10,14 @@
 #include "partition_manage.h"
 #include "partition_table.h"
 #include "fat32_format.h"
+#include "partition_place.h"
 #include "storage_crypto.h"
+/* Tests link this file without SDFS and without tasks. */
+extern int sdfs_set_size(const struct SdfsIo*,sdfs_u64,void*,void (*)(void*,sdfs_u64,sdfs_u64)) __attribute__((weak));
+extern int kernel_module_load(const char* name,void (*print)(const char*)) __attribute__((weak));
+extern int sdfs_used_pages(const struct SdfsIo*,sdfs_u8*,sdfs_u64*) __attribute__((weak));
+extern void task_yield(void) __attribute__((weak));
+extern u32 task_millis(void) __attribute__((weak));
 extern int sdfs_data_security(unsigned,void*,usize) __attribute__((weak));
 extern int storage_crypto_control(unsigned,void*,usize) __attribute__((weak));
 extern int fat32_metadata(const char*,struct FsMetadata*,u32,int) __attribute__((weak));
@@ -534,6 +541,70 @@ static int fat_label(const char* s,usize cap){
     }
     return 1;
 }
+/* The volumes there are gone for SDOS, not from the disk. */
+static int forget_volumes(u32 disk,unsigned long long first,unsigned long long count){
+    for(u32 i=0;i<volume_count;i++){
+        struct Volume* v=&volumes[i];
+        if(v->retired||v->info.disk_id!=disk||!extents_meet(first,count,v->info.first_sector,v->info.sectors))continue;
+        if(v->fat_index>=0&&(!fat32_forget_volume||fat32_forget_volume((usize)v->fat_index)))return STORAGE_IO;
+        if(v->context&&v->driver&&v->driver->close)v->driver->close(v->context);
+        v->context=0;v->retired=1;
+    }
+    return STORAGE_OK;
+}
+/* STORAGE_PARTITION_PLACE. A task inside a kernel call is not ended, so this finishes even if its
+   program is closed; it gives way to the others every few ms. */
+static struct {const char* what;u32 percent,partition;} placing;
+int storage_placing(void){return placing.partition!=0;}
+struct PlaceDisk {struct TableDisk disk;struct TableIo io;struct Table* table;struct StoragePartitionInfo* p;u32 rested;int written;};
+static void place_rest(struct PlaceDisk* d){
+    if(!task_yield||!task_millis||task_millis()-d->rested<20U)return;
+    task_yield();d->rested=task_millis();
+}
+static int place_disk_read(void* c,u32 at,u32 count,void* data){struct PlaceDisk* d=c;place_rest(d);return table_disk_read(&d->disk,at,count,data);}
+static int place_disk_write(void* c,u32 at,u32 count,const void* data){struct PlaceDisk* d=c;place_rest(d);d->written=1;return table_disk_write(&d->disk,at,count,data);}
+static int place_disk_flush(void* c){return table_disk_flush(&((struct PlaceDisk*)c)->disk);}
+static void* place_alloc(void* c,usize size){(void)c;return kernel_api_mem_alloc(size);}
+static void place_free(void* c,void* data){(void)c;kernel_api_mem_free(data);}
+static int place_table(void* c,u32 first,u32 sectors){
+    struct PlaceDisk* d=c;d->written=1;
+    if(table_place(d->table,d->p->number,first,sectors)||table_write(&d->io,d->table))return 0;
+    d->p->first_sector=first;d->p->sectors=sectors;return 1;
+}
+static void place_progress(void* c,const char* what,u32 percent){(void)c;placing.what=what;placing.percent=percent;}
+static int place_partition(struct StorageRequest* r){
+    unsigned long long first=r->info.partition.first_sector,sectors=r->info.partition.sectors;
+    if(r->flags!=STORAGE_CONFIRM_WRITE||!r->id||!first||!sectors||first>0xffffffffULL||sectors>0xffffffffULL||first+sectors>0x100000000ULL)return STORAGE_INVALID;
+    u32 at=0;while(at<part_count&&partitions[at].id!=r->id)at++;
+    if(at==part_count)return STORAGE_INVALID;
+    struct StoragePartitionInfo* p=&partitions[at];u32 disk=p->disk_id,generation=r->index;
+    if(!generation||partition_generation[disk]!=generation)return STORAGE_BUSY;
+    if((p->flags&STORAGE_UNSUPPORTED_LBA)||!sdfs_set_size||!sdfs_used_pages)return STORAGE_UNSUPPORTED;
+    int rc=mutation_extent(disk,generation,p->first_sector,p->sectors);if(!rc)rc=mutation_extent(disk,generation,first,sectors);
+    if(rc)return rc;
+    /* SDOS without an SDFS volume of its own runs without the module. If it is missing, its functions
+       say that SDFS is not supported, and FAT32 can still be moved. */
+    if(kernel_module_load)(void)kernel_module_load("SDFS",0);
+    struct PlaceDisk d={.disk={disk,generation},.p=p};struct TablePart part;
+    rc=table_open(&d.disk,&d.io,&d.table);if(rc)return rc;
+    rc=table_result(table_read(&d.io,d.table));
+    if(!rc&&!table_part(d.table,p->number,&part))rc=STORAGE_UNSUPPORTED;      /* logical ones of an MBR too */
+    if(!rc&&(part.first!=p->first_sector||part.sectors!=p->sectors||!equal(p->table,d.table->kind==TABLE_GPT?"GPT":"MBR")))rc=STORAGE_BUSY;
+    if(!rc&&(part.active||part.type==PART_EFI)&&(!installing()||first!=part.first))rc=STORAGE_DENIED;
+    if(!rc&&((first==part.first&&sectors==part.sectors)||!table_free(d.table,first,sectors,p->number)))rc=STORAGE_INVALID;
+    if(!rc)rc=forget_volumes(disk,p->first_sector,p->sectors);
+    if(!rc){
+        const struct PlaceIo io={&d,place_disk_read,place_disk_write,place_disk_flush,place_alloc,place_free,place_table,place_progress};
+        place_progress(0,"Checking the files",0);placing.partition=p->id;
+        rc=partition_place(&io,(u32)part.first,(u32)part.sectors,(u32)first,(u32)sectors);
+        placing.partition=0;
+        rc=rc==PLACE_OK?STORAGE_OK:rc==PLACE_IO?STORAGE_IO:rc==PLACE_SMALL?STORAGE_NO_SPACE:rc==PLACE_DAMAGED?STORAGE_DAMAGED:rc==PLACE_MEMORY?STORAGE_LIMIT:STORAGE_UNSUPPORTED;
+        /* Half of a volume is not mounted: writing to it would make it worse. */
+        if(!rc||!d.written){struct StoragePartitionInfo now=*p;probe_volume(&now);}
+        r->info.partition=*p;
+    }
+    kernel_api_mem_free(d.table);return rc;
+}
 /* Delete or format one partition that is neither mounted, bootable nor data. */
 static int change_partition(struct StorageRequest* r,int format){
     if(r->flags!=STORAGE_CONFIRM_WRITE||!r->id)return STORAGE_INVALID;
@@ -555,13 +626,7 @@ static int change_partition(struct StorageRequest* r,int format){
     }
     u8* work=format?kernel_api_mem_alloc(DISK_BATCH_SECTORS*512U):0;if(format&&!work){if(t)kernel_api_mem_free(t);return STORAGE_LIMIT;}
     /* The volumes in it are gone from here on, whatever happens next. */
-    for(u32 i=0;i<volume_count;i++){
-        struct Volume* v=&volumes[i];
-        if(v->retired||v->info.disk_id!=disk||!extents_meet(p.first_sector,p.sectors,v->info.first_sector,v->info.sectors))continue;
-        if(v->fat_index>=0&&(!fat32_forget_volume||fat32_forget_volume((usize)v->fat_index))){rc=STORAGE_IO;break;}
-        if(v->context&&v->driver&&v->driver->close)v->driver->close(v->context);
-        v->context=0;v->retired=1;
-    }
+    rc=forget_volumes(disk,p.first_sector,p.sectors);
     if(!rc&&!format){
         if(gpt){table_remove(t,p.number);rc=table_result(table_write(&io,t));}
         else rc=partition_delete_mbr(disk,generation,p.number,p.first_sector,p.sectors,installing());
@@ -686,6 +751,10 @@ int storage_control(u32 operation,void* data,usize size){
         return 0;
     }
     u32 uid=0,groups=0;if(!users_identity(&uid,&groups)||!(groups&1U))return STORAGE_DENIED;
+    if(operation==STORAGE_PLACE_PROGRESS){
+        if(!placing.partition)return STORAGE_END;
+        r->id=placing.partition;r->index=placing.percent;copy(r->info.partition.label,placing.what,sizeof(r->info.partition.label));return STORAGE_OK;
+    }
     int held __attribute__((cleanup(mutation_leave)))=0;
     if(__sync_lock_test_and_set(&storage_mutating,1))return STORAGE_BUSY;
     held=1;
@@ -699,6 +768,7 @@ int storage_control(u32 operation,void* data,usize size){
         int rc=change_partition(r,operation==STORAGE_PARTITION_FORMAT);if(!rc)output->info=r->info;return rc;
     }
     if(operation==STORAGE_DISK_TABLE)return new_table(r);
+    if(operation==STORAGE_PARTITION_PLACE){int rc=place_partition(r);if(!rc)output->info=r->info;return rc;}
     u32 slot=volume_count;
     for(u32 i=0;i<volume_count;i++)if(!volumes[i].retired&&volumes[i].info.id==r->id){slot=i;break;}
     if(!r->id||slot==volume_count)return STORAGE_INVALID;

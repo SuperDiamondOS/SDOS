@@ -34,6 +34,7 @@ journal.
 | `test_hardware.py` | soft restart, shutdown, IDE, USB 1/2/3, sound, USB keyboard and mouse, second disk, three USB sticks with plugging in and out (journal) |
 | `test_installer.py` | the installer: a used SATA disk gets SDOS and starts by itself, then again as NVMe with UEFI; the graphical one with mouse and keyboard on two screens, to an encrypted disk; the `.iso` as CD and as USB stick, with BIOS and UEFI (only `sdfs`, journal) |
 | `test_grub.py` | SDOS beside a Linux: the installer uses only free space, and a real GRUB starts SDOS, on MBR, GPT and from another disk (only `sdfs`, journal) |
+| `test_partitions.py` | moving and resizing partitions with files in them: FAT32 and SDFS in both installers, `DISKCLI` in SDOS; `fsck.fat` and a start of SDOS check the result (only `sdfs`, journal) |
 
 All passwords are random for every image and are in the log. The images are deleted after the test.
 

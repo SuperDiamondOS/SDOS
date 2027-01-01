@@ -19,6 +19,8 @@ struct DiskManager {
     char mount_path[32];
     char label[12],confirm_label[12];
     const char* confirm_table;
+    unsigned long long room_from,room_to;   /* create_open 2: where the partition can be */
+    int moving;struct DiskuiPlace job;
     const char* status;
 };
 static inline void diskmgr_begin(struct DiskManager* m,u32 kind,u32 page){
@@ -117,6 +119,35 @@ static inline int diskmgr_erase(struct DiskManager* m,u32 operation,const char* 
     m->confirm_operation=operation;m->editing=0;m->status="This erases data: Enter confirms, Esc cancels";
     return STORAGE_OK;
 }
+/* Moving and another size: first and last in the layout are MiB then, the start and the size. */
+static inline int diskmgr_place(struct DiskManager* m,const struct KernelApi* api){
+    const struct StorageRequest* r=&m->rows[m->selected];const struct StoragePartitionInfo* p=diskmgr_partition(m);
+    int rc=p?disklayout_writable(&m->layout,&r->info.disk):STORAGE_INVALID;
+    if(rc){m->status=diskui_error(rc);return rc;}
+    diskui_room(api,&r->info.disk,p,&m->room_from,&m->room_to);
+    diskui_number(m->layout.first,p->first_sector>>11);diskui_number(m->layout.last,p->sectors>>11);
+    m->create_open=2;m->editing=2;return STORAGE_OK;
+}
+/* What stays as it was keeps its exact sector: old partitions do not start at a whole MiB. */
+static inline int diskmgr_place_range(const struct DiskManager* m,unsigned long long* first,unsigned long long* sectors){
+    const struct StoragePartitionInfo* p=diskmgr_partition(m);
+    if(!p||!diskui_lba(m->layout.first,first)||!diskui_lba(m->layout.last,sectors)||*first>0x1fffffU||*sectors>0x1fffffU)return STORAGE_INVALID;
+    *first=*first==p->first_sector>>11?p->first_sector:*first<<11;*sectors=*sectors==p->sectors>>11?p->sectors:*sectors<<11;
+    return *sectors&&*first>=m->room_from&&*first+*sectors<=m->room_to&&(*first!=p->first_sector||*sectors!=p->sectors)?STORAGE_OK:STORAGE_INVALID;
+}
+static inline int diskmgr_place_prepare(struct DiskManager* m){
+    unsigned long long first,sectors;const struct StoragePartitionInfo* p=diskmgr_partition(m);
+    int rc=diskmgr_place_range(m,&first,&sectors);if(rc){m->status=diskui_place_error(rc);return rc;}
+    m->confirm_id=p->id;m->confirm_generation=m->rows[m->selected].flags;m->confirm_first=first;m->confirm_last=first+sectors-1;
+    m->confirm_operation=STORAGE_PARTITION_PLACE;m->create_open=m->editing=0;m->status="A power cut can destroy the data: Enter confirms, Esc cancels";
+    return STORAGE_OK;
+}
+/* 1: the picture has changed. */
+static inline int diskmgr_moving(struct DiskManager* m){
+    u32 percent=m->job.now.index;
+    if(diskui_place_running(&m->job))return percent!=m->job.now.index;
+    u32 kind=m->kind;m->moving=0;diskmgr_begin(m,kind,0);m->status=diskui_place_error(m->job.result);return 1;
+}
 /* After the confirmation: nothing in there stays mounted. Protected volumes do, and then the kernel refuses. */
 static inline void diskmgr_unmount(struct DiskManager* m,const struct KernelApi* api){
     u32 found[DISKMGR_ROWS],count=0;struct StorageRequest r;
@@ -126,6 +157,11 @@ static inline void diskmgr_unmount(struct DiskManager* m,const struct KernelApi*
 }
 static inline int diskmgr_confirm(struct DiskManager* m,const struct KernelApi* api){
     int rc=STORAGE_INVALID;
+    if(m->confirm_operation==STORAGE_PARTITION_PLACE){
+        diskmgr_unmount(m,api);m->moving=1;
+        diskui_place_start(&m->job,api,m->confirm_id,m->confirm_generation,m->confirm_first,m->confirm_last-m->confirm_first+1);
+        m->confirm_operation=m->confirm_id=0;m->status="Do not switch off the computer";return STORAGE_OK;
+    }
     if(m->confirm_operation==STORAGE_PARTITION_CREATE)
         rc=diskui_create(api,m->confirm_id,m->confirm_generation,m->confirm_first,m->confirm_last);
     else if(m->confirm_operation==STORAGE_VOLUME_RENAME)

@@ -127,6 +127,9 @@ static void help(const struct KernelApi* api){
                "DISKCLI FORMAT <partition-id> <label> YES            erases that partition\n"
                "DISKCLI DELETE <partition-id> YES                    removes that partition\n"
                "DISKCLI TABLE <disk-id> MBR|GPT YES                  erases the WHOLE DISK: an empty partition table\n"
+               "DISKCLI MOVE <partition-id> <start in MiB|FRONT|BACK> YES   to another place on the disk\n"
+               "DISKCLI RESIZE <partition-id> <size in MiB|MAX> YES         with the files in it (FAT32, SDFS)\n"
+               "A POWER CUT DURING MOVE OR RESIZE CAN DESTROY EVERYTHING ON THE PARTITION.\n"
                "These need superadmin, and the partition unmounted. System, data and bootable partitions are refused.\nSMART API unavailable.\nCapacity uses FAT allocation counts, not a file traversal.\n");
 }
 static int find_partition(const struct KernelApi* api,u32 id,struct StoragePartitionInfo* out){
@@ -155,6 +158,41 @@ static void change(const struct KernelApi* api,u32 operation,u32 id,const char* 
     int rc=diskui_partition(api,operation,id,disk.flags,label);error(api,rc);
     if(rc==STORAGE_BUSY){where_mounted(api,id);api->print("Unmount it first: DISKCLI UNMOUNT <volume-id>\n");}
     if(!rc&&label)where_mounted(api,id);
+}
+static void place_line(const struct KernelApi* api,const char* label,unsigned long long first,unsigned long long sectors){
+    api->print(label);api->print("from MiB ");number(api,first>>11);api->print(" to ");number(api,(first+sectors)>>11);api->print(", ");capacity(api,sectors,1);api->print("\n");
+}
+/* MOVE and RESIZE. */
+static void place(const struct KernelApi* api,u32 id,int move,const char* value,int yes){
+    static struct DiskuiPlace job;struct StoragePartitionInfo p;struct StorageRequest disk;unsigned long long from,to,first,sectors;u32 mib=0;
+    int edge=move?(diskui_equal(value,"FRONT")?1:diskui_equal(value,"BACK")?2:0):diskui_equal(value,"MAX");
+    if(!edge&&(!diskui_id(value,&mib)||mib>2097151U)){help(api);return;}
+    if(!find_partition(api,id,&p)||!find_disk(api,p.disk_id,&disk)){api->print("No such partition. See DISKCLI PARTITIONS.\n");return;}
+    diskui_room(api,&disk.info.disk,&p,&from,&to);
+    first=p.first_sector;sectors=p.sectors;
+    if(move)first=edge==1?from:edge==2?(to-sectors)&~2047ULL:(unsigned long long)mib<<11;
+    else sectors=edge?to-first:(unsigned long long)mib<<11;
+    if(move&&edge==2&&first<p.first_sector)first=p.first_sector;
+    place_line(api,"Now:       ",p.first_sector,p.sectors);place_line(api,"Then:      ",first,sectors);place_line(api,"Free there: ",from,to-from);
+    if(first==p.first_sector&&sectors==p.sectors){api->print("It is like that already.\n");return;}
+    if(first<from||first+sectors>to){api->print("There is no room for that: other partitions or the end of the disk are in the way.\n");return;}
+    diskui_place_warning(api);
+    if(!yes){api->print("Nothing was changed. To do it, add YES at the end of the command.\n");where_mounted(api,id);return;}
+    char last[80]={0};u32 percent=101;
+    diskui_place_start(&job,api,id,disk.flags,first,sectors);
+    while(diskui_place_running(&job)){
+        const char* what=job.now.info.partition.label;
+        if(*what&&(job.now.index!=percent||!diskui_equal(what,last))){
+            if(*last&&!diskui_equal(what,last))api->print("\n");
+            diskui_copy(last,what,sizeof(last));percent=job.now.index;
+            api->print("\r  ");api->print(what);api->print(" ");number(api,percent);api->print("%   ");
+        }
+        if(api->thread_wait)(void)api->thread_wait(0,0,100);else if(api->yield)api->yield();
+    }
+    if(*last)api->print("\n");
+    api->print(diskui_place_error(job.result));api->print("\n");
+    if(job.result==STORAGE_BUSY){where_mounted(api,id);api->print("Unmount it first: DISKCLI UNMOUNT <volume-id>\n");}
+    if(!job.result)where_mounted(api,id);
 }
 static void new_table(const struct KernelApi* api,u32 id,const char* table,int yes){
     struct StorageRequest d,r;u32 parts=0,mounted=0;
@@ -264,6 +302,7 @@ void app_main(const struct KernelApi* api){
     if((argc==3||(argc==4&&yes))&&diskui_equal(args[0],"TABLE")&&(diskui_id(args[1],&id)||diskui_equal(args[1],"0"))&&
        (diskui_equal(args[2],"MBR")||diskui_equal(args[2],"GPT"))){new_table(api,id,diskui_equal(args[2],"GPT")?"GPT":"MBR",argc==4);return;}
     if((argc==3||(argc==4&&yes))&&diskui_equal(args[0],"FORMAT")&&diskui_id(args[1],&id)){change(api,STORAGE_PARTITION_FORMAT,id,args[2],argc==4);return;}
+    if((argc==3||(argc==4&&yes))&&(diskui_equal(args[0],"MOVE")||diskui_equal(args[0],"RESIZE"))&&diskui_id(args[1],&id)){place(api,id,diskui_equal(args[0],"MOVE"),args[2],argc==4);return;}
     if((argc==2||(argc==3&&yes))&&diskui_equal(args[0],"DELETE")&&diskui_id(args[1],&id)){change(api,STORAGE_PARTITION_DELETE,id,0,yes);return;}
     help(api);
 }

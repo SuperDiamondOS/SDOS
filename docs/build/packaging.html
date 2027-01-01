@@ -88,6 +88,12 @@ you choose the partitions yourself: delete some, make new ones in free space, gi
 empty FAT32 volume, or begin with a new GPT or MBR. Then say which one becomes SYSTEM and which DATA.
 All other partitions stay as they are. To keep a Linux, make free space for SDOS in Linux
 first, with GParted for example.</p>
+<p>A partition with FAT32 or SDFS can also be moved or get another size, with the files in it
+(<kbd>C</kbd> and its number in text mode, "Move, resize" in the graphical one). This is the only change
+that happens at once.</p>
+<div class="warn"><b>A power cut while a partition is moved or resized can destroy everything on
+it.</b> Make a backup first and connect a laptop to its charger. It can take hours on a large disk, and
+it cannot be stopped.</div>
 <h3>What starts SDOS</h3>
 <table>
 <tr><th>Choice</th><th>What happens</th></tr>

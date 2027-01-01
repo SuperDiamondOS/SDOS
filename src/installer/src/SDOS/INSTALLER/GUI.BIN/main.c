@@ -9,7 +9,7 @@
 #define GRUBS 7U
 
 enum Press { LEAVE = 1, BACK_TO, NEXT, AGAIN, MORE, LESS_SYSTEM, MORE_SYSTEM, SYSTEM_FIELD, AS_SDFS, AS_FAT32, JOURNAL, COMPRESS, ENCRYPT, PASSWORD, PASSWORD_AGAIN, SURE, INSTALL, RESTART, WHOLE, PARTS, AS_GPT, AS_MBR,
-             USE_SYSTEM, USE_DATA, EMPTY, DELETE, NEW_MIB, NEW_PARTITION, NEW_GPT, NEW_MBR, MORE_ROWS, DISK = 100, ROW = 200, LOADER = 400 };
+             USE_SYSTEM, USE_DATA, EMPTY, DELETE, NEW_MIB, NEW_PARTITION, NEW_GPT, NEW_MBR, MORE_ROWS, PLACE, PLACE_FIRST, PLACE_SIZE, PLACE_NOW, DISK = 100, ROW = 200, LOADER = 400 };
 struct Found { struct StorageDiskInfo disk; u32 generation; const char* no; struct Line now; };
 
 static struct Installer in;
@@ -21,7 +21,7 @@ static struct Layout layout;
 static int whole, gpt;                      /* the whole disk, with a new GPT */
 static const char *unreadable, *refused;    /* the old table; the last change that was not possible */
 static u32 first_row; static int picked = -1;
-static char new_mib[10];
+static char new_mib[10], place_first[10], place_size[10]; static int placing;
 static struct Grub grubs[GRUBS]; static u32 grub_count, loader;     /* loader: 0 SDOS, or a number in grubs + 1 */
 static char system_mib[10], password_again[INSTALL_PASSWORD_MOST + 1U];
 static const char *now_doing = "Starting", *problem;
@@ -111,7 +111,7 @@ static void draw_whole(void) {
 static const char* use_of(u32 n) {
     return n == layout.system ? "SYSTEM, WILL BE ERASED" : n == layout.data ? "DATA, WILL BE ERASED" : layout.format[n] ? "EMPTY, WILL BE ERASED" : layout.fresh ? "New" : "";
 }
-static void action(int id, int x, const char* label, const char* no) { if (no) no_button(x, 300, 134, label); else button(id, x, 300, 134, PLAIN, label); }
+static void action(int id, int x, const char* label, const char* no) { if (no) no_button(x, 300, 108, label); else button(id, x, 300, 108, PLAIN, label); }
 static void draw_parts(void) {
     struct LayoutRow r; const char* no = refused ? refused : layout.table.kind == TABLE_NONE && unreadable ? unreadable : layout_trouble(&in, &layout);
     for (u32 i = 0; i < ROWS && layout_row(&layout, first_row + i, &r); i++) {
@@ -124,8 +124,8 @@ static void draw_parts(void) {
     }
     if (picked >= 0 && layout_row(&layout, (u32)picked, &r)) {
         if (r.number) {
-            action(USE_SYSTEM, 36, "As SYSTEM", layout_no_system(&in, &r)); action(USE_DATA, 181, "As DATA", layout_no_data(&in, &r));
-            action(EMPTY, 326, layout.format[r.number] ? "Keep it" : "Make it empty", layout_no_format(&r)); action(DELETE, 471, "Delete", 0);
+            action(USE_SYSTEM, 36, "As SYSTEM", layout_no_system(&in, &r)); action(USE_DATA, 151, "As DATA", layout_no_data(&in, &r));
+            action(EMPTY, 266, layout.format[r.number] ? "Keep it" : "Make it empty", layout_no_format(&r)); action(DELETE, 381, "Delete", 0); action(PLACE, 496, "Move, resize", layout_no_place(&layout, &r));
         } else {
             struct Line l = {{0}, 0}; u32 n = number(new_mib);
             text(36, 309, TEXT, "Size in MiB"); field(NEW_MIB, 136, 302, 110, new_mib, sizeof(new_mib), 0);
@@ -136,6 +136,31 @@ static void draw_parts(void) {
     button(NEW_GPT, 36, 332, 134, PLAIN, "New GPT"); button(NEW_MBR, 181, 332, 134, PLAIN, "New MBR"); text(326, 341, QUIET, "A new table erases all partitions");
     if (no) text(36, 364, WARNING, no);
     warn(378, "SYSTEM AND DATA WILL BE ERASED", "What you delete or make empty too. Nothing happens before page 5.");
+}
+/* Where the partition on this page goes. 0: possible, and another place than now. */
+static int place_wrong(const struct LayoutRow* r, unsigned long long* first, unsigned long long* sectors) {
+    unsigned long long from, to; u32 a = number(place_first), n = number(place_size);
+    layout_room(&layout, r, &from, &to);
+    *first = a == r->first / MIB ? r->first : (unsigned long long)a * MIB; *sectors = n == r->sectors / MIB ? r->sectors : (unsigned long long)n * MIB;
+    return !place_first[0] || !n || *first < from || *first + *sectors > to || (*first == r->first && *sectors == r->sectors);
+}
+static void draw_place(void) {
+    struct LayoutRow r; struct Line name = {{0}, 0}, room = {{0}, 0}; unsigned long long first, sectors, from, to;
+    screen_begin("Move or resize", "2 of 5");
+    if (picked < 0 || !layout_row(&layout, (u32)picked, &r)) return;
+    int wrong = place_wrong(&r, &first, &sectors); layout_room(&layout, &r, &from, &to);
+    add(add(add_size(add(add_number(add(&name, "Partition "), r.number), ", "), r.sectors), ", "), r.text); text(36, 76, TEXT, name.text);
+    text(36, 105, TEXT, "Start in MiB"); field(PLACE_FIRST, 150, 98, 110, place_first, sizeof(place_first), 0);
+    text(300, 105, TEXT, "Size in MiB"); field(PLACE_SIZE, 404, 98, 110, place_size, sizeof(place_size), 0);
+    add_number(add(add_number(add(&room, "Another place or size, between MiB "), (u32)(from / MIB)), " and "), (u32)(to / MIB)); text(36, 134, wrong ? WARNING : QUIET, room.text);
+    box(36, 160, 568, 200, 52); frame(36, 160, 568, 200, DANGER); frame(39, 163, 562, 194, DANGER);
+    large(256, 178, WARNING, "WARNING!"); large(136, 206, TEXT, "A POWER CUT CAN DESTROY"); large(96, 230, TEXT, "EVERYTHING ON THIS PARTITION");
+    text(56, 264, TEXT, "Make a backup of it first, and connect a laptop to its charger.");
+    text(56, 280, TEXT, "It can take hours on a large disk, and it cannot be stopped.");
+    text(56, 296, WARNING, "This happens now, not on page 5.");
+    mark(SURE, ITEM_TICK, 54, 324, 530, sure, "Yes, I have a backup", 0);
+    button(BACK_TO, 36, 418, 130, PLAIN, "Back");
+    if (sure && !wrong) button(PLACE_NOW, 474, 418, 130, DANGER, "Change it"); else no_button(474, 418, 130, "Change it");
 }
 static int layout_ready(void) { return whole ? system_fits() : !layout_trouble(&in, &layout); }
 static void draw_where(void) {
@@ -230,6 +255,7 @@ static void draw_progress(const char* title) {
         text(36, 120, TEXT, "Installing..."); box(36, 138, 568, 24, LINE); box(38, 140, (int)((whole > most ? most : whole) * 564U / most), 20, MAIN);
         text(36, 330, WARNING, "Do not switch off the computer and do not take the medium out.");
     }
+    if (placing) { large(96, 110, WARNING, "DO NOT SWITCH OFF THE COMPUTER"); text(36, 330, WARNING, "Without power everything on this partition can be lost."); }
     add(add_number(add(add(&l, now_doing), "  "), now_percent), "%");
     text(36, 200, TEXT, l.text); box(36, 216, 568, 12, LINE); box(37, 217, (int)(now_percent * 566U / 100U), 10, DATA_PART);
 }
@@ -283,6 +309,16 @@ static void pick(int row) {
     struct LayoutRow r; picked = row; refused = 0;
     if (layout_row(&layout, (u32)row, &r) && !r.number) set_text(new_mib, sizeof(new_mib), r.sectors / MIB);
 }
+/* At once: the kernel moves the partition with what is in it. */
+static void place_now(void) {
+    struct LayoutRow r; unsigned long long first, sectors; void* title = in.context;
+    if (!layout_row(&layout, (u32)picked, &r) || place_wrong(&r, &first, &sectors)) return;
+    in.context = "Move or resize"; placing = 1; now_step = 0; now_doing = ""; now_percent = 0;
+    const char* no = layout_place(&in, &layout, &r, first, sectors);
+    in.context = title; placing = 0; refused = no ? no : "The partition was changed.";
+    for (u32 i = 0; layout_row(&layout, i, &r); i++) if (r.number && r.first == first) picked = (int)i;
+    ui.buttons = 0xff;
+}
 static void change_layout(int id) {
     struct LayoutRow r; u32 n = 0;
     refused = 0;
@@ -325,10 +361,18 @@ static int run(void) {
             if (id == MORE_ROWS) { struct LayoutRow r; first_row += ROWS; if (!layout_row(&layout, first_row, &r)) first_row = 0; }
             if (id >= ROW && id < LOADER) pick(id - ROW);
             if (id >= USE_SYSTEM && id <= NEW_MBR && id != NEW_MIB) change_layout(id);
+            if (id == PLACE) {
+                struct LayoutRow r; (void)layout_row(&layout, (u32)picked, &r); sure = 0;
+                set_text(place_first, sizeof(place_first), r.first / MIB); set_text(place_size, sizeof(place_size), r.sectors / MIB); go(&page, draw_place, PLACE_SIZE);
+            }
             if (id == NEXT && layout_ready()) {
                 if (whole && (refused = layout_whole(&in, &layout, gpt ? TABLE_GPT : TABLE_MBR, number(system_mib))) != 0) whole = 0;
                 else go(&page, draw_data, NEXT);
             }
+        } else if (page == draw_place) {
+            if (id == SURE) sure ^= 1;
+            if (id == PLACE_NOW) place_now();
+            if (id == BACK_TO || id == -1 || id == PLACE_NOW) go(&page, draw_where, PARTS);
         } else if (page == draw_data) {
             if (id == BACK_TO || id == -1) go(&page, draw_where, NEXT);
             if (id == AS_SDFS || id == AS_FAT32) d->fat32 = id == AS_FAT32;

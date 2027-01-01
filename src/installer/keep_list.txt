@@ -14,6 +14,8 @@
 # Disks, screens, keyboards
 /SDOS/DRIVERS/
 /SDOS/MODULES/DESKTOP.LIB
+# Moving and resizing SDFS partitions
+/SDOS/MODULES/SDFS.LIB
 
 # What programs need to run
 /SDOS/LIBS/KERNEL.LIB

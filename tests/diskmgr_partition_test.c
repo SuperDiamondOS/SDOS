@@ -17,7 +17,7 @@ static int control(u32 op,void* data,usize size){
     }
     if(op==STORAGE_UNMOUNT){unmounted=r->id;return 0;}
     last_op=op;
-    if(op==STORAGE_PARTITION_CREATE||op==STORAGE_VOLUME_RENAME||op==STORAGE_PARTITION_FORMAT||op==STORAGE_PARTITION_DELETE||op==STORAGE_DISK_TABLE){writes++;last=*r;return result;}
+    if(op==STORAGE_PARTITION_CREATE||op==STORAGE_VOLUME_RENAME||op==STORAGE_PARTITION_FORMAT||op==STORAGE_PARTITION_DELETE||op==STORAGE_DISK_TABLE||op==STORAGE_PARTITION_PLACE){writes++;last=*r;return result;}
     if(op==STORAGE_DISKS){
         if(r->index>0)return STORAGE_END;
         r->flags=42;r->info.disk=(struct StorageDiskInfo){.id=0,.native_sector_bytes=512,.flags=STORAGE_CAPACITY_KNOWN,.sectors=1000};
@@ -61,6 +61,17 @@ int main(void){
     unmounted=0;assert(!diskmgr_erase(&m,STORAGE_DISK_TABLE,"GPT")&&!diskmgr_confirm(&m,&api)&&unmounted==72&&last_op==STORAGE_DISK_TABLE&&!last.id&&!strcmp(last.info.disk.table,"GPT"));
     for(u32 now=0;m.loading||m.layout.loading;now+=25){assert(now<1000);diskmgr_poll(&m,&api,now);}
     m.rows[0].info.disk.flags|=STORAGE_PROTECTED;assert(diskmgr_erase(&m,STORAGE_DISK_TABLE,"MBR")==STORAGE_DENIED);writes=1;
+    /* Moving: in MiB, only where there is room, and never without the confirmation. */
+    m.rows[0].info.disk.flags&=~STORAGE_PROTECTED;disklayout_select(&m.layout,1);assert(m.layout.extents[1].partition==0);
+    m.layout.parts[0].first_sector=4096;m.layout.parts[0].sectors=4096;m.room_from=2048;m.room_to=20480;
+    unsigned long long a,b;strcpy(m.layout.first,"2");strcpy(m.layout.last,"2");assert(diskmgr_place_range(&m,&a,&b)==STORAGE_INVALID);
+    strcpy(m.layout.last,"8");assert(!diskmgr_place_range(&m,&a,&b)&&a==4096&&b==16384);
+    strcpy(m.layout.last,"9");assert(diskmgr_place_range(&m,&a,&b)==STORAGE_INVALID);strcpy(m.layout.first,"0");assert(diskmgr_place_range(&m,&a,&b)==STORAGE_INVALID);
+    strcpy(m.layout.first,"1");m.create_open=2;assert(!diskmgr_place_prepare(&m)&&m.confirm_operation==STORAGE_PARTITION_PLACE&&writes==1&&!m.create_open);
+    strcpy(m.layout.first,"5");unmounted=0;m.confirm_id=11;
+    assert(!diskmgr_confirm(&m,&api)&&m.moving&&unmounted==71&&last_op==STORAGE_PARTITION_PLACE&&writes==2&&last.info.partition.first_sector==2048&&last.info.partition.sectors==18432);
+    assert(diskmgr_moving(&m)&&!m.moving&&!strcmp(m.status,"The partition was changed."));writes=1;
+    for(u32 now=0;m.loading||m.layout.loading;now+=25){assert(now<1000);diskmgr_poll(&m,&api,now);}
     struct StorageDiskInfo gpt={.flags=STORAGE_CAPACITY_KNOWN,.sectors=100000};strcpy(gpt.table,"GPT");disklayout_begin(&m.layout);
     assert(!disklayout_build(&m.layout,&gpt)&&m.layout.extents[0].first==34&&m.layout.extents[0].sectors==100000-33-34&&!strcmp(m.layout.first,"2048"));
     m.kind=STORAGE_VOLUMES;m.count=1;m.rows[0].info.volume=(struct StorageVolumeInfo){.id=7};strcpy(m.rows[0].info.volume.filesystem,"FAT32");
